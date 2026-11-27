@@ -238,10 +238,18 @@ pub fn button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// A menu row whose label may hold symbols. It spans the menu's width and lights up under the
 /// pointer.
 pub fn menu_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    list_item(ui, text, false)
+}
+
+/// A row of a list whose label may hold symbols, lit while selected or under the pointer.
+pub fn list_item(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     let padding = ui.spacing().button_padding;
     ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
-        let widgets = &ui.style().visuals.widgets;
-        let (fill, color) = if ui.response().hovered() {
+        let visuals = ui.style().visuals.clone();
+        let widgets = &visuals.widgets;
+        let (fill, color) = if selected {
+            (visuals.selection.bg_fill, visuals.selection.stroke.color)
+        } else if ui.response().hovered() {
             (widgets.hovered.weak_bg_fill, widgets.hovered.text_color())
         } else {
             (Color32::TRANSPARENT, widgets.inactive.text_color())
@@ -326,5 +334,154 @@ mod tests {
         context.fonts_mut(|fonts| {
             assert!(fonts.has_glyphs(&FontId::proportional(14.0), "Φ⟳⟲❄⚡½∞WUBRGCXYZ0123456789"));
         });
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    /// Runs frames of a window with rows in a scroll area, pressing and releasing the pointer
+    /// over the second row, and reports which row saw a click.
+    fn clicked_row(in_scroll: bool, in_window: bool) -> Option<usize> {
+        let context = egui::Context::default();
+        let mut rects = vec![egui::Rect::NOTHING; 3];
+        let mut hit = None;
+        let frame = |events: Vec<egui::Event>,
+                     rects: &mut Vec<egui::Rect>,
+                     hit: &mut Option<usize>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                let rows =
+                    |ui: &mut egui::Ui, rects: &mut Vec<egui::Rect>, hit: &mut Option<usize>| {
+                        for (index, label) in ["One", "Two", "Three"].iter().enumerate() {
+                            let row = list_item(ui, label, false);
+                            rects[index] = row.rect;
+                            if row.clicked() {
+                                *hit = Some(index);
+                            }
+                        }
+                    };
+                let body =
+                    |ui: &mut egui::Ui, rects: &mut Vec<egui::Rect>, hit: &mut Option<usize>| {
+                        if in_scroll {
+                            egui::ScrollArea::vertical().show(ui, |ui| rows(ui, rects, hit));
+                        } else {
+                            rows(ui, rects, hit);
+                        }
+                    };
+                if in_window {
+                    let table = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(800.0, 600.0));
+                    egui::Window::new("Choose")
+                        .id(egui::Id::new("prompt-choice"))
+                        .default_pos(table.center())
+                        .pivot(egui::Align2::CENTER_CENTER)
+                        .default_width(400.0)
+                        .max_width(400.0)
+                        .collapsible(false)
+                        .resizable(false)
+                        .constrain_to(table)
+                        .show(ctx, |ui| {
+                            ui.set_max_width(400.0);
+                            ui.add_enabled_ui(true, |ui| {
+                                ui.label("Choose a card name");
+                                let mut text = String::new();
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut text)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                if in_scroll {
+                                    egui::ScrollArea::vertical()
+                                        .max_height(300.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| rows(ui, rects, hit));
+                                } else {
+                                    rows(ui, rects, hit);
+                                }
+                            });
+                        });
+                } else {
+                    egui::CentralPanel::default().show(ctx, |ui| body(ui, rects, hit));
+                }
+            });
+        };
+        for _ in 0..3 {
+            frame(Vec::new(), &mut rects, &mut hit);
+        }
+        let at = rects[1].center();
+        frame(vec![egui::Event::PointerMoved(at)], &mut rects, &mut hit);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![button(true)], &mut rects, &mut hit);
+        frame(vec![button(false)], &mut rects, &mut hit);
+        frame(Vec::new(), &mut rects, &mut hit);
+        hit
+    }
+
+    #[test]
+    fn list_rows_answer_clicks() {
+        assert_eq!(clicked_row(false, false), Some(1), "panel");
+        assert_eq!(clicked_row(true, false), Some(1), "scroll area");
+        assert_eq!(clicked_row(false, true), Some(1), "window");
+        assert_eq!(
+            clicked_row(true, true),
+            Some(1),
+            "window with a scroll area"
+        );
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    #[test]
+    fn list_rows_show_hover_ui() {
+        let context = egui::Context::default();
+        let mut rect = egui::Rect::NOTHING;
+        let mut shown = false;
+        let mut time = 0.0;
+        for step in 0..40 {
+            let mut events = Vec::new();
+            if step == 3 {
+                events.push(egui::Event::PointerMoved(rect.center()));
+            }
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(800.0, 600.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                egui::Window::new("Choose").show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let row = list_item(ui, "Blastfire Bolt", false);
+                        rect = row.rect;
+                        if row.hovered() {
+                            row.on_hover_ui(|ui| {
+                                shown = true;
+                                ui.label("preview");
+                            });
+                        }
+                    });
+                });
+            });
+        }
+        assert!(shown, "the hover tooltip never ran");
     }
 }

@@ -18,7 +18,7 @@ Paths are relative to `Mage.Client/src/main/java/mage/client/` unless they start
 | `GAME_PLAY_MANA` | Playable mana sources glow; **Cancel** (`playMana`, line 2156). | UUID, mana type, `false` | Same; pool colours click to pay. |
 | `GAME_PLAY_XMANA` | **OK** / **Cancel** (`playXMana`, line 2164). | `true`/`false` | Same. |
 | `GAME_CHOOSE_ABILITY` | `AbilityPicker` at the mouse position (`pickAbility`, line 2176). | UUID or cancel | Menu at the pointer, number keys, Escape (28bc0bf). |
-| `GAME_CHOOSE_CHOICE` | `PickChoiceDialog` (`getChoice`, line 2231). See 1.6. | string, `#`-prefixed when the special box is ticked | Choice list with search over 8 items. **Gap:** sub-message, special box, server sort order, per-item card hints. |
+| `GAME_CHOOSE_CHOICE` | `PickChoiceDialog` (`getChoice`, line 2231). See 1.6. | string, `#`-prefixed when the special box is ticked | Choice window with message, sub-message, search, the server's order, card hints and the special box; your deck's entries first. |
 | `GAME_CHOOSE_PILE` | `PickPileDialog`, two card piles (`pickPile`, line 2257). | boolean | Pile window. |
 | `GAME_GET_AMOUNT` | `PickNumberDialog` (`getAmount`, line 2201). | integer, or `false` | Number field. |
 | `GAME_GET_MULTI_AMOUNT` | `PickMultiNumberDialog` (`getMultiAmount`, line 2215). | space-separated string, or `false` | Amount fields. |
@@ -27,7 +27,7 @@ Paths are relative to `Mage.Client/src/main/java/mage/client/` unless they start
 
 What is selectable (`prepareSelectableView`, line 1786): for each prompt the client marks objects in the hand (also other players' hands it may see), stack, battlefield, graveyards, sideboards, exile, command zone, companion, revealed and looked-at windows. Three marks exist on a card: **choosable** (in the prompt's `targets`), **selected** (in the `chosenTargets` option, i.e. already picked in a multi-target choice), and **playable** (in `canPlayObjects`, with a count of playable abilities). The `targetZone` option limits marking to one zone.
 
-- **Gap:** the Rust client doesn't read `chosenTargets`, so targets already picked in a multi-target spell don't show as picked.
+- The Rust client marks `chosenTargets` with a steady ring and a check mark; a click on one unchooses it, as `HumanPlayer` removes a target clicked again.
 
 ### 1.2 Feedback panel
 
@@ -50,7 +50,7 @@ What is selectable (`prepareSelectableView`, line 1786): for each prompt the cli
 - **Mouse wheel** over a card opens an enlarged view; one direction shows the normal card, the other the alternate (back face or rotated). Turning the wheel back closes it (`mouseWheelMoved`, line 597). **Gap:** no wheel enlargement in the Rust client; its inspector opens by right-click.
 - **Drag** works in the hand only: cards drag sideways to reorder the hand; a press without movement is a click (`mouseDragged`, line 342). **Gap:** the Rust hand can't be reordered.
 - **Right-click** on a card raises a context menu event; in a game it's used by the trigger-order cards (`GamePanel.getShowCardsEventListener`, line 3053). Right-click on the battlefield opens the player menu (1.5).
-- **Ctrl+click** (Cmd on macOS) or Ctrl+Enter/Space on any action holds priority: the client sends `HOLD_PRIORITY` and shows a hold notice until the next priority (`GamePanel.handleEvent`, line 3160). **Gap:** the Rust client offers **Hold priority** as a button only.
+- **Ctrl+click** (Cmd on macOS) or Ctrl+Enter/Space on any action holds priority: the client sends `HOLD_PRIORITY` and shows a hold notice until the next priority (`GamePanel.handleEvent`, line 3160). The Rust client sends `HOLD_PRIORITY` before an answer given with Ctrl or Cmd held, besides its **Hold priority** button.
 
 ### 1.4 Player panel
 
@@ -118,7 +118,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and r
 - For modes, the server adds its own **Done** (ID `33e72ad6-17ae-4bfb-a097-6e7aa06b49e9`, only when the selection is already valid) and **Cancel** (ID `0125bd0c-5610-4eba-bc80-fc6d0a7b9de6`) entries, and asks again after each mode until **Done** (`Mage/src/main/java/mage/abilities/Modes.java`, line 34). Its **Cancel** clears the chosen modes.
 - The picker adds its own **Cancel** only when the server sent none. Number keys pick the entry whose label starts with that number, Space or Enter picks **Done**, Escape picks the server's **Cancel** or closes the picker (`tryChoiceOption`, `tryChoiceDone`, `tryChoiceCancel`, line 400 onward).
 - The picker opens **centred** on the screen. `GamePanel.pickAbility` passes the mouse position, but `show` ignores it and calls `MageDialog.makeWindowCentered`.
-- Rust client (28bc0bf): menu at the pointer with number keys and Escape. **Gap:** it always adds its own Cancel (a second one for modes), has no Enter/Space for **Done**, and Escape sends a plain cancel instead of the server's **Cancel**. **Decided (2026-11-27):** keep the menu at the clicked card.
+- Rust client: menu at the clicked card; number keys pick by label, Enter or Space picks the server's **Done**, Escape its **Cancel**, and the menu adds its own Cancel only when the server sent none. **Decided (2026-11-27):** keep the menu at the clicked card.
 
 ### 1.9 Skip buttons and phase bar
 
@@ -289,10 +289,10 @@ Rust client: **Phase stops** covers the phases-and-priority tab and the mana and
 
 Game play first, since every game depends on it:
 
-1. Ability picker: honour the server's **Done** and **Cancel** entries (modal spells), Enter/Space for **Done**, Escape for the server's **Cancel**.
-2. Show targets already chosen in a multi-target choice (`chosenTargets`).
-3. Choice dialog: sub-message, the special checkbox with its `#` answer, the server's sort order, card hints on items.
-4. Hold priority with Ctrl+click (Cmd+click on macOS).
+1. ~~Ability picker: honour the server's **Done** and **Cancel** entries (modal spells), Enter/Space for **Done**, Escape for the server's **Cancel**.~~ Done.
+2. ~~Show targets already chosen in a multi-target choice (`chosenTargets`).~~ Done: a steady ring and a check mark; a click unchooses.
+3. ~~Choice dialog: sub-message, the special checkbox with its `#` answer, the server's sort order, card hints on items.~~ Done, as a window over the table. Beyond the stock client, items from your deck come first, then those seen this game (his request, 2026-11-27).
+4. ~~Hold priority with Ctrl+click (Cmd+click on macOS).~~ Done.
 5. Show which skip is active on **Auto-pass** (the `isPassed…` flags).
 6. Prompt area tinted by phase while the game waits for you, and the "feedback needed" sound.
 7. Right-click menu on the empty battlefield.

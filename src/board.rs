@@ -51,6 +51,8 @@ pub struct Positions {
 #[derive(Clone, Copy, Default)]
 pub struct Look {
     pub selectable: bool,
+    /// Already picked in a choice of several targets.
+    pub chosen: bool,
     pub attacking: bool,
     pub blocking: bool,
     /// Permanents turn sideways when tapped and show summoning sickness.
@@ -490,7 +492,25 @@ fn paint_card(
         ring(5.0, 7.0, color.gamma_multiply(0.25));
         ring(2.0, 2.5, color);
     }
-    if look.selectable {
+    if look.chosen {
+        // A steady double ring and a check mark: picked, and still clickable to unpick.
+        let margin = if role.is_some() { 7.0 } else { 3.0 };
+        ring(margin + 3.0, 6.0, theme::ACCENT.gamma_multiply(0.35));
+        ring(margin, 3.0, theme::ACCENT);
+        let badge = pose.point(0.84, 0.12);
+        let radius = (pose.upright.width() * 0.11).clamp(7.0, 14.0);
+        painter.circle_filled(badge, radius, theme::ACCENT);
+        // A check mark drawn as two strokes, since the bundled fonts have no check glyph.
+        let r = radius;
+        painter.line(
+            vec![
+                badge + vec2(-0.5 * r, 0.0),
+                badge + vec2(-0.12 * r, 0.42 * r),
+                badge + vec2(0.52 * r, -0.4 * r),
+            ],
+            Stroke::new((r * 0.28).max(1.5), theme::BACKGROUND),
+        );
+    } else if look.selectable {
         let breath = 0.55 + 0.45 * (0.5 + 0.5 * (time * 4.0).sin() as f32);
         let margin = if role.is_some() { 7.0 } else { 3.0 };
         ring(

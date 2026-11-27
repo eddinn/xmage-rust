@@ -6,11 +6,12 @@ use uuid::Uuid;
 
 use crate::board::{self, CardDraw, Look, Positions};
 use crate::card_images::CardImages;
-use crate::catalogue::Store;
+use crate::catalogue::{Face, Printing, Store};
+use crate::deck::{Deck, Zone};
 use crate::game::{
-    Amount, Answer, CardList, CardZone, GameCard, GameEvent, GamePlayer, GamePreferences,
-    GamePrompt, GameResult, GameUpdate, GameView, ManaColor, PlayerAction, STOPS, StartedGame,
-    TextAction, plain_text,
+    Amount, Answer, CardList, CardZone, ChoiceHint, ChoiceItem, GameCard, GameEvent, GamePlayer,
+    GamePreferences, GamePrompt, GameResult, GameUpdate, GameView, ManaColor, PlayerAction, STOPS,
+    StartedGame, TextAction, plain_text,
 };
 use crate::mana;
 use crate::motion::Motion;
@@ -60,6 +61,13 @@ pub struct MatchPanel {
     hands: Vec<CardZone>,
     /// Catalogue lookups for shown hands, by set and collector number.
     printings: HashMap<(String, String), Option<GameCard>>,
+    /// Catalogue lookups for cards a choice names, by name.
+    named: HashMap<String, Option<GameCard>>,
+    /// The deck you play this game with, when the lobby knows it.
+    deck: Option<Deck>,
+    /// The words your deck's cards carry (names, types, subtypes, colours), each with how many
+    /// cards carry it, read from the catalogue once.
+    deck_terms: Option<HashMap<String, u32>>,
     messages: VecDeque<String>,
     error: Option<String>,
     result: Option<GameResult>,
@@ -88,6 +96,31 @@ struct Prompt {
     view: Arc<GameView>,
     amounts: Vec<i32>,
     search: String,
+    /// The item selected in a choice window, by key.
+    selected: Option<String>,
+    /// The choice window's special checkbox, such as "remember this choice".
+    special: bool,
+    /// The choice window's items in display order, each with its group: from your deck, seen
+    /// this game, or the rest.
+    order: Option<Vec<(Group, usize)>>,
+}
+
+/// Where a choice item belongs in the list.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Group {
+    Deck,
+    Seen,
+    Rest,
+}
+
+impl Group {
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Deck => "Your deck",
+            Self::Seen => "Seen this game",
+            Self::Rest => "All others",
+        }
+    }
 }
 
 pub enum MatchAction {
@@ -135,6 +168,9 @@ impl MatchPanel {
             modes: None,
             hands: Vec::new(),
             printings: HashMap::new(),
+            named: HashMap::new(),
+            deck: None,
+            deck_terms: None,
             messages: VecDeque::new(),
             error: None,
             result: None,
@@ -155,6 +191,12 @@ impl MatchPanel {
 
     pub fn game(&self) -> Uuid {
         self.start.game
+    }
+
+    /// The deck you play with, so choices can put your own cards and types first.
+    pub fn set_deck(&mut self, deck: Option<Deck>) {
+        self.deck = deck;
+        self.deck_terms = None;
     }
 
     pub fn table(&self) -> Uuid {
@@ -364,6 +406,11 @@ impl MatchPanel {
             .get_or_insert_with(|| PlayModes::from_preferences(&preferences));
         if let Some(view) = self.view.clone() {
             self.resolve_hands(&view, store);
+            if self.deck_terms.is_none()
+                && let Some(deck) = &self.deck
+            {
+                self.deck_terms = Some(deck_terms(deck, store));
+            }
         }
         ui.horizontal_wrapped(|ui| {
             ui.heading(&self.title)
@@ -394,7 +441,7 @@ impl MatchPanel {
             }
         });
         if let Some(view) = self.view.clone() {
-            self.show_game(ui, &view, busy, &mut action, images);
+            self.show_game(ui, &view, busy, &mut action, store, images);
         } else {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -446,6 +493,7 @@ impl MatchPanel {
         view: &GameView,
         busy: bool,
         action: &mut Option<MatchAction>,
+        store: &Store,
         images: &mut CardImages,
     ) {
         let player = self.start.player;
@@ -731,6 +779,7 @@ impl MatchPanel {
         if enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
         }
+        self.choice_window(ui.ctx(), seats_area, store, images, enabled, &mut answer);
         // A right-click, or a click on a card that isn't a choice, opens the inspector, which
         // follows the card's state until it is closed.
         let inspected = positions
@@ -789,9 +838,20 @@ impl MatchPanel {
             && let (Some(answer), Some(prompt), Some(player_id)) = (answer, &self.prompt, player)
             && prompt.kind.accepts(&answer, &prompt.view, player_id)
         {
-            *action = Some(MatchAction::Answer {
-                message_id: prompt.id,
-                answer,
+            // Ctrl+click (Cmd+click on macOS) also holds priority, so you keep it after casting
+            // or activating, as in the stock client. It's sent before the answer.
+            let hold = !self.holding && ui.input(|input| input.modifiers.command);
+            *action = Some(if hold {
+                MatchAction::ActionThenAnswer {
+                    action: PlayerAction::HoldPriority,
+                    message_id: prompt.id,
+                    answer,
+                }
+            } else {
+                MatchAction::Answer {
+                    message_id: prompt.id,
+                    answer,
+                }
             });
         }
     }
@@ -870,6 +930,236 @@ impl MatchPanel {
         });
     }
 
+    /// A choice from a list opens in a window over the table, as the stock choice dialog does.
+    /// A click selects an item and a double-click or **Choose** confirms it; Up and Down move
+    /// the selection, Enter chooses, and Escape cancels when the choice allows it. The search
+    /// field filters as you type. Hovering an item shows its hint: a card or dungeon by name, an
+    /// object in the game, or text.
+    fn choice_window(
+        &mut self,
+        context: &egui::Context,
+        table: egui::Rect,
+        store: &Store,
+        images: &mut CardImages,
+        enabled: bool,
+        answer: &mut Option<Answer>,
+    ) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let Prompt {
+            id,
+            kind,
+            view,
+            search,
+            selected,
+            special,
+            order,
+            ..
+        } = prompt;
+        let GamePrompt::Choice(choice) = &*kind else {
+            return;
+        };
+        let order = order.get_or_insert_with(|| {
+            choice_order(choice, self.deck_terms.as_ref(), &seen_terms(view))
+        });
+        // Headings only help when the list has more than one group.
+        let grouped =
+            order.first().map(|(group, _)| *group) != order.last().map(|(group, _)| *group);
+        let query = search.to_lowercase();
+        let (groups, shown): (Vec<Group>, Vec<&ChoiceItem>) = order
+            .iter()
+            .map(|(group, index)| (*group, &choice.items[*index]))
+            .filter(|(_, item)| query.is_empty() || item.label.to_lowercase().contains(&query))
+            .unzip();
+        // The selection follows the search to the first match, so Enter takes it.
+        if !shown
+            .iter()
+            .any(|item| Some(&item.key) == selected.as_ref())
+        {
+            *selected = shown.first().map(|item| item.key.clone());
+        }
+        let can_cancel = !choice.required;
+        let empty_special = choice
+            .special
+            .as_ref()
+            .is_some_and(|special| special.can_be_empty);
+        let reply = |key: Option<&str>, special: bool| {
+            Answer::Text(key.map(|key| {
+                if special {
+                    format!("#{key}")
+                } else {
+                    key.to_owned()
+                }
+            }))
+        };
+
+        let search_id = egui::Id::new(("choice-search", *id));
+        let mut moved = false;
+        let typing_elsewhere =
+            context.wants_keyboard_input() && !context.memory(|memory| memory.has_focus(search_id));
+        if enabled && !typing_elsewhere {
+            let (up, down, enter, escape) = context.input(|input| {
+                (
+                    input.key_pressed(Key::ArrowUp),
+                    input.key_pressed(Key::ArrowDown),
+                    input.key_pressed(Key::Enter),
+                    input.key_pressed(Key::Escape),
+                )
+            });
+            let index = shown
+                .iter()
+                .position(|item| Some(&item.key) == selected.as_ref());
+            let next = match (index, up, down) {
+                (Some(index), true, _) => Some(index.saturating_sub(1)),
+                (Some(index), _, true) => Some((index + 1).min(shown.len().saturating_sub(1))),
+                (None, _, true) => Some(0),
+                _ => None,
+            };
+            if let Some(item) = next.and_then(|index| shown.get(index)) {
+                *selected = Some(item.key.clone());
+                moved = true;
+            }
+            if enter && let Some(key) = selected.as_deref() {
+                *answer = Some(reply(Some(key), *special));
+            }
+            if escape && can_cancel {
+                *answer = Some(Answer::Text(None));
+            }
+        }
+
+        let width = (table.width() * 0.5).clamp(320.0, 560.0);
+        let mut chosen: Option<Answer> = None;
+        let fresh = context.memory(|memory| memory.data.get_temp::<i64>(search_id) != Some(*id));
+        egui::Window::new("Choose")
+            .id(egui::Id::new("prompt-choice"))
+            .default_pos(table.center())
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_width(width)
+            .max_width(width)
+            .collapsible(false)
+            .resizable(false)
+            .constrain_to(table)
+            .show(context, |ui| {
+                ui.set_max_width(width);
+                ui.add_enabled_ui(enabled, |ui| {
+                    mana::label(ui, &choice.message, |text| RichText::new(text).strong());
+                    if !choice.sub_message.is_empty() {
+                        mana::label(ui, &choice.sub_message, |text| {
+                            RichText::new(text).color(theme::MUTED)
+                        });
+                    }
+                    if choice.search {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(search)
+                                .id(search_id)
+                                .hint_text("Search")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if fresh {
+                            field.request_focus();
+                        }
+                    }
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(table.height() * 0.55)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            let mut heading = None;
+                            for (item, group) in shown.iter().zip(&groups) {
+                                if grouped && heading != Some(*group) {
+                                    heading = Some(*group);
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(group.heading().to_uppercase())
+                                            .small()
+                                            .strong()
+                                            .color(theme::MUTED),
+                                    );
+                                }
+                                let is_selected = selected.as_deref() == Some(item.key.as_str());
+                                let row = mana::list_item(ui, &item.label, is_selected);
+                                if is_selected && moved {
+                                    row.scroll_to_me(None);
+                                }
+                                let row = match &item.hint {
+                                    Some(ChoiceHint::Text(text)) if text != &item.label => row
+                                        .on_hover_ui(|ui| {
+                                            ui.set_max_width(320.0);
+                                            mana::label(ui, text.as_str(), |line| {
+                                                RichText::new(line)
+                                            });
+                                        }),
+                                    Some(ChoiceHint::Card(name) | ChoiceHint::Dungeon(name))
+                                        if row.hovered() =>
+                                    {
+                                        let dungeon =
+                                            matches!(item.hint, Some(ChoiceHint::Dungeon(_)));
+                                        let card = self
+                                            .named
+                                            .entry(name.clone())
+                                            .or_insert_with(|| {
+                                                store.card_named(name, dungeon).ok().flatten().map(
+                                                    |(printing, faces)| {
+                                                        catalogue_card(&printing, &faces)
+                                                    },
+                                                )
+                                            })
+                                            .clone();
+                                        match card {
+                                            Some(card) => row.on_hover_ui(|ui| {
+                                                card_preview(ui, &card, images);
+                                            }),
+                                            None => row,
+                                        }
+                                    }
+                                    Some(ChoiceHint::Object(object)) if row.hovered() => {
+                                        match find_card(view, None, &self.hands, *object) {
+                                            Some(card) => row.on_hover_ui(|ui| {
+                                                card_preview(ui, card, images);
+                                            }),
+                                            None => row,
+                                        }
+                                    }
+                                    _ => row,
+                                };
+                                if row.double_clicked() {
+                                    chosen = Some(reply(Some(&item.key), *special));
+                                } else if row.clicked() {
+                                    *selected = Some(item.key.clone());
+                                }
+                            }
+                            if shown.is_empty() {
+                                ui.weak("Nothing matches.");
+                            }
+                        });
+                    if let Some(box_) = &choice.special {
+                        let tick = ui.checkbox(special, &box_.text);
+                        if !box_.hint.is_empty() {
+                            tick.on_hover_text(&box_.hint);
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let ready = selected.is_some() || (*special && empty_special);
+                        if ui.add_enabled(ready, theme::primary("Choose")).clicked() {
+                            chosen = Some(reply(selected.as_deref(), *special));
+                        }
+                        if ui
+                            .add_enabled(can_cancel, egui::Button::new("Cancel"))
+                            .clicked()
+                        {
+                            chosen = Some(Answer::Text(None));
+                        }
+                    });
+                });
+            });
+        context.memory_mut(|memory| memory.data.insert_temp(search_id, *id));
+        if chosen.is_some() {
+            *answer = chosen;
+        }
+    }
+
     /// A card with several spells or abilities offers them in a menu at the pointer, which is
     /// on the card that was clicked, as the stock client's ability picker does. One click
     /// chooses; so do the number keys, and Escape cancels.
@@ -896,6 +1186,7 @@ impl MatchPanel {
                 at
             }
         };
+        let done = choices.iter().find(|(id, _)| *id == ABILITY_DONE);
         // Keys go to a text field that has focus, such as the chat.
         if !context.wants_keyboard_input() {
             const NUMBERS: [Key; 9] = [
@@ -909,13 +1200,28 @@ impl MatchPanel {
                 Key::Num8,
                 Key::Num9,
             ];
-            let typed =
-                context.input(|input| NUMBERS.iter().position(|key| input.key_pressed(*key)));
-            if let Some((id, _)) = typed.and_then(|index| choices.get(index)) {
+            // As in the stock picker, a number picks the entry whose label starts with it.
+            let typed = context.input(|input| {
+                NUMBERS
+                    .iter()
+                    .position(|key| input.key_pressed(*key))
+                    .map(|index| format!("{}.", index + 1))
+            });
+            if let Some((id, _)) = typed.and_then(|prefix| {
+                choices
+                    .iter()
+                    .find(|(_, label)| label.trim_start().starts_with(&prefix))
+            }) {
+                *answer = Some(Answer::Choose(*id));
+            }
+            if let Some((id, _)) = done
+                && context
+                    .input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::Space))
+            {
                 *answer = Some(Answer::Choose(*id));
             }
             if context.input(|input| input.key_pressed(Key::Escape)) {
-                *answer = Some(Answer::Boolean(false));
+                *answer = Some(ability_cancel(choices));
             }
         }
         egui::Area::new(egui::Id::new(("ability-menu", prompt.id)))
@@ -930,13 +1236,25 @@ impl MatchPanel {
                         RichText::new(text).small().color(theme::MUTED)
                     });
                     ui.add_space(4.0);
-                    for (id, label) in choices {
+                    // The server's own Done and Cancel, for the modes of a modal spell, come
+                    // last under a line.
+                    let (own, closing): (Vec<_>, Vec<_>) = choices
+                        .iter()
+                        .partition(|(id, _)| *id != ABILITY_DONE && *id != ABILITY_CANCEL);
+                    for (id, label) in own {
                         if mana::menu_item(ui, label).clicked() {
                             *answer = Some(Answer::Choose(*id));
                         }
                     }
                     ui.separator();
-                    if mana::menu_item(ui, "Cancel").clicked() {
+                    for (id, label) in &closing {
+                        if mana::menu_item(ui, label).clicked() {
+                            *answer = Some(Answer::Choose(*id));
+                        }
+                    }
+                    if closing.iter().all(|(id, _)| *id != ABILITY_CANCEL)
+                        && mana::menu_item(ui, "Cancel").clicked()
+                    {
                         *answer = Some(Answer::Boolean(false));
                     }
                 });
@@ -1300,6 +1618,9 @@ impl Prompt {
             view,
             amounts,
             search: String::new(),
+            selected: None,
+            special: false,
+            order: None,
         }
     }
 
@@ -1314,9 +1635,9 @@ impl Prompt {
             | GamePrompt::Select { message, .. }
             | GamePrompt::Mana { message, .. }
             | GamePrompt::Ability { message, .. }
-            | GamePrompt::Choice { message, .. }
             | GamePrompt::Pile { message, .. }
             | GamePrompt::Amount { message, .. } => message,
+            GamePrompt::Choice(choice) => &choice.message,
         }
     }
 
@@ -1574,25 +1895,18 @@ impl Prompt {
                     respond(ui, "Cancel payment", Answer::Boolean(false), answer);
                 });
             }
-            GamePrompt::Ability { .. } => {
+            GamePrompt::Ability { choices, .. } => {
                 ui.weak("Choose from the menu by the card, or press its number.");
-                respond(ui, "Cancel", Answer::Boolean(false), answer);
+                respond(ui, "Cancel", ability_cancel(choices), answer);
             }
-            GamePrompt::Choice {
-                choices, required, ..
-            } => {
-                if choices.len() > 8 {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a choice"));
+            GamePrompt::Choice(choice) => {
+                if !choice.sub_message.is_empty() {
+                    mana::label(ui, &choice.sub_message, |text| {
+                        RichText::new(text).color(theme::MUTED)
+                    });
                 }
-                let search = self.search.to_lowercase();
-                ui.horizontal_wrapped(|ui| {
-                    for (key, label) in choices {
-                        if search.is_empty() || label.to_lowercase().contains(&search) {
-                            respond(ui, label, Answer::Text(Some(key.clone())), answer);
-                        }
-                    }
-                });
-                if !required {
+                ui.weak("Choose in the window over the table.");
+                if !choice.required {
                     respond(ui, "Cancel", Answer::Text(None), answer);
                 }
             }
@@ -1734,6 +2048,7 @@ impl BoardInteraction<'_> {
             // A player you may choose, as a target or otherwise, is chosen by a click on their
             // seat, as on the avatar in the stock client. The seat's own buttons sit above this
             // and keep their clicks.
+            let picked = self.chosen(seat.id);
             let choice = self.legal(seat.id).then(|| {
                 ui.interact(
                     sidebar.expand(2.0),
@@ -1749,10 +2064,15 @@ impl BoardInteraction<'_> {
                 if choice.hovered() {
                     painter.rect_filled(outline, 10.0, theme::ACCENT.gamma_multiply(0.1));
                 }
+                // A player picked already keeps a steady ring; one you may pick breathes.
+                let strength = if picked { 1.0 } else { 0.45 + 0.4 * breath };
                 painter.rect_stroke(
                     outline,
                     10.0,
-                    egui::Stroke::new(2.0_f32, theme::ACCENT.gamma_multiply(0.45 + 0.4 * breath)),
+                    egui::Stroke::new(
+                        if picked { 3.0_f32 } else { 2.0 },
+                        theme::ACCENT.gamma_multiply(strength),
+                    ),
                     egui::StrokeKind::Outside,
                 );
                 let name = if Some(seat.id) == self.player {
@@ -1762,7 +2082,11 @@ impl BoardInteraction<'_> {
                 };
                 if choice
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("Choose {name}"))
+                    .on_hover_text(if picked {
+                        format!("{name} is chosen; click to unchoose")
+                    } else {
+                        format!("Choose {name}")
+                    })
                     .clicked()
                 {
                     *self.answer = Some(Answer::Choose(seat.id));
@@ -1882,6 +2206,13 @@ impl BoardInteraction<'_> {
             });
     }
 
+    /// Picked already in a choice of several targets.
+    fn chosen(&self, id: Uuid) -> bool {
+        self.prompt.is_some_and(|prompt| {
+            matches!(&prompt.kind, GamePrompt::Target { chosen, .. } if chosen.contains(&id))
+        })
+    }
+
     fn legal(&self, id: Uuid) -> bool {
         match (self.prompt, self.player) {
             (Some(prompt), Some(player)) => {
@@ -1896,6 +2227,7 @@ impl BoardInteraction<'_> {
     fn look(&self, card: &GameCard, battlefield: bool) -> Look {
         Look {
             selectable: self.legal(card.id),
+            chosen: self.chosen(card.id),
             attacking: self.attackers.contains(&card.id),
             blocking: self.blockers.contains(&card.id),
             battlefield,
@@ -2594,6 +2926,167 @@ fn title_word(word: &str) -> String {
 }
 
 /// A card anywhere in the game view or the current prompt, by id.
+/// The words a card carries for choices: its name, its card types and subtypes, and its
+/// colours, lowercased. "Legendary Creature — Human Soldier" gives creature, human and soldier.
+fn card_terms(name: &str, type_line: &str, mana: &str) -> Vec<String> {
+    let mut terms = vec![name.to_lowercase()];
+    for face in type_line.split(" // ") {
+        let (types, subtypes) = face.split_once('—').unwrap_or((face, ""));
+        terms.extend(
+            types
+                .split_whitespace()
+                .chain(subtypes.split_whitespace())
+                .map(str::to_lowercase),
+        );
+    }
+    for (symbol, colour) in [
+        ('W', "white"),
+        ('U', "blue"),
+        ('B', "black"),
+        ('R', "red"),
+        ('G', "green"),
+    ] {
+        if mana.contains(symbol) {
+            terms.push(colour.to_owned());
+        }
+    }
+    terms.sort();
+    terms.dedup();
+    terms
+}
+
+/// Your deck's terms, counted by copies, from the catalogue's type lines and mana costs.
+fn deck_terms(deck: &Deck, store: &Store) -> HashMap<String, u32> {
+    let mut terms = HashMap::new();
+    for entry in deck
+        .section(Zone::Main)
+        .entries
+        .iter()
+        .chain(&deck.section(Zone::Sideboard).entries)
+    {
+        let faces = store
+            .card_by_printing(&entry.set_code, &entry.number)
+            .ok()
+            .flatten()
+            .map(|(_, faces)| faces)
+            .unwrap_or_default();
+        let type_line = faces
+            .iter()
+            .map(|face| face.type_line.as_str())
+            .collect::<Vec<_>>()
+            .join(" // ");
+        let mana: String = faces.iter().map(|face| face.mana_cost.as_str()).collect();
+        for term in card_terms(&entry.name, &type_line, &mana) {
+            *terms.entry(term).or_insert(0) += u32::from(entry.quantity);
+        }
+    }
+    terms
+}
+
+/// The terms of every card in view: your hand, the stack, battlefields, graveyards, exile,
+/// command zones and revealed cards.
+fn seen_terms(view: &GameView) -> HashSet<String> {
+    let seats = view.players.iter().flat_map(|seat| {
+        seat.battlefield
+            .iter()
+            .chain(&seat.graveyard)
+            .chain(&seat.exile)
+            .chain(&seat.command)
+    });
+    view.hand
+        .iter()
+        .chain(&view.stack)
+        .chain(seats)
+        .chain(view.zones.iter().flat_map(|zone| &zone.cards))
+        .flat_map(|card| card_terms(&card.name, &card.type_line, &card.mana))
+        .collect()
+}
+
+/// A choice's items in display order: those your deck carries first, most copies first; then
+/// those seen this game or marked by XMage (an opponent's creature types, say); then the rest,
+/// each group in the server's order.
+fn choice_order(
+    choice: &crate::game::Choice,
+    deck: Option<&HashMap<String, u32>>,
+    seen: &HashSet<String>,
+) -> Vec<(Group, usize)> {
+    let mut order: Vec<(Group, u32, usize)> = choice
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let key = item.key.to_lowercase();
+            let copies = deck.and_then(|deck| deck.get(&key)).copied().unwrap_or(0);
+            let marked = item.label.ends_with("(me)") || item.label.ends_with("(opponent)");
+            let group = if copies > 0 {
+                Group::Deck
+            } else if marked || seen.contains(&key) {
+                Group::Seen
+            } else {
+                Group::Rest
+            };
+            (group, copies, index)
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    order
+        .into_iter()
+        .map(|(group, _, index)| (group, index))
+        .collect()
+}
+
+/// A card the catalogue knows by name, drawn with its printing's picture.
+fn catalogue_card(printing: &Printing, faces: &[Face]) -> GameCard {
+    let face = faces.first();
+    GameCard {
+        art_name: printing.name.clone(),
+        name: printing.name.clone(),
+        set: printing.set_code.to_ascii_uppercase(),
+        number: printing.number.clone(),
+        token: printing.token,
+        type_line: face.map(|face| face.type_line.clone()).unwrap_or_default(),
+        mana: face.map(|face| face.mana_cost.clone()).unwrap_or_default(),
+        rules: face.map(|face| face.rules.clone()).unwrap_or_default(),
+        stats: face
+            .map(|face| face.stats.replace(' ', ""))
+            .unwrap_or_default(),
+        ..GameCard::default()
+    }
+}
+
+/// A card's picture with its text beside the pointer, for hints.
+fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut CardImages) {
+    ui.set_max_width(260.0);
+    if let Some(texture) = images.texture(card) {
+        let width = 240.0;
+        ui.add(
+            egui::Image::new(&texture)
+                .fit_to_exact_size(egui::vec2(width, width * board::CARD_ASPECT))
+                .corner_radius(width * 0.045),
+        );
+    } else {
+        // The picture is still loading; ask for another frame while the tooltip is open.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    board::card_text(ui, card);
+}
+
+/// The ability menu's entries for finishing and cancelling the modes of a modal spell, which
+/// XMage adds itself (`Modes.CHOOSE_OPTION_DONE_ID` and `CHOOSE_OPTION_CANCEL_ID`).
+const ABILITY_DONE: Uuid = Uuid::from_u128(0x33e72ad6_17ae_4bfb_a097_6e7aa06b49e9);
+const ABILITY_CANCEL: Uuid = Uuid::from_u128(0x0125bd0c_5610_4eba_bc80_fc6d0a7b9de6);
+
+/// Cancels an ability choice: by the server's own Cancel entry when it sent one, which also
+/// clears the modes chosen so far, otherwise as the stock picker closes.
+fn ability_cancel(choices: &[(Uuid, String)]) -> Answer {
+    if choices.iter().any(|(id, _)| *id == ABILITY_CANCEL) {
+        Answer::Choose(ABILITY_CANCEL)
+    } else {
+        Answer::Boolean(false)
+    }
+}
+
 fn find_card<'a>(
     view: &'a GameView,
     prompt: Option<&'a Prompt>,
@@ -2649,4 +3142,66 @@ fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
         };
         ui.add(egui::Label::new(RichText::new(state).small().color(tone)).truncate());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Choice;
+
+    #[test]
+    fn cards_name_their_types_subtypes_and_colours() {
+        let terms = card_terms("Plague Engineer", "Creature — Phyrexian Carrier", "{2}{B}");
+        for term in [
+            "plague engineer",
+            "creature",
+            "phyrexian",
+            "carrier",
+            "black",
+        ] {
+            assert!(terms.contains(&term.to_owned()), "{term}");
+        }
+        let split = card_terms("Fire // Ice", "Instant // Instant", "{1}{R} // {1}{U}");
+        assert!(split.contains(&"red".to_owned()) && split.contains(&"blue".to_owned()));
+    }
+
+    #[test]
+    fn choices_put_your_deck_first_then_what_was_seen() {
+        let item = |key: &str, label: &str| ChoiceItem {
+            key: key.into(),
+            label: label.into(),
+            hint: None,
+        };
+        let choice = Choice {
+            items: vec![
+                item("Elf", "Elf"),
+                item("Rat", "Rat (opponent)"),
+                item("Zombie", "Zombie"),
+                item("Human", "Human"),
+                item("Goblin", "Goblin"),
+            ],
+            ..Choice::default()
+        };
+        let deck = HashMap::from([("zombie".to_owned(), 4), ("human".to_owned(), 9)]);
+        let seen = HashSet::from(["goblin".to_owned()]);
+        let order = choice_order(&choice, Some(&deck), &seen);
+        let keys: Vec<_> = order
+            .iter()
+            .map(|(group, index)| (*group, choice.items[*index].key.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (Group::Deck, "Human"),
+                (Group::Deck, "Zombie"),
+                (Group::Seen, "Rat"),
+                (Group::Seen, "Goblin"),
+                (Group::Rest, "Elf"),
+            ],
+            "most copies first; marked and seen next in the server's order; then the rest"
+        );
+        // Without a deck, the server's order stands apart from what was seen.
+        let order = choice_order(&choice, None, &HashSet::new());
+        assert_eq!(order[0], (Group::Seen, 1));
+    }
 }

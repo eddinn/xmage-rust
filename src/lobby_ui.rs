@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use eframe::egui::{self, RichText};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -41,6 +42,10 @@ pub struct Lobby {
     session: Option<Session>,
     snapshot: Option<LobbySnapshot>,
     waiting: Option<Waiting>,
+    /// The decks you sent to play with, by table, and the last one, so a game's choices can put
+    /// your own cards first.
+    decks: HashMap<Uuid, Deck>,
+    last_deck: Option<Deck>,
     /// Every open game, played or watched, in the order they opened.
     games: Vec<MatchPanel>,
     /// The game on screen, or the lobby when none.
@@ -453,6 +458,8 @@ impl Lobby {
             session: None,
             snapshot: None,
             waiting: None,
+            decks: HashMap::new(),
+            last_deck: None,
             games: Vec::new(),
             current: None,
             tournament: None,
@@ -815,7 +822,15 @@ impl Lobby {
                                 .map_or("Match", TournamentScreen::title)
                                 .to_owned()
                         });
-                    let panel = MatchPanel::new(start, title, chat_enabled);
+                    let mut panel = MatchPanel::new(start, title, chat_enabled);
+                    if start.player.is_some() {
+                        panel.set_deck(
+                            self.decks
+                                .get(&start.table)
+                                .or(self.last_deck.as_ref())
+                                .cloned(),
+                        );
+                    }
                     match previous {
                         Some(index) => self.games[index] = panel,
                         None => self.games.push(panel),
@@ -1023,6 +1038,28 @@ impl Lobby {
     }
 
     fn run_action(&mut self, request: Request) -> bool {
+        match &request {
+            Request::Create(_, deck) | Request::CreateTournament(_, Some(deck)) => {
+                self.last_deck = Some(deck.clone());
+            }
+            Request::Join { table, deck, .. }
+            | Request::JoinTournament {
+                table,
+                deck: Some(deck),
+                ..
+            }
+            | Request::SubmitLimitedDeck { table, deck } => {
+                self.decks.insert(*table, deck.clone());
+                self.last_deck = Some(deck.clone());
+            }
+            Request::SubmitSideboard { game, deck } => {
+                if let Some(panel) = self.games.iter_mut().find(|panel| panel.game() == *game) {
+                    panel.set_deck(Some(deck.clone()));
+                }
+                self.last_deck = Some(deck.clone());
+            }
+            _ => {}
+        }
         match self.request(request) {
             Ok(()) => {
                 self.busy = true;

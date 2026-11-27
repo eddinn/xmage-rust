@@ -1216,6 +1216,23 @@ mod tests {
     }
 
     #[test]
+    fn a_message_may_hold_every_card_name() -> Result<()> {
+        // "Choose a card name" sends XMage's whole list of names in one message.
+        let names: Vec<String> = (0..40_000).map(|index| format!("Card {index}")).collect();
+        let list = array_list(names.iter().map(|name| Text(name)).collect());
+        let mut bytes = STREAM_HEADER.to_vec();
+        list.write(&mut bytes)?;
+        let value = Reader::new(bytes.as_slice())?.read_object()?;
+        let items: Vec<_> = value
+            .list_items()?
+            .map(|item| item.text())
+            .collect::<Result<_>>()?;
+        assert_eq!(items.len(), 40_000);
+        assert_eq!(items[39_999], "Card 39999");
+        Ok(())
+    }
+
+    #[test]
     fn the_schema_export_lists_every_class_the_client_writes() {
         // Classes defined outside this test module, which all go on the wire.
         let source = include_str!("jwrite.rs");

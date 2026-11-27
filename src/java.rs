@@ -8,6 +8,11 @@ pub const STREAM_HEADER: [u8; 4] = [0xac, 0xed, 0, 5];
 const BASE_HANDLE: u32 = 0x7e0000;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ITEMS: usize = 32_768;
+// One message may hold every card name XMage knows, as a "choose a card name" choice does
+// (some 32,000 names and growing), each its own handle and collection element. The byte limit
+// above still bounds the memory a message can take.
+const MAX_HANDLES: usize = 1 << 20;
+const MAX_ELEMENTS: usize = 1 << 20;
 const MAX_DEPTH: usize = 48;
 
 #[derive(Debug)]
@@ -117,7 +122,12 @@ impl Value {
         };
         let mut base = Some(class.as_ref());
         while let Some(descriptor) = base {
-            if descriptor.name == "java.util.HashMap" {
+            // Both write their size, then keys and values in turn; TreeMap keeps its
+            // comparator in a field.
+            if matches!(
+                descriptor.name.as_str(),
+                "java.util.HashMap" | "java.util.TreeMap"
+            ) {
                 let mut cells = custom
                     .iter()
                     .map(Rc::as_ref)
@@ -172,18 +182,48 @@ impl Value {
         let Self::Object { class, custom, .. } = self else {
             bail!("expected a Java set");
         };
-        ensure!(
-            matches!(
-                class.name.as_str(),
-                "java.util.HashSet" | "java.util.LinkedHashSet" | "java.util.Collections$EmptySet"
-            ),
-            "unsupported Java set {}",
-            class.name
-        );
+        // TreeSet.writeObject puts its comparator before the size and the elements, as for the
+        // sorted card names of a "choose a card name" choice.
+        let skip = match class.name.as_str() {
+            "java.util.HashSet" | "java.util.LinkedHashSet" | "java.util.Collections$EmptySet" => 0,
+            "java.util.TreeSet" => 1,
+            other => bail!("unsupported Java set {other}"),
+        };
         Ok(custom
             .iter()
             .map(Rc::as_ref)
-            .filter(|value| !matches!(value, Self::Block(_))))
+            .filter(|value| !matches!(value, Self::Block(_)))
+            .skip(skip))
+    }
+}
+
+#[cfg(test)]
+impl Value {
+    /// An object of `class`, under `parent` when given, with fields and custom data, for tests
+    /// that decode XMage objects without a serialized stream.
+    pub fn test_object(
+        class: &str,
+        parent: Option<&str>,
+        fields: Vec<(&str, Value)>,
+        custom: Vec<Value>,
+    ) -> Value {
+        let descriptor = |name: &str, parent| {
+            Rc::new(Class {
+                name: name.to_owned(),
+                flags: 0,
+                fields: Vec::new(),
+                parent,
+            })
+        };
+        let parent = parent.map(|name| descriptor(name, None));
+        Value::Object {
+            class: descriptor(class, parent),
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), Rc::new(value)))
+                .collect(),
+            custom: custom.into_iter().map(Rc::new).collect(),
+        }
     }
 }
 
@@ -449,7 +489,7 @@ impl<R: Read> Reader<R> {
                 return Ok(values);
             }
             ensure!(
-                values.len() < MAX_ITEMS,
+                values.len() < MAX_ELEMENTS,
                 "too many Java annotation elements"
             );
             values.push(self.value(token, depth + 1)?);
@@ -458,7 +498,7 @@ impl<R: Read> Reader<R> {
 
     fn reserve_handle(&mut self) -> Result<usize> {
         let index = self.handles.len();
-        ensure!(index < MAX_ITEMS, "too many Java serialization handles");
+        ensure!(index < MAX_HANDLES, "too many Java serialization handles");
         self.handles.push(Handle::Pending);
         Ok(index)
     }
@@ -625,6 +665,35 @@ mod tests {
         write_utf(&mut encoded, text).unwrap();
         assert_eq!(decode_utf(&encoded[2..]).unwrap(), text);
         assert!(encoded[2..].windows(2).any(|bytes| bytes == [0xc0, 0x80]));
+    }
+
+    #[test]
+    fn sorted_sets_and_maps_read_like_hashed_ones() {
+        let text = |text: &str| Value::Text(text.into());
+        let set = Value::test_object(
+            "java.util.TreeSet",
+            None,
+            vec![],
+            vec![
+                Value::Null,
+                Value::Block(vec![0, 0, 0, 2]),
+                text("Abyss"),
+                text("Bog"),
+            ],
+        );
+        let items: Vec<_> = set
+            .set_items()
+            .unwrap()
+            .map(|item| item.text().unwrap())
+            .collect();
+        assert_eq!(items, ["Abyss", "Bog"], "the comparator isn't an element");
+        let map = Value::test_object(
+            "java.util.TreeMap",
+            None,
+            vec![("comparator", Value::Null)],
+            vec![Value::Block(vec![0, 0, 0, 1]), text("a"), text("Abyss")],
+        );
+        assert_eq!(map.map_value("a").unwrap().text().unwrap(), "Abyss");
     }
 
     #[test]

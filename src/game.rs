@@ -49,6 +49,8 @@ pub enum GamePrompt {
     Target {
         message: String,
         targets: Vec<Uuid>,
+        /// Targets already picked in a choice of several (`chosenTargets`).
+        chosen: Vec<Uuid>,
         cards: Vec<GameCard>,
         required: bool,
     },
@@ -65,11 +67,7 @@ pub enum GamePrompt {
         message: String,
         choices: Vec<(Uuid, String)>,
     },
-    Choice {
-        message: String,
-        choices: Vec<(String, String)>,
-        required: bool,
-    },
+    Choice(Choice),
     Pile {
         message: String,
         piles: [Vec<GameCard>; 2],
@@ -83,6 +81,47 @@ pub enum GamePrompt {
         amounts: Vec<Amount>,
     },
     Other(String),
+}
+
+/// A choice from a list, as the stock client's choice dialog shows it.
+#[derive(Debug, Clone, Default)]
+pub struct Choice {
+    pub message: String,
+    pub sub_message: String,
+    /// In the server's order, or sorted as it asks.
+    pub items: Vec<ChoiceItem>,
+    pub required: bool,
+    /// XMage turns search off for a few short lists.
+    pub search: bool,
+    /// A checkbox such as "remember this choice", which sends the answer with a `#` prefix.
+    pub special: Option<ChoiceSpecial>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChoiceItem {
+    pub key: String,
+    pub label: String,
+    pub hint: Option<ChoiceHint>,
+}
+
+/// What hovering an item shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChoiceHint {
+    Text(String),
+    /// A card by name.
+    Card(String),
+    /// A dungeon by name.
+    Dungeon(String),
+    /// A card or permanent in the game.
+    Object(Uuid),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChoiceSpecial {
+    pub text: String,
+    pub hint: String,
+    /// The box may be ticked with nothing chosen.
+    pub can_be_empty: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -364,8 +403,14 @@ pub const STOPS: [(&str, &str); 7] = [
 impl GamePrompt {
     pub fn accepts(&self, answer: &Answer, view: &GameView, player: Uuid) -> bool {
         match (self, answer) {
-            (Self::StartingPlayer(targets), Answer::Choose(id))
-            | (Self::Target { targets, .. }, Answer::Choose(id)) => targets.contains(id),
+            (Self::StartingPlayer(targets), Answer::Choose(id)) => targets.contains(id),
+            // A target picked already is picked again to unpick it.
+            (
+                Self::Target {
+                    targets, chosen, ..
+                },
+                Answer::Choose(id),
+            ) => targets.contains(id) || chosen.contains(id),
             (Self::Ability { choices, .. }, Answer::Choose(id)) => {
                 choices.iter().any(|(choice, _)| choice == id)
             }
@@ -403,14 +448,19 @@ impl GamePrompt {
                 | Self::MultiAmount { .. },
                 Answer::Boolean(false),
             ) => true,
-            (
-                Self::Choice {
-                    required: false, ..
-                },
-                Answer::Text(None),
-            ) => true,
-            (Self::Choice { choices, .. }, Answer::Text(Some(value))) => {
-                choices.iter().any(|(key, _)| key == value)
+            (Self::Choice(choice), Answer::Text(None)) => {
+                !choice.required
+                    || choice
+                        .special
+                        .as_ref()
+                        .is_some_and(|special| special.can_be_empty)
+            }
+            (Self::Choice(choice), Answer::Text(Some(value))) => {
+                let key = match value.strip_prefix('#') {
+                    Some(key) if choice.special.is_some() => key,
+                    _ => value.as_str(),
+                };
+                choice.items.iter().any(|item| item.key == key)
             }
             (Self::Amount { range, .. }, Answer::Integer(amount)) => range.contains(*amount),
             (Self::MultiAmount { range, amounts }, Answer::Text(Some(values))) => {
@@ -1109,6 +1159,11 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
                 GamePrompt::Target {
                     message,
                     targets,
+                    chosen: option("chosenTargets")
+                        .ok()
+                        .map(uuid_list)
+                        .transpose()?
+                        .unwrap_or_default(),
                     cards,
                     required,
                 }
@@ -1157,25 +1212,7 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
                 .map(|(id, label)| Ok((read_uuid(id)?, plain_text(label.text()?))))
                 .collect::<Result<_>>()?,
         },
-        "GAME_CHOOSE_CHOICE" => {
-            let choice = value.field("choice")?;
-            let mut choices = choice
-                .field("keyChoices")?
-                .map_entries()?
-                .map(|(key, label)| Ok((key.text()?.to_owned(), plain_text(label.text()?))))
-                .collect::<Result<Vec<_>>>()?;
-            if choices.is_empty() {
-                for item in choice.field("choices")?.set_items()? {
-                    let key = item.text()?;
-                    choices.push((key.to_owned(), plain_text(key)));
-                }
-            }
-            GamePrompt::Choice {
-                message: plain_text(field_text(choice, "message")),
-                choices,
-                required: field_bool(choice, "required"),
-            }
-        }
+        "GAME_CHOOSE_CHOICE" => GamePrompt::Choice(decode_choice(value.field("choice")?)?),
         "GAME_CHOOSE_PILE" => GamePrompt::Pile {
             message,
             piles: [
@@ -1213,6 +1250,106 @@ fn decode_amount(value: &Value) -> Result<Amount> {
         min,
         max,
         initial: initial.clamp(i64::from(min), i64::from(max)) as i32,
+    })
+}
+
+/// XMage's `ChoiceImpl`: a message and sub-message, the items as plain values or keys with
+/// labels, the server's sort order and per-item hints, search, and the special checkbox.
+fn decode_choice(choice: &Value) -> Result<Choice> {
+    let mut items = choice
+        .field("keyChoices")?
+        .map_entries()?
+        .map(|(key, label)| {
+            Ok(ChoiceItem {
+                key: key.text()?.to_owned(),
+                label: plain_text(label.text()?),
+                hint: None,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if items.is_empty() {
+        for item in choice.field("choices")?.set_items()? {
+            let key = item.text()?;
+            items.push(ChoiceItem {
+                key: key.to_owned(),
+                label: plain_text(key),
+                hint: None,
+            });
+        }
+    }
+    // Each item hints at its own value in the choice's hint type, unless the server gives the
+    // item a hint of its own.
+    let hint = |kind: &str, text: &str| match kind {
+        "CARD" => Some(ChoiceHint::Card(text.to_owned())),
+        "CARD_DUNGEON" => Some(ChoiceHint::Dungeon(text.to_owned())),
+        "GAME_OBJECT" => Uuid::parse_str(text).ok().map(ChoiceHint::Object),
+        _ => Some(ChoiceHint::Text(plain_text(text))),
+    };
+    let kind = choice
+        .field("hintType")
+        .and_then(Value::text)
+        .unwrap_or("TEXT");
+    let hints: Vec<(String, (String, String))> = choice
+        .field("hintData")
+        .and_then(Value::map_entries)
+        .map(|entries| {
+            entries
+                .filter_map(|(key, info)| {
+                    let mut parts = info.list_items().ok()?.filter_map(|part| part.text().ok());
+                    let kind = parts.next()?.to_owned();
+                    let text = parts.next()?.to_owned();
+                    Some((key.text().ok()?.to_owned(), (kind, text)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for item in &mut items {
+        item.hint = match hints.iter().find(|(key, _)| *key == item.key) {
+            Some((_, (kind, text))) => hint(kind, text),
+            None if kind == "TEXT" => None,
+            None => hint(kind, &item.key),
+        };
+    }
+    let order: Vec<(String, i64)> = choice
+        .field("sortData")
+        .and_then(Value::map_entries)
+        .map(|entries| {
+            entries
+                .filter_map(|(key, value)| {
+                    let rank = value
+                        .integer()
+                        .or_else(|_| value.field("value").and_then(Value::integer))
+                        .ok()?;
+                    Some((key.text().ok()?.to_owned(), rank))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !order.is_empty() {
+        let rank = |key: &str| {
+            order
+                .iter()
+                .find(|(sorted, _)| sorted == key)
+                .map_or(i64::MAX, |(_, rank)| *rank)
+        };
+        items.sort_by(|a, b| {
+            rank(&a.key)
+                .cmp(&rank(&b.key))
+                .then_with(|| a.label.cmp(&b.label))
+        });
+    }
+    let special = field_bool(choice, "specialEnabled").then(|| ChoiceSpecial {
+        text: plain_text(field_text(choice, "specialText")),
+        hint: plain_text(field_text(choice, "specialHint")),
+        can_be_empty: field_bool(choice, "specialCanBeEmpty"),
+    });
+    Ok(Choice {
+        message: plain_text(field_text(choice, "message")),
+        sub_message: plain_text(field_text(choice, "subMessage")),
+        items,
+        required: field_bool(choice, "required"),
+        search: choice.field("searchEnabled").is_err() || field_bool(choice, "searchEnabled"),
+        special,
     })
 }
 
@@ -1442,6 +1579,116 @@ mod tests {
             ),
             "Whenever Rankle and Torbran deals combat damage — draw."
         );
+    }
+
+    fn map(entries: Vec<(&str, Value)>) -> Value {
+        let custom = entries
+            .into_iter()
+            .flat_map(|(key, value)| [Value::Text(key.to_owned()), value])
+            .collect();
+        Value::test_object(
+            "java.util.LinkedHashMap",
+            Some("java.util.HashMap"),
+            vec![],
+            custom,
+        )
+    }
+
+    fn boxed(number: i64) -> Value {
+        Value::test_object(
+            "java.lang.Integer",
+            None,
+            vec![("value", Value::Integer(number))],
+            vec![],
+        )
+    }
+
+    #[test]
+    fn choices_keep_the_server_order_hints_and_special_box() -> Result<()> {
+        let hint = Value::test_object(
+            "java.util.ArrayList",
+            None,
+            vec![("size", Value::Integer(2))],
+            vec![
+                Value::Text("TEXT".into()),
+                Value::Text("Beta &amp; more".into()),
+            ],
+        );
+        let choice = Value::test_object(
+            "mage.choices.ChoiceImpl",
+            None,
+            vec![
+                ("message", Value::Text("Choose a card name".into())),
+                ("subMessage", Value::Text("for Pithing Needle".into())),
+                ("required", Value::Integer(1)),
+                ("searchEnabled", Value::Integer(0)),
+                ("hintType", Value::Enum("CARD".into())),
+                ("specialEnabled", Value::Integer(1)),
+                ("specialText", Value::Text("Remember".into())),
+                ("specialHint", Value::Text("".into())),
+                ("specialCanBeEmpty", Value::Integer(0)),
+                (
+                    "keyChoices",
+                    map(vec![
+                        ("a", Value::Text("Alpha".into())),
+                        ("b", Value::Text("Beta".into())),
+                        ("c", Value::Text("Charlie".into())),
+                    ]),
+                ),
+                (
+                    "sortData",
+                    map(vec![("c", boxed(1)), ("b", boxed(2)), ("a", boxed(2))]),
+                ),
+                ("hintData", map(vec![("b", hint)])),
+            ],
+            vec![],
+        );
+        let choice = decode_choice(&choice)?;
+        let keys: Vec<_> = choice.items.iter().map(|item| item.key.as_str()).collect();
+        assert_eq!(keys, ["c", "a", "b"], "sorted by rank, then by label");
+        assert_eq!(choice.items[0].hint, Some(ChoiceHint::Card("c".into())));
+        assert_eq!(
+            choice.items[2].hint,
+            Some(ChoiceHint::Text("Beta & more".into()))
+        );
+        assert_eq!(choice.sub_message, "for Pithing Needle");
+        assert!(!choice.search);
+        let special = choice.special.clone().expect("the special box");
+        assert_eq!(special.text, "Remember");
+        assert!(!special.can_be_empty);
+
+        let prompt = GamePrompt::Choice(choice);
+        let view = GameView::default();
+        let player = Uuid::nil();
+        let accepts = |answer: Answer| prompt.accepts(&answer, &view, player);
+        assert!(accepts(Answer::Text(Some("a".into()))));
+        assert!(
+            accepts(Answer::Text(Some("#a".into()))),
+            "remembered answers"
+        );
+        assert!(!accepts(Answer::Text(Some("z".into()))));
+        assert!(
+            !accepts(Answer::Text(None)),
+            "a required choice can't be left"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_chosen_target_can_be_clicked_again_to_unchoose_it() {
+        let (target, chosen, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let prompt = GamePrompt::Target {
+            message: "Choose two targets".into(),
+            targets: vec![target],
+            chosen: vec![chosen],
+            cards: vec![],
+            required: true,
+        };
+        let view = GameView::default();
+        let accepts = |id| prompt.accepts(&Answer::Choose(id), &view, Uuid::nil());
+        assert!(accepts(target));
+        assert!(accepts(chosen));
+        assert!(!accepts(other));
     }
 
     #[test]

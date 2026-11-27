@@ -606,6 +606,34 @@ impl Store {
         .transpose()
     }
 
+    /// A printing of the card with this name, XMage's or Scryfall's, for showing a card XMage
+    /// names without a printing (such as the items of a "choose a card name" choice). Two-face
+    /// cards match their front name too. `tokens` also finds tokens and dungeons.
+    pub fn card_named(&self, name: &str, tokens: bool) -> Result<Option<(Printing, Vec<Face>)>> {
+        let mut statement = self.0.prepare_cached(
+            "SELECT id, name, set_code, set_name, number, token, faces FROM printings
+             WHERE (name = ?1 COLLATE NOCASE OR name LIKE ?1 || ' // %') AND (?2 OR token = 0)
+             ORDER BY name = ?1 COLLATE NOCASE DESC, token, set_code, number LIMIT 1",
+        )?;
+        let card: Option<(Printing, String)> = statement
+            .query_row(params![name, tokens], |row| {
+                Ok((
+                    Printing {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        set_code: row.get(2)?,
+                        set_name: row.get(3)?,
+                        number: row.get(4)?,
+                        token: row.get(5)?,
+                    },
+                    row.get(6)?,
+                ))
+            })
+            .optional()?;
+        card.map(|(printing, faces)| Ok((printing, serde_json::from_str(&faces)?)))
+            .transpose()
+    }
+
     pub fn catalogue_sets(&self) -> Result<Vec<(String, String)>> {
         let mut statement = self.0.prepare(
             "SELECT upper(set_code), MAX(set_name) FROM printings
