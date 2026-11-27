@@ -108,7 +108,7 @@ The Rust client has the same actions in **Game actions**, **Auto-pass** and each
 | F11 | Skip to the end step before your next turn |
 | F12 | Switch in and out of the chat input |
 
-The Rust client has F2–F5, F7, F9–F12 fixed. Done in the Rust client: F6 and rebinding on the Preferences screen, with MTG Arena's keys beside the stock ones. F8 (macros) remains.
+The Rust client has F2–F5, F7, F9–F12 fixed. Done in the Rust client: F6 and rebinding on the Preferences screen, with MTG Arena's keys beside the stock ones. F8 (macros) is not built: the stock client no longer shows its button (`//pnlShortCuts.add(btnToggleMacro)` in `GamePanel`), and the server marks macro recording "outdated, delete it" (`HumanPlayer`).
 
 ### 1.8 Ability picker
 
@@ -130,7 +130,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. Done in the Rust client: F6 and
 - A left click on the phase bar opens Preferences on the phase-stops tab.
 - **Switch hand** picks which hand fills the hand area when the player may see other hands.
 - Concede asks for confirmation first.
-- Done in the Rust client: the menu marks the active skip and shows each skip's keys. Macro recording remains.
+- Done in the Rust client: the menu marks the active skip and shows each skip's keys. Macro recording is not built, as above.
 
 ### 1.10 Other game dialogs
 
@@ -169,7 +169,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. Done in the Rust client: F6 and
 - Local commands `/ignore` and `/unignore` keep an ignore list per server; other commands go to the server.
 - Message colours by type: status, personal info, whisper to and from, game messages; a profanity filter preference (off, filter, hide).
 - F12 moves focus into and out of the chat input.
-- Done in the Rust client: the ignore list and its commands. A profanity filter remains.
+- Done in the Rust client: the ignore list and its commands, and MTG Arena's per-match mute. The profanity filter (`ChatPanelBasic`: a built-in word list with letter-for-number variants, off by default, `\w yourname profanity 0|1|2`) is not built; the ignore list and mute cover hiding a player.
 
 ## 2. Deck editor
 
