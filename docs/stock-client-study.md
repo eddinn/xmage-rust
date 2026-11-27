@@ -285,7 +285,26 @@ Rust client: **Phase stops** covers the phases-and-priority tab and the mana and
 - **Feedback** sends a message to the server's developers.
 - Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. **Gap:** a page-by-page set viewer, feedback, system notifications when the window is in the background.
 
-## 6. Gaps by priority
+## 6. MTG Arena patterns
+
+His direction (2026-11-27): use what MTG Arena does well wherever it fits, without breaking compatibility with stock XMage servers. Each pattern below maps to an XMage request or answer the stock client already sends, so a server sees no difference.
+
+### 6.1 Deck builder
+
+- **Import** reads the clipboard in one click and adds the deck as "Imported Deck", numbered when the name exists; a clipboard without a deck list gives an error ([Wizards support: Importing a Deck](https://mtgarena-support.wizards.com/hc/en-us/articles/360049857771-Importing-a-Deck), [VideoGamer](https://www.videogamer.com/guides/how-to-import-decks-on-mtg-arena/)). The Rust client offers this beside the stock choices (file, paste into a new deck, paste added to the deck).
+- **Export** copies the deck in Arena's text format in one click. The stock MTGO and Arena exporters write the same lines.
+- **Suggest Lands** adds basic lands by the deck's colours, about 24 in Constructed and 17 in Limited ([draftsim](https://draftsim.com/?p=141157), [mtgazone](https://mtgazone.com/using-arena-interface-and-add-ons/)). The stock land dialog fills the deck up to a chosen size with the same weighting (2.4); the Rust dialog defaults that size to 60, which gives Arena's 24 lands for a deck of 36 spells; set 40 for a Limited deck.
+- **Format per deck**: a deck has a format, cards that aren't legal in it show in red, and an invalid deck shows a red triangle ([draftsim: invalid deck](https://draftsim.com/mtg-arena-invalid-deck/)). In the Rust client a click on a format badge (2.3) makes it the deck's format and marks its cards.
+- **Filters**: clickable colour and colourless mana symbols, and an advanced pane for type, rarity, set and mana value ([mtgazone](https://mtgazone.com/?p=91267), [beginner's guide](https://sites.google.com/view/beginners-guide-to-mtga/the-deckbuilder)).
+
+### 6.2 In game
+
+- **Full control**: holding Ctrl keeps priority for the current phase; Ctrl+Shift turns it on until turned off ([draftsim: keyboard shortcuts](https://draftsim.com/mtg-arena-keyboard-shortcuts/), [mtgazone: hot keys](https://mtgazone.com/arena-hot-keys-and-interface-guide-simplify-your-game-with-these-easy-tricks/)). XMage equivalent: `HOLD_PRIORITY` / `UNHOLD_PRIORITY`, the stock Ctrl+click.
+- **Passing**: Space passes to the next stop, Enter passes until the opponent does something, Shift+Enter passes the turn (same sources). XMage equivalents: pass priority (`false` answer), `PASS_PRIORITY_UNTIL_STACK_RESOLVED` or the next-turn skips (F4/F9).
+- **Phase stops on the phase bar**: clicking a phase sets a stop, orange for your turn and blue for the opponent's ([flipsidegaming](https://flipsidegaming.com/blogs/magic-blog/mtg-arena-hot-keys-and-using-the-interface)). XMage equivalent: the user's skip steps (`UserSkipPrioritySteps`), which the Rust client already sends from **Phase stops**.
+- Already in the Rust client: keyword icons on the battlefield, target arrows, hover enlargement of the card's text, click-to-target.
+
+## 7. Gaps by priority
 
 Game play first, since every game depends on it:
 
@@ -302,11 +321,11 @@ Game play first, since every game depends on it:
 
 Deck editor (the parity work in progress):
 
-11. Clipboard import as a new deck or appended, with Arena and plain-text detection; the other file formats; drag and drop.
-12. Clipboard export; MTGO and Arena formats.
-13. Legality badges with problem lists.
-14. Basic land dialog with **Suggest lands**.
-15. Search filters (colour, type, rarity, format), image views, charts, generator.
+11. ~~Clipboard import as a new deck or appended, with Arena and plain-text detection; the other file formats; drag and drop.~~ Done, with MTG Arena's one-click clipboard import.
+12. ~~Clipboard export; MTGO and Arena formats.~~ Done.
+13. ~~Legality badges with problem lists.~~ Done for ten formats, with Arena's per-deck format and red cards.
+14. ~~Basic land dialog with **Suggest lands**.~~ Done, the stock algorithm.
+15. ~~Search filters (colour, type, rarity, format)~~ done, with mana value; image views, charts and the generator remain.
 
 Preferences and comfort (selected earlier): interface size, theme, sounds, hotkey rebinding, plus avatar, tooltip delay, auto-target and graveyard-order settings.
 

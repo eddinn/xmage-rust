@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Cursor, Read};
@@ -167,6 +168,101 @@ mod tests {
     }
 
     #[test]
+    fn refreshed_catalogues_filter_and_keep_deck_rules() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        assert!(!store.has_card_rules()?);
+        let record = |id: u32, name: &str, extra: &str| {
+            format!(
+                r#"{{"id":"00000000-0000-0000-0000-{id:012}","name":"{name}","set":"tst","set_name":"Test","collector_number":"{id}","layout":"normal"{extra}}}"#
+            )
+        };
+        let lines = [
+            record(
+                1,
+                "Lightning Bolt",
+                r#","type_line":"Instant","mana_cost":"{R}","cmc":1.0,"colors":["R"],"color_identity":["R"],"rarity":"common","legalities":{"modern":"legal","standard":"not_legal"}"#,
+            ),
+            record(
+                2,
+                "Mountain",
+                r#","type_line":"Basic Land — Mountain","cmc":0.0,"colors":[],"color_identity":["R"],"rarity":"common","legalities":{"modern":"legal","standard":"legal"}"#,
+            ),
+            record(
+                3,
+                "Relentless Rats",
+                r#","type_line":"Creature — Rat","mana_cost":"{1}{B}{B}","cmc":3.0,"colors":["B"],"color_identity":["B"],"rarity":"uncommon","oracle_text":"A deck can have any number of cards named Relentless Rats.","legalities":{"modern":"legal"}"#,
+            ),
+            record(
+                4,
+                "Seven Dwarves",
+                r#","type_line":"Creature — Dwarf","cmc":3.0,"colors":["R"],"rarity":"common","oracle_text":"A deck can have up to seven cards named Seven Dwarves.","legalities":{}"#,
+            ),
+            record(
+                5,
+                "Lurrus of the Dream-Den",
+                r#","type_line":"Legendary Creature — Cat Nightmare","cmc":3.0,"colors":["W","B"],"color_identity":["B","W"],"rarity":"rare","oracle_text":"Companion — Each permanent card in your starting deck has mana value 2 or less.","legalities":{"modern":"banned"}"#,
+            ),
+        ];
+        let path = directory.path().join("catalogue.json");
+        fs::write(&path, lines.join("\n"))?;
+        store.import_file(&path)?;
+        assert!(store.has_card_rules()?);
+
+        let names = |filter: SearchFilter| -> Result<Vec<String>> {
+            Ok(store
+                .search("", &filter, 0)?
+                .0
+                .into_iter()
+                .map(|printing| printing.name)
+                .collect())
+        };
+        let filter = |build: fn(&mut SearchFilter)| {
+            let mut filter = SearchFilter::default();
+            build(&mut filter);
+            filter
+        };
+        assert_eq!(
+            names(filter(|f| f.colours = "B".into()))?,
+            ["Lurrus of the Dream-Den", "Relentless Rats"]
+        );
+        assert_eq!(names(filter(|f| f.colours = "C".into()))?, ["Mountain"]);
+        assert_eq!(names(filter(|f| f.types = vec!["Land"]))?, ["Mountain"]);
+        assert_eq!(
+            names(filter(|f| f.mana_values = vec![1]))?,
+            ["Lightning Bolt"]
+        );
+        assert_eq!(
+            names(filter(|f| f.rarities = vec!["rare", "uncommon"]))?,
+            ["Lurrus of the Dream-Den", "Relentless Rats"]
+        );
+        assert_eq!(
+            names(filter(|f| f.format = Some("modern")))?,
+            ["Lightning Bolt", "Mountain", "Relentless Rats"],
+            "banned and unlisted cards drop out"
+        );
+
+        let rules = |name: &str| store.card_rules(name).map(Option::unwrap_or_default);
+        assert_eq!(rules("Mountain")?.copies, Some(0), "basic lands");
+        assert_eq!(rules("Relentless Rats")?.copies, Some(0));
+        assert_eq!(rules("Seven Dwarves")?.copies, Some(7));
+        assert_eq!(rules("Lightning Bolt")?.copies, None);
+        let lurrus = rules("Lurrus of the Dream-Den")?;
+        assert!(lurrus.companion);
+        assert_eq!(lurrus.identity, "WB");
+        assert_eq!(
+            lurrus.legal.get("modern").map(String::as_str),
+            Some("banned")
+        );
+        assert_eq!(
+            rules("Lightning Bolt")?.legal.get("standard"),
+            None,
+            "not_legal is left out"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn server_profiles_reopen_in_last_used_order() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
@@ -201,12 +297,41 @@ pub fn default_directory() -> Result<PathBuf> {
         .join("xmage-rust"))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KindFilter {
     #[default]
     All,
     Cards,
     Tokens,
+}
+
+/// Search filters beyond the text, as the stock card selector and MTG Arena's advanced filters
+/// offer them. Each group narrows the results; within a group any choice matches. They need
+/// the details a catalogue refresh stores.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SearchFilter {
+    pub kind: KindFilter,
+    /// Colour letters (WUBRG) and C for colourless; a card shows when it has any of them.
+    pub colours: String,
+    /// Card types, such as "Creature", matched in the type line.
+    pub types: Vec<&'static str>,
+    /// Scryfall's rarities: common, uncommon, rare, mythic.
+    pub rarities: Vec<&'static str>,
+    /// Mana values, 7 standing for 7 or more.
+    pub mana_values: Vec<u8>,
+    /// Scryfall's key for a format the card must be legal in.
+    pub format: Option<&'static str>,
+}
+
+impl SearchFilter {
+    /// Whether any filter beyond the kind is on.
+    pub fn narrows(&self) -> bool {
+        !self.colours.is_empty()
+            || !self.types.is_empty()
+            || !self.rarities.is_empty()
+            || !self.mana_values.is_empty()
+            || self.format.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,6 +407,8 @@ struct SourceFace {
     text: CardText,
     #[serde(default)]
     image_uris: Option<ImageUris>,
+    #[serde(default)]
+    colors: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -298,6 +425,105 @@ struct SourcePrinting {
     image_uris: Option<ImageUris>,
     #[serde(flatten)]
     text: CardText,
+    #[serde(default)]
+    rarity: String,
+    #[serde(default)]
+    released_at: String,
+    #[serde(default)]
+    promo: bool,
+    #[serde(default)]
+    digital: bool,
+    #[serde(default)]
+    set_type: String,
+    #[serde(default)]
+    colors: Option<Vec<String>>,
+    #[serde(default)]
+    color_identity: Vec<String>,
+    #[serde(default)]
+    legalities: BTreeMap<String, String>,
+    #[serde(default)]
+    cmc: f64,
+}
+
+/// What a card allows in a deck, from Scryfall's legality data and the card's own text. It is
+/// kept per card under XMage's name for the card.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct CardRules {
+    /// Scryfall's formats where the card is "legal", "banned" or "restricted". Formats where it
+    /// isn't legal at all are left out.
+    pub legal: BTreeMap<String, String>,
+    /// Colour identity letters in WUBRG order, such as "WU".
+    pub identity: String,
+    /// Copies allowed past the usual limit: 0 for any number (basic lands and cards that say a
+    /// deck can have any number), or the card's own number, such as 7 for Seven Dwarves.
+    pub copies: Option<u16>,
+    pub companion: bool,
+}
+
+/// Details for sorting, filtering and picking a default printing.
+struct PrintingDetails {
+    released: String,
+    /// 2 for core sets and expansions, 1 for other paper sets XMage prints from (masters,
+    /// commander, duel decks…), 0 for promos, digital and other printings.
+    preference: i64,
+    rarity: String,
+    /// Colour letters in WUBRG order.
+    colors: String,
+    mana_value: f64,
+    type_line: String,
+}
+
+/// Colour letters in WUBRG order.
+fn colour_letters<'a>(letters: impl IntoIterator<Item = &'a String>) -> String {
+    let letters: HashSet<&str> = letters.into_iter().map(String::as_str).collect();
+    ["W", "U", "B", "R", "G"]
+        .into_iter()
+        .filter(|letter| letters.contains(letter))
+        .collect()
+}
+
+/// The copies rule a card's type line and text make: any number for basic lands and cards that
+/// say so, or a number such as Seven Dwarves' seven.
+fn copies_rule(type_line: &str, rules: &str) -> Option<u16> {
+    if type_line.contains("Basic") && type_line.contains("Land") {
+        return Some(0);
+    }
+    let text = rules.to_lowercase();
+    if text.contains("a deck can have any number of cards named") {
+        return Some(0);
+    }
+    let word = text
+        .split("a deck can have up to ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?;
+    const NUMBERS: [&str; 20] = [
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+    ];
+    NUMBERS
+        .iter()
+        .position(|number| *number == word)
+        .map(|index| index as u16 + 1)
+        .or_else(|| word.parse().ok())
 }
 
 /// Where the board can get a card's picture: a saved or cached image, or Scryfall's link for it.
@@ -314,10 +540,19 @@ pub enum ImageFetchError {
     Failed(anyhow::Error),
 }
 
-type ImportedPrinting = (Printing, String, Vec<Face>, Vec<Option<String>>);
+struct ImportedPrinting {
+    printing: Printing,
+    search: String,
+    faces: Vec<Face>,
+    images: Vec<Option<String>>,
+    details: PrintingDetails,
+    /// XMage's name for the card and its deck rules, for cards rather than tokens.
+    rules: Option<(String, CardRules)>,
+}
 
 impl SourcePrinting {
-    /// Returns the printing, its search text, its faces, and each face's image link.
+    /// Returns the printing, its search text, its faces, each face's image link, its details, and
+    /// the card's deck rules.
     fn into_printing(self) -> Result<ImportedPrinting> {
         let id = Uuid::parse_str(&self.id)
             .context("invalid printing ID")?
@@ -331,6 +566,47 @@ impl SourcePrinting {
             self.text.type_line.as_deref().unwrap_or_default(),
         )
         .to_lowercase();
+        let colors = match &self.colors {
+            Some(colors) => colour_letters(colors),
+            None => colour_letters(
+                self.card_faces
+                    .iter()
+                    .flat_map(|face| face.colors.iter().flatten()),
+            ),
+        };
+        let type_line = self.text.type_line.clone().unwrap_or_else(|| {
+            self.card_faces
+                .iter()
+                .filter_map(|face| face.text.type_line.as_deref())
+                .collect::<Vec<_>>()
+                .join(" // ")
+        });
+        let preference = if self.promo || self.digital {
+            0
+        } else {
+            match self.set_type.as_str() {
+                "core" | "expansion" => 2,
+                "masters" | "draft_innovation" | "commander" | "starter" | "duel_deck"
+                | "planechase" | "archenemy" | "box" | "from_the_vault" | "spellbook"
+                | "premium_deck" | "arsenal" => 1,
+                _ => 0,
+            }
+        };
+        let details = PrintingDetails {
+            released: self.released_at.clone(),
+            preference,
+            rarity: self.rarity.clone(),
+            colors,
+            mana_value: self.cmc,
+            type_line,
+        };
+        let legal = self
+            .legalities
+            .iter()
+            .filter(|(_, status)| status.as_str() != "not_legal")
+            .map(|(format, status)| (format.clone(), status.clone()))
+            .collect();
+        let identity = colour_letters(&self.color_identity);
         let printing = Printing {
             id,
             name: self.name,
@@ -373,7 +649,30 @@ impl SourcePrinting {
                 vec![self.image_uris.and_then(|uris| uris.normal)],
             )
         };
-        Ok((printing, search, faces, images))
+        let rules = (!printing.token).then(|| {
+            let text: String = faces
+                .iter()
+                .map(|face| face.rules.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            (
+                xmage_card_name(&printing.name, &faces).to_owned(),
+                CardRules {
+                    legal,
+                    identity,
+                    copies: copies_rule(&details.type_line, &text),
+                    companion: text.contains("Companion —"),
+                },
+            )
+        });
+        Ok(ImportedPrinting {
+            printing,
+            search,
+            faces,
+            images,
+            details,
+            rules,
+        })
     }
 }
 
@@ -443,11 +742,28 @@ impl Store {
                 key TEXT PRIMARY KEY,
                 contents TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS card_rules (
+                name TEXT PRIMARY KEY COLLATE NOCASE,
+                rules TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS server_profiles (
                 server TEXT PRIMARY KEY COLLATE NOCASE,
                 username TEXT NOT NULL,
                 last_used INTEGER NOT NULL
             );",
+        )?;
+        // Columns added after the first release; a catalogue refresh fills them.
+        ensure_columns(
+            &connection,
+            "printings",
+            &[
+                ("released", "TEXT NOT NULL DEFAULT ''"),
+                ("preference", "INTEGER NOT NULL DEFAULT 0"),
+                ("rarity", "TEXT NOT NULL DEFAULT ''"),
+                ("colors", "TEXT NOT NULL DEFAULT ''"),
+                ("mana_value", "REAL NOT NULL DEFAULT 0"),
+                ("type_line", "TEXT NOT NULL DEFAULT ''"),
+            ],
         )?;
         Ok(Self(connection))
     }
@@ -536,13 +852,13 @@ impl Store {
     pub fn search(
         &self,
         query: &str,
-        filter: KindFilter,
+        filter: &SearchFilter,
         page: usize,
     ) -> Result<(Vec<Printing>, bool)> {
         let mut sql = String::from(
             "SELECT id, name, set_code, set_name, number, token FROM printings WHERE 1 = 1",
         );
-        match filter {
+        match filter.kind {
             KindFilter::All => {}
             KindFilter::Cards => sql.push_str(" AND token = 0"),
             KindFilter::Tokens => sql.push_str(" AND token = 1"),
@@ -551,6 +867,53 @@ impl Store {
         for term in query.split_whitespace() {
             sql.push_str(" AND instr(search_text, ?) > 0");
             terms.push(term.to_lowercase());
+        }
+        // Each group as "(this OR that)"; values bound in order.
+        let group = |sql: &mut String, parts: Vec<String>| {
+            if !parts.is_empty() {
+                sql.push_str(&format!(" AND ({})", parts.join(" OR ")));
+            }
+        };
+        let mut colours = Vec::new();
+        for letter in filter.colours.chars() {
+            if letter == 'C' {
+                colours.push("colors = ''".to_owned());
+            } else {
+                colours.push("instr(colors, ?) > 0".to_owned());
+                terms.push(letter.to_string());
+            }
+        }
+        group(&mut sql, colours);
+        let mut types = Vec::new();
+        for kind in &filter.types {
+            types.push("instr(type_line, ?) > 0".to_owned());
+            terms.push((*kind).to_owned());
+        }
+        group(&mut sql, types);
+        let mut rarities = Vec::new();
+        for rarity in &filter.rarities {
+            rarities.push("rarity = ?".to_owned());
+            terms.push((*rarity).to_owned());
+        }
+        group(&mut sql, rarities);
+        let mut values = Vec::new();
+        for value in &filter.mana_values {
+            if *value >= 7 {
+                values.push("mana_value >= 7".to_owned());
+            } else {
+                values.push("CAST(mana_value AS INTEGER) = ?".to_owned());
+                terms.push(value.to_string());
+            }
+        }
+        group(&mut sql, values);
+        if let Some(format) = filter.format {
+            // Rules are kept under XMage's name: the whole name, or a two-faced card's front.
+            sql.push_str(
+                " AND EXISTS (SELECT 1 FROM card_rules WHERE card_rules.name IN (printings.name,
+                     substr(printings.name, 1, instr(printings.name || ' // ', ' // ') - 1))
+                     AND json_extract(card_rules.rules, ?) IN ('legal', 'restricted'))",
+            );
+            terms.push(format!("$.legal.{format}"));
         }
         sql.push_str(" ORDER BY name COLLATE NOCASE, set_code, number, id LIMIT ? OFFSET ?");
         let mut parameters: Vec<&dyn rusqlite::ToSql> = terms
@@ -632,6 +995,111 @@ impl Store {
             .optional()?;
         card.map(|(printing, faces)| Ok((printing, serde_json::from_str(&faces)?)))
             .transpose()
+    }
+
+    /// The printing a deck gets for a card named without one. Like XMage, prefer the newest core
+    /// set or expansion, then other paper sets, then anything.
+    pub fn preferred_printing(&self, name: &str) -> Result<Option<(Printing, Vec<Face>)>> {
+        self.printing_where(
+            "name = ?1 COLLATE NOCASE AND token = 0
+             ORDER BY preference DESC, released DESC, set_code, number",
+            params![name],
+        )
+    }
+
+    /// The printing with this set and collector number.
+    pub fn card_by_printing_full(
+        &self,
+        set: &str,
+        number: &str,
+    ) -> Result<Option<(Printing, Vec<Face>)>> {
+        self.printing_where(
+            "set_code = lower(?1) AND number = ?2 AND token = 0 ORDER BY id",
+            params![set, number],
+        )
+    }
+
+    /// A printing of the card from one set, the lowest collector number first.
+    pub fn printing_in_set(&self, name: &str, set: &str) -> Result<Option<(Printing, Vec<Face>)>> {
+        self.printing_where(
+            "name = ?1 COLLATE NOCASE AND set_code = lower(?2) AND token = 0
+             ORDER BY length(number), number",
+            params![name, set],
+        )
+    }
+
+    fn printing_where(
+        &self,
+        condition: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Option<(Printing, Vec<Face>)>> {
+        let mut statement = self.0.prepare_cached(&format!(
+            "SELECT id, name, set_code, set_name, number, token, faces FROM printings
+             WHERE {condition} LIMIT 1"
+        ))?;
+        let card: Option<(Printing, String)> = statement
+            .query_row(parameters, |row| {
+                Ok((
+                    Printing {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        set_code: row.get(2)?,
+                        set_name: row.get(3)?,
+                        number: row.get(4)?,
+                        token: row.get(5)?,
+                    },
+                    row.get(6)?,
+                ))
+            })
+            .optional()?;
+        card.map(|(printing, faces)| Ok((printing, serde_json::from_str(&faces)?)))
+            .transpose()
+    }
+
+    /// Every card's name, for matching names from deck lists.
+    pub fn card_names(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .0
+            .prepare("SELECT DISTINCT name FROM printings WHERE token = 0")?;
+        let names = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
+    /// A card's deck rules by XMage's name for it, once a catalogue refresh has stored them.
+    pub fn card_rules(&self, name: &str) -> Result<Option<CardRules>> {
+        let mut statement = self
+            .0
+            .prepare_cached("SELECT rules FROM card_rules WHERE name = ?")?;
+        let rules: Option<String> = statement.query_row([name], |row| row.get(0)).optional()?;
+        rules
+            .map(|rules| Ok(serde_json::from_str(&rules)?))
+            .transpose()
+    }
+
+    /// Whether the catalogue holds deck rules and printing details yet; catalogues from before
+    /// they existed get them at the next refresh.
+    pub fn has_card_rules(&self) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row("SELECT EXISTS (SELECT 1 FROM card_rules)", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// Sets with all five basic lands, newest first, for adding lands to a deck.
+    pub fn basic_land_sets(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self.0.prepare(
+            "SELECT upper(set_code), MAX(set_name) FROM printings
+             WHERE token = 0 AND name IN ('Plains', 'Island', 'Swamp', 'Mountain', 'Forest')
+             GROUP BY set_code HAVING COUNT(DISTINCT name) = 5
+             ORDER BY MAX(released) DESC, MAX(set_name)",
+        )?;
+        let sets = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(sets)
     }
 
     pub fn catalogue_sets(&self) -> Result<Vec<(String, String)>> {
@@ -926,12 +1394,20 @@ impl Store {
             let mut add_link = transaction
                 .prepare("INSERT INTO image_links (printing_id, face, uri) VALUES (?, ?, ?)")?;
             let mut upsert = transaction.prepare(
-                "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text, faces)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text,
+                     faces, released, preference, rarity, colors, mana_value, type_line)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name,
                      set_code = excluded.set_code, set_name = excluded.set_name,
                      number = excluded.number, token = excluded.token,
-                     search_text = excluded.search_text, faces = excluded.faces",
+                     search_text = excluded.search_text, faces = excluded.faces,
+                     released = excluded.released, preference = excluded.preference,
+                     rarity = excluded.rarity, colors = excluded.colors,
+                     mana_value = excluded.mana_value, type_line = excluded.type_line",
+            )?;
+            let mut keep_rules = transaction.prepare(
+                "INSERT INTO card_rules (name, rules) VALUES (?, ?)
+                 ON CONFLICT (name) DO UPDATE SET rules = excluded.rules",
             )?;
             let mut line = Vec::new();
             let mut number = 0;
@@ -955,7 +1431,14 @@ impl Store {
                 }
                 let entry: SourcePrinting = serde_json::from_slice(&line)
                     .with_context(|| format!("reading catalogue record {number}"))?;
-                let (printing, search, faces, images) = entry
+                let ImportedPrinting {
+                    printing,
+                    search,
+                    faces,
+                    images,
+                    details,
+                    rules,
+                } = entry
                     .into_printing()
                     .with_context(|| format!("reading catalogue record {number}"))?;
                 upsert.execute(params![
@@ -967,7 +1450,16 @@ impl Store {
                     printing.token,
                     search,
                     serde_json::to_string(&faces)?,
+                    details.released,
+                    details.preference,
+                    details.rarity,
+                    details.colors,
+                    details.mana_value,
+                    details.type_line,
                 ])?;
+                if let Some((name, rules)) = rules {
+                    keep_rules.execute(params![name, serde_json::to_string(&rules)?])?;
+                }
                 forget_links.execute([&printing.id])?;
                 for (face, link) in images.iter().enumerate() {
                     if let Some(link) = link.as_deref().filter(|link| is_card_image_link(link)) {
@@ -982,6 +1474,22 @@ impl Store {
         transaction.commit()?;
         Ok(count)
     }
+}
+
+/// Adds the columns a table lacks, for catalogues made by earlier versions.
+fn ensure_columns(connection: &Connection, table: &str, columns: &[(&str, &str)]) -> Result<()> {
+    let existing: HashSet<String> = connection
+        .prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |row| row.get(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (name, declaration) in columns {
+        if !existing.contains(*name) {
+            connection.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {name} {declaration}"
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 fn record_active_deck(connection: &Connection, id: &str) -> Result<()> {

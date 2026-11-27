@@ -107,7 +107,7 @@ The same window opens on the catalogue with:
 ./target/release/xmage-rust catalogue
 ```
 
-On a fresh data directory, select **Download catalogue** to load the Scryfall Default Cards export. After the download, search locally by name, set, collector number, or type. Select **Cards** or **Tokens** to narrow the list.
+On a fresh data directory, select **Download catalogue** to load the Scryfall Default Cards export. After the download, search locally by name, set, collector number, or type. Select **Cards** or **Tokens** to narrow the list. Open **Filters** to show only some colours (the mana symbols, C for colourless), mana values, card types, rarities, or cards legal in a format, like MTG Arena's filters. A card shows when it matches any choice within a group. A catalogue downloaded before the filters existed needs **Refresh catalogue** once to fill in what they use.
 
 Select a printing, choose its face when applicable, paste a direct PNG, JPEG, WebP, or GIF link into **Image download link**, and select **Save image**. The image is stored for that printing and face and opens from disk the next time you select it.
 
@@ -121,7 +121,19 @@ Open the catalogue window and select **Decks**. Search for a card on the left, s
 
 Enter a deck name and select **Save deck**. Use **Saved decks** to switch decks. The client reopens the last saved or opened deck on launch.
 
-Choose **Import .dck** or **Export .dck** and pick the file in your system's own file dialog: Explorer's on Windows, Finder's on macOS, and the desktop portal's on Linux (zenity where there's no portal). Export suggests the deck's name, and the dialog asks before replacing a file. On a Linux desktop with neither the portal nor zenity, the client asks for a typed path instead, and on WSL a Windows drive path works there too. Imported entries missing from the local catalogue remain in the deck with their original printing identifiers.
+**Import** reads deck lists in the formats the stock client reads: XMage `.dck`, plain or MTGO text, MTG Arena (also Moxfield and Archidekt exports), `.dec`, Magic Workstation `.mwdeck`, MTGO `.dek`, Cockatrice `.cod`, OCTGN `.o8d`, MTGJSON `.json`, and XMage draft logs.
+
+- **From the clipboard** works as in MTG Arena: copy a list anywhere, choose it, and the list becomes a new deck named *Imported Deck* (numbered when that name is taken).
+- **From a file…** opens your system's own file dialog: Explorer's on Windows, Finder's on macOS, the desktop portal's on Linux (zenity where there's no portal). Dropping a deck file on the window does the same. On a Linux desktop with neither, the client asks for a typed path instead; on WSL a Windows drive path works there too.
+- **Paste or type a list…** opens a box filled from the clipboard, as the stock dialog does. Import it as a new deck or **Add to this deck**.
+
+Cards after an empty line, or under a Sideboard, Commander or Companion heading, go to the sideboard. A card named without a set gets XMage's preferred printing, the newest core set or expansion. Names match without accents, and a two-faced card by its front name. Cards the catalogue lacks are listed in the import's message; hover it to see them all. A `.dck` file keeps entries the catalogue lacks with their original printing.
+
+**Export** copies the deck for MTG Arena or as MTGO text in one click, or as XMage `.dck`. **To a file…** saves it as `.dck`, MTGO `.txt` or Arena `.mtga`, chosen by the file name's extension, and the dialog asks before replacing a file.
+
+**Lands…** adds basic lands from a set of your choice, defaulting to the set your basics already come from. **Suggest lands** fills the deck to the chosen size (60 by default) the way the stock client does: by the coloured mana symbols of your spells, with hybrid symbols split between your colours, less the colours your other lands make.
+
+The **Formats** row checks the deck in Standard, Pioneer, Modern, Legacy, Vintage, Pauper, Historic, Commander, Oathbreaker and Brawl. A badge is green when the deck is legal, yellow when only its size is off, red when it isn't legal, and grey before **Refresh catalogue** has stored legality data. Hover a badge to see the problems. Sizes, copies, singleton rules, commanders and colour identity follow XMage's validators; banned, restricted and legal sets come from Scryfall's current data, so they can differ from an older XMage release's lists, and XMage still checks the deck when it takes a seat. Click a badge to make that the deck's format, as an MTG Arena deck has one: its problems show under the badges, and the cards it concerns turn red in the list.
 
 ## Keeping up with XMage releases
 

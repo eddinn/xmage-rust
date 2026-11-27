@@ -237,7 +237,7 @@ impl Deck {
         Self::parse(text, filename)
     }
 
-    fn parse(text: &str, fallback_name: &str) -> Result<Self> {
+    pub fn parse(text: &str, fallback_name: &str) -> Result<Self> {
         let mut deck = Self::new(fallback_name.to_owned());
         for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             deck.read_dck_line(line.trim())
@@ -296,7 +296,9 @@ impl Deck {
         })
     }
 
-    pub fn export_dck(&self, path: &Path, replace: bool) -> Result<()> {
+    /// Writes an export of the deck, such as its `.dck` or MTGO text, safely: to a temporary
+    /// file beside the target that then takes its place, replacing a file only when `replace`.
+    pub fn export_text(&self, path: &Path, text: &str, replace: bool) -> Result<()> {
         ensure!(
             self.main.total() > 0 || self.sideboard.total() > 0,
             "add a card before exporting"
@@ -316,7 +318,7 @@ impl Deck {
         let mut temporary = builder
             .tempfile_in(parent)
             .with_context(|| format!("creating an export in {}", parent.display()))?;
-        self.write_dck(&mut temporary)?;
+        temporary.write_all(text.as_bytes())?;
         temporary.as_file().sync_all()?;
         if replace {
             temporary
@@ -328,6 +330,14 @@ impl Deck {
                 .with_context(|| format!("creating {}", path.display()))?;
         }
         Ok(())
+    }
+
+    /// The deck as XMage's `.dck` text.
+    pub fn dck_text(&self) -> String {
+        let mut bytes = Vec::new();
+        // Writing to memory can't fail.
+        let _ = self.write_dck(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     fn write_dck(&self, mut output: impl Write) -> Result<()> {
@@ -425,8 +435,8 @@ mod tests {
         let deck = Deck::parse(fixture, "Fallback")?;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("round-trip.dck");
-        deck.export_dck(&path, false)?;
-        assert!(deck.export_dck(&path, false).is_err());
+        deck.export_text(&path, &deck.dck_text(), false)?;
+        assert!(deck.export_text(&path, &deck.dck_text(), false).is_err());
         // An export is an ordinary file: the umask decides who reads it, not the temporary file.
         #[cfg(target_os = "linux")]
         {
@@ -477,7 +487,11 @@ mod tests {
             ("Delver of Secrets", "Delver of Secrets"),
             ("Connive // Concoct", "Connive // Concoct"),
         ] {
-            let (printings, _) = store.search(query, KindFilter::Cards, 0)?;
+            let filter = crate::catalogue::SearchFilter {
+                kind: KindFilter::Cards,
+                ..Default::default()
+            };
+            let (printings, _) = store.search(query, &filter, 0)?;
             let [printing] = printings.as_slice() else {
                 anyhow::bail!("expected exactly one printing for {query}");
             };
@@ -488,7 +502,7 @@ mod tests {
         }
 
         let path = directory.path().join("multiface.dck");
-        deck.export_dck(&path, false)?;
+        deck.export_text(&path, &deck.dck_text(), false)?;
         assert_eq!(Deck::read_dck(&path)?.main, deck.main);
         Ok(())
     }

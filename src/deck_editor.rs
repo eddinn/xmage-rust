@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use std::path::PathBuf;
 
@@ -7,12 +8,30 @@ use eframe::egui::{self, RichText};
 
 use crate::catalogue::{DeckSummary, Face, Printing, Store};
 use crate::deck::{Deck, Entry, Zone};
-use crate::native_file::{self, Answer, DECK_FILES, Pending};
+use crate::deck_list::{self, ExportFormat, Format};
+use crate::lands::{self, LandCard};
+use crate::legality::{self, Check, FORMATS, Verdict};
+use crate::mana;
+use crate::native_file::{self, Answer, Filter, Pending};
+use crate::theme;
+
+/// Every deck list format the editor imports, as the stock client does.
+const DECK_LISTS: Filter = ("Deck lists", deck_list::EXTENSIONS);
+const EXPORTS: [Filter; 3] = [
+    ("XMage deck", &["dck"]),
+    ("MTGO text", &["txt"]),
+    ("MTG Arena", &["mtga"]),
+];
+/// Arena names a deck from the clipboard this way, numbering repeats.
+const IMPORTED: &str = "Imported Deck";
+/// Each deck's chosen format, by deck ID, in the settings table.
+const DECK_FORMATS: &str = "deck-formats";
 
 enum Switch {
     New,
     Open(String),
-    Imported(Deck),
+    /// A deck read from a list, with what the import says about it.
+    Imported(Deck, (String, bool), Vec<String>),
     Close,
 }
 
@@ -24,6 +43,20 @@ enum FileAction {
 
 enum Dialog {
     Unsaved(Switch),
+    /// A deck list pasted or typed in, as the stock clipboard import takes it.
+    List(String),
+    Lands(LandsDialog),
+}
+
+/// The stock land dialog: counts of each basic, the deck size to fill, and the set to take
+/// them from.
+struct LandsDialog {
+    counts: [u32; 5],
+    deck_size: u32,
+    /// Sets with all five basics, newest first, as (code, name).
+    sets: Vec<(String, String)>,
+    set: Option<String>,
+    search: String,
 }
 
 pub struct Editor {
@@ -37,6 +70,16 @@ pub struct Editor {
     dialog: Option<Dialog>,
     /// An import or export waiting for the system file dialog.
     file: Option<(FileAction, Pending)>,
+    /// When a one-click clipboard import asked the system for the clipboard.
+    paste_requested: Option<f64>,
+    /// The last import's problems, such as cards the catalogue doesn't know.
+    problems: Vec<String>,
+    /// The deck's legality in each format of the badge row, kept until the deck changes.
+    checks: Vec<Check>,
+    checked: Option<u64>,
+    /// The format the deck is built for, as an MTG Arena deck has one: its badge is chosen and
+    /// its problems mark the cards.
+    format: Option<String>,
 }
 
 impl Editor {
@@ -46,6 +89,7 @@ impl Editor {
             None => (new_deck(), None),
         };
         let missing_printings = missing_printings(store, &deck)?;
+        let format = deck_format(store, &deck);
         Ok(Self {
             deck,
             revision,
@@ -56,6 +100,11 @@ impl Editor {
             notice: None,
             dialog: None,
             file: None,
+            paste_requested: None,
+            problems: Vec::new(),
+            checks: Vec::new(),
+            checked: None,
+            format,
         })
     }
 
@@ -100,7 +149,17 @@ impl Editor {
                 let (deck, revision) = store.open_deck(&id)?;
                 (deck, Some(revision), false)
             }
-            Switch::Imported(deck) => (deck, None, true),
+            Switch::Imported(deck, notice, problems) => {
+                let missing_printings = missing_printings(store, &deck)?;
+                self.format = deck_format(store, &deck);
+                self.deck = deck;
+                self.revision = None;
+                self.missing_printings = missing_printings;
+                self.dirty = true;
+                self.notice = Some(notice);
+                self.problems = problems;
+                return Ok(());
+            }
             Switch::Close => {
                 self.dirty = false;
                 context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -108,11 +167,13 @@ impl Editor {
             }
         };
         let missing_printings = missing_printings(store, &deck)?;
+        self.format = deck_format(store, &deck);
         self.deck = deck;
         self.revision = revision;
         self.missing_printings = missing_printings;
         self.dirty = dirty;
         self.notice = None;
+        self.problems.clear();
         Ok(())
     }
 
@@ -133,7 +194,23 @@ impl Editor {
     ) {
         ui.label(RichText::new("Deck editor").size(26.0).strong());
         ui.add_space(8.0);
+        // A deck file dropped on the window imports, as in the stock editor.
+        let dropped = ui.ctx().input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .find_map(|file| file.path.clone())
+        });
+        if let Some(path) = dropped
+            && let Err(error) = self.import_file(&path, false, store, ui.ctx())
+        {
+            self.report(error);
+        }
         self.toolbar(ui, store);
+        if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
+            ui.weak("Drop the file to import it as a new deck.");
+        }
         // The notice line keeps its space when empty, so the deck list below never jumps
         // under the pointer when a notice clears.
         let line = ui.text_style_height(&egui::TextStyle::Body);
@@ -144,7 +221,14 @@ impl Editor {
                 } else {
                     ui.visuals().selection.stroke.color
                 };
-                ui.add(egui::Label::new(RichText::new(notice).color(color)).truncate());
+                let label = ui.add(egui::Label::new(RichText::new(notice).color(color)).truncate());
+                if !self.problems.is_empty() {
+                    label.on_hover_ui(|ui| {
+                        for problem in &self.problems {
+                            ui.label(problem);
+                        }
+                    });
+                }
             }
             None => {
                 ui.allocate_space(egui::vec2(1.0, line));
@@ -152,7 +236,9 @@ impl Editor {
         }
         ui.add_space(8.0);
         self.metadata(ui);
-        ui.add_space(12.0);
+        ui.add_space(6.0);
+        self.legality(ui, store);
+        ui.add_space(8.0);
         ui.separator();
         self.add_printing(ui, selection);
         ui.separator();
@@ -195,23 +281,71 @@ impl Editor {
                 self.report(error);
             }
             // One system file dialog at a time.
-            let idle = self.file.is_none();
+            let idle = self.file.is_none() && self.paste_requested.is_none();
+            ui.add_enabled_ui(idle, |ui| {
+                ui.menu_button("Import", |ui| {
+                    if ui
+                        .button("From the clipboard")
+                        .on_hover_text(
+                            "Copy a deck list from MTG Arena, MTGO, a website or a file, then \
+                             choose this to add it as a new deck.",
+                        )
+                        .clicked()
+                    {
+                        // As in MTG Arena: read the clipboard straight away. Text fields
+                        // let go of the keyboard first so the paste reaches only the import.
+                        ui.ctx().memory_mut(|memory| memory.stop_text_input());
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                        self.paste_requested = Some(ui.ctx().input(|input| input.time));
+                        ui.close();
+                    }
+                    if ui.button("From a file…").clicked() {
+                        let pending = native_file::open(ui.ctx(), "Import a deck", &[DECK_LISTS]);
+                        self.file = Some((FileAction::Import, pending));
+                        ui.close();
+                    }
+                    if ui.button("Paste or type a list…").clicked() {
+                        self.dialog = Some(Dialog::List(String::new()));
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Export", |ui| {
+                    for (label, format) in [
+                        ("Copy for MTG Arena", ExportFormat::Arena),
+                        ("Copy as MTGO text", ExportFormat::Mtgo),
+                        ("Copy as XMage .dck", ExportFormat::Xmage),
+                    ] {
+                        if ui.button(label).clicked() {
+                            ui.ctx().copy_text(deck_list::export(&self.deck, format));
+                            self.notice =
+                                Some((format!("Copied the deck as {}.", format.label()), false));
+                            self.problems.clear();
+                            ui.close();
+                        }
+                    }
+                    if ui.button("To a file…").clicked() {
+                        let name = native_file::file_name(&self.deck.name, "dck");
+                        let pending =
+                            native_file::save(ui.ctx(), "Export the deck", &EXPORTS, &name);
+                        self.file = Some((FileAction::Export, pending));
+                        ui.close();
+                    }
+                });
+            });
             if ui
-                .add_enabled(idle, egui::Button::new("Import .dck"))
+                .button("Lands…")
+                .on_hover_text(
+                    "Add basic lands, or let the client suggest them by your deck's colours.",
+                )
                 .clicked()
             {
-                let pending = native_file::open(ui.ctx(), "Import an XMage deck", &[DECK_FILES]);
-                self.file = Some((FileAction::Import, pending));
+                match self.lands_dialog(store) {
+                    Ok(dialog) => self.dialog = Some(Dialog::Lands(dialog)),
+                    Err(error) => self.report(error),
+                }
             }
-            if ui
-                .add_enabled(idle, egui::Button::new("Export .dck"))
-                .clicked()
-            {
-                let name = native_file::file_name(&self.deck.name, "dck");
-                let pending = native_file::save(ui.ctx(), "Export the deck", &[DECK_FILES], &name);
-                self.file = Some((FileAction::Export, pending));
-            }
-            if !idle {
+            if self.file.is_some() {
                 ui.weak("Waiting for the file dialog…");
             }
             if self.dirty {
@@ -221,6 +355,138 @@ impl Editor {
         if let Some(action) = action {
             self.switch(action, store, ui.ctx());
         }
+    }
+
+    /// The format badges, as the stock legality panel shows them: green when legal, yellow when
+    /// only the size is off, red when not legal, grey before the catalogue has legality data.
+    /// Hovering lists the problems; a click makes the format the deck's own, as in MTG Arena,
+    /// and lists its problems here and on the cards.
+    fn legality(&mut self, ui: &mut egui::Ui, store: &Store) {
+        let fingerprint = deck_fingerprint(&self.deck);
+        if self.checked != Some(fingerprint) {
+            self.checked = Some(fingerprint);
+            let rules = store.has_card_rules().unwrap_or(false).then(|| {
+                let mut rules = HashMap::new();
+                for entry in self
+                    .deck
+                    .section(Zone::Main)
+                    .entries
+                    .iter()
+                    .chain(&self.deck.section(Zone::Sideboard).entries)
+                {
+                    if let Ok(Some(card)) = store.card_rules(&entry.name) {
+                        rules.insert(entry.name.clone(), card);
+                    }
+                }
+                rules
+            });
+            self.checks = FORMATS
+                .iter()
+                .map(|format| legality::check(&self.deck, format, rules.as_ref()))
+                .collect();
+        }
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            ui.label(
+                RichText::new("FORMATS")
+                    .small()
+                    .strong()
+                    .color(theme::MUTED),
+            );
+            for (format, check) in FORMATS.iter().zip(&self.checks) {
+                let colour = match check.verdict {
+                    Verdict::Legal => theme::ACCENT,
+                    Verdict::Incomplete => theme::WARNING,
+                    Verdict::NotLegal => theme::DANGER,
+                    Verdict::Unknown => theme::MUTED,
+                };
+                let selected = self.format.as_deref() == Some(format.name);
+                let badge =
+                    egui::Button::new(RichText::new(format.name).small().color(if selected {
+                        theme::BACKGROUND
+                    } else {
+                        colour
+                    }))
+                    .fill(if selected {
+                        colour
+                    } else {
+                        colour.gamma_multiply(0.14)
+                    })
+                    .stroke(egui::Stroke::new(1.0_f32, colour.gamma_multiply(0.6)))
+                    .corner_radius(99);
+                let response = ui.add(badge).on_hover_ui(|ui| {
+                    ui.strong(match check.verdict {
+                        Verdict::Legal => format!("Legal in {}", format.name),
+                        Verdict::Incomplete => format!("Incomplete for {}", format.name),
+                        Verdict::NotLegal => format!("Not legal in {}", format.name),
+                        Verdict::Unknown => format!("{}: unknown", format.name),
+                    });
+                    for problem in check.problems.iter().take(20) {
+                        ui.label(&problem.text);
+                    }
+                    if check.problems.len() > 20 {
+                        ui.weak(format!("and {} more", check.problems.len() - 20));
+                    }
+                    ui.weak("Click to make it this deck's format.");
+                });
+                if response.clicked() {
+                    chosen = Some(format.name);
+                }
+            }
+        });
+        if let Some(name) = chosen {
+            self.format = (self.format.as_deref() != Some(name)).then(|| name.to_owned());
+            if let Err(error) = self.save_format(store) {
+                self.report(error);
+            }
+        }
+        // The chosen format's problems, as Arena warns of an invalid deck.
+        if let Some(index) = self
+            .format
+            .as_ref()
+            .and_then(|name| FORMATS.iter().position(|format| format.name == name))
+            && let Some(check) = self.checks.get(index)
+            && !check.problems.is_empty()
+        {
+            let colour = if check.verdict == Verdict::Incomplete {
+                theme::WARNING
+            } else {
+                theme::DANGER
+            };
+            for problem in check
+                .problems
+                .iter()
+                .filter(|problem| problem.card.is_none())
+            {
+                ui.label(RichText::new(format!("⚠ {}", problem.text)).color(colour));
+            }
+            let cards = check
+                .problems
+                .iter()
+                .filter(|problem| problem.card.is_some())
+                .count();
+            if cards > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "⚠ {cards} card{} can't be played in {}; they're marked below.",
+                        if cards == 1 { "" } else { "s" },
+                        FORMATS[index].name
+                    ))
+                    .color(colour),
+                );
+            }
+        }
+    }
+
+    /// Keeps the deck's chosen format in the settings table, by deck ID.
+    fn save_format(&self, store: &Store) -> Result<()> {
+        let mut formats: HashMap<String, String> = store.setting(DECK_FORMATS)?.unwrap_or_default();
+        match &self.format {
+            Some(name) => formats.insert(self.deck.id.clone(), name.clone()),
+            None => formats.remove(&self.deck.id),
+        };
+        store.save_setting(DECK_FORMATS, &formats)
     }
 
     fn metadata(&mut self, ui: &mut egui::Ui) {
@@ -283,9 +549,36 @@ impl Editor {
                 Zone::Main => "Main deck",
                 Zone::Sideboard => "Sideboard",
             };
+            // The chosen format's problems, by card, mark the cards as MTG Arena does.
+            let check = self
+                .format
+                .as_ref()
+                .and_then(|name| FORMATS.iter().position(|format| format.name == name))
+                .and_then(|index| self.checks.get(index));
+            let card_problem = |name: &str| {
+                check.and_then(|check| {
+                    check
+                        .problems
+                        .iter()
+                        .find(|problem| problem.card.as_deref() == Some(name))
+                        .map(|problem| problem.text.clone())
+                })
+            };
+            let size_problem = check.is_some_and(|check| {
+                zone == Zone::Main
+                    && check
+                        .problems
+                        .iter()
+                        .any(|problem| problem.card.is_none() && problem.text.contains("deck"))
+            });
             ui.horizontal(|ui| {
                 ui.heading(title);
-                ui.weak(format!("{} cards", section.total()));
+                let count = RichText::new(format!("{} cards", section.total()));
+                if size_problem {
+                    ui.label(count.color(theme::DANGER));
+                } else {
+                    ui.weak(count);
+                }
             });
             if section.entries.is_empty() {
                 ui.weak("Empty");
@@ -295,7 +588,16 @@ impl Editor {
             for (index, entry) in section.entries.iter().enumerate() {
                 ui.push_id(index, |ui| {
                     ui.add_space(5.0);
-                    ui.label(RichText::new(&entry.name).strong());
+                    let problem = card_problem(&entry.name);
+                    let name = RichText::new(&entry.name).strong();
+                    ui.label(if problem.is_some() {
+                        name.color(theme::DANGER)
+                    } else {
+                        name
+                    });
+                    if let Some(problem) = &problem {
+                        ui.label(RichText::new(problem).small().color(theme::DANGER));
+                    }
                     ui.horizontal(|ui| {
                         ui.weak(format!("{} #{}", entry.set_code, entry.number));
                         let mut quantity = entry.quantity;
@@ -338,12 +640,397 @@ impl Editor {
                 }
             }
         }
+        if let Some(asked) = self.paste_requested {
+            let pasted = context.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Paste(text) => Some(text.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(text) = pasted {
+                self.paste_requested = None;
+                if let Err(error) = self.import_text(&text, IMPORTED, false, store, context) {
+                    self.report(error);
+                }
+            } else if context.input(|input| input.time) - asked > 1.5 {
+                // Nothing came: the clipboard holds no text.
+                self.paste_requested = None;
+                self.report(anyhow::anyhow!(
+                    "the clipboard holds no deck list; copy one, then choose Import again"
+                ));
+            } else {
+                context.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
         let Some(dialog) = self.dialog.take() else {
             return;
         };
         match dialog {
             Dialog::Unsaved(action) => self.confirm_switch(context, store, action),
+            Dialog::List(text) => self.list_dialog(context, store, text),
+            Dialog::Lands(lands) => self.show_lands(context, store, lands),
         }
+    }
+
+    fn lands_dialog(&self, store: &Store) -> Result<LandsDialog> {
+        let sets = store.basic_land_sets()?;
+        ensure!(
+            !sets.is_empty(),
+            "the card catalogue has no basic lands; download it first"
+        );
+        // The basics the deck already has decide the set, otherwise the newest.
+        let used = self
+            .deck
+            .section(Zone::Main)
+            .entries
+            .iter()
+            .find(|entry| lands::BASICS.contains(&entry.name.as_str()))
+            .map(|entry| entry.set_code.to_ascii_uppercase())
+            .filter(|code| sets.iter().any(|(set, _)| set == code));
+        let set = used.or_else(|| sets.first().map(|(code, _)| code.clone()));
+        Ok(LandsDialog {
+            counts: [0; 5],
+            deck_size: 60,
+            sets,
+            set,
+            search: String::new(),
+        })
+    }
+
+    /// The deck's main cards for the land suggestion, one per copy.
+    fn land_cards(&self, store: &Store) -> Result<Vec<LandCard>> {
+        let mut cards = Vec::new();
+        for entry in &self.deck.section(Zone::Main).entries {
+            let faces = store
+                .card_by_printing(&entry.set_code, &entry.number)?
+                .map(|(_, faces)| faces)
+                .unwrap_or_default();
+            let front = faces.first();
+            let type_line = front.map(|face| face.type_line.as_str()).unwrap_or("");
+            let identity = match store.card_rules(&entry.name)? {
+                Some(rules) => rules.identity,
+                // Before a catalogue refresh: the colours of the mana symbols in its text.
+                None => {
+                    let text: String = faces.iter().map(|face| face.rules.as_str()).collect();
+                    lands::COLOURS
+                        .iter()
+                        .filter(|colour| text.contains(&format!("{{{colour}}}")))
+                        .collect()
+                }
+            };
+            let card = LandCard {
+                cost: front.map(|face| face.mana_cost.clone()).unwrap_or_default(),
+                land: type_line.contains("Land"),
+                basic: type_line.contains("Basic"),
+                identity,
+            };
+            for _ in 0..entry.quantity {
+                cards.push(card.clone());
+            }
+        }
+        Ok(cards)
+    }
+
+    fn show_lands(&mut self, context: &egui::Context, store: &Store, mut lands: LandsDialog) {
+        let main = self.deck.section(Zone::Main).total();
+        let mut suggest = false;
+        let modal = egui::Modal::new(egui::Id::new("deck-lands-dialog")).show(context, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Add basic lands");
+            ui.weak(format!("The main deck has {main} cards."));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Deck size");
+                ui.add(egui::DragValue::new(&mut lands.deck_size).range(1..=250));
+                suggest = ui
+                    .button("Suggest lands")
+                    .on_hover_text(
+                        "Basic lands to fill the deck to this size, split by the coloured mana \
+                         symbols of your spells, less what your other lands make.",
+                    )
+                    .clicked();
+            });
+            ui.add_space(4.0);
+            egui::Grid::new("deck-lands-counts")
+                .min_col_width(110.0)
+                .show(ui, |ui| {
+                    for (index, name) in lands::BASICS.iter().enumerate() {
+                        mana::label(
+                            ui,
+                            &format!("{{{}}} {name}", lands::COLOURS[index]),
+                            |text| RichText::new(text),
+                        );
+                        ui.add(egui::DragValue::new(&mut lands.counts[index]).range(0..=99));
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("From set");
+                let selected = lands
+                    .set
+                    .as_ref()
+                    .and_then(|code| lands.sets.iter().find(|(set, _)| set == code))
+                    .map_or_else(String::new, |(code, name)| format!("{name} ({code})"));
+                egui::ComboBox::from_id_salt("deck-lands-set")
+                    .selected_text(selected)
+                    .width(260.0)
+                    .show_ui(ui, |ui| {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut lands.search).hint_text("Find a set"),
+                        );
+                        field.request_focus();
+                        let query = lands.search.to_lowercase();
+                        egui::ScrollArea::vertical()
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                for (code, name) in &lands.sets {
+                                    let label = format!("{name} ({code})");
+                                    if !query.is_empty() && !label.to_lowercase().contains(&query) {
+                                        continue;
+                                    }
+                                    if ui
+                                        .selectable_label(lands.set.as_ref() == Some(code), label)
+                                        .clicked()
+                                    {
+                                        lands.set = Some(code.clone());
+                                    }
+                                }
+                            });
+                    });
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let total: u32 = lands.counts.iter().sum();
+                let ready = total > 0 && lands.set.is_some();
+                (
+                    ui.add_enabled(ready, crate::theme::primary(&format!("Add {total} lands")))
+                        .clicked(),
+                    ui.button("Cancel").clicked(),
+                )
+            })
+            .inner
+        });
+        if suggest {
+            match self.land_cards(store) {
+                Ok(cards) => lands.counts = lands::suggest(lands.deck_size, &cards),
+                Err(error) => self.report(error),
+            }
+        }
+        let (add, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            return;
+        }
+        if add {
+            match self.add_lands(&lands, store) {
+                Ok(()) => return,
+                Err(error) => self.report(error),
+            }
+        }
+        self.dialog = Some(Dialog::Lands(lands));
+    }
+
+    fn add_lands(&mut self, lands: &LandsDialog, store: &Store) -> Result<()> {
+        let set = lands.set.as_deref().unwrap_or_default();
+        let mut added = 0;
+        for (index, count) in lands.counts.iter().enumerate() {
+            if *count == 0 {
+                continue;
+            }
+            let name = lands::BASICS[index];
+            let (printing, faces) = store
+                .printing_in_set(name, set)?
+                .ok_or_else(|| anyhow::anyhow!("{set} has no {name}"))?;
+            self.deck
+                .add(Zone::Main, &printing, &faces, *count as u16)?;
+            added += count;
+        }
+        self.missing_printings = missing_printings(store, &self.deck)?;
+        self.dirty = true;
+        self.notice = Some((format!("Added {added} basic lands from {set}."), false));
+        self.problems.clear();
+        Ok(())
+    }
+
+    /// A deck list to paste or type, as the stock clipboard import offers: the clipboard fills it
+    /// when it opens, and the list becomes a new deck or joins this one.
+    fn list_dialog(&mut self, context: &egui::Context, store: &Store, mut text: String) {
+        let id = egui::Id::new("deck-list-text");
+        let opening = context.memory(|memory| memory.data.get_temp::<bool>(id).is_none());
+        let modal = egui::Modal::new(egui::Id::new("deck-list-dialog")).show(context, |ui| {
+            ui.set_width(560.0);
+            ui.heading("Import a deck list");
+            ui.label(
+                RichText::new(
+                    "Paste a list from MTG Arena, MTGO, Moxfield, Archidekt or a deck file. Cards \
+                     after an empty line or a Sideboard heading go to the sideboard.",
+                )
+                .color(ui.visuals().weak_text_color()),
+            );
+            ui.add_space(4.0);
+            let field = egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .id(id)
+                            .code_editor()
+                            .desired_rows(14)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(
+                                "Deck\n4 Lightning Bolt (M10) 146\n20 Mountain\n\nSideboard\n2 Smash to Smithereens\n\nor\n\n4 Lightning Bolt\n20 Mountain\n\n2 Smash to Smithereens",
+                            ),
+                    )
+                })
+                .inner;
+            if opening {
+                // The clipboard fills the box, as in the stock dialog.
+                field.request_focus();
+                if text.is_empty() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                }
+            }
+            if !text.trim().is_empty() {
+                ui.weak(format!("Read as {}.", Format::guess(&text).label()));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let ready = !text.trim().is_empty();
+                (
+                    ui.add_enabled(ready, crate::theme::primary("Import as a new deck"))
+                        .clicked(),
+                    ui.add_enabled(ready, egui::Button::new("Add to this deck"))
+                        .clicked(),
+                    ui.button("Cancel").clicked(),
+                )
+            })
+            .inner
+        });
+        context.memory_mut(|memory| memory.data.insert_temp(id, true));
+        let (new, append, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            context.memory_mut(|memory| memory.data.remove::<bool>(id));
+            return;
+        }
+        if new || append {
+            context.memory_mut(|memory| memory.data.remove::<bool>(id));
+            if let Err(error) = self.import_text(&text, IMPORTED, append, store, context) {
+                self.report(error);
+                self.dialog = Some(Dialog::List(text));
+            }
+            return;
+        }
+        self.dialog = Some(Dialog::List(text));
+    }
+
+    /// Reads a deck list file in any format the editor knows, by its extension.
+    fn import_file(
+        &mut self,
+        path: &std::path::Path,
+        append: bool,
+        store: &Store,
+        context: &egui::Context,
+    ) -> Result<()> {
+        let format = Format::of_path(path).ok_or_else(|| {
+            anyhow::anyhow!("{} isn't a deck list XMage Rust reads", path.display())
+        })?;
+        let bytes = std::fs::read(path)?;
+        ensure!(
+            bytes.len() <= 2 * 1024 * 1024,
+            "the deck file exceeds 2 MiB"
+        );
+        let text = String::from_utf8_lossy(&bytes);
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(IMPORTED)
+            .to_owned();
+        self.import_list(&text, format, &name, append, store, context)
+    }
+
+    fn import_text(
+        &mut self,
+        text: &str,
+        name: &str,
+        append: bool,
+        store: &Store,
+        context: &egui::Context,
+    ) -> Result<()> {
+        self.import_list(text, Format::guess(text), name, append, store, context)
+    }
+
+    /// Imports a list as a new deck, named after the list or numbered like Arena's imports, or
+    /// adds its cards to this deck. Cards the catalogue lacks are reported, not added.
+    fn import_list(
+        &mut self,
+        text: &str,
+        format: Format,
+        name: &str,
+        append: bool,
+        store: &Store,
+        context: &egui::Context,
+    ) -> Result<()> {
+        let (mut deck, problems, cards) = if format == Format::Xmage {
+            let deck = Deck::parse(text, name)?;
+            let cards = deck.section(Zone::Main).total() + deck.section(Zone::Sideboard).total();
+            (deck, Vec::new(), cards)
+        } else {
+            let resolved = deck_list::resolve(deck_list::parse(text, format), name, store)?;
+            (resolved.deck, resolved.problems, resolved.cards)
+        };
+        if cards == 0 {
+            let reason = problems.first().cloned().unwrap_or_default();
+            anyhow::bail!(
+                "no cards found in this list{}",
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {reason}")
+                }
+            );
+        }
+        let report = |verb: &str| {
+            let mut message = format!("{verb} {cards} cards from {}.", format.label());
+            if !problems.is_empty() {
+                message.push_str(&format!(
+                    " {} problem{}: {}",
+                    problems.len(),
+                    if problems.len() == 1 { "" } else { "s" },
+                    problems.join("; ")
+                ));
+            }
+            (message, !problems.is_empty())
+        };
+        if append {
+            for zone in [Zone::Main, Zone::Sideboard] {
+                for entry in deck.section(zone).entries.clone() {
+                    self.deck.add_printing(zone, entry)?;
+                }
+            }
+            self.missing_printings = missing_printings(store, &self.deck)?;
+            self.dirty = true;
+            self.notice = Some(report("Added"));
+            self.problems = problems;
+            return Ok(());
+        }
+        if deck.name == IMPORTED || deck.name.trim().is_empty() {
+            deck.name = self.unused_name(IMPORTED);
+        }
+        let notice = report("Imported");
+        self.switch(Switch::Imported(deck, notice, problems), store, context);
+        Ok(())
+    }
+
+    /// The name, or the name with the first free number after it, as Arena numbers imports.
+    fn unused_name(&self, name: &str) -> String {
+        let taken = |candidate: &str| self.saved_decks.iter().any(|deck| deck.name == candidate);
+        if !taken(name) {
+            return name.to_owned();
+        }
+        (2..)
+            .map(|number| format!("{name} ({number})"))
+            .find(|candidate| !taken(candidate))
+            .unwrap_or_else(|| name.to_owned())
     }
 
     fn finish_file(
@@ -353,30 +1040,31 @@ impl Editor {
         context: &egui::Context,
         store: &Store,
     ) -> Result<()> {
-        // The save dialog asked before replacing a file it showed. A name typed without the
-        // extension, which some dialogs leave to the program, gets it here and replaces nothing.
-        let replace = match action {
-            FileAction::Export if path.extension().is_none() => {
-                path.set_extension("dck");
-                false
-            }
-            _ => true,
-        };
-        ensure!(
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("dck")),
-            "choose an XMage .dck file"
-        );
-        match action {
-            FileAction::Import => {
-                self.switch(Switch::Imported(Deck::read_dck(&path)?), store, context)
-            }
-            FileAction::Export => {
-                self.deck.export_dck(&path, replace)?;
-                self.notice = Some((format!("Exported {}.", path.display()), false));
-            }
+        if action == FileAction::Import {
+            return self.import_file(&path, false, store, context);
         }
+        // The save dialog asked before replacing a file it showed. A name typed without the
+        // extension, which some dialogs leave to the program, becomes a .dck and replaces
+        // nothing.
+        let replace = if path.extension().is_none() {
+            path.set_extension("dck");
+            false
+        } else {
+            true
+        };
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let format = ExportFormat::ALL
+            .into_iter()
+            .find(|format| format.extension() == extension)
+            .ok_or_else(|| anyhow::anyhow!("choose a .dck, .txt or .mtga file name"))?;
+        self.deck
+            .export_text(&path, &deck_list::export(&self.deck, format), replace)?;
+        self.notice = Some((format!("Exported {}.", path.display()), false));
+        self.problems.clear();
         Ok(())
     }
 
@@ -412,6 +1100,33 @@ impl Editor {
             self.dialog = Some(Dialog::Unsaved(action));
         }
     }
+}
+
+/// The format chosen for a deck, from the settings table.
+fn deck_format(store: &Store, deck: &Deck) -> Option<String> {
+    store
+        .setting::<HashMap<String, String>>(DECK_FORMATS)
+        .ok()
+        .flatten()
+        .and_then(|formats| formats.get(&deck.id).cloned())
+}
+
+/// A hash of the deck's cards, to tell when its legality needs checking again.
+fn deck_fingerprint(deck: &Deck) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for zone in [Zone::Main, Zone::Sideboard] {
+        for entry in &deck.section(zone).entries {
+            (
+                zone == Zone::Main,
+                &entry.name,
+                &entry.set_code,
+                &entry.number,
+                entry.quantity,
+            )
+                .hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 fn new_deck() -> Deck {

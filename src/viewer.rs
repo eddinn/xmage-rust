@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
 use image::RgbaImage;
 
 use crate::card_images::CardImages;
-use crate::catalogue::{self, Face, KindFilter, Printing, Store};
+use crate::catalogue::{self, Face, KindFilter, Printing, SearchFilter, Store};
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
 use crate::native_file;
@@ -126,7 +126,9 @@ struct Viewer {
     lobby: Lobby,
     count: usize,
     query: String,
-    filter: KindFilter,
+    filter: SearchFilter,
+    /// Whether the catalogue has the details the filters need, which a refresh stores.
+    filters_ready: bool,
     page: usize,
     has_next: bool,
     results: Vec<Printing>,
@@ -144,7 +146,8 @@ struct Viewer {
 impl Viewer {
     fn new(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<Self> {
         let count = store.count()?;
-        let (results, has_next) = store.search("", KindFilter::All, 0)?;
+        let (results, has_next) = store.search("", &SearchFilter::default(), 0)?;
+        let filters_ready = store.has_card_rules()?;
         let deck_editor = Editor::new(&store)?;
         let lobby = Lobby::new(&store)?;
         let screen = if start_in_lobby {
@@ -166,7 +169,8 @@ impl Viewer {
             lobby,
             count,
             query: String::new(),
-            filter: KindFilter::All,
+            filter: SearchFilter::default(),
+            filters_ready,
             page: 0,
             has_next,
             results,
@@ -182,7 +186,7 @@ impl Viewer {
     }
 
     fn refresh_search(&mut self) -> Result<()> {
-        (self.results, self.has_next) = self.store.search(&self.query, self.filter, self.page)?;
+        (self.results, self.has_next) = self.store.search(&self.query, &self.filter, self.page)?;
         if self
             .selected
             .as_ref()
@@ -422,13 +426,14 @@ impl Viewer {
                         .char_limit(256)
                         .desired_width(f32::INFINITY),
                 );
-                let previous_filter = self.filter;
+                let previous_filter = self.filter.clone();
                 ui.add_space(5.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.filter, KindFilter::All, "All");
-                    ui.selectable_value(&mut self.filter, KindFilter::Cards, "Cards");
-                    ui.selectable_value(&mut self.filter, KindFilter::Tokens, "Tokens");
+                    ui.selectable_value(&mut self.filter.kind, KindFilter::All, "All");
+                    ui.selectable_value(&mut self.filter.kind, KindFilter::Cards, "Cards");
+                    ui.selectable_value(&mut self.filter.kind, KindFilter::Tokens, "Tokens");
                 });
+                search_filters(ui, &mut self.filter, self.filters_ready);
                 if search.changed() || self.filter != previous_filter {
                     self.page = 0;
                     if let Err(error) = self.refresh_search() {
@@ -470,7 +475,7 @@ impl Viewer {
                 ui.separator();
                 let mut selection = None;
                 egui::ScrollArea::vertical()
-                    .id_salt(("printings", &self.query, self.page, self.filter as u8))
+                    .id_salt(("printings", &self.query, self.page, &self.filter))
                     .show(ui, |ui| {
                         for printing in &self.results {
                             let selected = self
@@ -627,6 +632,148 @@ fn art_preview(ui: &mut egui::Ui, texture: Option<&TextureHandle>, width: f32) {
             );
         }
     });
+}
+
+/// The search filters, as MTG Arena's colour symbols and advanced filters and the stock card
+/// selector's toggles offer them: colours (and colourless), mana values, card types, rarities
+/// and a format. They need the details a catalogue refresh stores.
+fn search_filters(ui: &mut egui::Ui, filter: &mut SearchFilter, ready: bool) {
+    let title = if filter.narrows() {
+        "Filters · on"
+    } else {
+        "Filters"
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt("catalogue-filters")
+        .show(ui, |ui| {
+            if !ready {
+                ui.label(
+                    RichText::new(
+                        "Choose Refresh catalogue once to filter by colour, mana value, type, \
+                         rarity and format.",
+                    )
+                    .color(MUTED),
+                );
+                return;
+            }
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            // Colour symbols, lit when on.
+            ui.horizontal(|ui| {
+                for letter in ['W', 'U', 'B', 'R', 'G', 'C'] {
+                    let on = filter.colours.contains(letter);
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                    crate::mana::paint(ui.painter(), rect.center(), 20.0, &letter.to_string());
+                    if !on {
+                        ui.painter().circle_filled(
+                            rect.center(),
+                            10.5,
+                            Color32::from_black_alpha(150),
+                        );
+                    }
+                    let name = match letter {
+                        'W' => "white",
+                        'U' => "blue",
+                        'B' => "black",
+                        'R' => "red",
+                        'G' => "green",
+                        _ => "colourless",
+                    };
+                    if response
+                        .on_hover_text(format!("Show {name} cards"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        if on {
+                            filter.colours.retain(|c| c != letter);
+                        } else {
+                            filter.colours.push(letter);
+                        }
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Mana value").small().color(MUTED));
+                for value in 0..=7u8 {
+                    let on = filter.mana_values.contains(&value);
+                    let label = if value == 7 {
+                        "7+".to_owned()
+                    } else {
+                        value.to_string()
+                    };
+                    if ui.selectable_label(on, label).clicked() {
+                        toggle(&mut filter.mana_values, value);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for kind in [
+                    "Creature",
+                    "Instant",
+                    "Sorcery",
+                    "Artifact",
+                    "Enchantment",
+                    "Planeswalker",
+                    "Land",
+                    "Battle",
+                ] {
+                    if ui
+                        .selectable_label(filter.types.contains(&kind), kind)
+                        .clicked()
+                    {
+                        toggle(&mut filter.types, kind);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (rarity, label) in [
+                    ("common", "Common"),
+                    ("uncommon", "Uncommon"),
+                    ("rare", "Rare"),
+                    ("mythic", "Mythic"),
+                ] {
+                    if ui
+                        .selectable_label(filter.rarities.contains(&rarity), label)
+                        .clicked()
+                    {
+                        toggle(&mut filter.rarities, rarity);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let selected = crate::legality::FORMATS
+                    .iter()
+                    .find(|format| Some(format.legality) == filter.format)
+                    .map_or("Any format", |format| format.name);
+                egui::ComboBox::from_id_salt("catalogue-format")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut filter.format, None, "Any format");
+                        for format in crate::legality::FORMATS {
+                            ui.selectable_value(
+                                &mut filter.format,
+                                Some(format.legality),
+                                format.name,
+                            );
+                        }
+                    });
+                if filter.narrows() && ui.button("Reset").clicked() {
+                    *filter = SearchFilter {
+                        kind: filter.kind,
+                        ..SearchFilter::default()
+                    };
+                }
+            });
+        });
+}
+
+fn toggle<T: PartialEq>(values: &mut Vec<T>, value: T) {
+    match values.iter().position(|existing| *existing == value) {
+        Some(index) => {
+            values.remove(index);
+        }
+        None => values.push(value),
+    }
 }
 
 impl eframe::App for Viewer {
