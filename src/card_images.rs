@@ -64,10 +64,21 @@ type Finished = (ArtKey, Outcome);
 
 /// The frame the interface is on and the last frame each waiting card was drawn in, shared
 /// with the worker so it can pass over cards that are no longer shown.
-#[derive(Default)]
 struct Wanted {
     frame: u64,
     cards: HashMap<ArtKey, u64>,
+    /// Whether pictures may be downloaded at all.
+    download: bool,
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            cards: HashMap::new(),
+            download: true,
+        }
+    }
 }
 
 impl Wanted {
@@ -149,6 +160,18 @@ impl CardImages {
         self.evict();
     }
 
+    /// Turns downloading on or off. Turned on, cards that found no picture try again.
+    pub fn set_download(&mut self, download: bool) {
+        let changed = self
+            .wanted
+            .lock()
+            .map(|mut wanted| std::mem::replace(&mut wanted.download, download) != download)
+            .unwrap_or(false);
+        if changed && download {
+            self.slots.retain(|_, slot| !matches!(slot, Slot::Missing));
+        }
+    }
+
     /// The card's picture once it is loaded. The first call queues it.
     pub fn texture(&mut self, card: &GameCard) -> Option<TextureHandle> {
         let key = ArtKey::of(card)?;
@@ -211,8 +234,9 @@ fn work(
     let mut last_fetch: Option<Instant> = None;
     while let Ok(key) = queue.recv() {
         let shown = || wanted.lock().is_ok_and(|wanted| wanted.shown(&key));
+        let download = wanted.lock().is_ok_and(|wanted| wanted.download);
         let outcome = match &store {
-            Some(store) => load(store, &key, &mut last_fetch, shown),
+            Some(store) => load(store, &key, &mut last_fetch, shown, download),
             None => Outcome::Image(None),
         };
         if finished.send((key, outcome)).is_err() {
@@ -223,12 +247,13 @@ fn work(
 }
 
 /// A saved or cached picture loads at once; one that must be fetched is passed over when the
-/// card is no longer `shown`.
+/// card is no longer `shown`, and not fetched at all while downloading is off.
 fn load(
     store: &Store,
     key: &ArtKey,
     last_fetch: &mut Option<Instant>,
     shown: impl Fn() -> bool,
+    download: bool,
 ) -> Outcome {
     let Some(art) = store
         .card_art(&key.set, &key.number, &key.name, key.token, key.variant)
@@ -237,6 +262,9 @@ fn load(
     else {
         return Outcome::Image(None);
     };
+    if art.bytes.is_none() && !download {
+        return Outcome::Image(None);
+    }
     if art.bytes.is_none() && art.link.is_some() && !shown() {
         return Outcome::Skipped;
     }

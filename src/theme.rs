@@ -191,6 +191,9 @@ pub struct Appearance {
     /// Seconds the pointer rests before a card's text or another tooltip shows.
     pub tooltip_delay: f32,
     pub table: TableColour,
+    /// Whether card pictures are downloaded from Scryfall's image host; off, only pictures
+    /// already cached or saved show, and the rest keep their text tiles.
+    pub download_pictures: bool,
 }
 
 impl Default for Appearance {
@@ -200,6 +203,7 @@ impl Default for Appearance {
             scale: 1.0,
             tooltip_delay: 0.7,
             table: TableColour::Emerald,
+            download_pictures: true,
         }
     }
 }

@@ -335,6 +335,18 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             );
             ui.end_row();
 
+            ui.label("Card pictures");
+            ui.checkbox(
+                &mut appearance.download_pictures,
+                "Download card pictures from Scryfall",
+            )
+            .on_hover_text(
+                "Pictures come from Scryfall's image host, one at a time, and are kept in the \
+                 catalogue. Off, only pictures already kept or saved by you show, and other \
+                 cards keep their text tiles.",
+            );
+            ui.end_row();
+
             ui.label("Table");
             ui.horizontal_wrapped(|ui| {
                 for colour in theme::TableColour::ALL {

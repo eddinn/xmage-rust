@@ -158,7 +158,7 @@ impl Viewer {
         let sets = store.sets_newest_first()?;
         let deck_editor = Editor::new(&store)?;
         let lobby = Lobby::new(&store)?;
-        let appearance = store
+        let appearance: Appearance = store
             .setting(theme::APPEARANCE_SETTING)?
             .unwrap_or_default();
         let sounds: SoundSettings = store.setting(sounds::SETTING)?.unwrap_or_default();
@@ -175,7 +175,11 @@ impl Viewer {
             shown: None,
             shown_at: 0.0,
             brand: None,
-            images: CardImages::new(directory.clone()),
+            images: {
+                let mut images = CardImages::new(directory.clone());
+                images.set_download(appearance.download_pictures);
+                images
+            },
             directory,
             store,
             screen,
@@ -207,6 +211,7 @@ impl Viewer {
             Change::Appearance(appearance) => {
                 self.appearance = appearance;
                 theme::apply(context, &appearance);
+                self.images.set_download(appearance.download_pictures);
                 self.store
                     .save_setting(theme::APPEARANCE_SETTING, &appearance)
             }
