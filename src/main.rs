@@ -8,6 +8,7 @@ mod catalogue;
 mod client;
 mod deck;
 mod deck_editor;
+mod deck_generator;
 mod deck_list;
 mod deck_stats;
 mod draft_log;

@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText};
 use crate::card_images::CardImages;
 use crate::catalogue::{DeckSummary, Face, Printing, Store};
 use crate::deck::{Deck, Entry, Zone};
+use crate::deck_generator;
 use crate::deck_list::{self, ExportFormat, Format};
 use crate::deck_stats::{self, CURVE_STEPS, StatCard, Stats, TYPES};
 use crate::lands::{self, LandCard};
@@ -48,6 +49,15 @@ enum Dialog {
     /// A deck list pasted or typed in, as the stock clipboard import takes it.
     List(String),
     Lands(LandsDialog),
+    Generate(Box<GenerateDialog>),
+}
+
+/// The stock deck generator's choices: colours, size, format, and its options.
+struct GenerateDialog {
+    options: deck_generator::Options,
+    /// The format the cards must be legal in, by its place in [`FORMATS`]; none for any.
+    format: Option<usize>,
+    error: Option<String>,
 }
 
 /// The stock land dialog: counts of each basic, the deck size to fill, and the set to take
@@ -380,6 +390,19 @@ impl Editor {
                     Ok(dialog) => self.dialog = Some(Dialog::Lands(dialog)),
                     Err(error) => self.report(error),
                 }
+            }
+            if ui
+                .button("Generate…")
+                .on_hover_text(
+                    "A random deck in the colours you choose, as the stock client makes one.",
+                )
+                .clicked()
+            {
+                self.dialog = Some(Dialog::Generate(Box::new(GenerateDialog {
+                    options: deck_generator::Options::default(),
+                    format: None,
+                    error: None,
+                })));
             }
             if self.file.is_some() {
                 ui.weak("Waiting for the file dialog…");
@@ -942,7 +965,191 @@ impl Editor {
             Dialog::Unsaved(action) => self.confirm_switch(context, store, action),
             Dialog::List(text) => self.list_dialog(context, store, text),
             Dialog::Lands(lands) => self.show_lands(context, store, lands),
+            Dialog::Generate(dialog) => self.show_generate(context, store, *dialog),
         }
+    }
+
+    /// The stock deck generator: colours, size, format, the stock options and curve, and the
+    /// share of creatures, other spells and lands. The deck opens as a new, unsaved deck.
+    fn show_generate(
+        &mut self,
+        context: &egui::Context,
+        store: &Store,
+        mut dialog: GenerateDialog,
+    ) {
+        let mut generate = false;
+        let modal = egui::Modal::new(egui::Id::new("deck-generator")).show(context, |ui| {
+            ui.set_width(460.0);
+            ui.heading("Generate a deck");
+            ui.weak("Random cards in your colours, as the stock client's generator picks them.");
+            ui.add_space(6.0);
+            let options = &mut dialog.options;
+            egui::Grid::new("generator-grid")
+                .num_columns(2)
+                .spacing([14.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Colours");
+                    ui.horizontal(|ui| {
+                        for colour in lands::COLOURS {
+                            let on = options.colours.contains(&colour);
+                            let response = ui.add(
+                                egui::Button::new("")
+                                    .selected(on)
+                                    .min_size(egui::vec2(30.0, 28.0)),
+                            );
+                            mana::paint(
+                                ui.painter(),
+                                response.rect.center(),
+                                20.0,
+                                &colour.to_string(),
+                            );
+                            if response.clicked() {
+                                if on {
+                                    options.colours.retain(|chosen| *chosen != colour);
+                                } else {
+                                    options.colours.push(colour);
+                                }
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Deck size");
+                    ui.horizontal(|ui| {
+                        for size in [40, 60, 100] {
+                            ui.selectable_value(&mut options.size, size, size.to_string());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Legal in");
+                    egui::ComboBox::from_id_salt("generator-format")
+                        .selected_text(
+                            dialog
+                                .format
+                                .map_or("Any format", |index| FORMATS[index].name),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut dialog.format, None, "Any format");
+                            for (index, format) in FORMATS.iter().enumerate() {
+                                ui.selectable_value(&mut dialog.format, Some(index), format.name);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Mana curve");
+                    ui.horizontal(|ui| {
+                        for curve in deck_generator::Curve::ALL {
+                            ui.selectable_value(&mut options.curve, curve, curve.label());
+                        }
+                    });
+                    ui.end_row();
+                });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut options.singleton, "Singleton")
+                    .on_hover_text("Only one copy of each card other than basic lands.");
+                ui.checkbox(&mut options.artifacts, "Artifacts")
+                    .on_hover_text("Use artifacts and artifact creatures.");
+                ui.checkbox(&mut options.non_basic_lands, "Non-basic lands")
+                    .on_hover_text("Use lands of your colours besides basics.");
+                ui.checkbox(&mut options.colourless, "Colourless cards")
+                    .on_hover_text("Allow cards with no colour.");
+            });
+            egui::CollapsingHeader::new("Card types").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (label, share) in [
+                        ("Creatures", &mut options.creatures),
+                        ("Other spells", &mut options.others),
+                        ("Lands", &mut options.lands),
+                    ] {
+                        ui.label(label);
+                        ui.add(egui::DragValue::new(share).range(0..=100).suffix(" %"));
+                    }
+                });
+                let total = options.creatures + options.others + options.lands;
+                if total != 100 {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("These add up to {total} %; lands fill what's left."),
+                    );
+                }
+                if ui.button("Stock shares").clicked() {
+                    let defaults = deck_generator::Options::default();
+                    options.creatures = defaults.creatures;
+                    options.others = defaults.others;
+                    options.lands = defaults.lands;
+                }
+            });
+            if let Some(error) = &dialog.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                generate = ui
+                    .add_enabled(!options.colours.is_empty(), theme::primary("Generate"))
+                    .clicked();
+                ui.button("Cancel").clicked()
+            })
+            .inner
+        });
+        if modal.inner || modal.should_close() {
+            return;
+        }
+        if generate {
+            match self.generated_deck(store, &dialog) {
+                Ok(deck) => {
+                    let notice = (
+                        format!(
+                            "Generated a {}-card deck; save it to keep it.",
+                            deck.section(Zone::Main).total()
+                        ),
+                        false,
+                    );
+                    self.switch(Switch::Imported(deck, notice, Vec::new()), store, context);
+                    return;
+                }
+                Err(error) => dialog.error = Some(format!("{error:#}")),
+            }
+        }
+        self.dialog = Some(Dialog::Generate(Box::new(dialog)));
+    }
+
+    fn generated_deck(&self, store: &Store, dialog: &GenerateDialog) -> Result<Deck> {
+        let legality = dialog
+            .format
+            .map_or("vintage", |index| FORMATS[index].legality);
+        let pool = store.generator_pool(legality)?;
+        ensure!(
+            !pool.is_empty(),
+            "the catalogue has no format data yet; choose Refresh catalogue first"
+        );
+        let generated = deck_generator::generate(
+            &dialog.options,
+            &pool,
+            &mut deck_generator::Random::from_clock(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let colours: String = lands::COLOURS
+            .iter()
+            .filter(|colour| dialog.options.colours.contains(colour))
+            .collect();
+        let mut deck = new_deck();
+        deck.name = self.unused_name(&format!("Generated deck {colours}"));
+        for (index, copies) in &generated.cards {
+            let card = &pool[*index];
+            let found = match store.card_by_printing_full(&card.set, &card.number)? {
+                Some(found) => Some(found),
+                None => store.preferred_printing(&card.name)?,
+            };
+            if let Some((printing, faces)) = found {
+                deck.add(Zone::Main, &printing, &faces, *copies)?;
+            }
+        }
+        for (count, name) in generated.basics.iter().zip(lands::BASICS) {
+            if *count > 0
+                && let Some((printing, faces)) = store.preferred_printing(name)?
+            {
+                deck.add(Zone::Main, &printing, &faces, *count as u16)?;
+            }
+        }
+        Ok(deck)
     }
 
     fn lands_dialog(&self, store: &Store) -> Result<LandsDialog> {

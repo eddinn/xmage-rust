@@ -1065,6 +1065,39 @@ impl Store {
             .transpose()
     }
 
+    /// Every card legal in a format (a Scryfall legality key such as "modern"), each by its
+    /// preferred printing, for the deck generator. Needs the deck rules a refresh stores.
+    pub fn generator_pool(&self, legality: &str) -> Result<Vec<crate::deck_generator::PoolCard>> {
+        let mut statement = self.0.prepare(
+            "SELECT p.name, p.set_code, p.number, p.type_line, p.mana_value,
+                    coalesce(json_extract(p.faces, '$[0].mana_cost'), ''),
+                    coalesce(json_extract(r.rules, '$.identity'), '')
+             FROM (SELECT name, set_code, number, type_line, mana_value, faces,
+                          ROW_NUMBER() OVER (
+                              PARTITION BY name
+                              ORDER BY preference DESC, released DESC, set_code, number
+                          ) AS rank
+                   FROM printings WHERE token = 0) AS p
+             JOIN card_rules AS r ON r.name = p.name
+             WHERE p.rank = 1
+               AND json_extract(r.rules, '$.legal.' || ?1) IN ('legal', 'restricted')",
+        )?;
+        let cards = statement
+            .query_map([legality], |row| {
+                Ok(crate::deck_generator::PoolCard {
+                    name: row.get(0)?,
+                    set: row.get(1)?,
+                    number: row.get(2)?,
+                    type_line: row.get(3)?,
+                    mana_value: row.get(4)?,
+                    cost: row.get(5)?,
+                    identity: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(cards)
+    }
+
     /// Every card's name, for matching names from deck lists.
     pub fn card_names(&self) -> Result<Vec<String>> {
         let mut statement = self
