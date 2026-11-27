@@ -275,7 +275,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - **Sounds**: the four groups and match music (1.11).
 - **Network**: server, port, user name, remembered password (stored unencrypted).
 
-Rust client: **Phase stops** covers the phases-and-priority tab and the mana and hand settings; `askMoveToGraveOrder` is always off, `autoTargetLevel` always 1, `avatarId` always 0. Done in the Rust client on the Preferences screen: interface size, dark, light or system theme, sounds, key rebinding, tooltip delay, the auto-target and graveyard-order settings. Backgrounds, image options and the avatar remain.
+Rust client: **Phase stops** covers the phases-and-priority tab and the mana and hand settings; `askMoveToGraveOrder` is always off, `autoTargetLevel` always 1, `avatarId` always 0. Done in the Rust client on the Preferences screen: interface size, dark, light or system theme, sounds, key rebinding, tooltip delay, the auto-target and graveyard-order settings. Done too: a table colour among five felts, in place of the stock background pictures. Image options and the avatar remain.
 
 ## 5. Main window
 

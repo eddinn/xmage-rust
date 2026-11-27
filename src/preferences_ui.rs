@@ -334,6 +334,40 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                     .suffix(" s"),
             );
             ui.end_row();
+
+            ui.label("Table");
+            ui.horizontal_wrapped(|ui| {
+                for colour in theme::TableColour::ALL {
+                    let (center, edge) = colour.felt();
+                    let selected = appearance.table == colour;
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(58.0, 36.0), egui::Sense::click());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 6.0_f32, edge);
+                    painter.rect_filled(rect.shrink(6.0), 4.0_f32, center);
+                    painter.rect_stroke(
+                        rect,
+                        6.0_f32,
+                        egui::Stroke::new(
+                            if selected { 2.5_f32 } else { 1.0 },
+                            if selected {
+                                theme::palette().accent
+                            } else {
+                                theme::palette().border
+                            },
+                        ),
+                        egui::StrokeKind::Outside,
+                    );
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(colour.label())
+                        .clicked()
+                    {
+                        appearance.table = colour;
+                    }
+                }
+            });
+            ui.end_row();
         });
     ui.add_space(8.0);
     ui.label(

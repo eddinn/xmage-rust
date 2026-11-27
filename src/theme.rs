@@ -2,7 +2,7 @@
 //! scale, the interface size, and small building blocks shared by every screen (pills, raised
 //! cards, the battlefield felt).
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Mesh, RichText, Shadow, Stroke,
@@ -23,8 +23,59 @@ pub const ACCENT_DEEP: Color32 = Color32::from_rgb(14, 110, 80);
 pub const INFO: Color32 = Color32::from_rgb(96, 165, 250);
 pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
 pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
-const FELT_CENTER: Color32 = Color32::from_rgb(19, 42, 37);
-const FELT_EDGE: Color32 = Color32::from_rgb(8, 14, 15);
+
+/// The table's colour, as MTG Arena offers battlefields and the stock client backgrounds:
+/// each a felt that glows in the middle and darkens toward the edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TableColour {
+    #[default]
+    Emerald,
+    Sapphire,
+    Crimson,
+    Violet,
+    Slate,
+}
+
+impl TableColour {
+    pub const ALL: [Self; 5] = [
+        Self::Emerald,
+        Self::Sapphire,
+        Self::Crimson,
+        Self::Violet,
+        Self::Slate,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Emerald => "Emerald",
+            Self::Sapphire => "Sapphire",
+            Self::Crimson => "Crimson",
+            Self::Violet => "Violet",
+            Self::Slate => "Slate",
+        }
+    }
+
+    /// The felt's colour in the middle and at the edges.
+    pub fn felt(self) -> (Color32, Color32) {
+        match self {
+            Self::Emerald => (Color32::from_rgb(19, 42, 37), Color32::from_rgb(8, 14, 15)),
+            Self::Sapphire => (Color32::from_rgb(20, 34, 58), Color32::from_rgb(7, 11, 20)),
+            Self::Crimson => (Color32::from_rgb(52, 22, 26), Color32::from_rgb(16, 8, 10)),
+            Self::Violet => (Color32::from_rgb(40, 26, 56), Color32::from_rgb(13, 9, 19)),
+            Self::Slate => (Color32::from_rgb(36, 39, 44), Color32::from_rgb(11, 12, 14)),
+        }
+    }
+
+    fn index(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|colour| *colour == self)
+            .unwrap_or(0) as u8
+    }
+}
+
+/// The table colour in use, set with the appearance.
+static TABLE_COLOUR: AtomicU8 = AtomicU8::new(0);
 
 /// The colours of one theme. The game table keeps the dark colours in either theme, as a
 /// felt does, so the constants above stay for it; every other screen asks [`palette`].
@@ -139,6 +190,7 @@ pub struct Appearance {
     pub scale: f32,
     /// Seconds the pointer rests before a card's text or another tooltip shows.
     pub tooltip_delay: f32,
+    pub table: TableColour,
 }
 
 impl Default for Appearance {
@@ -147,6 +199,7 @@ impl Default for Appearance {
             theme: ThemeChoice::Dark,
             scale: 1.0,
             tooltip_delay: 0.7,
+            table: TableColour::Emerald,
         }
     }
 }
@@ -286,6 +339,7 @@ fn style(palette: &Palette, appearance: &Appearance) -> egui::Style {
 
 /// Installs both themes, the chosen one, the interface size and the tooltip delay.
 pub fn apply(context: &egui::Context, appearance: &Appearance) {
+    TABLE_COLOUR.store(appearance.table.index(), Ordering::Relaxed);
     context.set_style_of(egui::Theme::Dark, style(&DARK, appearance));
     context.set_style_of(egui::Theme::Light, style(&LIGHT, appearance));
     context.set_theme(match appearance.theme {
@@ -362,6 +416,11 @@ pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
 /// The table surface: a soft radial glow that darkens toward the edges, like baize under light.
 pub fn paint_felt(painter: &egui::Painter, rect: egui::Rect) {
     const COLUMNS: usize = 16;
+    let colour = TableColour::ALL
+        .get(usize::from(TABLE_COLOUR.load(Ordering::Relaxed)))
+        .copied()
+        .unwrap_or_default();
+    let (center, edge) = colour.felt();
     const ROWS: usize = 10;
     let mut mesh = Mesh::default();
     for row in 0..=ROWS {
@@ -374,7 +433,7 @@ pub fn paint_felt(painter: &egui::Painter, rect: egui::Rect) {
                     rect.left() + u * rect.width(),
                     rect.top() + v * rect.height(),
                 ),
-                mix(FELT_CENTER, FELT_EDGE, shade),
+                mix(center, edge, shade),
             );
         }
     }
