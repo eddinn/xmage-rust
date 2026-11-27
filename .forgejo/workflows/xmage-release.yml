@@ -1,0 +1,44 @@
+# Forgejo Actions on ci0: once a day, look for an XMage release newer than the one this client
+# speaks. XMage servers accept only their exact client version, so a new release means a client
+# update. When one appears, the run compares the client's protocol with the new release, prints
+# the differences, and fails, which mails the repository owner.
+name: XMage release watch
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+enable-email-notifications: true
+
+jobs:
+  watch:
+    name: Look for a new XMage release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare with the latest release
+        id: watch
+        run: python3 tools/xmage-release/watch.py
+      - name: Install Rust and a JDK
+        if: steps.watch.outputs.changed == 'true'
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain 1.100.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if ! command -v javac >/dev/null; then
+            sudo=$(command -v sudo || true)
+            $sudo apt-get update -qq
+            $sudo apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless
+          fi
+      - name: Compare the protocol with the new release
+        if: steps.watch.outputs.changed == 'true'
+        run: |
+          cargo build --release --locked
+          python3 tools/xmage-release/drift.py --zip "${{ steps.watch.outputs.zip }}" || true
+      - name: Ask for a client update
+        if: steps.watch.outputs.changed == 'true'
+        run: |
+          echo "New XMage ${{ steps.watch.outputs.summary }}: update the client (README: Keeping up with XMage releases)."
+          exit 1

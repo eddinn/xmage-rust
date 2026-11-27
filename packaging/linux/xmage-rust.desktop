@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=XMage Rust
+GenericName=Card game client
+Comment=Play on XMage servers and keep a local card catalogue
+Exec=xmage-rust
+Icon=xmage-rust
+Terminal=false
+Categories=Game;CardGame;
+StartupWMClass=xmage-rust

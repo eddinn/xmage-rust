@@ -5,9 +5,9 @@ use crate::deck::{Deck, Section, Zone};
 use crate::game::{GamePreferences, ManaColor, PlayerAction, STOPS};
 use crate::java::{write_string, write_utf};
 use crate::lobby::{
-    CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, MULLIGANS, MatchOptions, SKILL_LEVELS,
+    Attack, CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, MULLIGANS, MatchOptions, Range, SKILL_LEVELS,
 };
-use crate::tournament::TournamentOptions;
+use crate::tournament::{DraftTiming, TournamentOptions};
 
 pub struct Class {
     name: &'static str,
@@ -530,6 +530,139 @@ pub fn uuid(value: uuid::Uuid) -> Out<'static> {
     )
 }
 
+/// Every class the client writes. `tools/xmage-release/drift.py` compares them with an XMage
+/// release, since the server rejects a class whose serialization ID or fields changed.
+const CLASSES: [&Class; 43] = [
+    &REQUEST,
+    &RESPONSE,
+    &REMOTE,
+    &INTERNAL,
+    &RPC,
+    &LOCATOR,
+    &HOME,
+    &CLIENT,
+    &MAP,
+    &LIST,
+    &STRINGS,
+    &OBJECTS,
+    &UUID,
+    &VERSION,
+    &PREFERENCES,
+    &USER_STEPS,
+    &STEPS,
+    &ENUM,
+    &PLAYER_ACTION,
+    &MANA_TYPE,
+    &DRAFT_TIMING,
+    &TOURNAMENT_OPTIONS,
+    &LIMITED_OPTIONS,
+    &DRAFT_OPTIONS,
+    &PLAYER_TYPE,
+    &ATTACK,
+    &RANGE,
+    &BUFFER_TIME,
+    &TIME_LIMIT,
+    &SKILL,
+    &MULLIGAN,
+    &BOOLEAN,
+    &NUMBER,
+    &INTEGER,
+    &EMPTY_SET,
+    &MATCH_OPTIONS,
+    &DECK_LISTS,
+    &DECK_CARD,
+    &CUBE_DECK,
+    &MAGE_OBJECT,
+    &CARD_IMPL,
+    &MOCK_CARD,
+    &HASH_SET,
+];
+
+/// Classes the client writes with only the fields it needs, for cube decks; Java gives the
+/// fields left out their default values. The drift check accepts new fields in these.
+const PARTIAL: [&Class; 4] = [&CUBE_DECK, &MAGE_OBJECT, &CARD_IMPL, &MOCK_CARD];
+
+/// The enum constants the client can send for an enum class.
+fn sent_constants(class: &Class) -> Vec<&'static str> {
+    fn codes<T>(table: &[(T, &'static str)]) -> Vec<&'static str> {
+        table.iter().map(|(_, code)| *code).collect()
+    }
+    match class.name {
+        name if name == PLAYER_TYPE.name => std::iter::once("HUMAN")
+            .chain(
+                [
+                    ComputerKind::Mad,
+                    ComputerKind::MonteCarlo,
+                    ComputerKind::DraftBot,
+                ]
+                .map(ComputerKind::protocol_name),
+            )
+            .collect(),
+        // Every action the client sends; a new `PlayerAction` belongs here too.
+        name if name == PLAYER_ACTION.name => [
+            PlayerAction::NextTurn,
+            PlayerAction::EndStep,
+            PlayerAction::NextMain,
+            PlayerAction::OwnTurn,
+            PlayerAction::StackResolved,
+            PlayerAction::BeforeOwnTurn,
+            PlayerAction::CancelSkip,
+            PlayerAction::HoldPriority,
+            PlayerAction::ReleasePriority,
+            PlayerAction::Undo,
+            PlayerAction::Rollback(0),
+            PlayerAction::ApproveRollback,
+            PlayerAction::DenyRollback,
+            PlayerAction::Concede,
+            PlayerAction::ViewDeck(uuid::Uuid::nil()),
+            PlayerAction::ViewSideboard(uuid::Uuid::nil()),
+        ]
+        .map(PlayerAction::name)
+        .to_vec(),
+        name if name == MANA_TYPE.name => ManaColor::ALL.map(ManaColor::name).to_vec(),
+        name if name == DRAFT_TIMING.name => {
+            DraftTiming::ALL.map(DraftTiming::protocol_name).to_vec()
+        }
+        name if name == ATTACK.name => Attack::ALL.map(Attack::protocol_name).to_vec(),
+        name if name == RANGE.name => Range::ALL.map(Range::protocol_name).to_vec(),
+        name if name == BUFFER_TIME.name => codes(&CLOCK_BUFFER),
+        name if name == TIME_LIMIT.name => codes(&CLOCK_MINUTES),
+        name if name == SKILL.name => codes(&SKILL_LEVELS),
+        name if name == MULLIGAN.name => codes(&MULLIGANS),
+        _ => Vec::new(),
+    }
+}
+
+/// The classes and enum constants the client writes, one item per line, in the format
+/// `tools/xmage-release/Schema.java` prints for an XMage release.
+pub fn protocol_schema() -> String {
+    let mut lines = Vec::new();
+    for class in CLASSES {
+        lines.push(format!(
+            "class {} {:016x} {} {}",
+            class.name,
+            class.uid,
+            class.flags,
+            class.parent.map_or("-", |parent| parent.name)
+        ));
+        if PARTIAL.iter().any(|partial| partial.name == class.name) {
+            lines.push("partial".to_owned());
+        }
+        lines.extend(
+            class
+                .fields
+                .iter()
+                .map(|(name, kind)| format!("field {name} {kind}")),
+        );
+        lines.extend(
+            sent_constants(class)
+                .into_iter()
+                .map(|constant| format!("sends {constant}")),
+        );
+    }
+    lines.join("\n") + "\n"
+}
+
 pub fn human_seat() -> Out<'static> {
     Out::Enum(&PLAYER_TYPE, "HUMAN")
 }
@@ -802,17 +935,35 @@ pub fn deck_lists(deck: &Deck) -> Out<'_> {
     )
 }
 
+/// The client's `MageVersion`, from `client::VERSION`. XMage compares major, minor, release and
+/// release info and ignores the build time.
 pub fn version() -> Out<'static> {
+    let (major, minor, release, info) = version_parts(crate::client::VERSION);
     record(
         &VERSION,
         vec![
-            ("major", Int(1)),
-            ("minor", Int(4)),
-            ("release", Int(63)),
+            ("major", Int(major)),
+            ("minor", Int(minor)),
+            ("release", Int(release)),
             ("buildTime", Text("")),
-            ("releaseInfo", Text("V2")),
+            ("releaseInfo", Text(info)),
         ],
     )
+}
+
+/// Splits "1.4.63-V2" into its numbers and release info.
+fn version_parts(version: &'static str) -> (i32, i32, i32, &'static str) {
+    let (numbers, info) = version
+        .split_once('-')
+        .expect("VERSION reads MAJOR.MINOR.RELEASE-INFO");
+    let numbers: Vec<i32> = numbers
+        .split('.')
+        .map(|part| part.parse().expect("VERSION numbers are integers"))
+        .collect();
+    let [major, minor, release] = numbers[..] else {
+        panic!("VERSION has three numbers");
+    };
+    (major, minor, release, info)
 }
 
 pub fn guest_preferences(preferences: GamePreferences) -> Out<'static> {
@@ -1029,6 +1180,42 @@ mod tests {
         callback.write(&mut bytes)?;
         let value = Reader::new(bytes.as_slice())?.read_object()?;
         crate::wire::decode_callback(&value)?.context("callback was ignored")
+    }
+
+    #[test]
+    fn the_schema_export_lists_every_class_the_client_writes() {
+        // Classes defined outside this test module, which all go on the wire.
+        let source = include_str!("jwrite.rs");
+        let outside_tests = &source[..source.find("#[cfg(test)]").expect("tests exist")];
+        let defined = outside_tests.matches("\nclass!(").count();
+        assert_eq!(defined, CLASSES.len());
+        let schema = protocol_schema();
+        assert_eq!(schema.matches("\nclass ").count() + 1, CLASSES.len());
+        assert!(schema.contains("class mage.game.match.MatchOptions a52b0ce5e5f1cc4a 2 -\n"));
+        assert!(schema.contains("sends PASS_PRIORITY_UNTIL_NEXT_TURN\n"));
+        assert!(schema.contains("sends MIN__25\n"));
+    }
+
+    #[test]
+    fn the_handshake_version_comes_from_the_client_version() {
+        assert_eq!(version_parts("1.4.63-V2"), (1, 4, 63, "V2"));
+        assert_eq!(
+            version_parts(crate::client::VERSION).3,
+            crate::client::VERSION
+                .rsplit('-')
+                .next()
+                .unwrap_or_default()
+        );
+    }
+
+    #[test]
+    fn the_watched_xmage_release_is_the_one_the_client_speaks() {
+        let known = include_str!("../tools/xmage-release/known.json");
+        let tag = format!(
+            "\"tag\": \"xmage_{}\"",
+            crate::client::VERSION.replace('-', "")
+        );
+        assert!(known.contains(&tag), "{known} lacks {tag}");
     }
 
     #[test]

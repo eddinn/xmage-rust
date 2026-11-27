@@ -136,6 +136,8 @@ struct Viewer {
     /// The page on screen and when it appeared, so a new page fades in.
     shown: Option<(Screen, bool, bool, bool)>,
     shown_at: f64,
+    /// The app icon in the header, uploaded on the first frame.
+    brand: Option<egui::TextureHandle>,
 }
 
 impl Viewer {
@@ -154,6 +156,7 @@ impl Viewer {
         Ok(Self {
             shown: None,
             shown_at: 0.0,
+            brand: None,
             images: CardImages::new(directory.clone()),
             directory,
             store,
@@ -307,17 +310,12 @@ impl Viewer {
             )
             .show(context, |ui| {
                 ui.horizontal(|ui| {
-                    // A small brand mark: an accent tile with the X of XMage.
-                    let (mark, _) =
-                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-                    ui.painter().rect_filled(mark, 7.0_f32, ACCENT);
-                    ui.painter().text(
-                        mark.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "X",
-                        egui::FontId::proportional(16.0),
-                        GROUND,
-                    );
+                    // The app icon as the brand mark.
+                    let mark = self
+                        .brand
+                        .get_or_insert_with(|| theme::brand_mark(context))
+                        .id();
+                    ui.add(egui::Image::new((mark, egui::vec2(28.0, 28.0))));
                     ui.label(
                         RichText::new("XMage Rust")
                             .strong()

@@ -94,9 +94,15 @@ fn run() -> Result<()> {
     if args.next_if_eq("catalogue").is_some() {
         return viewer::command(args, false);
     }
+    // For tools/xmage-release/drift.py: the Java classes and enum names this client writes.
+    if args.next_if_eq("protocol-schema").is_some() {
+        ensure!(args.peek().is_none(), "protocol-schema takes no arguments");
+        print!("{}", jwrite::protocol_schema());
+        return Ok(());
+    }
     let Some(args) = arguments(args).with_context(|| USAGE)? else {
         println!(
-            "{USAGE}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       xmage-rust protocol-schema",
             viewer::DESKTOP_USAGE,
             viewer::USAGE
         );

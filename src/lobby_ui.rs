@@ -1242,7 +1242,10 @@ impl Lobby {
     }
 
     fn show_connection(&mut self, ui: &mut egui::Ui) {
-        ui.weak("Connect to an XMage 1.4.63-V2 server.");
+        ui.weak(format!(
+            "Connect to an XMage {} server.",
+            crate::client::VERSION
+        ));
         ui.add_space(12.0);
         let mut connect = false;
         const INPUT_WIDTH: f32 = 320.0;

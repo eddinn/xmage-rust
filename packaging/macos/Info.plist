@@ -10,6 +10,8 @@
   <string>xmage-rust.desktop</string>
   <key>CFBundleExecutable</key>
   <string>xmage-rust</string>
+  <key>CFBundleIconFile</key>
+  <string>xmage-rust</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

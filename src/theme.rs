@@ -172,42 +172,36 @@ pub fn ease_in(elapsed: f64, seconds: f64) -> f32 {
     egui::emath::easing::cubic_out((elapsed / seconds).clamp(0.0, 1.0) as f32)
 }
 
-/// The window and taskbar icon: the brand mark, an emerald rounded square with a dark X.
+/// The app icon, drawn by `packaging/icons/make_icons.py`: two emerald cards crossed into an
+/// X on the dark tile. The packages carry the same picture as .ico and .icns files.
+const ICON: &[u8] = include_bytes!("../packaging/icons/xmage-rust-256.png");
+const BRAND_MARK: &[u8] = include_bytes!("../packaging/icons/xmage-rust-64.png");
+
+fn bundled_picture(bytes: &[u8]) -> image::RgbaImage {
+    image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .expect("the bundled icon is a PNG")
+        .into_rgba8()
+}
+
+/// The window and taskbar icon.
 pub fn app_icon() -> egui::IconData {
-    const SIZE: u32 = 64;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    let (radius, half, stroke) = (14.0_f32, SIZE as f32 / 2.0, 6.5_f32);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            // Distance outside the rounded square, for a soft edge.
-            let qx = ((px - half).abs() - (half - 2.0 - radius)).max(0.0);
-            let qy = ((py - half).abs() - (half - 2.0 - radius)).max(0.0);
-            let outside = qx.hypot(qy) - radius;
-            let coverage = (0.5 - outside).clamp(0.0, 1.0);
-            // Distance to either diagonal of the X, kept inside the square's middle.
-            let (dx, dy) = (px - half, py - half);
-            let diagonal = (dx - dy).abs().min((dx + dy).abs()) / std::f32::consts::SQRT_2;
-            let inside_x = dx.abs() < 17.0 && dy.abs() < 17.0;
-            let ink = if inside_x {
-                (stroke / 2.0 + 0.5 - diagonal).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let color = mix(ACCENT, BACKGROUND, ink);
-            rgba.extend_from_slice(&[
-                color.r(),
-                color.g(),
-                color.b(),
-                (coverage * 255.0).round() as u8,
-            ]);
-        }
-    }
+    let picture = bundled_picture(ICON);
     egui::IconData {
-        rgba,
-        width: SIZE,
-        height: SIZE,
+        width: picture.width(),
+        height: picture.height(),
+        rgba: picture.into_raw(),
     }
+}
+
+/// The icon as a texture for the header's brand mark.
+pub fn brand_mark(context: &egui::Context) -> egui::TextureHandle {
+    let picture = bundled_picture(BRAND_MARK);
+    let size = [picture.width() as usize, picture.height() as usize];
+    context.load_texture(
+        "brand-mark",
+        egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw()),
+        egui::TextureOptions::LINEAR,
+    )
 }
 
 #[cfg(test)]
@@ -225,18 +219,20 @@ mod tests {
     }
 
     #[test]
-    fn the_app_icon_is_an_emerald_tile_with_a_dark_x() {
+    fn the_app_icon_is_the_crossed_cards_on_a_rounded_tile() {
         let icon = app_icon();
         assert_eq!(
             (icon.width, icon.height, icon.rgba.len()),
-            (64, 64, 64 * 64 * 4)
+            (256, 256, 256 * 256 * 4)
         );
-        let pixel = |x: usize, y: usize| &icon.rgba[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
-        assert_eq!(pixel(0, 0)[3], 0, "corners are transparent");
-        assert_eq!(
-            pixel(32, 32)[..3],
-            [BACKGROUND.r(), BACKGROUND.g(), BACKGROUND.b()]
+        let pixel = |x: usize, y: usize| &icon.rgba[(y * 256 + x) * 4..(y * 256 + x) * 4 + 4];
+        assert_eq!(pixel(0, 0)[3], 0, "the tile's corners are transparent");
+        // The middle of the front card is emerald and opaque.
+        let middle = pixel(128, 133);
+        assert_eq!(middle[3], 255);
+        assert!(
+            middle[1] > middle[0] + 60 && middle[1] > middle[2],
+            "{middle:?}"
         );
-        assert_eq!(pixel(32, 8), &[ACCENT.r(), ACCENT.g(), ACCENT.b(), 255]);
     }
 }

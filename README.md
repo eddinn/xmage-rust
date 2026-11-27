@@ -2,6 +2,27 @@
 
 Rust client for XMage **1.4.63-V2** servers. The headless commands read live tables, server capabilities, and lobby chat as a guest. The desktop client supports guest and registered sessions, matches, and Constructed, Draft, Sealed, and Jumpstart tournaments. It also searches printings, displays card and token artwork, and edits local decks. The client requires no Java runtime.
 
+## Install
+
+The client runs on Windows, macOS, and Linux. The [Build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/build.yml) on the GitHub mirror packages each platform when a `v*` tag is pushed or the workflow is started by hand. Open a finished run while signed in to GitHub and download its artifact. No tagged release has been published yet.
+
+**Windows.** Unzip `xmage-rust-windows-x86_64.zip` and open `xmage-rust.exe`. The file carries the app icon. Windows may warn about an app from an unknown publisher, since the build isn't signed. Run the same file from PowerShell or Command Prompt with `--lobby` or `--once` to print to that window.
+
+**macOS.** Unzip `xmage-rust-macos-universal.zip` and move **XMage Rust** to Applications. The app runs natively on Apple silicon and Intel Macs. The build isn't signed, so open it the first time with Control-click and **Open**. This package hasn't been tried on a Mac yet.
+
+**Linux.** Unpack the archive, then install the program, its icon, and a menu entry for your user:
+
+```sh
+mkdir -p xmage-rust && tar -xzf xmage-rust-linux-x86_64.tar.gz -C xmage-rust
+cd xmage-rust
+install -Dm755 xmage-rust ~/.local/bin/xmage-rust
+install -Dm644 xmage-rust.png ~/.local/share/icons/hicolor/256x256/apps/xmage-rust.png
+mkdir -p ~/.local/share/applications
+sed "s|^Exec=.*|Exec=$HOME/.local/bin/xmage-rust|" xmage-rust.desktop > ~/.local/share/applications/xmage-rust.desktop
+```
+
+**XMage Rust** then appears in the application menu. To build from source on any of the three, install Rust 1.88 or later and run `cargo build --release --locked`. On Windows, Rust's MSVC toolchain and the Windows SDK it installs supply the resource compiler that embeds the icon.
+
 ## Run
 
 Build with Cargo and choose an unused guest username.
@@ -18,7 +39,7 @@ cargo build --release --locked
 
 ## Desktop lobby
 
-Build and launch from a graphical Linux or WSLg session.
+Open the installed app, or build and launch it from a terminal. On Linux this needs a graphical session; WSLg works.
 
 ```sh
 cargo build --release --locked
@@ -73,7 +94,7 @@ See the [feature parity notes](docs/xmage-client-workflows.md#feature-parity) fo
 
 ## Card catalogue
 
-Open the desktop viewer from a graphical Linux or WSLg session.
+The same window opens on the catalogue with:
 
 ```sh
 ./target/release/xmage-rust catalogue
@@ -85,7 +106,7 @@ Select a printing, choose its face when applicable, paste a direct PNG, JPEG, We
 
 The catalogue also keeps Scryfall's image link for each printing and face. When a card first appears in a match, the client downloads its image from Scryfall's image host, one card at a time, and stores it in the catalogue. An image you saved yourself takes priority. Select **Refresh catalogue** once to add image links to a catalogue downloaded before this feature. Cards without an image keep a text tile with their name, types, and mana cost.
 
-On Linux and WSL, the SQLite database is stored under `$XDG_DATA_HOME/xmage-rust` or `~/.local/share/xmage-rust`. Use `catalogue --data-dir DIRECTORY` for a different location. Run `catalogue --sync` to refresh metadata from the terminal, or `catalogue --import FILE` to load a local Scryfall-format JSONL or JSONL.GZ export.
+The SQLite database is stored under `%LOCALAPPDATA%\xmage-rust` on Windows, `~/Library/Application Support/xmage-rust` on macOS, and `$XDG_DATA_HOME/xmage-rust` or `~/.local/share/xmage-rust` on Linux and WSL. Use `catalogue --data-dir DIRECTORY` for a different location. Run `catalogue --sync` to refresh metadata from the terminal, or `catalogue --import FILE` to load a local Scryfall-format JSONL or JSONL.GZ export.
 
 ## Deck editor
 
@@ -95,8 +116,44 @@ Enter a deck name and select **Save deck**. Use **Saved decks** to switch decks.
 
 Choose **Import .dck** or **Export .dck** and paste the file path. On WSL, you can also paste a Windows drive path. Export requires explicit permission to replace an existing file. Imported entries missing from the local catalogue remain in the deck with their original printing identifiers.
 
+## Keeping up with XMage releases
+
+XMage servers accept only clients of their exact version, and XMage releases every few weeks: 1.4.62-V1 on 2026-10-03, 1.4.63-V1 on 2026-10-31, and 1.4.63-V2 on 2026-11-17. Each release therefore needs a client update. The release the client speaks is `VERSION` in `src/client.rs`, recorded with the launcher's build name in `tools/xmage-release/known.json`. A test keeps the two in step.
+
+Once a day the **XMage release watch** workflow on ci0 compares them with the latest release on GitHub and with the build the XMage launcher installs from `xmage.today`, which public servers such as Beta follow. When either is newer, the run compares the client's protocol with that release, prints the differences, and fails, so its owner gets mail. The same check runs by hand:
+
+```sh
+python3 tools/xmage-release/watch.py
+```
+
+```text
+Client speaks:    xmage_1.4.63V2 (launcher build 1.4.63-dev (2026-11-17 18-06))
+Latest on GitHub: xmage_1.4.63V2
+Launcher build:   1.4.63-dev (2026-11-17 18-06)
+No new XMage release.
+```
+
+The drift check lists every class the client writes whose serialization ID, stream flags, parent, or fields differ in a release, and every enum constant the client sends that the release lacks. It needs a JDK, version 8 or later, and downloads the release archive once, about 255 MB, into `~/.cache/xmage-rust/releases`. XMage is MIT-licensed.
+
+```sh
+cargo build --release --locked
+python3 tools/xmage-release/drift.py --zip https://github.com/magefree/mage/releases/download/xmage_1.4.63V2/mage-full_1.4.63-dev_2026-11-17_18-06.zip
+```
+
+```text
+No differences: 43 classes and 69 enum constants match the release.
+```
+
+`--release-dir` takes an unpacked XMage install instead. When a release arrives:
+
+1. Run `drift.py` against the archive the watch run names.
+2. Set `VERSION` in `src/client.rs` to the new version, such as `1.4.64-V1`. The login handshake and the lobby text take the version from it.
+3. Update the class descriptors in `src/jwrite.rs` that the report names, and handle any new enum constants. Run `drift.py` again until it reports no differences.
+4. Record the new tag and launcher build in `tools/xmage-release/known.json` and update the version in this README.
+5. Run `cargo test --locked`, play a game against the new release's stock server and on Beta, then commit and push.
+
 ## Verify
 
-`cargo test --locked` checks Java serialization framing, modified UTF-8, lobby match and deck payloads, list decoding, end-of-game, game-error and sideboard-view callbacks, deck-list grouping, Limited and Jumpstart pools, XMage deck round-tripping, multiface card naming, rules-text entities, server profiles, card image links and image matching, battlefield rows, piles, tapped-card rotation, rounded card pictures, fixed seat regions and card fitting, the hand fan, card and arrow animation, arrows, keyword detection and icon glyphs, player counters and designations, and deck storage across database reopen. For a lobby integration check, run `--lobby` against a stock 1.4.63-V2 server with guest login enabled. For a chat check, send a message from a second client after at least two server lease intervals and confirm it appears in the Rust client's output.
+`cargo test --locked` checks Java serialization framing, modified UTF-8, lobby match and deck payloads, list decoding, end-of-game, game-error and sideboard-view callbacks, deck-list grouping, Limited and Jumpstart pools, XMage deck round-tripping, multiface card naming, rules-text entities, server profiles, card image links and image matching, battlefield rows, piles, tapped-card rotation, rounded card pictures, fixed seat regions and card fitting, the hand fan, card and arrow animation, arrows, keyword detection and icon glyphs, player counters and designations, the app icon, the protocol schema export and the version handshake, and deck storage across database reopen. For a lobby integration check, run `--lobby` against a stock 1.4.63-V2 server with guest login enabled. For a chat check, send a message from a second client after at least two server lease intervals and confirm it appears in the Rust client's output.
 
 Native server support is planned. The stock-client workflows for table creation, the card catalogue, image downloads, and deck editing are documented in [XMage client workflows](docs/xmage-client-workflows.md).

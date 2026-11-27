@@ -60,7 +60,8 @@ jobs:
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           app="XMage Rust.app"
-          mkdir -p "$app/Contents/MacOS"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp packaging/icons/xmage-rust.icns "$app/Contents/Resources/"
           lipo -create -output "$app/Contents/MacOS/xmage-rust" \
             target/aarch64-apple-darwin/release/xmage-rust \
             target/x86_64-apple-darwin/release/xmage-rust
@@ -71,7 +72,10 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked
-          tar -czf xmage-rust-linux-x86_64.tar.gz -C target/release xmage-rust -C ../.. README.md LICENSE
+          # The archive carries a desktop entry and the icon; the README shows where they go.
+          tar -czf xmage-rust-linux-x86_64.tar.gz --transform 's/xmage-rust-256.png/xmage-rust.png/' \
+            -C target/release xmage-rust -C ../.. README.md LICENSE \
+            -C packaging/linux xmage-rust.desktop -C ../icons xmage-rust-256.png
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
