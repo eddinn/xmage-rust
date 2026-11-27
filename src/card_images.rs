@@ -1,9 +1,12 @@
 //! Loads card pictures for the board without blocking the interface. A worker thread reads
 //! the catalogue's saved or cached image first and otherwise fetches the printing's Scryfall
-//! image once, then caches it. Fetches run one at a time, as Scryfall's guidelines ask.
+//! image once, then caches it. Fetches run one at a time, as Scryfall's guidelines ask, and
+//! a card that has left the screen before its turn is not fetched, so paging through the
+//! catalogue or a draft shows the new page's pictures first.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,6 +23,8 @@ const MAX_TEXTURES: usize = 240;
 const FETCH_SPACING: Duration = Duration::from_millis(100);
 /// Scryfall limits a client for 30 seconds after an HTTP 429 response.
 const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(30);
+/// A waiting card not drawn for this many frames has left the screen.
+const STALE_FRAMES: u64 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ArtKey {
@@ -49,13 +54,36 @@ enum Slot {
     Ready { texture: TextureHandle, used: u64 },
 }
 
-type Finished = (ArtKey, Option<ColorImage>);
+enum Outcome {
+    Image(Option<ColorImage>),
+    /// Not fetched because the card left the screen; it is queued again when it returns.
+    Skipped,
+}
+
+type Finished = (ArtKey, Outcome);
+
+/// The frame the interface is on and the last frame each waiting card was drawn in, shared
+/// with the worker so it can pass over cards that are no longer shown.
+#[derive(Default)]
+struct Wanted {
+    frame: u64,
+    cards: HashMap<ArtKey, u64>,
+}
+
+impl Wanted {
+    fn shown(&self, key: &ArtKey) -> bool {
+        self.cards
+            .get(key)
+            .is_some_and(|seen| self.frame <= seen + STALE_FRAMES)
+    }
+}
 
 pub struct CardImages {
     directory: PathBuf,
     worker: Option<(Sender<ArtKey>, Receiver<Finished>)>,
     slots: HashMap<ArtKey, Slot>,
     frame: u64,
+    wanted: Arc<Mutex<Wanted>>,
 }
 
 impl CardImages {
@@ -65,6 +93,7 @@ impl CardImages {
             worker: None,
             slots: HashMap::new(),
             frame: 0,
+            wanted: Arc::default(),
         }
     }
 
@@ -72,15 +101,19 @@ impl CardImages {
     /// per frame.
     pub fn poll(&mut self, context: &egui::Context) {
         self.frame += 1;
+        if let Ok(mut wanted) = self.wanted.lock() {
+            wanted.frame = self.frame;
+        }
         if self.worker.is_none() {
             let (requests, queue) = mpsc::channel();
             let (finished, results) = mpsc::channel();
             let directory = self.directory.clone();
             let context = context.clone();
+            let wanted = Arc::clone(&self.wanted);
             // Without the worker every card keeps its text tile, as if it had no image.
             if thread::Builder::new()
                 .name("xmage-card-images".into())
-                .spawn(move || work(&directory, &queue, &finished, &context))
+                .spawn(move || work(&directory, &queue, &finished, &context, &wanted))
                 .is_ok()
             {
                 self.worker = Some((requests, results));
@@ -89,7 +122,17 @@ impl CardImages {
         let Some((_, results)) = &self.worker else {
             return;
         };
-        while let Ok((key, image)) = results.try_recv() {
+        while let Ok((key, outcome)) = results.try_recv() {
+            if let Ok(mut wanted) = self.wanted.lock() {
+                wanted.cards.remove(&key);
+            }
+            let image = match outcome {
+                Outcome::Image(image) => image,
+                Outcome::Skipped => {
+                    self.slots.remove(&key);
+                    continue;
+                }
+            };
             let slot = match image {
                 Some(image) => Slot::Ready {
                     texture: context.load_texture(
@@ -114,9 +157,20 @@ impl CardImages {
                 *used = self.frame;
                 Some(texture.clone())
             }
-            Some(Slot::Pending | Slot::Missing) => None,
+            Some(Slot::Pending) => {
+                if let Ok(mut wanted) = self.wanted.lock()
+                    && let Some(seen) = wanted.cards.get_mut(&key)
+                {
+                    *seen = self.frame;
+                }
+                None
+            }
+            Some(Slot::Missing) => None,
             None => {
                 let (requests, _) = self.worker.as_ref()?;
+                if let Ok(mut wanted) = self.wanted.lock() {
+                    wanted.cards.insert(key.clone(), self.frame);
+                }
                 if requests.send(key.clone()).is_ok() {
                     self.slots.insert(key, Slot::Pending);
                 }
@@ -151,25 +205,49 @@ fn work(
     queue: &Receiver<ArtKey>,
     finished: &Sender<Finished>,
     context: &egui::Context,
+    wanted: &Mutex<Wanted>,
 ) {
     let store = Store::open(directory).ok();
     let mut last_fetch: Option<Instant> = None;
     while let Ok(key) = queue.recv() {
-        let image = store
-            .as_ref()
-            .and_then(|store| load(store, &key, &mut last_fetch));
-        if finished.send((key, image)).is_err() {
+        let shown = || wanted.lock().is_ok_and(|wanted| wanted.shown(&key));
+        let outcome = match &store {
+            Some(store) => load(store, &key, &mut last_fetch, shown),
+            None => Outcome::Image(None),
+        };
+        if finished.send((key, outcome)).is_err() {
             return;
         }
         context.request_repaint();
     }
 }
 
-fn load(store: &Store, key: &ArtKey, last_fetch: &mut Option<Instant>) -> Option<ColorImage> {
-    let art = store
+/// A saved or cached picture loads at once; one that must be fetched is passed over when the
+/// card is no longer `shown`.
+fn load(
+    store: &Store,
+    key: &ArtKey,
+    last_fetch: &mut Option<Instant>,
+    shown: impl Fn() -> bool,
+) -> Outcome {
+    let Some(art) = store
         .card_art(&key.set, &key.number, &key.name, key.token, key.variant)
         .ok()
-        .flatten()?;
+        .flatten()
+    else {
+        return Outcome::Image(None);
+    };
+    if art.bytes.is_none() && art.link.is_some() && !shown() {
+        return Outcome::Skipped;
+    }
+    Outcome::Image(picture(store, art, last_fetch))
+}
+
+fn picture(
+    store: &Store,
+    art: catalogue::CardArt,
+    last_fetch: &mut Option<Instant>,
+) -> Option<ColorImage> {
     let bytes = match art.bytes {
         Some(bytes) => bytes,
         None => {
@@ -212,4 +290,31 @@ fn fetch(link: &str, last_fetch: &mut Option<Instant>) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cards_off_the_screen_are_not_wanted() {
+        let key = |name: &str| ArtKey {
+            set: "M19".into(),
+            number: "1".into(),
+            name: name.into(),
+            token: false,
+            variant: 0,
+        };
+        let mut wanted = Wanted {
+            frame: 10,
+            ..Wanted::default()
+        };
+        wanted.cards.insert(key("Shown"), 10);
+        wanted.cards.insert(key("Just drawn"), 8);
+        wanted.cards.insert(key("Paged away"), 7);
+        assert!(wanted.shown(&key("Shown")));
+        assert!(wanted.shown(&key("Just drawn")), "a frame or two of slack");
+        assert!(!wanted.shown(&key("Paged away")));
+        assert!(!wanted.shown(&key("Never asked")));
+    }
 }

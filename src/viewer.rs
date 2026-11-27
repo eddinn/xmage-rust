@@ -128,6 +128,8 @@ struct Viewer {
     filter: SearchFilter,
     /// Whether the catalogue has the details the filters need, which a refresh stores.
     filters_ready: bool,
+    /// The catalogue's sets, newest first, for the set filter.
+    sets: Vec<(String, String)>,
     page: usize,
     has_next: bool,
     results: Vec<Printing>,
@@ -143,6 +145,8 @@ struct Viewer {
     appearance: Appearance,
     sounds: SoundSettings,
     preferences: PreferencesScreen,
+    /// Whether the catalogue screen shows the page as pictures.
+    pictures: bool,
     draft_log: bool,
 }
 
@@ -151,6 +155,7 @@ impl Viewer {
         let count = store.count()?;
         let (results, has_next) = store.search("", &SearchFilter::default(), 0)?;
         let filters_ready = store.has_card_rules()?;
+        let sets = store.sets_newest_first()?;
         let deck_editor = Editor::new(&store)?;
         let lobby = Lobby::new(&store)?;
         let appearance = store
@@ -180,6 +185,7 @@ impl Viewer {
             query: String::new(),
             filter: SearchFilter::default(),
             filters_ready,
+            sets,
             page: 0,
             has_next,
             results,
@@ -190,6 +196,7 @@ impl Viewer {
             appearance,
             sounds,
             preferences: PreferencesScreen::default(),
+            pictures: true,
             draft_log,
         })
     }
@@ -321,6 +328,8 @@ impl Viewer {
         match result? {
             Completed::Synced(imported) => {
                 self.count = self.store.count()?;
+                self.filters_ready = self.store.has_card_rules()?;
+                self.sets = self.store.sets_newest_first()?;
                 self.page = 0;
                 self.refresh_search()?;
                 self.deck_editor.refresh_catalogue_matches(&self.store)?;
@@ -480,7 +489,7 @@ impl Viewer {
                     ui.selectable_value(&mut self.filter.kind, KindFilter::Cards, "Cards");
                     ui.selectable_value(&mut self.filter.kind, KindFilter::Tokens, "Tokens");
                 });
-                search_filters(ui, &mut self.filter, self.filters_ready);
+                search_filters(ui, &mut self.filter, self.filters_ready, &self.sets);
                 if search.changed() || self.filter != previous_filter {
                     self.page = 0;
                     if let Err(error) = self.refresh_search() {
@@ -568,10 +577,11 @@ impl Viewer {
                             }
                         }
                     });
-                if let Some(printing) = selection
-                    && let Err(error) = self.select(context, printing)
-                {
-                    self.report(error);
+                if let Some(printing) = selection {
+                    match self.select(context, printing) {
+                        Ok(()) => self.pictures = false,
+                        Err(error) => self.report(error),
+                    }
                 }
                 if let Some((printing, zone)) = quick_add {
                     let added = self.select(context, printing).and_then(|()| {
@@ -588,10 +598,80 @@ impl Viewer {
             });
     }
 
+    /// The current page of results as card pictures; a click opens a printing's details.
+    fn picture_grid(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
+        const WIDTH: f32 = 150.0;
+        let size = Vec2::new(WIDTH, WIDTH * crate::board::CARD_ASPECT);
+        let columns = ((ui.available_width() + 10.0) / (size.x + 10.0))
+            .floor()
+            .max(1.0) as usize;
+        let mut chosen = None;
+        for row in self.results.chunks(columns) {
+            ui.horizontal(|ui| {
+                for printing in row {
+                    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                    crate::board::printing_picture(
+                        ui,
+                        rect,
+                        &printing.name,
+                        (&printing.set_code, &printing.number, printing.token),
+                        &mut self.images,
+                    );
+                    let selected = self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|card| card.printing.id == printing.id);
+                    if selected || response.hovered() {
+                        ui.painter().rect_stroke(
+                            rect.expand(2.0),
+                            rect.width() * 0.05,
+                            egui::Stroke::new(
+                                if selected { 3.0_f32 } else { 1.5_f32 },
+                                theme::palette().accent,
+                            ),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    let clicked = response.clicked();
+                    response.on_hover_text(format!(
+                        "{}\n{} · #{}",
+                        printing.name,
+                        printing.set_code.to_uppercase(),
+                        printing.number
+                    ));
+                    if clicked {
+                        chosen = Some(printing.clone());
+                    }
+                }
+            });
+        }
+        if let Some(printing) = chosen {
+            match self.select(context, printing) {
+                Ok(()) => self.pictures = false,
+                Err(error) => self.report(error),
+            }
+        }
+    }
+
     fn card_panel(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
         if let Some((notice, color)) = &self.notice {
             ui.label(RichText::new(notice).color(*color));
             ui.add_space(6.0);
+        }
+        // The page of results as pictures, as MTG Arena's collection and the stock set viewer
+        // show them, or the selected printing's details.
+        if !self.results.is_empty() {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.pictures, true, "Pictures");
+                ui.add_enabled_ui(self.selected.is_some(), |ui| {
+                    ui.selectable_value(&mut self.pictures, false, "Details");
+                });
+            });
+            ui.add_space(6.0);
+        }
+        if self.pictures && !self.results.is_empty() {
+            self.picture_grid(context, ui);
+            return;
         }
         let Some(card) = &self.selected else {
             ui.heading("Card viewer");
@@ -726,8 +806,7 @@ fn art_preview(ui: &mut egui::Ui, card: &Selected, width: f32, images: &mut Card
                 ui,
                 rect,
                 &card.printing.name,
-                &card.printing.set_code,
-                &card.printing.number,
+                (&card.printing.set_code, &card.printing.number, false),
                 images,
             );
         }
@@ -736,8 +815,14 @@ fn art_preview(ui: &mut egui::Ui, card: &Selected, width: f32, images: &mut Card
 
 /// The search filters, as MTG Arena's colour symbols and advanced filters and the stock card
 /// selector's toggles offer them: colours (and colourless), mana values, card types, rarities
-/// and a format. They need the details a catalogue refresh stores.
-fn search_filters(ui: &mut egui::Ui, filter: &mut SearchFilter, ready: bool) {
+/// and a format, and one set to browse as the stock card viewer and MTG Arena's set filter do.
+/// All but the set need the details a catalogue refresh stores.
+fn search_filters(
+    ui: &mut egui::Ui,
+    filter: &mut SearchFilter,
+    ready: bool,
+    sets: &[(String, String)],
+) {
     let title = if filter.narrows() {
         "Filters · on"
     } else {
@@ -746,6 +831,54 @@ fn search_filters(ui: &mut egui::Ui, filter: &mut SearchFilter, ready: bool) {
     egui::CollapsingHeader::new(title)
         .id_salt("catalogue-filters")
         .show(ui, |ui| {
+            let chosen = filter.set.as_ref().map_or_else(
+                || "Any set".to_owned(),
+                |code| {
+                    sets.iter()
+                        .find(|(set, _)| set.eq_ignore_ascii_case(code))
+                        .map_or_else(
+                            || code.to_uppercase(),
+                            |(set, name)| format!("{name} ({set})"),
+                        )
+                },
+            );
+            egui::ComboBox::from_id_salt("catalogue-set")
+                .selected_text(chosen)
+                .width(ui.available_width() - 8.0)
+                .height(360.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
+                    // A field to find a set by name or code among the catalogue's thousand.
+                    let id = ui.make_persistent_id("catalogue-set-find");
+                    let mut find: String =
+                        ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut find)
+                            .hint_text("Find a set")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !field.has_focus() && find.is_empty() {
+                        field.request_focus();
+                    }
+                    let needle = find.trim().to_lowercase();
+                    let before = filter.set.clone();
+                    if needle.is_empty() {
+                        ui.selectable_value(&mut filter.set, None, "Any set");
+                    }
+                    for (code, name) in sets.iter().filter(|(code, name)| {
+                        needle.is_empty()
+                            || code.to_lowercase().contains(&needle)
+                            || name.to_lowercase().contains(&needle)
+                    }) {
+                        let value = Some(code.to_lowercase());
+                        ui.selectable_value(&mut filter.set, value, format!("{name} ({code})"));
+                    }
+                    if filter.set != before {
+                        find.clear();
+                        ui.close();
+                    }
+                    ui.data_mut(|data| data.insert_temp(id, find));
+                });
             if !ready {
                 ui.label(
                     RichText::new(

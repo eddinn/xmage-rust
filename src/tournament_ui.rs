@@ -455,8 +455,7 @@ impl DraftScreen {
                                 ui,
                                 rect,
                                 &name,
-                                &card.printing.set,
-                                &card.printing.number,
+                                (&card.printing.set, &card.printing.number, false),
                                 images,
                             );
                             if selected || response.hovered() {

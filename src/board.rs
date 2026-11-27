@@ -812,8 +812,7 @@ pub fn printing_picture(
     ui: &egui::Ui,
     rect: Rect,
     name: &str,
-    set: &str,
-    number: &str,
+    (set, number, token): (&str, &str, bool),
     images: &mut CardImages,
 ) {
     let palette = crate::theme::palette();
@@ -822,6 +821,7 @@ pub fn printing_picture(
         art_name: name.to_owned(),
         set: set.to_owned(),
         number: number.to_owned(),
+        token,
         ..GameCard::default()
     };
     let painter = ui.painter();

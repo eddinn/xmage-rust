@@ -1771,8 +1771,7 @@ fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: &mut CardIm
         ui,
         rect,
         &entry.name,
-        &entry.set_code,
-        &entry.number,
+        (&entry.set_code, &entry.number, false),
         images,
     );
     if entry.quantity > 1 {

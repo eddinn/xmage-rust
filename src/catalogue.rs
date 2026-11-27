@@ -241,6 +241,22 @@ mod tests {
             ["Lightning Bolt", "Mountain", "Relentless Rats"],
             "banned and unlisted cards drop out"
         );
+        assert_eq!(
+            names(filter(|f| f.set = Some("TST".into())))?,
+            [
+                "Lightning Bolt",
+                "Mountain",
+                "Relentless Rats",
+                "Seven Dwarves",
+                "Lurrus of the Dream-Den"
+            ],
+            "one set comes in collector-number order"
+        );
+        assert!(names(filter(|f| f.set = Some("xyz".into())))?.is_empty());
+        assert_eq!(
+            store.sets_newest_first()?,
+            [("TST".to_owned(), "Test".to_owned())]
+        );
 
         let rules = |name: &str| store.card_rules(name).map(Option::unwrap_or_default);
         assert_eq!(rules("Mountain")?.copies, Some(0), "basic lands");
@@ -321,6 +337,9 @@ pub struct SearchFilter {
     pub mana_values: Vec<u8>,
     /// Scryfall's key for a format the card must be legal in.
     pub format: Option<&'static str>,
+    /// One set's code in lower case, as the stock card viewer and MTG Arena's set filter
+    /// browse a set; its cards then come in collector-number order.
+    pub set: Option<String>,
 }
 
 impl SearchFilter {
@@ -331,6 +350,7 @@ impl SearchFilter {
             || !self.rarities.is_empty()
             || !self.mana_values.is_empty()
             || self.format.is_some()
+            || self.set.is_some()
     }
 }
 
@@ -924,7 +944,15 @@ impl Store {
             );
             terms.push(format!("$.legal.{format}"));
         }
-        sql.push_str(" ORDER BY name COLLATE NOCASE, set_code, number, id LIMIT ? OFFSET ?");
+        if let Some(set) = &filter.set {
+            sql.push_str(" AND set_code = ?");
+            terms.push(set.to_lowercase());
+            sql.push_str(
+                " ORDER BY CAST(number AS INTEGER), number, name COLLATE NOCASE, id LIMIT ? OFFSET ?",
+            );
+        } else {
+            sql.push_str(" ORDER BY name COLLATE NOCASE, set_code, number, id LIMIT ? OFFSET ?");
+        }
         let mut parameters: Vec<&dyn rusqlite::ToSql> = terms
             .iter()
             .map(|term| term as &dyn rusqlite::ToSql)
@@ -1137,6 +1165,19 @@ impl Store {
              WHERE token = 0 AND name IN ('Plains', 'Island', 'Swamp', 'Mountain', 'Forest')
              GROUP BY set_code HAVING COUNT(DISTINCT name) = 5
              ORDER BY MAX(released) DESC, MAX(set_name)",
+        )?;
+        let sets = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(sets)
+    }
+
+    /// Every set in the catalogue, tokens' sets included, newest first as MTG Arena lists
+    /// them: the code in upper case and the name.
+    pub fn sets_newest_first(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self.0.prepare(
+            "SELECT upper(set_code), MAX(set_name) FROM printings
+             GROUP BY set_code ORDER BY MAX(released) DESC, MAX(set_name) COLLATE NOCASE",
         )?;
         let sets = statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?

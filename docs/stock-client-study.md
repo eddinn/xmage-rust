@@ -283,7 +283,7 @@ Rust client: **Phase stops** covers the phases-and-priority tab and the mana and
 
 - **Card Viewer** (`deckeditor/collection/viewer/MageBook.java`): browses one set as pages of card images, with page sounds.
 - **Feedback** sends a message to the server's developers.
-- Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. Done in the Rust client: the taskbar entry asks for attention, with the sound, when a game needs you while the window is in the background. A page-by-page set viewer and feedback remain.
+- Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. Done in the Rust client: the taskbar entry asks for attention, with the sound, when a game needs you while the window is in the background; the catalogue shows its page as pictures, as MTG Arena's collection does, and a set filter browses one set page by page in collector-number order, as the Card Viewer does, with the other filters still applying. Feedback remains.
 
 ## 6. MTG Arena patterns
 
@@ -305,7 +305,7 @@ His direction (2026-11-27): use what MTG Arena does well wherever it fits, witho
 - **Passing**: Space passes to the next stop, Enter passes until the opponent does something, Shift+Enter passes the turn (same sources). XMage equivalents: pass priority (`false` answer), `PASS_PRIORITY_UNTIL_STACK_RESOLVED` or the next-turn skips (F4/F9).
 - **Phase stops on the phase bar**: clicking a phase sets a stop, orange for your turn and blue for the opponent's ([flipsidegaming](https://flipsidegaming.com/blogs/magic-blog/mtg-arena-hot-keys-and-using-the-interface)). XMage equivalent: the user's skip steps (`UserSkipPrioritySteps`), which the Rust client already sends from **Phase stops**.
 - Already in the Rust client: keyword icons on the battlefield, target arrows, hover enlargement of the card's text, click-to-target.
-- Done in the Rust client (2026-11-28): the main answer as a large button with Arena's words (Pass, Resolve, Attack, No attacks, Block, No blocks, Keep hand), the opening hand large during the mulligan, and a Victory or Defeat banner before the match result.
+- Done in the Rust client (2026-11-27): the main answer as a large button with Arena's words (Pass, Resolve, Attack, No attacks, Block, No blocks, Keep hand), the opening hand large during the mulligan, and a Victory or Defeat banner before the match result.
 - Done in the Rust client (2026-11-27): Space, Enter and Shift+Enter beside the stock F2, F4 and F6; Z for undo; Ctrl+Shift toggles full control, sent as every stop on in `UserSkipPrioritySteps` and your own stops again when it ends; the phase bar's amber and blue stop marks, changed by a click. Holding Ctrl for a moment of full control maps to the stock Ctrl+click hold priority, which keeps priority after you cast.
 
 ## 7. Gaps by priority
