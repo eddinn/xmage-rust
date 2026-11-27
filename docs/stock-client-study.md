@@ -1,6 +1,6 @@
 # Stock client study
 
-This study describes how the stock XMage client behaves, read from its source at the `xmage_1.4.63V2` tag (commit [c5a5215](https://github.com/magefree/mage/tree/c5a5215fa086f487c793627446d5d27e81dfbc97)). Each part lists what the stock client does, with the file that does it, and how the Rust client compares. Parts marked **Gap** are behaviour the Rust client still lacks or does differently. Parts marked **Question** need the project owner's answer because the code alone doesn't settle them.
+This study describes how the stock XMage client behaves, read from its source at the `xmage_1.4.63V2` tag (commit [c5a5215](https://github.com/magefree/mage/tree/c5a5215fa086f487c793627446d5d27e81dfbc97)). Each part lists what the stock client does, with the file that does it, and how the Rust client compares. Parts marked **Gap** are behaviour the Rust client still lacks or does differently. Parts marked **Decided** record the project owner's answer where the code alone didn't settle the choice.
 
 Paths are relative to `Mage.Client/src/main/java/mage/client/` unless they start with another module.
 
@@ -118,7 +118,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and r
 - For modes, the server adds its own **Done** (ID `33e72ad6-17ae-4bfb-a097-6e7aa06b49e9`, only when the selection is already valid) and **Cancel** (ID `0125bd0c-5610-4eba-bc80-fc6d0a7b9de6`) entries, and asks again after each mode until **Done** (`Mage/src/main/java/mage/abilities/Modes.java`, line 34). Its **Cancel** clears the chosen modes.
 - The picker adds its own **Cancel** only when the server sent none. Number keys pick the entry whose label starts with that number, Space or Enter picks **Done**, Escape picks the server's **Cancel** or closes the picker (`tryChoiceOption`, `tryChoiceDone`, `tryChoiceCancel`, line 400 onward).
 - The picker opens **centred** on the screen. `GamePanel.pickAbility` passes the mouse position, but `show` ignores it and calls `MageDialog.makeWindowCentered`.
-- Rust client (28bc0bf): menu at the pointer with number keys and Escape. **Gap:** it always adds its own Cancel (a second one for modes), has no Enter/Space for **Done**, and Escape sends a plain cancel instead of the server's **Cancel**. **Question:** keep the menu at the clicked card or centre it as the stock client does?
+- Rust client (28bc0bf): menu at the pointer with number keys and Escape. **Gap:** it always adds its own Cancel (a second one for modes), has no Enter/Space for **Done**, and Escape sends a plain cancel instead of the server's **Cancel**. **Decided (2026-11-27):** keep the menu at the clicked card.
 
 ### 1.9 Skip buttons and phase bar
 
@@ -160,7 +160,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and r
 | OnPlayerJoined, GameCanStart, OnPlayerLeft | waiting room |
 | OnTournamentStart, OnPlayerSubmittedDeck, OnPlayerQuitTournament, OnPlayerWhispered | tournament and chat events |
 
-**Question:** the stock sound files ship with XMage's install, not its source. Reuse them (with credit), or make the client's own?
+**Decided (2026-11-27):** no sounds by default; an option lets a player turn on XMage's own sounds.
 
 ### 1.12 Chat
 
@@ -207,7 +207,7 @@ The validators' rules, read from the server's `mage-deck-constructed` and `mage-
 | Momir Basic | 60 basic lands only |
 | Limited | main deck at least 40 |
 
-The Rust client can't run the Java validators. It can check sizes, copies and singleton exactly, and banned, restricted, legal-set and colour-identity rules from the catalogue's Scryfall data, which follows current rules rather than XMage 1.4.63's own lists. **Gap:** no legality display at all yet. **Question:** badges for many formats at once as in the stock client, or a chosen format? Is Scryfall's data acceptable for the banned and set checks, with XMage's server check still deciding at the table?
+The Rust client can't run the Java validators. It can check sizes, copies and singleton exactly, and banned, restricted, legal-set and colour-identity rules from the catalogue's Scryfall data, which follows current rules rather than XMage 1.4.63's own lists. **Gap:** no legality display at all yet. **Decided (2026-11-27):** both: a badge row for the formats, and a click on a badge lists that format's problems and marks the cards they concern. Scryfall's data drives the banned, restricted, set and colour checks; XMage still checks the deck at the table.
 
 ### 2.4 Basic lands
 
@@ -223,7 +223,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - `DragCardGrid`: the deck shown as card images in columns sorted by mana value, type, colour, rarity or name (creatures optionally in their own row), with a count per column and land and creature counts. Cards drag between main deck and sideboard; double-click moves them. Menus hide and show cards, select by criteria, analyse mana (coloured symbols and land types), "bling" (swap to special printings) and switch to the oldest non-promo printing.
 - `ManaBarChart`, `ManaPieChart`: mana curve and colour charts.
 - **Deck generator** (`deck/generator/`): random deck by colours, format and size, with ratio sliders for creatures, non-creatures and lands.
-- Rust client: text search with All/Cards/Tokens, a text deck list with quantities. **Gap:** colour, type, rarity and format filters; image views; drag and drop; charts; the generator. **Question:** should the deck editor become a card-image editor like the stock one, or stay a list with these filters and checks added?
+- Rust client: text search with All/Cards/Tokens, a text deck list with quantities. **Gap:** colour, type, rarity and format filters; image views; drag and drop; charts; the generator. **Decided (2026-11-27):** stay a list and add the tools: filters, clipboard import and export, more formats, lands, legality.
 
 ## 3. Lobby, tables, tournaments, draft
 
