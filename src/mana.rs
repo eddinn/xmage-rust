@@ -230,22 +230,53 @@ pub fn button(ui: &mut egui::Ui, text: &str) -> egui::Response {
             .stroke(visuals.bg_stroke)
             .corner_radius(visuals.corner_radius)
             .inner_margin(egui::Margin::symmetric(padding.x as i8, padding.y as i8))
+            .show(ui, |ui| symbol_row(ui, text, visuals.text_color()));
+    })
+    .response
+}
+
+/// A menu row whose label may hold symbols. It spans the menu's width and lights up under the
+/// pointer.
+pub fn menu_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let padding = ui.spacing().button_padding;
+    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+        let widgets = &ui.style().visuals.widgets;
+        let (fill, color) = if ui.response().hovered() {
+            (widgets.hovered.weak_bg_fill, widgets.hovered.text_color())
+        } else {
+            (Color32::TRANSPARENT, widgets.inactive.text_color())
+        };
+        let corner = widgets.hovered.corner_radius;
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(corner)
+            .inner_margin(egui::Margin::symmetric(
+                padding.x as i8,
+                padding.y as i8 + 1,
+            ))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let size = ui.text_style_height(&egui::TextStyle::Button) * 0.95;
-                    for piece in pieces(text) {
-                        match piece {
-                            Piece::Text(text) => {
-                                ui.label(RichText::new(text).color(visuals.text_color()));
-                            }
-                            Piece::Symbol(content) => symbol(ui, content, size),
-                        }
-                    }
-                });
+                ui.set_min_width(ui.available_width());
+                symbol_row(ui, text, color);
             });
     })
     .response
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One line of text and symbols in a button's style.
+fn symbol_row(ui: &mut egui::Ui, text: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let size = ui.text_style_height(&egui::TextStyle::Button) * 0.95;
+        for piece in pieces(text) {
+            match piece {
+                Piece::Text(text) => {
+                    ui.label(RichText::new(text).color(color));
+                }
+                Piece::Symbol(content) => symbol(ui, content, size),
+            }
+        }
+    });
 }
 
 #[cfg(test)]

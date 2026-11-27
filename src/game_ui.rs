@@ -69,6 +69,9 @@ pub struct MatchPanel {
     inspected: Option<GameCard>,
     /// How wide the priority actions were last drawn, to decide where they fit.
     action_width: f32,
+    /// Where the ability menu opens for the ability prompt with this ID: at the pointer when
+    /// the prompt came, which is on the card that was clicked.
+    ability_anchor: Option<(i64, egui::Pos2)>,
     motion: Motion,
     life: HashMap<Uuid, LifeMark>,
     chat_enabled: bool,
@@ -139,6 +142,7 @@ impl MatchPanel {
             card_list: None,
             inspected: None,
             action_width: ACTION_BAR_WIDTH,
+            ability_anchor: None,
             motion: Motion::default(),
             life: HashMap::new(),
             chat_open: true,
@@ -724,6 +728,9 @@ impl MatchPanel {
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
+        if enabled {
+            self.ability_menu(ui.ctx(), seats_area, &mut answer);
+        }
         // A right-click, or a click on a card that isn't a choice, opens the inspector, which
         // follows the card's state until it is closed.
         let inspected = positions
@@ -861,6 +868,79 @@ impl MatchPanel {
                 }
             });
         });
+    }
+
+    /// A card with several spells or abilities offers them in a menu at the pointer, which is
+    /// on the card that was clicked, as the stock client's ability picker does. One click
+    /// chooses; so do the number keys, and Escape cancels.
+    fn ability_menu(
+        &mut self,
+        context: &egui::Context,
+        table: egui::Rect,
+        answer: &mut Option<Answer>,
+    ) {
+        let Some(prompt) = &self.prompt else {
+            return;
+        };
+        let GamePrompt::Ability { message, choices } = &prompt.kind else {
+            return;
+        };
+        let anchor = match self.ability_anchor {
+            Some((id, at)) if id == prompt.id => at,
+            _ => {
+                let at = context
+                    .input(|input| input.pointer.latest_pos())
+                    .filter(|at| table.contains(*at))
+                    .unwrap_or_else(|| table.center());
+                self.ability_anchor = Some((prompt.id, at));
+                at
+            }
+        };
+        // Keys go to a text field that has focus, such as the chat.
+        if !context.wants_keyboard_input() {
+            const NUMBERS: [Key; 9] = [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ];
+            let typed =
+                context.input(|input| NUMBERS.iter().position(|key| input.key_pressed(*key)));
+            if let Some((id, _)) = typed.and_then(|index| choices.get(index)) {
+                *answer = Some(Answer::Choose(*id));
+            }
+            if context.input(|input| input.key_pressed(Key::Escape)) {
+                *answer = Some(Answer::Boolean(false));
+            }
+        }
+        egui::Area::new(egui::Id::new(("ability-menu", prompt.id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor + egui::vec2(6.0, 6.0))
+            .constrain_to(table)
+            .show(context, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(200.0);
+                    ui.set_max_width(340.0);
+                    mana::label(ui, message, |text| {
+                        RichText::new(text).small().color(theme::MUTED)
+                    });
+                    ui.add_space(4.0);
+                    for (id, label) in choices {
+                        if mana::menu_item(ui, label).clicked() {
+                            *answer = Some(Answer::Choose(*id));
+                        }
+                    }
+                    ui.separator();
+                    if mana::menu_item(ui, "Cancel").clicked() {
+                        *answer = Some(Answer::Boolean(false));
+                    }
+                });
+            });
     }
 
     /// The card inspector: the card's picture beside its text, abilities explained.
@@ -1436,18 +1516,28 @@ impl Prompt {
                 });
             }
             GamePrompt::Target {
-                targets, required, ..
+                targets,
+                required,
+                cards,
+                ..
             } => {
-                ui.horizontal_wrapped(|ui| {
-                    for seat in &self.view.players {
-                        if targets.contains(&seat.id) {
-                            respond(ui, &seat.name, Answer::Choose(seat.id), answer);
-                        }
-                    }
-                    if !required {
-                        respond(ui, "Done", Answer::Boolean(false), answer);
-                    }
-                });
+                // Targets are chosen where they are: players by their seats, permanents and
+                // spells on the table, and other cards in the window over the table.
+                let seats = self
+                    .view
+                    .players
+                    .iter()
+                    .any(|seat| targets.contains(&seat.id));
+                if seats || cards.len() < targets.len() {
+                    ui.weak(if seats {
+                        "Click a highlighted player or card."
+                    } else {
+                        "Click a highlighted card."
+                    });
+                }
+                if !required {
+                    respond(ui, "Done", Answer::Boolean(false), answer);
+                }
             }
             GamePrompt::Select {
                 special, combat, ..
@@ -1484,10 +1574,8 @@ impl Prompt {
                     respond(ui, "Cancel payment", Answer::Boolean(false), answer);
                 });
             }
-            GamePrompt::Ability { choices, .. } => {
-                for (id, label) in choices {
-                    respond(ui, label, Answer::Choose(*id), answer);
-                }
+            GamePrompt::Ability { .. } => {
+                ui.weak("Choose from the menu by the card, or press its number.");
                 respond(ui, "Cancel", Answer::Boolean(false), answer);
             }
             GamePrompt::Choice {
@@ -1643,7 +1731,43 @@ impl BoardInteraction<'_> {
                     .id_salt(("seat-side", seat.id)),
             );
             side_ui.set_clip_rect(sidebar.expand(4.0).intersect(ui.clip_rect()));
+            // A player you may choose, as a target or otherwise, is chosen by a click on their
+            // seat, as on the avatar in the stock client. The seat's own buttons sit above this
+            // and keep their clicks.
+            let choice = self.legal(seat.id).then(|| {
+                ui.interact(
+                    sidebar.expand(2.0),
+                    egui::Id::new(("seat-choice", seat.id)),
+                    egui::Sense::click(),
+                )
+            });
             self.seat_sidebar(&mut side_ui, seat, Some(seat.id) == self.player);
+            if let Some(choice) = choice {
+                let breath = 0.5 + 0.5 * (self.now * 4.0).sin() as f32;
+                let outline = sidebar.expand(3.0);
+                let painter = ui.painter();
+                if choice.hovered() {
+                    painter.rect_filled(outline, 10.0, theme::ACCENT.gamma_multiply(0.1));
+                }
+                painter.rect_stroke(
+                    outline,
+                    10.0,
+                    egui::Stroke::new(2.0_f32, theme::ACCENT.gamma_multiply(0.45 + 0.4 * breath)),
+                    egui::StrokeKind::Outside,
+                );
+                let name = if Some(seat.id) == self.player {
+                    "yourself".to_owned()
+                } else {
+                    seat.name.clone()
+                };
+                if choice
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Choose {name}"))
+                    .clicked()
+                {
+                    *self.answer = Some(Answer::Choose(seat.id));
+                }
+            }
 
             let open: Vec<usize> = self
                 .open_zones(ui.ctx(), seat)
@@ -1864,7 +1988,9 @@ impl BoardInteraction<'_> {
             egui::vec2(6.0, 6.0)
         };
         let avatar = if compact { 30.0 } else { 38.0 };
-        let ring = if seat.priority {
+        let ring = if self.legal(seat.id) {
+            theme::ACCENT
+        } else if seat.priority {
             theme::WARNING
         } else if seat.active {
             theme::ACCENT
