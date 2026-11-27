@@ -26,6 +26,24 @@ const SEAT_REFRESH: Duration = Duration::from_millis(1400);
 const WORKER_TICK: Duration = Duration::from_millis(100);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The stock Feedback dialog's form: its type is one of [`FEEDBACK_TYPES`].
+#[derive(Clone, Debug, Default)]
+pub struct Feedback {
+    pub kind: &'static str,
+    pub title: String,
+    pub message: String,
+    pub email: String,
+}
+
+/// The stock dialog's feedback types, as sent and as shown.
+pub const FEEDBACK_TYPES: [(&str, &str); 5] = [
+    ("", "Choose a type"),
+    ("bug", "Bug, or something doesn't work"),
+    ("feature", "Feature, or a function you need"),
+    ("thank", "Thank you"),
+    ("question", "Question"),
+];
+
 pub enum Request {
     Create(MatchOptions, Deck),
     CreateTournament(Box<TournamentOptions>, Option<Deck>),
@@ -43,6 +61,8 @@ pub enum Request {
     RefreshPlayers,
     RefreshHistory,
     LobbyChat(String),
+    /// Feedback for the people who run the server.
+    Feedback(Feedback),
     TableChat(String),
     SwapSeats {
         first: i32,
@@ -1331,6 +1351,12 @@ fn handle_request(
         Request::Refresh => {}
         Request::RefreshPlayers => emit(Event::Players(client.lobby_roster()?)),
         Request::RefreshHistory => emit(Event::History(client.match_history()?)),
+        Request::Feedback(feedback) => {
+            client.send_feedback(guest, &feedback)?;
+            emit(Event::Notice(
+                "Feedback sent to the server. Thank you!".into(),
+            ));
+        }
         Request::LobbyChat(message) => {
             ensure!(
                 matches!(place, Place::Lobby) && tournament.is_none(),
