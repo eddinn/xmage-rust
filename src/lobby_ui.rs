@@ -73,6 +73,7 @@ pub struct Lobby {
     only_open: bool,
     /// The stock lobby's table filters, saved on this device.
     table_filter: TableFilter,
+    table_sort: TableSort,
     /// The stock client's ignore list, per server, and whether it needs saving.
     ignore: IgnoreList,
     ignore_changed: bool,
@@ -84,6 +85,43 @@ pub struct Lobby {
     player_search: String,
     history_search: String,
     lobby_chat: RoomChat,
+}
+
+/// The table list's order, as the stock lobby's column sorting offers it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TableSort {
+    /// The order the server lists them in.
+    #[default]
+    Server,
+    /// Tables you can join first, then those you can watch.
+    Open,
+    Name,
+    Format,
+    Mode,
+    /// Most open seats first.
+    Seats,
+}
+
+impl TableSort {
+    const ALL: [Self; 6] = [
+        Self::Server,
+        Self::Open,
+        Self::Name,
+        Self::Format,
+        Self::Mode,
+        Self::Seats,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Server => "Server order",
+            Self::Open => "Open first",
+            Self::Name => "Name",
+            Self::Format => "Format",
+            Self::Mode => "Game mode",
+            Self::Seats => "Open seats",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -519,6 +557,7 @@ impl Lobby {
             close_after_disconnect: false,
             only_open: false,
             table_filter: store.setting(TABLE_FILTERS_SETTING)?.unwrap_or_default(),
+            table_sort: TableSort::default(),
             ignore: store.setting(crate::ignore::SETTING)?.unwrap_or_default(),
             ignore_changed: false,
             filters_open: false,
@@ -1993,6 +2032,13 @@ impl Lobby {
                 "Filters · on".to_owned()
             };
             ui.toggle_value(&mut self.filters_open, label);
+            egui::ComboBox::from_id_salt("table-sort")
+                .selected_text(format!("Sort: {}", self.table_sort.label()))
+                .show_ui(ui, |ui| {
+                    for sort in TableSort::ALL {
+                        ui.selectable_value(&mut self.table_sort, sort, sort.label());
+                    }
+                });
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
                     .background_color(theme::palette().input)
@@ -2041,23 +2087,40 @@ impl Lobby {
         let mut join = None;
         let mut watch = None;
         let query = self.query.trim().to_lowercase();
-        let tables = snapshot.tables.iter().filter(|table| {
-            self.table_filter.shows(table)
-                && !self
-                    .ignore
-                    .hides_table(self.server.trim(), &table.controller)
-                && (!self.only_open || table.can_join())
-                && (query.is_empty()
-                    || [
-                        table.display_name(),
-                        &table.controller,
-                        &table.deck_format,
-                        &table.game_mode,
-                    ]
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(&query)))
-        });
-        if tables.clone().next().is_none() {
+        let mut tables: Vec<&Table> = snapshot
+            .tables
+            .iter()
+            .filter(|table| {
+                self.table_filter.shows(table)
+                    && !self
+                        .ignore
+                        .hides_table(self.server.trim(), &table.controller)
+                    && (!self.only_open || table.can_join())
+                    && (query.is_empty()
+                        || [
+                            table.display_name(),
+                            &table.controller,
+                            &table.deck_format,
+                            &table.game_mode,
+                        ]
+                        .iter()
+                        .any(|field| field.to_lowercase().contains(&query)))
+            })
+            .collect();
+        // The stock lobby sorts by any column; these are its useful orders.
+        match self.table_sort {
+            TableSort::Server => {}
+            TableSort::Open => {
+                tables.sort_by_key(|table| (!table.can_join(), !table.can_watch()));
+            }
+            TableSort::Name => tables.sort_by_key(|table| table.display_name().to_lowercase()),
+            TableSort::Format => tables.sort_by(|a, b| a.deck_format.cmp(&b.deck_format)),
+            TableSort::Mode => tables.sort_by(|a, b| a.game_mode.cmp(&b.game_mode)),
+            TableSort::Seats => tables.sort_by_key(|table| {
+                std::cmp::Reverse(table.total_seats.saturating_sub(table.occupied_seats))
+            }),
+        }
+        if tables.is_empty() {
             let message = if !query.is_empty() {
                 "No tables match your search."
             } else if !self.table_filter.is_default() && !snapshot.tables.is_empty() {

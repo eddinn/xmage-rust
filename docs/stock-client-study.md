@@ -234,7 +234,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - Columns: M/T, Deck Type, Name, Seats, Owner / Players, Game Type, Info, Status, Password, Created / Started, Skill Level, Rated, Quit %, Min Rating, Action. Column widths and order are saved. Sorting puts open seats first, newest first.
 - Toggle filters: state (waiting, active, finished); type (match, constructed tournament, limited tournament); format groups (block, Standard, Modern, Pioneer, Legacy, Vintage, Premodern, Commander family, Tiny Leaders, Oathbreaker, Limited, other); skill (beginner, casual, serious); rated or unrated; with or without password. Tables of ignored users are hidden.
 - A second list shows finished matches with duration, start and end.
-- Rust client: tables with **Open seats only** and a search field, plus **Match history**. Done in the Rust client: the state, type, format, skill, rated and password toggles. Column sorting remains.
+- Rust client: tables with **Open seats only** and a search field, plus **Match history**. Done in the Rust client: the state, type, format, skill, rated and password toggles, and sorting by openness, name, format, game mode or open seats.
 
 ### 3.2 Creating and waiting
 
