@@ -106,6 +106,9 @@ pub struct MatchPanel {
     banner_since: Option<f64>,
     /// Your hand's order as you arranged it.
     hand_order: Vec<Uuid>,
+    /// The view last drawn and when it arrived, so clocks count down between views.
+    drawn_view: Option<i64>,
+    view_at: f64,
 }
 
 /// What the lobby tells a match each frame.
@@ -236,6 +239,8 @@ impl MatchPanel {
             attention: false,
             banner_since: None,
             hand_order: Vec::new(),
+            drawn_view: None,
+            view_at: 0.0,
         }
     }
 
@@ -584,6 +589,11 @@ impl MatchPanel {
     ) {
         let player = self.start.player;
         let now = ui.ctx().input(|input| input.time);
+        if self.drawn_view != self.view_id {
+            self.drawn_view = self.view_id;
+            self.view_at = now;
+        }
+        let clock_elapsed = now - self.view_at;
         self.motion.begin(now);
         for seat in &view.players {
             let mark = self.life.entry(seat.id).or_insert(LifeMark {
@@ -752,6 +762,7 @@ impl MatchPanel {
                 blockers: &blockers,
                 now,
                 life: &self.life,
+                clock_elapsed,
                 menus: SeatMenus::default(),
                 request: None,
             };
@@ -874,6 +885,7 @@ impl MatchPanel {
             blockers: &blockers,
             now,
             life: &self.life,
+            clock_elapsed,
             menus: SeatMenus {
                 player_actions: enabled,
                 hand_requests: !busy && !self.ended,
@@ -1894,6 +1906,7 @@ impl Prompt {
     fn message(&self) -> &str {
         match &self.kind {
             GamePrompt::StartingPlayer(_) => "Choose who plays first",
+            GamePrompt::MultiAmount { title, .. } if !title.is_empty() => title,
             GamePrompt::MultiAmount { .. } => "Assign amounts",
             GamePrompt::Mulligan(message)
             | GamePrompt::Other(message)
@@ -2199,16 +2212,30 @@ impl Prompt {
                 main(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
                 respond(ui, "Cancel", Answer::Boolean(false), answer);
             }
-            GamePrompt::MultiAmount { range, amounts } => {
+            GamePrompt::MultiAmount {
+                range,
+                amounts,
+                header,
+                can_cancel,
+                ..
+            } => {
+                if !header.is_empty() {
+                    mana::label(ui, header, |text| RichText::new(text).color(theme::MUTED));
+                }
                 for (amount, value) in amounts.iter().zip(&mut self.amounts) {
                     amount_field(ui, amount, value);
                 }
+                // The running total, as the stock dialog counts it: so many out of the most.
                 let total: i64 = self.amounts.iter().map(|value| i64::from(*value)).sum();
-                ui.label(format!(
-                    "Total {total} · allowed {}–{}",
-                    range.min, range.max
-                ));
                 let valid = (i64::from(range.min)..=i64::from(range.max)).contains(&total);
+                ui.label(
+                    RichText::new(if range.min == range.max {
+                        format!("{total} out of {}", range.max)
+                    } else {
+                        format!("{total} out of {} (at least {})", range.max, range.min)
+                    })
+                    .color(if valid { theme::ACCENT } else { theme::WARNING }),
+                );
                 if ui
                     .add_enabled(valid, egui::Button::new("Confirm"))
                     .clicked()
@@ -2221,7 +2248,9 @@ impl Prompt {
                             .join(" "),
                     )));
                 }
-                respond(ui, "Cancel", Answer::Boolean(false), answer);
+                if *can_cancel {
+                    respond(ui, "Cancel", Answer::Boolean(false), answer);
+                }
             }
             GamePrompt::Other(_) => {
                 ui.weak("This XMage prompt is unavailable in the Rust client.");
@@ -2240,6 +2269,8 @@ struct BoardInteraction<'a> {
     blockers: &'a HashSet<Uuid>,
     now: f64,
     life: &'a HashMap<Uuid, LifeMark>,
+    /// Seconds since the view arrived, for the clock of the player with priority.
+    clock_elapsed: f64,
     menus: SeatMenus,
     /// A player action chosen from a seat's menu this frame.
     request: Option<PlayerAction>,
@@ -2693,14 +2724,14 @@ impl BoardInteraction<'_> {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.life_total(ui, seat, egui::vec2(46.0, 30.0), 24.0);
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            identity_text(ui, seat, local);
+                            identity_text(ui, seat, local, self.clock_elapsed);
                         });
                     });
                     return;
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    identity_text(ui, seat, local);
+                    identity_text(ui, seat, local, self.clock_elapsed);
                 });
             })
             .response
@@ -3065,12 +3096,16 @@ impl BoardInteraction<'_> {
             let opened = ui
                 .ctx()
                 .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
-            let toggle = ui.add_enabled(
+            let mut toggle = ui.add_enabled(
                 !cards.is_empty(),
                 egui::Button::new(RichText::new(format!("{label} {}", cards.len())).small())
                     .selected(opened)
                     .corner_radius(99),
             );
+            // The stock graveyard tooltip counts its card types, which delirium asks about.
+            if label == "Graveyard" && !cards.is_empty() {
+                toggle = toggle.on_hover_text(graveyard_types(cards));
+            }
             if toggle.clicked() {
                 ui.ctx().data_mut(|data| data.insert_temp(id, !opened));
             }
@@ -3846,8 +3881,45 @@ fn find_card<'a>(
         .find(|card| card.id == id)
 }
 
+/// "4 card types: Artifact, Creature, Instant, Land" for a graveyard.
+fn graveyard_types(cards: &[GameCard]) -> String {
+    let mut types: Vec<String> = Vec::new();
+    for card in cards {
+        for word in card.types.split_whitespace() {
+            let word = title_word(word);
+            if !types.contains(&word) {
+                types.push(word);
+            }
+        }
+    }
+    types.sort();
+    match types.len() {
+        0 => "No card types".to_owned(),
+        1 => format!("1 card type: {}", types[0]),
+        count => format!("{count} card types: {}", types.join(", ")),
+    }
+}
+
+/// A player's time left, priority time and buffer together as the stock timer shows it,
+/// counted down for the player with priority since the view arrived, buffer first as XMage
+/// spends it; and whether buffer time remains. None without a timer.
+fn clock(seat: &GamePlayer, elapsed: f64) -> Option<(i64, bool)> {
+    if seat.clock <= 0 && seat.buffer <= 0 {
+        return None;
+    }
+    let spent = if seat.priority {
+        elapsed.max(0.0) as i64
+    } else {
+        0
+    };
+    let buffer = (seat.buffer - spent).max(0);
+    let clock = (seat.clock - (spent - seat.buffer).max(0)).max(0);
+    // The stock timer shows both together.
+    Some((clock + buffer, buffer > 0))
+}
+
 /// A player's name and state line: priority, active turn, waiting, a computer, or left.
-fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
+fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, elapsed: f64) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.add(
@@ -3870,10 +3942,27 @@ fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
         } else {
             ("Computer", theme::MUTED)
         };
-        let state = if seat.clock > 0 {
-            format!("{state} · {}:{:02}", seat.clock / 60, seat.clock % 60)
-        } else {
-            state.to_owned()
+        let (state, tone) = match clock(seat, elapsed) {
+            Some((seconds, buffer)) => {
+                if seat.priority {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                // The stock timer's colours: green while the buffer lasts, red under five
+                // minutes.
+                let tone = if buffer {
+                    theme::ACCENT
+                } else if seconds < 300 {
+                    theme::DANGER
+                } else {
+                    tone
+                };
+                (
+                    format!("{state} · {}:{:02}", seconds / 60, seconds % 60),
+                    tone,
+                )
+            }
+            None => (state.to_owned(), tone),
         };
         ui.add(egui::Label::new(RichText::new(state).small().color(tone)).truncate());
     });
@@ -4019,6 +4108,49 @@ mod phase_strip_tests {
         assert_eq!(phase_tint("COMBAT_DAMAGE"), theme::DANGER);
         assert_eq!(phase_tint("POSTCOMBAT_MAIN"), theme::INFO);
         assert_eq!(phase_tint("UPKEEP"), theme::ACCENT);
+    }
+
+    #[test]
+    fn clocks_spend_the_buffer_first_and_only_with_priority() {
+        let seat = GamePlayer {
+            clock: 600,
+            buffer: 10,
+            priority: true,
+            ..GamePlayer::default()
+        };
+        assert_eq!(clock(&seat, 0.0), Some((610, true)));
+        assert_eq!(clock(&seat, 4.5), Some((606, true)));
+        assert_eq!(clock(&seat, 30.0), Some((580, false)));
+        let waiting = GamePlayer {
+            clock: 600,
+            buffer: 10,
+            ..GamePlayer::default()
+        };
+        assert_eq!(
+            clock(&waiting, 30.0),
+            Some((610, true)),
+            "only priority spends time"
+        );
+        assert_eq!(clock(&GamePlayer::default(), 5.0), None, "no timer");
+    }
+
+    #[test]
+    fn graveyards_count_their_card_types() {
+        let card = |types: &str| GameCard {
+            types: types.into(),
+            ..GameCard::default()
+        };
+        let graveyard = [
+            card("CREATURE ARTIFACT"),
+            card("INSTANT"),
+            card("CREATURE"),
+            card("LAND"),
+        ];
+        assert_eq!(
+            graveyard_types(&graveyard),
+            "4 card types: Artifact, Creature, Instant, Land"
+        );
+        assert_eq!(graveyard_types(&graveyard[1..2]), "1 card type: Instant");
     }
 
     #[test]

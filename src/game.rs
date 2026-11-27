@@ -79,6 +79,11 @@ pub enum GamePrompt {
     MultiAmount {
         range: Amount,
         amounts: Vec<Amount>,
+        /// The stock dialog's title and header, such as the spell dividing damage.
+        title: String,
+        header: String,
+        /// Whether XMage lets you cancel; the stock dialog hides Cancel otherwise.
+        can_cancel: bool,
     },
     Other(String),
 }
@@ -471,7 +476,9 @@ impl GamePrompt {
                     required: false, ..
                 }
                 | Self::Amount { .. }
-                | Self::MultiAmount { .. },
+                | Self::MultiAmount {
+                    can_cancel: true, ..
+                },
                 Answer::Boolean(false),
             ) => true,
             (Self::Choice(choice), Answer::Text(None)) => {
@@ -489,7 +496,7 @@ impl GamePrompt {
                 choice.items.iter().any(|item| item.key == key)
             }
             (Self::Amount { range, .. }, Answer::Integer(amount)) => range.contains(*amount),
-            (Self::MultiAmount { range, amounts }, Answer::Text(Some(values))) => {
+            (Self::MultiAmount { range, amounts, .. }, Answer::Text(Some(values))) => {
                 let values: Vec<_> = values.split_whitespace().collect();
                 values.len() == amounts.len()
                     && values
@@ -549,7 +556,10 @@ pub struct GamePlayer {
     pub command: Vec<GameCard>,
     pub sideboard: Vec<GameCard>,
     pub mana: [i64; 6],
+    /// Seconds of priority time left, or none when the table has no timer.
     pub clock: i64,
+    /// Seconds of the buffer each priority starts with, used before the priority time.
+    pub buffer: i64,
     pub active: bool,
     pub priority: bool,
     pub undo_available: bool,
@@ -759,7 +769,11 @@ impl GamePlayer {
             // XMage fills a sideboard only for the viewer's own seat and for computer players.
             sideboard: decode_cards(value.field("sideboard")?)?,
             mana,
-            clock: field_number(value, "priorityTimeLeftSecs"),
+            // XMage sends the largest int when the table has no timer.
+            clock: Some(field_number(value, "priorityTimeLeftSecs"))
+                .filter(|seconds| *seconds < i64::from(i32::MAX))
+                .unwrap_or(0),
+            buffer: field_number(value, "bufferTimeLeft").max(0),
             active: field_bool(value, "isActive"),
             priority: field_bool(value, "hasPriority"),
             undo_available: field_number(value, "statesSavedSize") > 0,
@@ -1250,14 +1264,39 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
             message,
             range: decode_amount(value)?,
         },
-        "GAME_GET_MULTI_AMOUNT" => GamePrompt::MultiAmount {
-            range: decode_amount(value)?,
-            amounts: value
-                .field("messages")?
-                .list_items()?
-                .map(decode_amount)
-                .collect::<Result<_>>()?,
-        },
+        "GAME_GET_MULTI_AMOUNT" => {
+            let option = |key: &str| {
+                value
+                    .field("options")
+                    .and_then(|options| options.map_value(key))
+                    .ok()
+            };
+            let text = |key: &str| {
+                option(key)
+                    .and_then(|value| value.text().ok())
+                    .map(plain_text)
+                    .unwrap_or_default()
+            };
+            GamePrompt::MultiAmount {
+                range: decode_amount(value)?,
+                amounts: value
+                    .field("messages")?
+                    .list_items()?
+                    .map(decode_amount)
+                    .collect::<Result<_>>()?,
+                title: text("title"),
+                header: text("header"),
+                // A boxed Boolean: its primitive value, read as a number.
+                can_cancel: option("canCancel")
+                    .and_then(|value| {
+                        value
+                            .integer()
+                            .or_else(|_| value.field("value").and_then(Value::integer))
+                            .ok()
+                    })
+                    .is_some_and(|flag| flag != 0),
+            }
+        }
         _ => GamePrompt::Other(message),
     };
     Ok(prompt)
@@ -1627,6 +1666,90 @@ mod tests {
             vec![("value", Value::Integer(number))],
             vec![],
         )
+    }
+
+    #[test]
+    fn multi_amounts_keep_the_title_header_and_cancel_permission() -> Result<()> {
+        let amount = |message: &str, min, max| {
+            Value::test_object(
+                "mage.util.MultiAmountMessage",
+                None,
+                vec![
+                    ("message", Value::Text(message.into())),
+                    ("min", Value::Integer(min)),
+                    ("max", Value::Integer(max)),
+                    ("defaultValue", Value::Integer(min)),
+                ],
+                vec![],
+            )
+        };
+        let messages = || {
+            Value::test_object(
+                "java.util.ArrayList",
+                None,
+                vec![("size", Value::Integer(2))],
+                vec![amount("Grizzly Bears", 0, 3), amount("Computer 1", 0, 3)],
+            )
+        };
+        let flag = |on: i64| {
+            Value::test_object(
+                "java.lang.Boolean",
+                None,
+                vec![("value", Value::Integer(on))],
+                vec![],
+            )
+        };
+        let payload = |cancel: i64| {
+            Value::test_object(
+                "mage.interfaces.callback.GameClientMessage",
+                None,
+                vec![
+                    ("min", Value::Integer(3)),
+                    ("max", Value::Integer(3)),
+                    ("messages", messages()),
+                    (
+                        "options",
+                        map(vec![
+                            ("title", Value::Text("Fireball".into())),
+                            ("header", Value::Text("Divide {3} damage".into())),
+                            ("canCancel", flag(cancel)),
+                        ]),
+                    ),
+                ],
+                vec![],
+            )
+        };
+        let view = Value::Null;
+        let GamePrompt::MultiAmount {
+            title,
+            header,
+            can_cancel,
+            amounts,
+            ..
+        } = decode_prompt("GAME_GET_MULTI_AMOUNT", &payload(0), String::new(), &view)?
+        else {
+            panic!("a multi-amount prompt");
+        };
+        assert_eq!(
+            (title.as_str(), header.as_str()),
+            ("Fireball", "Divide {3} damage")
+        );
+        assert!(!can_cancel);
+        assert_eq!(amounts.len(), 2);
+        let prompt = decode_prompt("GAME_GET_MULTI_AMOUNT", &payload(1), String::new(), &view)?;
+        assert!(matches!(
+            prompt,
+            GamePrompt::MultiAmount {
+                can_cancel: true,
+                ..
+            }
+        ));
+        let player = Uuid::nil();
+        let empty = GameView::default();
+        assert!(prompt.accepts(&Answer::Boolean(false), &empty, player));
+        assert!(prompt.accepts(&Answer::Text(Some("1 2".into())), &empty, player));
+        assert!(!prompt.accepts(&Answer::Text(Some("1 1".into())), &empty, player));
+        Ok(())
     }
 
     #[test]

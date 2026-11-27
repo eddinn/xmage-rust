@@ -318,8 +318,8 @@ Game play first, since every game depends on it:
 6. ~~Prompt area tinted by phase while the game waits for you, and the "feedback needed" sound.~~ Done: the dock's tint, and the sound when sounds are on.
 7. ~~Right-click menu on the empty battlefield.~~ Done, with the stock items and MTG Arena's full control.
 8. Mouse-wheel enlarged card; ~~reordering the hand by dragging~~ done, with MTG Arena's drag onto the table to play.
-9. Multi-amount header, title and running total.
-10. Player sidebar: graveyard card-type count, timer colours, top-of-library window, avatars and flags.
+9. ~~Multi-amount header, title and running total.~~ Done, with Cancel only when the server allows it (`canCancel`).
+10. Player sidebar: ~~graveyard card-type count, timer colours~~ done, with the clock counting down between views; top-of-library window, avatars and flags remain.
 
 Deck editor (the parity work in progress):
 
