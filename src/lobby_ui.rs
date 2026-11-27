@@ -60,6 +60,8 @@ pub struct Lobby {
     keymap: Keymap,
     sideboard: Option<Sideboard>,
     leave_match: Option<LeaveMatch>,
+    /// What the match form's settings menu last said.
+    form_notice: Option<String>,
     dialog: Option<Dialog>,
     submitted: Option<Dialog>,
     notice: Option<(String, bool)>,
@@ -505,6 +507,7 @@ impl Lobby {
             keymap: store.setting(KEYMAP)?.unwrap_or_default(),
             sideboard: None,
             leave_match: None,
+            form_notice: None,
             dialog: None,
             submitted: None,
             notice: None,
@@ -2092,55 +2095,15 @@ impl Lobby {
             };
             let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
             // The form starts from the last match created, while the server still offers it.
-            let draft = store
-                .setting::<MatchDraft>(MATCH_DRAFT)
-                .ok()
-                .flatten()
-                .and_then(|draft| draft.options(snapshot).map(|options| (draft, options)));
+            let last = store.setting::<MatchDraft>(MATCH_DRAFT).ok().flatten();
             DeckPicker::new(store).map(|decks| {
-                if let Some((draft, options)) = draft {
-                    let computers = draft
-                        .computers
-                        .iter()
-                        .filter_map(|(kind, skill, deck)| {
-                            Some(ComputerDraft {
-                                kind: snapshot
-                                    .computer_kinds
-                                    .iter()
-                                    .copied()
-                                    .find(|known| known.protocol_name() == kind)?,
-                                skill: *skill,
-                                deck_index: decks
-                                    .decks
-                                    .iter()
-                                    .position(|saved| saved.name == *deck)
-                                    .unwrap_or(decks.selected),
-                            })
-                        })
-                        .collect();
-                    return Some(Dialog::Create {
-                        decks,
-                        computers,
-                        options,
-                    });
-                }
+                let (options, computers) = last
+                    .and_then(|draft| match_form(&draft, snapshot, &decks))
+                    .unwrap_or_else(|| (default_match(mode, format), Vec::new()));
                 Some(Dialog::Create {
                     decks,
-                    computers: Vec::new(),
-                    options: MatchOptions {
-                        name: String::new(),
-                        game_mode: mode.name.clone(),
-                        deck_format: format,
-                        seats: mode.min_seats,
-                        password: String::new(),
-                        attack: Attack::Multiple,
-                        range: Range::All,
-                        wins: 2,
-                        spectators: true,
-                        rollbacks: true,
-                        rules: MatchRules::default(),
-                        computers: Vec::new(),
-                    },
+                    computers,
+                    options,
                 })
             })
         } else if let Some(table) = join {
@@ -2361,6 +2324,7 @@ impl Lobby {
         let (Some(mut dialog), Some(snapshot)) = (self.dialog.take(), &self.snapshot) else {
             return;
         };
+        let mut form_notice = self.form_notice.take();
         let modal = egui::Modal::new(egui::Id::new("match-form")).show(context, |ui| {
             ui.set_width(510.0);
             let (ready, submit_label) = match &mut dialog {
@@ -2369,7 +2333,61 @@ impl Lobby {
                     decks,
                     computers,
                 } => {
-                    ui.heading("Create match");
+                    ui.horizontal(|ui| {
+                        ui.heading("Create match");
+                        // The stock dialog's settings menu: two saved configurations, the
+                        // last match, and the defaults.
+                        ui.menu_button("Settings", |ui| {
+                            for (index, key) in MATCH_CONFIGS.iter().enumerate() {
+                                if ui.button(format!("Save to config {}", index + 1)).clicked() {
+                                    let draft = match_draft(options, computers, decks);
+                                    form_notice = Some(match store.save_setting(key, &draft) {
+                                        Ok(()) => format!("Saved to config {}.", index + 1),
+                                        Err(error) => format!("{error:#}"),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            let sources = [("Load from last time", MATCH_DRAFT)]
+                                .into_iter()
+                                .chain([
+                                    ("Load from config 1", MATCH_CONFIGS[0]),
+                                    ("Load from config 2", MATCH_CONFIGS[1]),
+                                ]);
+                            for (label, key) in sources {
+                                let saved = store.setting::<MatchDraft>(key).ok().flatten();
+                                if ui
+                                    .add_enabled(saved.is_some(), egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    match saved.and_then(|draft| match_form(&draft, snapshot, decks)) {
+                                        Some((loaded, seats)) => {
+                                            *options = loaded;
+                                            *computers = seats;
+                                        }
+                                        None => {
+                                            form_notice = Some(
+                                                "This server doesn't offer that saved match's mode or format.".into(),
+                                            );
+                                        }
+                                    }
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("Load default settings").clicked()
+                                && let Some(mode) = snapshot.game_modes.first()
+                            {
+                                let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+                                *options = default_match(mode, format);
+                                computers.clear();
+                                ui.close();
+                            }
+                        });
+                    });
+                    if let Some(notice) = &form_notice {
+                        ui.weak(notice);
+                    }
                     egui::ScrollArea::vertical()
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
@@ -2479,23 +2497,7 @@ impl Lobby {
                     computers,
                 } => (|| {
                     // Remember the form for the next match; a failed save only loses that.
-                    let draft = MatchDraft::new(
-                        options,
-                        computers
-                            .iter()
-                            .map(|computer| {
-                                (
-                                    computer.kind.protocol_name().to_owned(),
-                                    computer.skill,
-                                    decks
-                                        .decks
-                                        .get(computer.deck_index)
-                                        .map(|deck| deck.name.clone())
-                                        .unwrap_or_default(),
-                                )
-                            })
-                            .collect(),
-                    );
+                    let draft = match_draft(options, computers, decks);
                     if let Err(error) = store.save_setting(MATCH_DRAFT, &draft) {
                         eprintln!("Could not save the match form: {error:#}");
                     }
@@ -2564,8 +2566,84 @@ impl Lobby {
                 }
             }
         } else {
+            self.form_notice = form_notice;
             self.dialog = Some(dialog);
         }
+    }
+}
+
+/// The stock match dialog's two saved configurations.
+const MATCH_CONFIGS: [&str; 2] = ["match-config-1", "match-config-2"];
+
+/// The form's settings to save: the options, and the computer seats by kind, skill and deck.
+fn match_draft(
+    options: &MatchOptions,
+    computers: &[ComputerDraft],
+    decks: &DeckPicker,
+) -> MatchDraft {
+    MatchDraft::new(
+        options,
+        computers
+            .iter()
+            .map(|computer| {
+                (
+                    computer.kind.protocol_name().to_owned(),
+                    computer.skill,
+                    decks
+                        .decks
+                        .get(computer.deck_index)
+                        .map(|deck| deck.name.clone())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The form from saved settings, while the server still offers their mode and format.
+fn match_form(
+    draft: &MatchDraft,
+    snapshot: &LobbySnapshot,
+    decks: &DeckPicker,
+) -> Option<(MatchOptions, Vec<ComputerDraft>)> {
+    let options = draft.options(snapshot)?;
+    let computers = draft
+        .computers
+        .iter()
+        .filter_map(|(kind, skill, deck)| {
+            Some(ComputerDraft {
+                kind: snapshot
+                    .computer_kinds
+                    .iter()
+                    .copied()
+                    .find(|known| known.protocol_name() == kind)?,
+                skill: *skill,
+                deck_index: decks
+                    .decks
+                    .iter()
+                    .position(|saved| saved.name == *deck)
+                    .unwrap_or(decks.selected),
+            })
+        })
+        .collect();
+    Some((options, computers))
+}
+
+/// The stock dialog's defaults for a mode and format.
+fn default_match(mode: &crate::lobby::Mode, format: String) -> MatchOptions {
+    MatchOptions {
+        name: String::new(),
+        game_mode: mode.name.clone(),
+        deck_format: format,
+        seats: mode.min_seats,
+        password: String::new(),
+        attack: Attack::Multiple,
+        range: Range::All,
+        wins: 2,
+        spectators: true,
+        rollbacks: true,
+        rules: MatchRules::default(),
+        computers: Vec::new(),
     }
 }
 

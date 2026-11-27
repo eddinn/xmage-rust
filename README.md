@@ -56,6 +56,8 @@ The table list refreshes automatically. Search by table, format, game mode, or h
 - **Join** opens the selected table's deck picker. Select a saved deck and enter the table password if it is private.
 - The waiting room opens on XMage's `JOINED_TABLE` callback and updates the seat list. Players can chat in the waiting room and the host can reorder seats. Once the table is ready, the host selects **Start match**. XMage then opens the **Match** view for each player.
 
+The form starts from your last match. Its **Settings** menu, as in the stock client, saves the form to config 1 or 2 and loads from last time, either config, or the defaults.
+
 Under **Match options**, choose a clock, priority buffer, mulligan rule, starting life or hand size, eligibility limits, and other table settings. The default clock is 25 minutes with no buffer. If the server advertises computer opponents for matches, expand **Computer opponents** to give each computer seat a saved deck and skill level.
 
 ## Tournaments
