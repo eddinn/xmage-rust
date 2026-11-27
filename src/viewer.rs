@@ -557,6 +557,10 @@ impl Viewer {
                             // In the deck editor, a double-click adds a copy as a click does in
                             // MTG Arena's collection, and a right-click offers either section.
                             if decks && !printing.token {
+                                // A printing dragged onto the deck adds a copy, as in MTG Arena
+                                // and the stock editor.
+                                let response = response.interact(egui::Sense::drag());
+                                response.dnd_set_drag_payload(printing.clone());
                                 if response.double_clicked() {
                                     quick_add = Some((printing.clone(), Zone::Main));
                                 }
@@ -582,6 +586,29 @@ impl Viewer {
                         Ok(()) => self.pictures = false,
                         Err(error) => self.report(error),
                     }
+                }
+                // The dragged printing follows the pointer.
+                if decks
+                    && let Some(printing) = egui::DragAndDrop::payload::<Printing>(context)
+                    && let Some(pointer) = context.pointer_latest_pos()
+                {
+                    egui::Area::new(egui::Id::new("dragged-printing"))
+                        .order(egui::Order::Tooltip)
+                        .fixed_pos(pointer + Vec2::new(14.0, 14.0))
+                        .interactable(false)
+                        .show(context, |ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(120.0, 120.0 * crate::board::CARD_ASPECT),
+                                egui::Sense::hover(),
+                            );
+                            crate::board::printing_picture(
+                                ui,
+                                rect,
+                                &printing.name,
+                                (&printing.set_code, &printing.number, false),
+                                &mut self.images,
+                            );
+                        });
                 }
                 if let Some((printing, zone)) = quick_add {
                     let added = self.select(context, printing).and_then(|()| {

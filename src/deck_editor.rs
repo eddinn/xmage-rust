@@ -112,6 +112,8 @@ pub struct Editor {
     list_sort: ListSort,
     /// Whether the deck wall shows instead of the open deck.
     wall: bool,
+    /// Where the sideboard showed last frame, so a printing dropped there goes to it.
+    sideboard_zone: Option<egui::Rect>,
     /// The deck wall's tiles, read again when the saved decks or their boxes change.
     wall_tiles: Option<Vec<WallTile>>,
 }
@@ -184,6 +186,7 @@ impl Editor {
             view: DeckView::List,
             list_sort: ListSort::Added,
             wall: false,
+            sideboard_zone: None,
             wall_tiles: None,
         })
     }
@@ -296,6 +299,7 @@ impl Editor {
             self.deck_wall(ui, store, images);
             return;
         }
+        self.accept_drop(ui, store);
         // A deck file dropped on the window imports, as in the stock editor.
         let dropped = ui.ctx().input(|input| {
             input
@@ -371,11 +375,18 @@ impl Editor {
             ui.columns(2, |columns| {
                 self.section(&mut columns[0], Zone::Main, store);
                 self.section(&mut columns[1], Zone::Sideboard, store);
+                self.sideboard_zone = Some(columns[1].max_rect());
             });
         } else {
             self.section(ui, Zone::Main, store);
             ui.add_space(10.0);
+            let top = ui.cursor().top();
             self.section(ui, Zone::Sideboard, store);
+            let used = ui.min_rect();
+            self.sideboard_zone = Some(egui::Rect::from_min_max(
+                egui::pos2(used.left(), top),
+                used.right_bottom(),
+            ));
         }
     }
 
@@ -1090,6 +1101,7 @@ impl Editor {
         let sideboard = self.deck.section(Zone::Sideboard);
         if !sideboard.entries.is_empty() {
             ui.add_space(8.0);
+            let top = ui.cursor().top();
             ui.label(
                 RichText::new(format!("Sideboard · {} cards", sideboard.total()))
                     .color(theme::palette().muted),
@@ -1099,6 +1111,62 @@ impl Editor {
                     ui.label(format!("{} × {}", entry.quantity, entry.name));
                 }
             });
+            let used = ui.min_rect();
+            self.sideboard_zone = Some(egui::Rect::from_min_max(
+                egui::pos2(used.left(), top),
+                used.right_bottom(),
+            ));
+        }
+    }
+
+    /// A printing dragged from the catalogue: the editor outlines where it would go, the
+    /// sideboard where it showed last frame or else the main deck, and adds a copy there when
+    /// it is let go.
+    fn accept_drop(&mut self, ui: &mut egui::Ui, store: &Store) {
+        let zone = self.sideboard_zone.take();
+        let Some(printing) = egui::DragAndDrop::payload::<Printing>(ui.ctx()) else {
+            return;
+        };
+        let Some(pointer) = ui.ctx().pointer_latest_pos() else {
+            return;
+        };
+        let panel = ui.clip_rect();
+        if !panel.contains(pointer) {
+            return;
+        }
+        let (target, rect) = match zone {
+            Some(rect) if rect.contains(pointer) => (Zone::Sideboard, rect.intersect(panel)),
+            _ => (Zone::Main, panel),
+        };
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("deck-drop"),
+        ));
+        let accent = theme::palette().accent;
+        painter.rect_stroke(
+            rect.shrink(2.0),
+            8.0,
+            egui::Stroke::new(2.0_f32, accent),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center_top() + egui::vec2(0.0, 14.0),
+            egui::Align2::CENTER_TOP,
+            match target {
+                Zone::Main => "Drop to add a copy to the main deck",
+                Zone::Sideboard => "Drop to add a copy to the sideboard",
+            },
+            egui::FontId::proportional(14.0),
+            accent,
+        );
+        if ui.ctx().input(|input| input.pointer.primary_released()) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            let added = store
+                .faces(&printing.id)
+                .and_then(|faces| self.add_copy(&printing, &faces, target));
+            if let Err(error) = added {
+                self.report(error);
+            }
         }
     }
 
