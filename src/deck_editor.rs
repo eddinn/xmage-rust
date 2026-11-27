@@ -42,6 +42,8 @@ struct WallTile {
     cover: Option<Cover>,
     cards: u32,
     format: Option<&'static str>,
+    /// The deck's standing in its chosen format, and the problems when it isn't legal there.
+    verdict: Option<(Verdict, Vec<String>)>,
 }
 
 enum Switch {
@@ -514,11 +516,33 @@ impl Editor {
                                 action = Some(Switch::Open(tile.id.clone()));
                             }
                             ui.add(egui::Label::new(RichText::new(&tile.name).strong()).truncate());
-                            let mut details = format!("{} cards", tile.cards);
-                            if let Some(format) = tile.format {
-                                details.push_str(&format!(" · {format}"));
-                            }
-                            ui.label(RichText::new(details).small().color(palette.muted));
+                            ui.horizontal(|ui| {
+                                let mut details = format!("{} cards", tile.cards);
+                                if let Some(format) = tile.format {
+                                    details.push_str(&format!(" · {format}"));
+                                }
+                                ui.label(RichText::new(details).small().color(palette.muted));
+                                if let Some((verdict, problems)) = &tile.verdict
+                                    && matches!(verdict, Verdict::NotLegal | Verdict::Incomplete)
+                                {
+                                    let colour = if *verdict == Verdict::NotLegal {
+                                        palette.danger
+                                    } else {
+                                        palette.warning
+                                    };
+                                    ui.label(RichText::new("⚠").color(colour))
+                                        .on_hover_ui(|ui| {
+                                            ui.strong(if *verdict == Verdict::NotLegal {
+                                                "Not legal in its format"
+                                            } else {
+                                                "Not the right size for its format"
+                                            });
+                                            for problem in problems {
+                                                ui.label(problem);
+                                            }
+                                        });
+                                }
+                            });
                         });
                     }
                 });
@@ -713,6 +737,8 @@ impl Editor {
         });
         if let Some(name) = chosen {
             self.format = (self.format.as_deref() != Some(name)).then(|| name.to_owned());
+            // The deck wall shows the format and whether the deck is legal in it.
+            self.wall_tiles = None;
             if let Err(error) = self.save_format(store) {
                 self.report(error);
             }
@@ -1966,18 +1992,28 @@ fn wall_tiles(store: &Store, saved: &[DeckSummary]) -> Result<Vec<WallTile>> {
                 })
         });
         // The deck's format is kept by its badge name.
-        let format = formats.get(&summary.id).and_then(|chosen| {
-            crate::legality::FORMATS
-                .iter()
-                .find(|format| format.name == chosen)
-                .map(|format| format.name)
+        let chosen = formats
+            .get(&summary.id)
+            .and_then(|chosen| FORMATS.iter().find(|format| format.name == chosen));
+        // As MTG Arena marks a deck box that can't be played in its format.
+        let verdict = chosen.map(|format| {
+            let check = legality::check(&deck, format, legality::deck_rules(store, &deck).as_ref());
+            (
+                check.verdict,
+                check
+                    .problems
+                    .into_iter()
+                    .map(|problem| problem.text)
+                    .collect(),
+            )
         });
         tiles.push(WallTile {
             id: summary.id.clone(),
             name: summary.name.clone(),
             cover,
             cards: deck.section(Zone::Main).total() as u32,
-            format,
+            format: chosen.map(|format| format.name),
+            verdict,
         });
     }
     Ok(tiles)
