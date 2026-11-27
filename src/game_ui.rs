@@ -451,6 +451,20 @@ impl MatchPanel {
         self.chat_input.clear();
     }
 
+    /// A reply from this device, such as to /ignore, shown in the chat without the server.
+    pub fn chat_reply(&mut self, text: String) {
+        self.chat_input.clear();
+        let id = -(self.chat.len() as i64) - 1;
+        self.receive_chat(ChatEvent {
+            room: Uuid::nil(),
+            message_id: id,
+            kind: "USER_INFO".into(),
+            sender: String::new(),
+            message: text,
+            sound: None,
+        });
+    }
+
     pub fn receive_chat(&mut self, mut event: ChatEvent) {
         let entries = if event.kind == "GAME" {
             &mut self.log

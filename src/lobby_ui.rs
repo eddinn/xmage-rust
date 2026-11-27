@@ -13,6 +13,7 @@ use crate::client::{AccountAction, perform_account_action, validate_login_name};
 use crate::deck::{Deck, Zone};
 use crate::game::{GamePreferences, plain_text};
 use crate::game_ui::{MatchAction, MatchPanel, MatchSession};
+use crate::ignore::IgnoreList;
 use crate::keys::Keymap;
 use crate::lobby::{
     Attack, CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, ComputerSeat, FinishedMatch, LobbySnapshot,
@@ -68,6 +69,9 @@ pub struct Lobby {
     only_open: bool,
     /// The stock lobby's table filters, saved on this device.
     table_filter: TableFilter,
+    /// The stock client's ignore list, per server, and whether it needs saving.
+    ignore: IgnoreList,
+    ignore_changed: bool,
     filters_open: bool,
     query: String,
     page: LobbyPage,
@@ -118,6 +122,20 @@ struct RoomChat {
 }
 
 impl RoomChat {
+    /// A reply from this device, such as to /ignore, shown without the server.
+    fn reply(&mut self, text: String) {
+        self.input.clear();
+        let id = -(self.messages.len() as i64) - 1;
+        self.receive(ChatEvent {
+            room: Uuid::nil(),
+            message_id: id,
+            kind: "USER_INFO".into(),
+            sender: String::new(),
+            message: text,
+            sound: None,
+        });
+    }
+
     fn receive(&mut self, mut event: ChatEvent) {
         if self
             .messages
@@ -495,6 +513,8 @@ impl Lobby {
             close_after_disconnect: false,
             only_open: false,
             table_filter: store.setting(TABLE_FILTERS_SETTING)?.unwrap_or_default(),
+            ignore: store.setting(crate::ignore::SETTING)?.unwrap_or_default(),
+            ignore_changed: false,
             filters_open: false,
             query: String::new(),
             page: LobbyPage::Tables,
@@ -687,13 +707,24 @@ impl Lobby {
                     }
                 }
                 Ok(Some(Event::LobbyChatReady(ready))) => self.lobby_chat.ready = ready,
-                Ok(Some(Event::LobbyChat(event))) => self.lobby_chat.receive(event),
+                Ok(Some(Event::LobbyChat(event))) => {
+                    if !self
+                        .ignore
+                        .hides(self.server.trim(), &event.kind, &event.sender)
+                    {
+                        self.lobby_chat.receive(event);
+                    }
+                }
                 Ok(Some(Event::LobbyChatSent)) => {
                     self.busy = false;
                     self.lobby_chat.input.clear();
                 }
                 Ok(Some(Event::TableChat(event))) => {
-                    if let Some(waiting) = &mut self.waiting {
+                    if !self
+                        .ignore
+                        .hides(self.server.trim(), &event.kind, &event.sender)
+                        && let Some(waiting) = &mut self.waiting
+                    {
                         waiting.chat.receive(event);
                     }
                 }
@@ -777,7 +808,14 @@ impl Lobby {
                         event.view = Some(view);
                     }
                 }
-                Ok(Some(Event::TournamentChat(event))) => self.tournament_chat.receive(event),
+                Ok(Some(Event::TournamentChat(event))) => {
+                    if !self
+                        .ignore
+                        .hides(self.server.trim(), &event.kind, &event.sender)
+                    {
+                        self.tournament_chat.receive(event);
+                    }
+                }
                 Ok(Some(Event::TournamentChatSent)) => {
                     self.busy = false;
                     self.tournament_chat.input.clear();
@@ -1001,7 +1039,10 @@ impl Lobby {
                     }
                 }
                 Ok(Some(Event::GameChat(game, event))) => {
-                    if let Some(panel) = self.panel(game) {
+                    let hidden = self
+                        .ignore
+                        .hides(self.server.trim(), &event.kind, &event.sender);
+                    if !hidden && let Some(panel) = self.panel(game) {
                         panel.receive_chat(event);
                     }
                 }
@@ -1170,6 +1211,11 @@ impl Lobby {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
+        if std::mem::take(&mut self.ignore_changed)
+            && let Err(error) = store.save_setting(crate::ignore::SETTING, &self.ignore)
+        {
+            self.report(error);
+        }
         if let Some(reconnect) = &mut self.reconnect {
             ui.heading("Connection lost");
             ui.label(&reconnect.message);
@@ -1326,6 +1372,12 @@ impl Lobby {
                     self.run_action(Request::GamePreferences(self.sent_preferences()));
                 }
                 Some(MatchAction::Chat(message)) => {
+                    let server = self.server.trim().to_owned();
+                    if let Some(reply) = self.ignore.command(&server, &message) {
+                        self.ignore_changed = true;
+                        self.games[index].chat_reply(reply);
+                        return;
+                    }
                     self.run_action(Request::GameChat { game: id, message });
                 }
                 None => {}
@@ -1430,14 +1482,22 @@ impl Lobby {
         let chat = if !activity && self.tournament_chat.ready {
             ui.separator();
             ui.strong("Tournament chat");
-            self.tournament_chat
-                .show(
-                    ui,
-                    "tournament-chat",
-                    "Message to this tournament",
-                    self.busy,
-                )
-                .map(Request::TournamentChat)
+            let server = self.server.trim().to_owned();
+            let message = self.tournament_chat.show(
+                ui,
+                "tournament-chat",
+                "Message to this tournament",
+                self.busy,
+            );
+            match message.map(|text| (self.ignore.command(&server, &text), text)) {
+                Some((Some(reply), _)) => {
+                    self.ignore_changed = true;
+                    self.tournament_chat.reply(reply);
+                    None
+                }
+                Some((None, text)) => Some(Request::TournamentChat(text)),
+                None => None,
+            }
         } else {
             None
         };
@@ -1460,7 +1520,16 @@ impl Lobby {
             .lobby_chat
             .show(ui, "lobby-chat", "Lobby message", self.busy)
         {
-            self.run_action(Request::LobbyChat(message));
+            let server = self.server.trim().to_owned();
+            match self.ignore.command(&server, &message) {
+                Some(reply) => {
+                    self.ignore_changed = true;
+                    self.lobby_chat.reply(reply);
+                }
+                None => {
+                    self.run_action(Request::LobbyChat(message));
+                }
+            }
         }
     }
 
@@ -1905,6 +1974,9 @@ impl Lobby {
         let query = self.query.trim().to_lowercase();
         let tables = snapshot.tables.iter().filter(|table| {
             self.table_filter.shows(table)
+                && !self
+                    .ignore
+                    .hides_table(self.server.trim(), &table.controller)
                 && (!self.only_open || table.can_join())
                 && (query.is_empty()
                     || [
@@ -2200,10 +2272,19 @@ impl Lobby {
         let chat = if waiting.chat.ready {
             ui.separator();
             ui.strong("Waiting room chat");
-            waiting
+            let server = self.server.trim().to_owned();
+            let message = waiting
                 .chat
-                .show(ui, "waiting-chat", "Message to this table", self.busy)
-                .map(Request::TableChat)
+                .show(ui, "waiting-chat", "Message to this table", self.busy);
+            match message.map(|text| (self.ignore.command(&server, &text), text)) {
+                Some((Some(reply), _)) => {
+                    self.ignore_changed = true;
+                    waiting.chat.reply(reply);
+                    None
+                }
+                Some((None, text)) => Some(Request::TableChat(text)),
+                None => None,
+            }
         } else {
             None
         };

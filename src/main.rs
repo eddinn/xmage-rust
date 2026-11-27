@@ -14,6 +14,7 @@ mod deck_stats;
 mod draft_log;
 mod game;
 mod game_ui;
+mod ignore;
 mod java;
 mod jwrite;
 mod keys;

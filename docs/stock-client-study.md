@@ -331,4 +331,4 @@ Deck editor (the parity work in progress):
 
 Preferences and comfort (selected earlier): ~~interface size, theme, sounds, hotkey rebinding, plus tooltip delay, auto-target and graveyard-order settings~~ done on the Preferences screen (2026-11-27); the avatar remains.
 
-Lobby and draft: ~~table filters~~ done with the stock groups, ~~quit percentages~~ shown with skill and rating on each row; saved table configurations, flags, ignore list; ~~draft marking~~ done as a picture grid with a selected card, pick suggestions, hiding picks, ~~countdown sound~~ done with sounds, ~~draft logs~~ done in the stock format.
+Lobby and draft: ~~table filters~~ done with the stock groups, ~~quit percentages~~ shown with skill and rating on each row; saved table configurations, flags, ~~ignore list~~ done with the stock commands; ~~draft marking~~ done as a picture grid with a selected card, pick suggestions, hiding picks, ~~countdown sound~~ done with sounds, ~~draft logs~~ done in the stock format.
