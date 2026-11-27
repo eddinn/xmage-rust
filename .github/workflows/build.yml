@@ -1,0 +1,82 @@
+# Desktop builds for Windows, macOS and Linux on GitHub's runners, packaged for download. Runs on
+# version tags and on demand only: macOS minutes cost ten times Linux minutes on private
+# repositories. Every push is checked on ci0 (.forgejo/workflows/check.yml).
+name: Build
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.0"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86-64
+            runner: windows-2025
+            package: windows
+          - name: macOS universal
+            runner: macos-15
+            package: macos
+          - name: Linux x86-64
+            runner: ubuntu-24.04
+            package: linux
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          if [ "${{ matrix.package }}" = macos ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+      - name: Test
+        shell: bash
+        run: cargo test --locked
+      - name: Build and package for Windows
+        if: matrix.package == 'windows'
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/xmage-rust.exe, README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath xmage-rust-windows-x86_64.zip
+      - name: Build and package for macOS
+        if: matrix.package == 'macos'
+        shell: bash
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          app="XMage Rust.app"
+          mkdir -p "$app/Contents/MacOS"
+          lipo -create -output "$app/Contents/MacOS/xmage-rust" \
+            target/aarch64-apple-darwin/release/xmage-rust \
+            target/x86_64-apple-darwin/release/xmage-rust
+          sed "s/@VERSION@/$(cargo pkgid | sed 's/.*#//')/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          ditto -c -k --keepParent "$app" xmage-rust-macos-universal.zip
+      - name: Build and package for Linux
+        if: matrix.package == 'linux'
+        shell: bash
+        run: |
+          cargo build --release --locked
+          tar -czf xmage-rust-linux-x86_64.tar.gz -C target/release xmage-rust -C ../.. README.md LICENSE
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xmage-rust-${{ matrix.package }}
+          path: |
+            xmage-rust-*.zip
+            xmage-rust-*.tar.gz
+          if-no-files-found: error

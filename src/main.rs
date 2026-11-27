@@ -1,3 +1,7 @@
+// On Windows the desktop app opens without a console window; terminal commands attach to the
+// console they were started from.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod board;
 mod card_images;
 mod catalogue;
@@ -134,11 +138,25 @@ fn listen(client: &mut Client, guest: &str, mode: Listen, output: &mut impl Writ
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    attach_console();
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error:#}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// Connects output to the terminal that started the program. Started from Explorer, there is
+/// no such terminal and the call does nothing.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: AttachConsole takes a process id and only changes which console this process
+    // writes to; failure leaves the process as it was.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }

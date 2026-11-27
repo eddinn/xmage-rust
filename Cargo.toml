@@ -2,6 +2,8 @@
 name = "xmage-rust"
 version = "0.1.0"
 edition = "2024"
+# Let chains (`if let … && let …`) need Rust 1.88.
+rust-version = "1.88"
 license = "MIT"
 description = "Rust client and local card catalogue for XMage 1.4.63-V2"
 
@@ -16,3 +18,7 @@ serde_json = "1"
 tempfile = "3"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+# Lets terminal commands print, since the Windows build is a GUI program without a console.
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

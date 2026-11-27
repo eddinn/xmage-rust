@@ -1,0 +1,31 @@
+# Forgejo Actions on ci0: formatting, lints, tests and a release build on every push, with the
+# Rust release the project is developed on. Windows and macOS builds run on GitHub (build.yml),
+# since ci0 has Linux runners only.
+name: Check
+on:
+  push:
+  pull_request:
+
+enable-email-notifications: true
+
+jobs:
+  check:
+    name: Format, lint, test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain 1.100.0 -c rustfmt -c clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --release --locked

@@ -70,6 +70,9 @@ fn run(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<()> {
     let app = Viewer::new(directory, store, start_in_lobby)?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_title("XMage Rust")
+            .with_app_id("xmage-rust")
+            .with_icon(theme::app_icon())
             .with_inner_size([1120.0, 760.0])
             .with_min_inner_size([760.0, 560.0]),
         ..Default::default()
