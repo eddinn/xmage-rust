@@ -375,15 +375,15 @@ impl Editor {
         }
         if ui.available_width() >= 590.0 {
             ui.columns(2, |columns| {
-                self.section(&mut columns[0], Zone::Main, store);
-                self.section(&mut columns[1], Zone::Sideboard, store);
+                self.section(&mut columns[0], Zone::Main, store, images);
+                self.section(&mut columns[1], Zone::Sideboard, store, images);
                 self.sideboard_zone = Some(columns[1].max_rect());
             });
         } else {
-            self.section(ui, Zone::Main, store);
+            self.section(ui, Zone::Main, store, images);
             ui.add_space(10.0);
             let top = ui.cursor().top();
-            self.section(ui, Zone::Sideboard, store);
+            self.section(ui, Zone::Sideboard, store, images);
             let used = ui.min_rect();
             self.sideboard_zone = Some(egui::Rect::from_min_max(
                 egui::pos2(used.left(), top),
@@ -1182,7 +1182,7 @@ impl Editor {
         }
     }
 
-    fn section(&mut self, ui: &mut egui::Ui, zone: Zone, store: &Store) {
+    fn section(&mut self, ui: &mut egui::Ui, zone: Zone, store: &Store, images: &mut CardImages) {
         let costs = self.numbers(store).costs.clone();
         ui.push_id(zone, |ui| {
             let section = self.deck.section(zone);
@@ -1276,11 +1276,14 @@ impl Editor {
                     let name = RichText::new(&entry.name).strong();
                     // The name with its cost beside it, as MTG Arena's deck list shows them.
                     ui.horizontal(|ui| {
+                        // Hover shows the printing's picture beside its text, as MTG Arena's
+                        // deck list does.
                         ui.label(if problem.is_some() {
                             name.color(theme::palette().danger)
                         } else {
                             name
-                        });
+                        })
+                        .on_hover_ui(|ui| entry_preview(ui, entry, store, images));
                         if let Some(cost) = costs
                             .get(&(entry.set_code.clone(), entry.number.clone()))
                             .filter(|cost| !cost.is_empty())
@@ -2113,6 +2116,48 @@ pub(crate) fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
                 ));
             }
         }
+    });
+}
+
+/// A deck entry's picture beside its text from the catalogue, for hover.
+fn entry_preview(ui: &mut egui::Ui, entry: &Entry, store: &Store, images: &mut CardImages) {
+    ui.horizontal_top(|ui| {
+        let width = 220.0;
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, width * crate::board::CARD_ASPECT),
+            egui::Sense::hover(),
+        );
+        crate::board::printing_picture(
+            ui,
+            rect,
+            &entry.name,
+            (&entry.set_code, &entry.number, false),
+            images,
+        );
+        ui.vertical(|ui| {
+            ui.set_max_width(260.0);
+            ui.strong(&entry.name);
+            let faces = store
+                .card_by_printing(&entry.set_code, &entry.number)
+                .ok()
+                .flatten()
+                .map(|(_, faces)| faces)
+                .unwrap_or_default();
+            for face in &faces {
+                if faces.len() > 1 {
+                    ui.strong(&face.name);
+                }
+                mana::label(
+                    ui,
+                    &format!("{}  {}", face.type_line, face.mana_cost),
+                    |text| RichText::new(text),
+                );
+                if !face.stats.is_empty() {
+                    ui.weak(&face.stats);
+                }
+                mana::label(ui, &face.rules, |text| RichText::new(text));
+            }
+        });
     });
 }
 
