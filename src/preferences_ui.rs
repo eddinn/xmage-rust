@@ -1,0 +1,413 @@
+//! The Preferences screen: how the client looks, how games play, which keys do what, and
+//! sounds. A change applies at once and is saved on this device; game preferences also go to
+//! the server you're signed in to, as the stock client's Preferences dialog sends them.
+use std::path::PathBuf;
+
+use eframe::egui::{self, Key, Modifiers, RichText};
+
+use crate::game::GamePreferences;
+use crate::game_ui::game_preferences_form;
+use crate::keys::{Binding, Command, Keymap};
+use crate::native_file::{self, Answer, Pending};
+use crate::sounds::{self, SoundSettings};
+use crate::theme::{self, Appearance, ThemeChoice};
+
+/// What changed on the screen this frame.
+pub enum Change {
+    Appearance(Appearance),
+    Game(GamePreferences),
+    Keymap(Keymap),
+    Sounds(SoundSettings),
+}
+
+/// The settings as they are now.
+pub struct Current<'a> {
+    pub appearance: Appearance,
+    pub game: GamePreferences,
+    pub keymap: &'a Keymap,
+    pub sounds: &'a SoundSettings,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Appearance,
+    Game,
+    Keys,
+    Sounds,
+}
+
+/// Waiting for the key to bind to a command.
+struct Capture {
+    command: Command,
+    /// The modifiers held so far, which become a chord if they're let go without a key.
+    held: Modifiers,
+}
+
+#[derive(Default)]
+pub struct PreferencesScreen {
+    tab: Tab,
+    capture: Option<Capture>,
+    notice: Option<String>,
+    folder: Option<Pending>,
+}
+
+/// Interface sizes offered as steps, as percentages.
+const SIZES: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
+
+impl PreferencesScreen {
+    pub fn show(&mut self, ui: &mut egui::Ui, current: Current<'_>) -> Option<Change> {
+        ui.heading("Preferences");
+        ui.label(
+            RichText::new("Changes apply at once and are saved on this device.")
+                .color(theme::palette().muted),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (Tab::Appearance, "Appearance"),
+                (Tab::Game, "Game"),
+                (Tab::Keys, "Keys"),
+                (Tab::Sounds, "Sounds"),
+            ] {
+                if ui.selectable_label(self.tab == tab, label).clicked() {
+                    self.tab = tab;
+                    self.capture = None;
+                    self.notice = None;
+                }
+            }
+        });
+        ui.separator();
+        match self.tab {
+            Tab::Appearance => appearance(ui, current.appearance),
+            Tab::Game => {
+                let mut game = current.game;
+                ui.label(
+                    "Your stops and game settings, sent to the server as the stock client sends \
+                     them. The turn line in a game changes the stops too.",
+                );
+                ui.add_space(4.0);
+                game_preferences_form(ui, &mut game);
+                (game != current.game).then_some(Change::Game(game))
+            }
+            Tab::Keys => self.keys(ui, current.keymap),
+            Tab::Sounds => self.sounds(ui, current.sounds),
+        }
+    }
+
+    fn keys(&mut self, ui: &mut egui::Ui, keymap: &Keymap) -> Option<Change> {
+        ui.label(
+            "Keys for games. The defaults are the stock client's function keys and MTG Arena's \
+             keys beside them. A key works while no text field or menu has the keyboard.",
+        );
+        if let Some(notice) = &self.notice {
+            ui.colored_label(theme::palette().warning, notice);
+        }
+        ui.add_space(4.0);
+        let mut change = None;
+        if let Some(capture) = &mut self.capture {
+            ui.colored_label(
+                theme::palette().accent,
+                format!(
+                    "Press the key for “{}”. Modifiers alone, pressed and let go, make a chord. \
+                     Escape cancels.",
+                    capture.command.label()
+                ),
+            );
+            if let Some(binding) = ui.input(|input| capture_key(capture, input)) {
+                let command = capture.command;
+                self.capture = None;
+                if let Some(binding) = binding {
+                    let (keymap, moved) = bind(keymap, command, binding);
+                    self.notice = moved.map(|from| {
+                        format!("{} no longer does “{}”.", binding.text(), from.label())
+                    });
+                    change = Some(Change::Keymap(keymap));
+                }
+            }
+        }
+        egui::Grid::new("key-bindings")
+            .striped(true)
+            .num_columns(3)
+            .spacing([16.0, 8.0])
+            .show(ui, |ui| {
+                for command in Command::ALL {
+                    ui.label(command.label());
+                    ui.horizontal(|ui| {
+                        for binding in keymap.bindings(command) {
+                            let chip = ui
+                                .add(egui::Button::new(RichText::new(binding.text()).monospace()))
+                                .on_hover_text("Remove this key");
+                            if chip.clicked() {
+                                let mut keymap = keymap.clone();
+                                keymap
+                                    .bindings
+                                    .insert(command, unbound(keymap.bindings(command), binding));
+                                change = Some(Change::Keymap(keymap));
+                            }
+                        }
+                    });
+                    let capturing = self
+                        .capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.command == command);
+                    if ui
+                        .add_enabled(!capturing, egui::Button::new("Add a key"))
+                        .clicked()
+                    {
+                        self.capture = Some(Capture {
+                            command,
+                            held: Modifiers::NONE,
+                        });
+                        self.notice = None;
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.add_space(6.0);
+        if ui.button("Restore the default keys").clicked() {
+            self.capture = None;
+            self.notice = None;
+            change = Some(Change::Keymap(Keymap::default()));
+        }
+        change
+    }
+
+    fn sounds(&mut self, ui: &mut egui::Ui, current: &SoundSettings) -> Option<Change> {
+        let mut settings = current.clone();
+        ui.label(
+            "Sounds are off unless you turn them on. The client plays the stock XMage client's \
+             own sounds, from the sounds folder of an XMage installation (mage-client/sounds), \
+             for the same events.",
+        );
+        ui.add_space(4.0);
+        ui.checkbox(&mut settings.enabled, "Play XMage's sounds");
+        ui.horizontal(|ui| {
+            ui.label("Sounds folder");
+            let shown = settings.folder.as_ref().map_or_else(
+                || "Not chosen".to_owned(),
+                |folder| folder.display().to_string(),
+            );
+            ui.label(RichText::new(shown).monospace());
+            if ui
+                .add_enabled(self.folder.is_none(), egui::Button::new("Choose…"))
+                .clicked()
+            {
+                self.folder = Some(native_file::folder(
+                    ui.ctx(),
+                    "Choose the sounds folder of an XMage installation",
+                ));
+            }
+        });
+        ui.add_enabled_ui(settings.enabled, |ui| {
+            if settings.folder.is_some() && !settings.folder_ready() {
+                ui.colored_label(
+                    theme::palette().warning,
+                    "That folder doesn't hold XMage's sounds, such as FeedbackNeeded.wav.",
+                );
+            }
+            if !sounds::available() {
+                ui.colored_label(
+                    theme::palette().warning,
+                    "No sound player was found. Install PipeWire (pw-play), PulseAudio (paplay) \
+                     or ALSA (aplay).",
+                );
+            }
+            ui.checkbox(
+                &mut settings.game,
+                "Game sounds: taps, spells, combat, your turn",
+            );
+            ui.checkbox(&mut settings.skip, "Auto-pass sounds");
+            ui.checkbox(&mut settings.draft, "Draft sounds");
+            ui.checkbox(
+                &mut settings.other,
+                "Lobby and tournament sounds: players joining and leaving, games starting",
+            );
+            if ui
+                .add_enabled(settings.folder_ready(), egui::Button::new("Play a sound"))
+                .clicked()
+                && let Some(folder) = &settings.folder
+                && !sounds::try_folder(folder)
+            {
+                self.notice = Some("The sound couldn't be played.".into());
+            }
+        });
+        if let Some(notice) = &self.notice {
+            ui.colored_label(theme::palette().warning, notice);
+        }
+        if let Some(pending) = &self.folder {
+            match pending.answer() {
+                Answer::Waiting => {}
+                Answer::Cancelled => self.folder = None,
+                Answer::Chosen(folder) => {
+                    self.folder = None;
+                    settings.folder = Some(sounds_folder(folder));
+                    settings.enabled = true;
+                }
+            }
+        }
+        (settings != *current).then_some(Change::Sounds(settings))
+    }
+}
+
+/// The folder chosen, or its `sounds` folder when an XMage installation's folder was chosen.
+fn sounds_folder(folder: PathBuf) -> PathBuf {
+    [
+        folder.join("sounds"),
+        folder.join("mage-client/sounds"),
+        folder.join("xmage/mage-client/sounds"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.join("FeedbackNeeded.wav").is_file())
+    .unwrap_or(folder)
+}
+
+fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
+    let mut appearance = current;
+    egui::Grid::new("appearance")
+        .num_columns(2)
+        .spacing([18.0, 12.0])
+        .show(ui, |ui| {
+            ui.label("Theme");
+            ui.horizontal(|ui| {
+                for choice in ThemeChoice::ALL {
+                    ui.radio_value(&mut appearance.theme, choice, choice.label());
+                }
+            });
+            ui.end_row();
+
+            ui.label("Interface size");
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for size in SIZES {
+                        let scale = f32::from(size) / 100.0;
+                        let selected = (appearance.scale - scale).abs() < 0.005;
+                        if ui.selectable_label(selected, format!("{size} %")).clicked() {
+                            appearance.scale = scale;
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "Now {:.0} %. Ctrl and + or − change it anywhere, and Ctrl and 0 \
+                         returns to 100 % (Cmd on a Mac).",
+                        appearance.scale * 100.0
+                    ))
+                    .small()
+                    .color(theme::palette().muted),
+                );
+            });
+            ui.end_row();
+
+            ui.label("Card text appears after");
+            ui.add(
+                egui::Slider::new(&mut appearance.tooltip_delay, 0.0..=2.0)
+                    .step_by(0.1)
+                    .suffix(" s"),
+            );
+            ui.end_row();
+        });
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(
+            "The game table keeps its dark felt in either theme, so cards and arrows read the \
+             same.",
+        )
+        .color(theme::palette().muted),
+    );
+    (appearance != current).then_some(Change::Appearance(appearance))
+}
+
+/// The key pressed for a capture: `Some(Some(binding))` for a key or chord, `Some(None)` when
+/// cancelled, and `None` while still waiting.
+fn capture_key(capture: &mut Capture, input: &egui::InputState) -> Option<Option<Binding>> {
+    for event in &input.events {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } = event
+        {
+            if *key == Key::Escape && !modifiers.any() {
+                return Some(None);
+            }
+            return Some(Some(Binding::key(*key, *modifiers)));
+        }
+    }
+    let modifiers = input.modifiers;
+    if modifiers.command || modifiers.shift || modifiers.alt {
+        capture.held |= modifiers;
+        return None;
+    }
+    let held = capture.held;
+    // Two modifiers or more make a chord; one alone would fire whenever it's used for clicks.
+    let count = [held.command, held.shift, held.alt]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
+    (count >= 2).then(|| Some(Binding::chord(held)))
+}
+
+/// Binds a key to a command, taking it from another command that had it.
+fn bind(keymap: &Keymap, command: Command, binding: Binding) -> (Keymap, Option<Command>) {
+    let mut keymap = keymap.clone();
+    let mut moved = None;
+    for other in Command::ALL {
+        let bindings = keymap.bindings(other);
+        if other != command && bindings.contains(&binding) {
+            moved = Some(other);
+            keymap.bindings.insert(other, unbound(bindings, binding));
+        }
+    }
+    let mut bindings = keymap.bindings(command);
+    if !bindings.contains(&binding) {
+        bindings.push(binding);
+    }
+    keymap.bindings.insert(command, bindings);
+    (keymap, moved)
+}
+
+fn unbound(bindings: Vec<Binding>, binding: Binding) -> Vec<Binding> {
+    bindings
+        .into_iter()
+        .filter(|kept| *kept != binding)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_moves_from_the_command_that_had_it() {
+        let space = Binding::key(Key::Space, Modifiers::NONE);
+        let (keymap, moved) = bind(&Keymap::default(), Command::Undo, space);
+        assert_eq!(moved, Some(Command::Confirm));
+        assert!(keymap.bindings(Command::Undo).contains(&space));
+        assert!(!keymap.bindings(Command::Confirm).contains(&space));
+        assert!(
+            keymap
+                .bindings(Command::Confirm)
+                .contains(&Binding::key(Key::F2, Modifiers::NONE)),
+            "F2 stays"
+        );
+        let (again, moved) = bind(&keymap, Command::Undo, space);
+        assert_eq!(moved, None);
+        assert_eq!(
+            again.bindings(Command::Undo),
+            keymap.bindings(Command::Undo)
+        );
+    }
+
+    #[test]
+    fn a_chosen_installation_finds_its_sounds_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let sounds = root.path().join("xmage/mage-client/sounds");
+        std::fs::create_dir_all(&sounds).unwrap();
+        std::fs::write(sounds.join("FeedbackNeeded.wav"), b"RIFF").unwrap();
+        assert_eq!(sounds_folder(root.path().to_path_buf()), sounds);
+        assert_eq!(sounds_folder(sounds.clone()), sounds);
+    }
+}

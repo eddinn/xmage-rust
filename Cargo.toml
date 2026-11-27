@@ -28,5 +28,6 @@ uuid = { version = "1", features = ["v4"] }
 winresource = { version = "0.1.34", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# Lets terminal commands print, since the Windows build is a GUI program without a console.
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+# Lets terminal commands print (the Windows build is a GUI program without a console), and
+# plays the stock sounds when they are turned on.
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_Media_Audio"] }

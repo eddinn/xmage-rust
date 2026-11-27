@@ -1,11 +1,14 @@
-//! The desktop client's look: a layered dark theme with an emerald accent, a type scale, and
-//! small building blocks shared by every screen (pills, raised cards, the battlefield felt).
+//! The desktop client's look: layered dark and light themes with an emerald accent, a type
+//! scale, the interface size, and small building blocks shared by every screen (pills, raised
+//! cards, the battlefield felt).
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Mesh, RichText, Shadow, Stroke,
     TextStyle, Vec2, pos2, style::WidgetVisuals,
 };
+use serde::{Deserialize, Serialize};
 
 pub const BACKGROUND: Color32 = Color32::from_rgb(10, 14, 19);
 pub const SURFACE: Color32 = Color32::from_rgb(17, 23, 31);
@@ -23,6 +26,135 @@ pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
 const FELT_CENTER: Color32 = Color32::from_rgb(19, 42, 37);
 const FELT_EDGE: Color32 = Color32::from_rgb(8, 14, 15);
 
+/// The colours of one theme. The game table keeps the dark colours in either theme, as a
+/// felt does, so the constants above stay for it; every other screen asks [`palette`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub dark: bool,
+    pub background: Color32,
+    pub surface: Color32,
+    pub raised: Color32,
+    pub hover: Color32,
+    pub input: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub accent: Color32,
+    pub accent_deep: Color32,
+    /// Text on an accent fill.
+    pub on_accent: Color32,
+    pub selection: Color32,
+    pub faint: Color32,
+    pub info: Color32,
+    pub warning: Color32,
+    pub danger: Color32,
+    pub shadow: u8,
+}
+
+pub const DARK: Palette = Palette {
+    dark: true,
+    background: BACKGROUND,
+    surface: SURFACE,
+    raised: RAISED,
+    hover: HOVER,
+    input: INPUT,
+    border: BORDER,
+    text: TEXT,
+    muted: MUTED,
+    accent: ACCENT,
+    accent_deep: ACCENT_DEEP,
+    on_accent: BACKGROUND,
+    selection: ACCENT_DEEP,
+    faint: Color32::from_rgb(14, 19, 26),
+    info: INFO,
+    warning: WARNING,
+    danger: DANGER,
+    shadow: 150,
+};
+
+/// Light surfaces with the same emerald, deepened so text and marks keep their contrast.
+pub const LIGHT: Palette = Palette {
+    dark: false,
+    background: Color32::from_rgb(241, 244, 248),
+    surface: Color32::from_rgb(255, 255, 255),
+    raised: Color32::from_rgb(233, 237, 242),
+    hover: Color32::from_rgb(222, 228, 236),
+    input: Color32::from_rgb(255, 255, 255),
+    border: Color32::from_rgb(203, 211, 222),
+    text: Color32::from_rgb(17, 24, 39),
+    muted: Color32::from_rgb(88, 99, 116),
+    accent: Color32::from_rgb(5, 150, 105),
+    accent_deep: Color32::from_rgb(4, 120, 87),
+    on_accent: Color32::WHITE,
+    selection: Color32::from_rgb(167, 243, 208),
+    faint: Color32::from_rgb(236, 240, 245),
+    info: Color32::from_rgb(37, 99, 235),
+    warning: Color32::from_rgb(180, 83, 9),
+    danger: Color32::from_rgb(220, 38, 38),
+    shadow: 45,
+};
+
+static LIGHT_IN_USE: AtomicBool = AtomicBool::new(false);
+
+/// The palette of the theme on screen.
+pub fn palette() -> Palette {
+    if LIGHT_IN_USE.load(Ordering::Relaxed) {
+        LIGHT
+    } else {
+        DARK
+    }
+}
+
+/// Which theme to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    #[default]
+    Dark,
+    Light,
+    /// Follow the system's light or dark setting.
+    System,
+}
+
+impl ThemeChoice {
+    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "Match the system",
+        }
+    }
+}
+
+/// The setting key of [`Appearance`].
+pub const APPEARANCE_SETTING: &str = "appearance";
+
+/// How the client looks, saved on this device.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: ThemeChoice,
+    /// The interface size, 1.0 for 100 %.
+    pub scale: f32,
+    /// Seconds the pointer rests before a card's text or another tooltip shows.
+    pub tooltip_delay: f32,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::Dark,
+            scale: 1.0,
+            tooltip_delay: 0.7,
+        }
+    }
+}
+
+impl Appearance {
+    pub const SCALES: std::ops::RangeInclusive<f32> = 0.7..=2.0;
+}
+
 fn widget(fill: Color32, stroke: Stroke, text: Color32, expansion: f32) -> WidgetVisuals {
     WidgetVisuals {
         bg_fill: fill,
@@ -34,50 +166,93 @@ fn widget(fill: Color32, stroke: Stroke, text: Color32, expansion: f32) -> Widge
     }
 }
 
-/// Installs the theme, spacing, type scale and animation speed.
-pub fn apply(context: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BACKGROUND;
-    visuals.window_fill = SURFACE;
-    visuals.extreme_bg_color = INPUT;
-    visuals.faint_bg_color = Color32::from_rgb(14, 19, 26);
-    visuals.code_bg_color = RAISED;
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+/// The widgets' colours for a palette.
+pub fn visuals(palette: &Palette) -> egui::Visuals {
+    let mut visuals = if palette.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = palette.background;
+    visuals.window_fill = palette.surface;
+    visuals.extreme_bg_color = palette.input;
+    visuals.faint_bg_color = palette.faint;
+    visuals.code_bg_color = palette.raised;
+    visuals.weak_text_color = Some(palette.muted);
+    visuals.window_stroke = Stroke::new(1.0_f32, palette.border);
     visuals.window_corner_radius = CornerRadius::same(14);
     visuals.menu_corner_radius = CornerRadius::same(10);
     visuals.window_shadow = Shadow {
         offset: [0, 14],
         blur: 40,
         spread: 0,
-        color: Color32::from_black_alpha(150),
+        color: Color32::from_black_alpha(palette.shadow),
     };
     visuals.popup_shadow = Shadow {
         offset: [0, 8],
         blur: 26,
         spread: 0,
-        color: Color32::from_black_alpha(130),
+        color: Color32::from_black_alpha(palette.shadow.saturating_sub(20)),
     };
-    visuals.selection.bg_fill = ACCENT_DEEP;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.hyperlink_color = ACCENT;
-    visuals.widgets.noninteractive = widget(SURFACE, Stroke::new(1.0_f32, BORDER), TEXT, 0.0);
-    visuals.widgets.inactive = widget(RAISED, Stroke::new(1.0_f32, BORDER), TEXT, 0.0);
+    visuals.selection.bg_fill = palette.selection;
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.hyperlink_color = palette.accent;
+    visuals.error_fg_color = palette.danger;
+    visuals.warn_fg_color = palette.warning;
+    let strong = if palette.dark {
+        Color32::WHITE
+    } else {
+        palette.text
+    };
+    visuals.widgets.noninteractive = widget(
+        palette.surface,
+        Stroke::new(1.0_f32, palette.border),
+        palette.text,
+        0.0,
+    );
+    visuals.widgets.inactive = widget(
+        palette.raised,
+        Stroke::new(1.0_f32, palette.border),
+        palette.text,
+        0.0,
+    );
     visuals.widgets.hovered = widget(
-        HOVER,
-        Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.55)),
-        Color32::WHITE,
+        palette.hover,
+        Stroke::new(1.0_f32, palette.accent.gamma_multiply(0.55)),
+        strong,
         1.0,
     );
-    visuals.widgets.active = widget(
-        ACCENT_DEEP,
-        Stroke::new(1.0_f32, ACCENT),
-        Color32::WHITE,
-        1.0,
+    // egui draws headings and strong text in the pressed widget's text colour, so the light
+    // theme presses into a pale accent with dark text.
+    visuals.widgets.active = if palette.dark {
+        widget(
+            palette.accent_deep,
+            Stroke::new(1.0_f32, palette.accent),
+            Color32::WHITE,
+            1.0,
+        )
+    } else {
+        widget(
+            palette.selection,
+            Stroke::new(1.0_f32, palette.accent),
+            palette.text,
+            1.0,
+        )
+    };
+    visuals.widgets.open = widget(
+        palette.hover,
+        Stroke::new(1.0_f32, palette.border),
+        palette.text,
+        0.0,
     );
-    visuals.widgets.open = widget(HOVER, Stroke::new(1.0_f32, BORDER), TEXT, 0.0);
+    visuals
+}
 
-    let mut style = (*context.style()).clone();
-    style.visuals = visuals;
+fn style(palette: &Palette, appearance: &Appearance) -> egui::Style {
+    let mut style = egui::Style {
+        visuals: visuals(palette),
+        ..egui::Style::default()
+    };
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     style.spacing.interact_size.y = 28.0;
@@ -86,7 +261,7 @@ pub fn apply(context: &egui::Context) {
     style.spacing.scroll = egui::style::ScrollStyle::floating();
     style.animation_time = 0.18;
     // Card text shows after the pointer rests a moment, so tooltips don't flicker over the board.
-    style.interaction.tooltip_delay = 0.7;
+    style.interaction.tooltip_delay = appearance.tooltip_delay.clamp(0.0, 3.0);
     style.text_styles = BTreeMap::from([
         (
             TextStyle::Heading,
@@ -106,7 +281,37 @@ pub fn apply(context: &egui::Context) {
             FontId::new(13.0, FontFamily::Monospace),
         ),
     ]);
-    context.set_style(style);
+    style
+}
+
+/// Installs both themes, the chosen one, the interface size and the tooltip delay.
+pub fn apply(context: &egui::Context, appearance: &Appearance) {
+    context.set_style_of(egui::Theme::Dark, style(&DARK, appearance));
+    context.set_style_of(egui::Theme::Light, style(&LIGHT, appearance));
+    context.set_theme(match appearance.theme {
+        ThemeChoice::Dark => egui::ThemePreference::Dark,
+        ThemeChoice::Light => egui::ThemePreference::Light,
+        ThemeChoice::System => egui::ThemePreference::System,
+    });
+    let scale = appearance
+        .scale
+        .clamp(*Appearance::SCALES.start(), *Appearance::SCALES.end());
+    if (context.zoom_factor() - scale).abs() > f32::EPSILON {
+        context.set_zoom_factor(scale);
+    }
+    follow(context);
+}
+
+/// Points [`palette`] at the theme egui shows this frame, which can follow the system.
+pub fn follow(context: &egui::Context) {
+    LIGHT_IN_USE.store(context.theme() == egui::Theme::Light, Ordering::Relaxed);
+}
+
+/// Gives a part of the screen the dark theme, as the game table has in either theme.
+pub fn use_dark(ui: &mut egui::Ui) {
+    if !ui.visuals().dark_mode || ui.visuals().panel_fill != DARK.background {
+        *ui.visuals_mut() = visuals(&DARK);
+    }
 }
 
 /// A small rounded label, such as a status or a count.
@@ -138,7 +343,8 @@ pub fn pill(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui:
 
 /// The emphasised button for the main action on a row or form.
 pub fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).strong().color(BACKGROUND)).fill(ACCENT)
+    let palette = palette();
+    egui::Button::new(RichText::new(text).strong().color(palette.on_accent)).fill(palette.accent)
 }
 
 pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {

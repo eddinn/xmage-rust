@@ -11,15 +11,12 @@ use crate::catalogue::{self, Face, KindFilter, Printing, SearchFilter, Store};
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
 use crate::native_file;
-use crate::theme;
+use crate::preferences_ui::{Change, Current, PreferencesScreen};
+use crate::sounds::{self, SoundSettings};
+use crate::theme::{self, Appearance};
 
 pub const USAGE: &str = "xmage-rust catalogue [--data-dir DIRECTORY] [--sync | --import FILE]";
 pub const DESKTOP_USAGE: &str = "xmage-rust desktop [--data-dir DIRECTORY]";
-const ACCENT: Color32 = theme::ACCENT;
-const MUTED: Color32 = theme::MUTED;
-const PANEL: Color32 = theme::SURFACE;
-const GROUND: Color32 = theme::BACKGROUND;
-const ISSUE: Color32 = theme::DANGER;
 /// How long a screen takes to fade in when it changes.
 const SCREEN_FADE_SECONDS: f64 = 0.22;
 
@@ -81,8 +78,8 @@ fn run(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<()> {
     eframe::run_native(
         "XMage Rust",
         options,
-        Box::new(|creation| {
-            theme::apply(&creation.egui_ctx);
+        Box::new(move |creation| {
+            theme::apply(&creation.egui_ctx, &app.appearance);
             Ok(Box::new(app))
         }),
     )
@@ -115,6 +112,7 @@ enum Screen {
     Lobby,
     Catalogue,
     Decks,
+    Preferences,
 }
 
 struct Viewer {
@@ -141,6 +139,9 @@ struct Viewer {
     shown_at: f64,
     /// The app icon in the header, uploaded on the first frame.
     brand: Option<egui::TextureHandle>,
+    appearance: Appearance,
+    sounds: SoundSettings,
+    preferences: PreferencesScreen,
 }
 
 impl Viewer {
@@ -150,6 +151,11 @@ impl Viewer {
         let filters_ready = store.has_card_rules()?;
         let deck_editor = Editor::new(&store)?;
         let lobby = Lobby::new(&store)?;
+        let appearance = store
+            .setting(theme::APPEARANCE_SETTING)?
+            .unwrap_or_default();
+        let sounds: SoundSettings = store.setting(sounds::SETTING)?.unwrap_or_default();
+        sounds::configure(&sounds);
         let screen = if start_in_lobby {
             Screen::Lobby
         } else if deck_editor.has_saved_deck() {
@@ -178,11 +184,37 @@ impl Viewer {
             image_url: String::new(),
             notice: None,
             job: None,
+            appearance,
+            sounds,
+            preferences: PreferencesScreen::default(),
         })
     }
 
+    /// Applies and saves a change made on the Preferences screen.
+    fn apply_preference(&mut self, context: &egui::Context, change: Change) {
+        let saved = match change {
+            Change::Appearance(appearance) => {
+                self.appearance = appearance;
+                theme::apply(context, &appearance);
+                self.store
+                    .save_setting(theme::APPEARANCE_SETTING, &appearance)
+            }
+            Change::Game(preferences) => self.lobby.set_game_preferences(&self.store, preferences),
+            Change::Keymap(keymap) => self.lobby.set_keymap(&self.store, keymap),
+            Change::Sounds(settings) => {
+                sounds::configure(&settings);
+                let saved = self.store.save_setting(sounds::SETTING, &settings);
+                self.sounds = settings;
+                saved
+            }
+        };
+        if let Err(error) = saved {
+            self.report(error);
+        }
+    }
+
     fn report(&mut self, error: anyhow::Error) {
-        self.notice = Some((format!("{error:#}"), ISSUE));
+        self.notice = Some((format!("{error:#}"), theme::palette().danger));
     }
 
     fn refresh_search(&mut self) -> Result<()> {
@@ -284,7 +316,10 @@ impl Viewer {
                 self.page = 0;
                 self.refresh_search()?;
                 self.deck_editor.refresh_catalogue_matches(&self.store)?;
-                self.notice = Some((format!("Imported {imported} printings."), ACCENT));
+                self.notice = Some((
+                    format!("Imported {imported} printings."),
+                    theme::palette().accent,
+                ));
             }
             Completed::Saved {
                 printing,
@@ -299,7 +334,10 @@ impl Viewer {
                     self.set_texture(context, image);
                     self.image_url.clear();
                 }
-                self.notice = Some(("Image saved on this device.".into(), ACCENT));
+                self.notice = Some((
+                    "Image saved on this device.".into(),
+                    theme::palette().accent,
+                ));
             }
         }
         Ok(())
@@ -309,8 +347,8 @@ impl Viewer {
         egui::TopBottomPanel::top("catalogue-toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL)
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                    .fill(theme::palette().surface)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::palette().border))
                     .inner_margin(egui::Margin::symmetric(20, 10)),
             )
             .show(context, |ui| {
@@ -325,7 +363,7 @@ impl Viewer {
                         RichText::new("XMage Rust")
                             .strong()
                             .size(16.0)
-                            .color(theme::TEXT),
+                            .color(theme::palette().text),
                     );
                     ui.add_space(14.0);
                     let lobby = if self.lobby.in_game() {
@@ -341,13 +379,14 @@ impl Viewer {
                         (Screen::Lobby, lobby),
                         (Screen::Catalogue, "Card catalogue"),
                         (Screen::Decks, "Decks"),
+                        (Screen::Preferences, "Preferences"),
                     ] {
                         let selected = self.screen == screen;
                         let tab = ui.add(
                             egui::Button::new(RichText::new(label).color(if selected {
-                                theme::TEXT
+                                theme::palette().text
                             } else {
-                                MUTED
+                                theme::palette().muted
                             }))
                             .frame(false),
                         );
@@ -372,7 +411,7 @@ impl Viewer {
                                 egui::vec2((width - 16.0).max(0.0), 2.5),
                             ),
                             2.0_f32,
-                            ACCENT,
+                            theme::palette().accent,
                         );
                     }
                     if self.screen == Screen::Lobby {
@@ -396,12 +435,12 @@ impl Viewer {
                             self.report(error);
                         }
                         if let Some(job) = &self.job {
-                            ui.label(RichText::new(job.label).color(MUTED));
+                            ui.label(RichText::new(job.label).color(theme::palette().muted));
                             ui.spinner();
                         } else if self.count > 0 {
                             ui.label(
                                 RichText::new(format!("{} local printings", self.count))
-                                    .color(MUTED),
+                                    .color(theme::palette().muted),
                             );
                         }
                     });
@@ -415,7 +454,7 @@ impl Viewer {
             .width_range(270.0..=450.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL)
+                    .fill(theme::palette().surface)
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(context, |ui| {
@@ -447,7 +486,7 @@ impl Viewer {
                     } else {
                         "No matching printings."
                     };
-                    ui.label(RichText::new(text).color(MUTED));
+                    ui.label(RichText::new(text).color(theme::palette().muted));
                     return;
                 }
                 if self.page > 0 || self.has_next {
@@ -455,7 +494,10 @@ impl Viewer {
                         let previous = ui
                             .add_enabled(self.page > 0, egui::Button::new("Previous"))
                             .clicked();
-                        ui.label(RichText::new(format!("Page {}", self.page + 1)).color(MUTED));
+                        ui.label(
+                            RichText::new(format!("Page {}", self.page + 1))
+                                .color(theme::palette().muted),
+                        );
                         let next = ui
                             .add_enabled(self.has_next, egui::Button::new("Next"))
                             .clicked();
@@ -518,7 +560,7 @@ impl Viewer {
                 } else {
                     "Download the catalogue to start browsing cards and tokens."
                 })
-                .color(MUTED),
+                .color(theme::palette().muted),
             );
             return;
         };
@@ -532,7 +574,7 @@ impl Viewer {
                 card.printing.number,
                 if card.printing.token { " · Token" } else { "" },
             ))
-            .color(MUTED),
+            .color(theme::palette().muted),
         );
         let mut new_face = card.face_index;
         if card.faces.len() > 1 {
@@ -553,7 +595,7 @@ impl Viewer {
                     ui.label(RichText::new(&face.type_line).strong());
                 }
                 if !face.mana_cost.is_empty() {
-                    ui.label(RichText::new(&face.mana_cost).color(ACCENT));
+                    ui.label(RichText::new(&face.mana_cost).color(theme::palette().accent));
                 }
                 if !face.rules.is_empty() {
                     ui.add_space(8.0);
@@ -619,16 +661,20 @@ fn art_preview(ui: &mut egui::Ui, texture: Option<&TextureHandle>, width: f32) {
                     .fit_to_exact_size(area)
                     .corner_radius(10),
             );
-            ui.label(RichText::new("Saved locally").small().color(MUTED));
+            ui.label(
+                RichText::new("Saved locally")
+                    .small()
+                    .color(theme::palette().muted),
+            );
         } else {
             let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
-            ui.painter().rect_filled(rect, 10, PANEL);
+            ui.painter().rect_filled(rect, 10, theme::palette().surface);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "No artwork saved",
                 egui::FontId::proportional(14.0),
-                MUTED,
+                theme::palette().muted,
             );
         }
     });
@@ -652,7 +698,7 @@ fn search_filters(ui: &mut egui::Ui, filter: &mut SearchFilter, ready: bool) {
                         "Choose Refresh catalogue once to filter by colour, mana value, type, \
                          rarity and format.",
                     )
-                    .color(MUTED),
+                    .color(theme::palette().muted),
                 );
                 return;
             }
@@ -693,7 +739,11 @@ fn search_filters(ui: &mut egui::Ui, filter: &mut SearchFilter, ready: bool) {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Mana value").small().color(MUTED));
+                ui.label(
+                    RichText::new("Mana value")
+                        .small()
+                        .color(theme::palette().muted),
+                );
                 for value in 0..=7u8 {
                     let on = filter.mana_values.contains(&value);
                     let label = if value == 7 {
@@ -778,12 +828,27 @@ fn toggle<T: PartialEq>(values: &mut Vec<T>, value: T) {
 
 impl eframe::App for Viewer {
     fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        theme::follow(context);
+        // Ctrl and + or − change the size anywhere; the new size is kept for next time.
+        let zoom = context.zoom_factor();
+        if (zoom - self.appearance.scale).abs() > 0.001 {
+            self.appearance.scale = zoom;
+            if let Err(error) = self
+                .store
+                .save_setting(theme::APPEARANCE_SETTING, &self.appearance)
+            {
+                self.report(error);
+            }
+        }
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }
         self.images.poll(context);
         let active = self.lobby.in_game() || self.lobby.in_tournament();
         self.lobby.poll(context, &self.store);
+        let focused = context.input(|input| input.focused);
+        self.lobby
+            .sound_attention(focused && self.screen == Screen::Lobby);
         if !active && (self.lobby.in_game() || self.lobby.in_tournament()) {
             self.screen = Screen::Lobby;
         }
@@ -806,19 +871,46 @@ impl eframe::App for Viewer {
             context.request_repaint();
         }
         self.header(context);
-        if self.screen != Screen::Lobby {
+        if matches!(self.screen, Screen::Catalogue | Screen::Decks) {
             self.catalogue_panel(context);
         }
+        // A game keeps the dark table and its controls in either theme.
+        let game = self.screen == Screen::Lobby && self.lobby.in_game();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(GROUND)
+                    .fill(if game {
+                        theme::DARK.background
+                    } else {
+                        theme::palette().background
+                    })
                     .inner_margin(egui::Margin::same(22)),
             )
             .show(context, |ui| {
                 ui.multiply_opacity(fade);
-                if self.screen == Screen::Lobby && self.lobby.in_game() {
+                if game {
+                    theme::use_dark(ui);
                     self.lobby.show(ui, &self.store, &mut self.images);
+                    return;
+                }
+                if self.screen == Screen::Preferences {
+                    let change = egui::ScrollArea::vertical()
+                        .id_salt("preferences")
+                        .show(ui, |ui| {
+                            self.preferences.show(
+                                ui,
+                                Current {
+                                    appearance: self.appearance,
+                                    game: self.lobby.game_preferences(),
+                                    keymap: self.lobby.keymap(),
+                                    sounds: &self.sounds,
+                                },
+                            )
+                        })
+                        .inner;
+                    if let Some(change) = change {
+                        self.apply_preference(ui.ctx(), change);
+                    }
                     return;
                 }
                 egui::ScrollArea::vertical()
@@ -828,10 +920,12 @@ impl eframe::App for Viewer {
                         Screen::Lobby => "desktop-lobby",
                         Screen::Catalogue => "card-preview",
                         Screen::Decks => "deck-editor",
+                        Screen::Preferences => "preferences",
                     })
                     .show(ui, |ui| match self.screen {
                         Screen::Lobby => self.lobby.show(ui, &self.store, &mut self.images),
                         Screen::Catalogue => self.card_panel(context, ui),
+                        Screen::Preferences => {}
                         Screen::Decks => {
                             let selection = self
                                 .selected

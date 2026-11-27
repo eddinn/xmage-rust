@@ -363,6 +363,10 @@ pub struct GamePreferences {
     pub remember_replacements: bool,
     /// Whether players and spectators may ask to see your hand, as in the stock client.
     pub allow_hand_requests: bool,
+    /// The stock auto-target level: 0 none, 1 most (not effects that hurt you), 2 all.
+    pub auto_target_level: u8,
+    /// Whether XMage asks for the order of cards put into a graveyard together.
+    pub graveyard_order: bool,
 }
 
 impl Default for GamePreferences {
@@ -386,6 +390,8 @@ impl Default for GamePreferences {
             auto_order_triggers: true,
             remember_replacements: true,
             allow_hand_requests: true,
+            auto_target_level: 1,
+            graveyard_order: false,
         }
     }
 }

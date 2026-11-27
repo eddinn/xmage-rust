@@ -16,6 +16,7 @@ use crate::game::{
 use crate::keys::{Chord, Command, Keymap};
 use crate::mana;
 use crate::motion::Motion;
+use crate::sounds::{self, Sound};
 use crate::theme;
 
 use crate::wire::{ChatEvent, UserRequest};
@@ -97,6 +98,8 @@ pub struct MatchPanel {
     /// Whether a text field had the keyboard when the frame began, so the Enter that sends a
     /// chat line doesn't also pass the turn.
     typing: bool,
+    /// A question arrived that the lobby may sound when the game isn't in front of you.
+    attention: bool,
 }
 
 /// What the lobby tells a match each frame.
@@ -224,7 +227,13 @@ impl MatchPanel {
             preferences: GamePreferences::default(),
             full_control: false,
             typing: false,
+            attention: false,
         }
+    }
+
+    /// Whether a question arrived since the last call, for the stock "feedback needed" sound.
+    pub fn take_attention(&mut self) -> bool {
+        std::mem::take(&mut self.attention)
     }
 
     pub fn game(&self) -> Uuid {
@@ -260,11 +269,18 @@ impl MatchPanel {
         }
         let newest = self.view_id.is_none_or(|latest| event.message_id >= latest);
         if newest {
+            if let Some(previous) = &self.view {
+                for sound in view_sounds(previous, &event.view) {
+                    sounds::play(sound);
+                }
+            }
             self.view = Some(Arc::clone(&event.view));
             self.view_id = Some(event.message_id);
         }
         match event.kind {
+            GameUpdate::Init => sounds::play(Sound::GameStarted),
             GameUpdate::Prompt(kind) => {
+                self.attention = true;
                 if matches!(kind, GamePrompt::Select { combat: None, .. }) {
                     self.holding = false;
                 }
@@ -296,6 +312,11 @@ impl MatchPanel {
 
     pub fn action_sent(&mut self, action: PlayerAction) {
         let modes = self.modes.get_or_insert_with(PlayModes::default);
+        if SKIPS.iter().any(|(skip, _)| *skip == action) {
+            sounds::play(Sound::SkipButton);
+        } else if action == PlayerAction::CancelSkip {
+            sounds::play(Sound::SkipCancelled);
+        }
         match action {
             PlayerAction::HoldPriority => self.holding = true,
             PlayerAction::ReleasePriority => self.holding = false,
@@ -385,6 +406,11 @@ impl MatchPanel {
 
     pub fn receive_result(&mut self, result: GameResult) {
         if result.game == self.start.game {
+            sounds::play(if result.won {
+                Sound::PlayerWon
+            } else {
+                Sound::PlayerLost
+            });
             self.result = Some(result);
             self.result_open = true;
         }
@@ -426,6 +452,9 @@ impl MatchPanel {
         }
         if entries.len() >= 300 {
             entries.pop_front();
+        }
+        if let Some(sound) = event.sound.as_deref().and_then(Sound::of_chat) {
+            sounds::play(sound);
         }
         event.message = plain_text(&event.message);
         entries.push_back(event);
@@ -954,16 +983,15 @@ impl MatchPanel {
             ui.menu_button("Game actions", |ui| {
                 self.game_menu(ui, view, local, action);
             });
-            let mut full = self.full_control;
             if ui
-                .toggle_value(&mut full, "Full control")
+                .add(egui::Button::new("Full control").selected(self.full_control))
                 .on_hover_text(format!(
                     "Stop at every step of every turn, as MTG Arena's full control does ({}).",
                     self.keymap.hint(Command::FullControl)
                 ))
-                .changed()
+                .clicked()
             {
-                *action = Some(MatchAction::FullControl(full));
+                *action = Some(MatchAction::FullControl(!self.full_control));
             }
             let hold = if self.holding {
                 PlayerAction::ReleasePriority
@@ -1599,75 +1627,9 @@ impl MatchPanel {
             let response = egui::Modal::new(egui::Id::new("phase-stops")).show(context, |ui| {
                 ui.heading("Phase stops and priority");
                 egui::ScrollArea::vertical()
-                    .max_height(485.0)
+                    .max_height(520.0)
                     .show(ui, |ui| {
-                        egui::Grid::new("stop-grid").striped(true).show(ui, |ui| {
-                            ui.label("Step");
-                            ui.strong("Your turn");
-                            ui.strong("Opponents’ turns");
-                            ui.end_row();
-                            for (index, (label, _)) in STOPS.into_iter().enumerate() {
-                                ui.label(label);
-                                ui.checkbox(&mut settings.own_turn[index], "");
-                                ui.checkbox(&mut settings.opponent_turn[index], "");
-                                ui.end_row();
-                            }
-                        });
-                        ui.separator();
-                        ui.checkbox(
-                            &mut settings.all_end_steps,
-                            "End-step auto-pass stops on any turn",
-                        );
-                        ui.checkbox(
-                            &mut settings.all_main_steps,
-                            "Main-step auto-pass stops on any turn",
-                        );
-                        ui.checkbox(&mut settings.stop_attackers, "Stop for available attackers");
-                        ui.checkbox(
-                            &mut settings.stop_blockers,
-                            "Stop when attacked with possible blockers",
-                        );
-                        ui.checkbox(
-                            &mut settings.stop_no_blockers,
-                            "Stop when attacked with no blockers",
-                        );
-                        ui.checkbox(
-                            &mut settings.stop_new_stack,
-                            "Stop auto-pass when an object joins the stack",
-                        );
-                        ui.checkbox(&mut settings.pass_after_cast, "Pass after casting a spell");
-                        ui.checkbox(
-                            &mut settings.pass_after_activation,
-                            "Pass after activating an ability",
-                        );
-                        ui.checkbox(
-                            &mut settings.confirm_mana_loss,
-                            "Confirm before losing unspent mana",
-                        );
-                        ui.checkbox(
-                            &mut settings.automatic_mana,
-                            "Use mana from the pool automatically",
-                        );
-                        ui.checkbox(
-                            &mut settings.restricted_mana,
-                            "Restrict automatic use of mana already in the pool",
-                        );
-                        ui.checkbox(
-                            &mut settings.first_mana_ability,
-                            "Choose the first mana ability when tapping lands",
-                        );
-                        ui.checkbox(
-                            &mut settings.auto_order_triggers,
-                            "Automatically order identical triggers",
-                        );
-                        ui.checkbox(
-                            &mut settings.remember_replacements,
-                            "Reuse replacement choices for the same card",
-                        );
-                        ui.checkbox(
-                            &mut settings.allow_hand_requests,
-                            "Let players and spectators ask to see your hand",
-                        );
+                        game_preferences_form(ui, settings);
                     });
                 ui.horizontal(|ui| (ui.button("Apply").clicked(), ui.button("Cancel").clicked()))
                     .inner
@@ -3014,6 +2976,173 @@ fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) {
         mana::label(ui, &amount.label, |text| RichText::new(text));
         ui.add(egui::DragValue::new(value).range(amount.min..=amount.max));
     });
+}
+
+/// Your stops and the game settings XMage keeps for your session, as the stock Preferences
+/// dialog's phases and game tabs offer them. Used in a game and on the Preferences screen.
+pub fn game_preferences_form(ui: &mut egui::Ui, settings: &mut GamePreferences) {
+    egui::Grid::new("stop-grid").striped(true).show(ui, |ui| {
+        ui.label("Step");
+        ui.strong("Your turn");
+        ui.strong("Opponents’ turns");
+        ui.end_row();
+        for (index, (label, _)) in STOPS.into_iter().enumerate() {
+            ui.label(label);
+            ui.checkbox(&mut settings.own_turn[index], "");
+            ui.checkbox(&mut settings.opponent_turn[index], "");
+            ui.end_row();
+        }
+    });
+    ui.separator();
+    ui.checkbox(
+        &mut settings.all_end_steps,
+        "End-step auto-pass stops on any turn",
+    );
+    ui.checkbox(
+        &mut settings.all_main_steps,
+        "Main-step auto-pass stops on any turn",
+    );
+    ui.checkbox(&mut settings.stop_attackers, "Stop for available attackers");
+    ui.checkbox(
+        &mut settings.stop_blockers,
+        "Stop when attacked with possible blockers",
+    );
+    ui.checkbox(
+        &mut settings.stop_no_blockers,
+        "Stop when attacked with no blockers",
+    );
+    ui.checkbox(
+        &mut settings.stop_new_stack,
+        "Stop auto-pass when an object joins the stack",
+    );
+    ui.checkbox(&mut settings.pass_after_cast, "Pass after casting a spell");
+    ui.checkbox(
+        &mut settings.pass_after_activation,
+        "Pass after activating an ability",
+    );
+    ui.checkbox(
+        &mut settings.confirm_mana_loss,
+        "Confirm before losing unspent mana",
+    );
+    ui.checkbox(
+        &mut settings.automatic_mana,
+        "Use mana from the pool automatically",
+    );
+    ui.checkbox(
+        &mut settings.restricted_mana,
+        "Restrict automatic use of mana already in the pool",
+    );
+    ui.checkbox(
+        &mut settings.first_mana_ability,
+        "Choose the first mana ability when tapping lands",
+    );
+    ui.checkbox(
+        &mut settings.auto_order_triggers,
+        "Automatically order identical triggers",
+    );
+    ui.checkbox(
+        &mut settings.remember_replacements,
+        "Reuse replacement choices for the same card",
+    );
+    ui.checkbox(
+        &mut settings.allow_hand_requests,
+        "Let players and spectators ask to see your hand",
+    );
+    ui.horizontal(|ui| {
+        ui.label("Choose targets for you when only one choice fits");
+        egui::ComboBox::from_id_salt("auto-target-level")
+            .selected_text(AUTO_TARGET[usize::from(settings.auto_target_level.min(2))].0)
+            .show_ui(ui, |ui| {
+                for (level, (label, help)) in AUTO_TARGET.iter().enumerate() {
+                    ui.selectable_value(&mut settings.auto_target_level, level as u8, *label)
+                        .on_hover_text(*help);
+                }
+            });
+    });
+    ui.checkbox(
+        &mut settings.graveyard_order,
+        "Ask for the order of cards put into a graveyard together",
+    );
+}
+
+/// The stock client's auto-target levels, in the order XMage numbers them.
+const AUTO_TARGET: [(&str, &str); 3] = [
+    ("None", "You choose every target yourself."),
+    (
+        "Most",
+        "Everything except effects that hurt you, such as discarding, destroying, sacrificing \
+         or exiling something of yours.",
+    ),
+    ("All", "Every target with only one possible choice."),
+];
+
+/// The stock client's sounds for what changed between two views (`BattlefieldPanel`,
+/// `CardPanel` and `CombatManager`): one for permanents that entered, an artifact before a
+/// creature before anything else; one when a creature left; one for tapping; and one each when
+/// attackers or blockers are declared.
+fn view_sounds(before: &GameView, after: &GameView) -> Vec<Sound> {
+    let permanents = |view: &GameView| -> HashMap<Uuid, (bool, bool, bool)> {
+        view.players
+            .iter()
+            .flat_map(|player| &player.battlefield)
+            .map(|card| {
+                let types = card.types.to_ascii_lowercase();
+                (
+                    card.id,
+                    (
+                        types.contains("artifact"),
+                        types.contains("creature"),
+                        card.tapped,
+                    ),
+                )
+            })
+            .collect()
+    };
+    let (old, new) = (permanents(before), permanents(after));
+    let entered: Vec<_> = new
+        .iter()
+        .filter(|(id, _)| !old.contains_key(id))
+        .map(|(_, kind)| *kind)
+        .collect();
+    let mut sounds = Vec::new();
+    if entered.iter().any(|(artifact, _, _)| *artifact) {
+        sounds.push(Sound::AddArtifact);
+    } else if entered.iter().any(|(_, creature, _)| *creature) {
+        sounds.push(Sound::Summon);
+    } else if !entered.is_empty() {
+        sounds.push(Sound::AddPermanent);
+    }
+    if old
+        .iter()
+        .any(|(id, (_, creature, _))| *creature && !new.contains_key(id))
+    {
+        sounds.push(Sound::CreatureDied);
+    }
+    if new
+        .iter()
+        .any(|(id, (_, _, tapped))| *tapped && old.get(id).is_some_and(|(_, _, was)| !was))
+    {
+        sounds.push(Sound::TapPermanent);
+    }
+    let count = |view: &GameView, blockers: bool| -> usize {
+        view.combat
+            .iter()
+            .map(|group| {
+                if blockers {
+                    group.blockers.len()
+                } else {
+                    group.attackers.len()
+                }
+            })
+            .sum()
+    };
+    if count(after, false) > count(before, false) {
+        sounds.push(Sound::Attack);
+    }
+    if count(after, true) > count(before, true) {
+        sounds.push(Sound::Block);
+    }
+    sounds
 }
 
 /// Your stops as the phase strip shows them.

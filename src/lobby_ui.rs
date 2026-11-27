@@ -30,7 +30,6 @@ use crate::tournament_ui::{DraftScreen, LimitedEditor, TournamentScreen};
 use crate::wire::{ChatEvent, JoinedTable};
 
 const BETA: &str = "beta.xmage.today:17171";
-const INPUT: egui::Color32 = theme::INPUT;
 
 pub struct Lobby {
     server: String,
@@ -126,6 +125,13 @@ impl RoomChat {
         }
         if self.messages.len() >= 300 {
             self.messages.pop_front();
+        }
+        if let Some(sound) = event
+            .sound
+            .as_deref()
+            .and_then(crate::sounds::Sound::of_chat)
+        {
+            crate::sounds::play(sound);
         }
         event.message = plain_text(&event.message);
         self.messages.push_back(event);
@@ -493,6 +499,44 @@ impl Lobby {
         })
     }
 
+    /// Plays the stock "feedback needed" sound for a game that asks you something while it
+    /// isn't in front of you: another tab, another screen, or another window.
+    pub fn sound_attention(&mut self, in_front: bool) {
+        for panel in &mut self.games {
+            if panel.take_attention() && !(in_front && self.current == Some(panel.game())) {
+                crate::sounds::play(crate::sounds::Sound::FeedbackNeeded);
+            }
+        }
+    }
+
+    pub fn game_preferences(&self) -> GamePreferences {
+        self.preferences
+    }
+
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
+    /// Saves changed game preferences and sends them to the server when connected.
+    pub fn set_game_preferences(
+        &mut self,
+        store: &Store,
+        preferences: GamePreferences,
+    ) -> Result<()> {
+        store.save_game_preferences(preferences)?;
+        self.preferences = preferences;
+        if self.session.is_some() {
+            self.run_action(Request::GamePreferences(self.sent_preferences()));
+        }
+        Ok(())
+    }
+
+    pub fn set_keymap(&mut self, store: &Store, keymap: Keymap) -> Result<()> {
+        store.save_setting(KEYMAP, &keymap)?;
+        self.keymap = keymap;
+        Ok(())
+    }
+
     /// The stops XMage gets: your saved ones, or every stop while full control is on.
     fn sent_preferences(&self) -> GamePreferences {
         if self.full_control {
@@ -684,6 +728,17 @@ impl Lobby {
                     if let Some(waiting) = &mut self.waiting
                         && waiting.joined.table == details.table.id
                     {
+                        let taken = |table: &WaitingTable| {
+                            table.players.iter().filter(|seat| seat.is_some()).count()
+                        };
+                        let before = waiting.details.as_ref().map_or(0, taken);
+                        if let Some(sound) = crate::sounds::Sound::of_seats(
+                            before,
+                            taken(&details),
+                            details.players.len(),
+                        ) {
+                            crate::sounds::play(sound);
+                        }
                         waiting.details = Some(details);
                     }
                 }
@@ -691,6 +746,7 @@ impl Lobby {
                     start,
                     chat_enabled,
                 })) => {
+                    crate::sounds::play(crate::sounds::Sound::TournamentStarted);
                     self.waiting = None;
                     if self
                         .tournament
@@ -1023,7 +1079,7 @@ impl Lobby {
                 }
                 let mut text = RichText::new(label);
                 if panel.waiting_for_you() {
-                    text = text.color(theme::WARNING);
+                    text = text.color(theme::palette().warning);
                 }
                 let selected = !on_home && self.current == Some(panel.game());
                 let tab = ui.add(egui::Button::new(text).selected(selected).corner_radius(99));
@@ -1534,7 +1590,7 @@ impl Lobby {
             ui.label("Server");
             let address = ui.add(
                 egui::TextEdit::singleline(&mut self.server)
-                    .background_color(INPUT)
+                    .background_color(theme::palette().input)
                     .hint_text("Host and port")
                     .desired_width(INPUT_WIDTH)
                     .char_limit(256),
@@ -1546,7 +1602,7 @@ impl Lobby {
             ui.label("Username");
             let name = ui.add(
                 egui::TextEdit::singleline(&mut self.guest)
-                    .background_color(INPUT)
+                    .background_color(theme::palette().input)
                     .hint_text("Account or guest name")
                     .desired_width(INPUT_WIDTH)
                     .char_limit(249),
@@ -1555,7 +1611,7 @@ impl Lobby {
             ui.label("Password");
             let password = ui.add(
                 egui::TextEdit::singleline(&mut self.password)
-                    .background_color(INPUT)
+                    .background_color(theme::palette().input)
                     .password(true)
                     .hint_text("Leave empty for guest sign-in")
                     .desired_width(INPUT_WIDTH)
@@ -1773,7 +1829,7 @@ impl Lobby {
             ui.checkbox(&mut self.only_open, "Open seats only");
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .background_color(INPUT)
+                    .background_color(theme::palette().input)
                     .hint_text("Find a table or format")
                     .desired_width(210.0)
                     .char_limit(100),
@@ -2389,7 +2445,7 @@ fn tournament_fields(
     ui.label("Tournament name");
     ui.add(
         egui::TextEdit::singleline(&mut options.name)
-            .background_color(INPUT)
+            .background_color(theme::palette().input)
             .char_limit(80),
     );
     ui.label("Tournament type");
@@ -2641,7 +2697,7 @@ fn create_fields(ui: &mut egui::Ui, snapshot: &LobbySnapshot, options: &mut Matc
     ui.label("Table name");
     ui.add(
         egui::TextEdit::singleline(&mut options.name)
-            .background_color(INPUT)
+            .background_color(theme::palette().input)
             .char_limit(80)
             .desired_width(330.0),
     );
@@ -2861,7 +2917,7 @@ fn password_field(ui: &mut egui::Ui, label: &str, password: &mut String) {
     ui.label(label);
     ui.add(
         egui::TextEdit::singleline(password)
-            .background_color(INPUT)
+            .background_color(theme::palette().input)
             .password(true)
             .desired_width(260.0)
             .char_limit(80),
@@ -2897,14 +2953,16 @@ fn table_row(
                                 table.display_name().to_owned()
                             };
                             ui.add(
-                                egui::Label::new(RichText::new(name).strong().color(theme::TEXT))
-                                    .truncate(),
+                                egui::Label::new(
+                                    RichText::new(name).strong().color(theme::palette().text),
+                                )
+                                .truncate(),
                             );
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!("Host · {}", table.controller))
                                         .small()
-                                        .color(theme::MUTED),
+                                        .color(theme::palette().muted),
                                 )
                                 .truncate(),
                             );
@@ -2915,11 +2973,11 @@ fn table_row(
                             .on_hover_text(&table.game_mode);
                         seats(ui, table.occupied_seats, table.total_seats);
                         let status = if table.can_join() {
-                            theme::ACCENT
+                            theme::palette().accent
                         } else if table.can_watch() {
-                            theme::INFO
+                            theme::palette().info
                         } else {
-                            theme::WARNING
+                            theme::palette().warning
                         };
                         ui.allocate_ui(egui::vec2(132.0, 24.0), |ui| {
                             theme::pill(ui, table.status_label(), status);
@@ -2947,10 +3005,14 @@ fn table_row(
         egui::epaint::RectShape::new(
             row.rect,
             10.0_f32,
-            theme::mix(theme::SURFACE, theme::HOVER, glow),
+            theme::mix(theme::palette().surface, theme::palette().hover, glow),
             egui::Stroke::new(
                 1.0_f32,
-                theme::mix(theme::BORDER, theme::ACCENT.gamma_multiply(0.5), glow),
+                theme::mix(
+                    theme::palette().border,
+                    theme::palette().accent.gamma_multiply(0.5),
+                    glow,
+                ),
             ),
             egui::StrokeKind::Inside,
         ),
@@ -2968,13 +3030,13 @@ fn seats(ui: &mut egui::Ui, occupied: u32, total: u32) {
         egui::Align2::LEFT_CENTER,
         format!("{occupied}/{total}"),
         egui::FontId::proportional(13.5),
-        theme::TEXT,
+        theme::palette().text,
     );
     let bar = egui::Rect::from_min_size(
         rect.left_bottom() + egui::vec2(0.0, -4.0),
         egui::vec2(54.0, 3.0),
     );
-    painter.rect_filled(bar, 2.0_f32, theme::RAISED);
+    painter.rect_filled(bar, 2.0_f32, theme::palette().raised);
     let filled = if total == 0 {
         0.0
     } else {
@@ -2986,6 +3048,6 @@ fn seats(ui: &mut egui::Ui, occupied: u32, total: u32) {
             egui::vec2(bar.width() * filled.clamp(0.0, 1.0), bar.height()),
         ),
         2.0_f32,
-        theme::ACCENT,
+        theme::palette().accent,
     );
 }

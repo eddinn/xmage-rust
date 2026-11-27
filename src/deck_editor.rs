@@ -392,19 +392,19 @@ impl Editor {
                 RichText::new("FORMATS")
                     .small()
                     .strong()
-                    .color(theme::MUTED),
+                    .color(theme::palette().muted),
             );
             for (format, check) in FORMATS.iter().zip(&self.checks) {
                 let colour = match check.verdict {
-                    Verdict::Legal => theme::ACCENT,
-                    Verdict::Incomplete => theme::WARNING,
-                    Verdict::NotLegal => theme::DANGER,
-                    Verdict::Unknown => theme::MUTED,
+                    Verdict::Legal => theme::palette().accent,
+                    Verdict::Incomplete => theme::palette().warning,
+                    Verdict::NotLegal => theme::palette().danger,
+                    Verdict::Unknown => theme::palette().muted,
                 };
                 let selected = self.format.as_deref() == Some(format.name);
                 let badge =
                     egui::Button::new(RichText::new(format.name).small().color(if selected {
-                        theme::BACKGROUND
+                        theme::palette().background
                     } else {
                         colour
                     }))
@@ -450,9 +450,9 @@ impl Editor {
             && !check.problems.is_empty()
         {
             let colour = if check.verdict == Verdict::Incomplete {
-                theme::WARNING
+                theme::palette().warning
             } else {
-                theme::DANGER
+                theme::palette().danger
             };
             for problem in check
                 .problems
@@ -575,7 +575,7 @@ impl Editor {
                 ui.heading(title);
                 let count = RichText::new(format!("{} cards", section.total()));
                 if size_problem {
-                    ui.label(count.color(theme::DANGER));
+                    ui.label(count.color(theme::palette().danger));
                 } else {
                     ui.weak(count);
                 }
@@ -591,12 +591,16 @@ impl Editor {
                     let problem = card_problem(&entry.name);
                     let name = RichText::new(&entry.name).strong();
                     ui.label(if problem.is_some() {
-                        name.color(theme::DANGER)
+                        name.color(theme::palette().danger)
                     } else {
                         name
                     });
                     if let Some(problem) = &problem {
-                        ui.label(RichText::new(problem).small().color(theme::DANGER));
+                        ui.label(
+                            RichText::new(problem)
+                                .small()
+                                .color(theme::palette().danger),
+                        );
                     }
                     ui.horizontal(|ui| {
                         ui.weak(format!("{} #{}", entry.set_code, entry.number));

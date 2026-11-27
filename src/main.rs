@@ -23,6 +23,8 @@ mod lobby_ui;
 mod mana;
 mod motion;
 mod native_file;
+mod preferences_ui;
+mod sounds;
 mod theme;
 mod tournament;
 mod tournament_ui;

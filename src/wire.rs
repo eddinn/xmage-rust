@@ -95,6 +95,8 @@ pub struct ChatEvent {
     pub kind: String,
     pub sender: String,
     pub message: String,
+    /// The sound the stock client plays for the message, such as `PlayerLeft`.
+    pub sound: Option<String>,
 }
 
 #[derive(Debug)]
@@ -612,6 +614,11 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
             sender.text()?.to_owned()
         },
         message: payload.field("message")?.text()?.to_owned(),
+        sound: payload
+            .field("soundToPlay")
+            .ok()
+            .and_then(|sound| sound.text().ok())
+            .map(str::to_owned),
     })))
 }
 

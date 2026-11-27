@@ -328,6 +328,6 @@ Deck editor (the parity work in progress):
 14. ~~Basic land dialog with **Suggest lands**.~~ Done, the stock algorithm.
 15. ~~Search filters (colour, type, rarity, format)~~ done, with mana value; image views, charts and the generator remain.
 
-Preferences and comfort (selected earlier): interface size, theme, sounds, hotkey rebinding, plus avatar, tooltip delay, auto-target and graveyard-order settings.
+Preferences and comfort (selected earlier): ~~interface size, theme, sounds, hotkey rebinding, plus tooltip delay, auto-target and graveyard-order settings~~ done on the Preferences screen (2026-11-27); the avatar remains.
 
 Lobby and draft: table filters, saved table configurations, flags and quit percentages, ignore list; draft marking, pick suggestions, hiding picks, countdown sound, draft logs.

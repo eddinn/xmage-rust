@@ -228,6 +228,8 @@ pub struct DraftScreen {
     picks: Vec<DraftCard>,
     deadline: Option<Instant>,
     selected: Option<Uuid>,
+    /// The deadline the countdown sound already played for.
+    warned: Option<Instant>,
 }
 
 impl DraftScreen {
@@ -241,6 +243,7 @@ impl DraftScreen {
             picks: Vec::new(),
             deadline: None,
             selected: None,
+            warned: None,
         }
     }
 
@@ -271,6 +274,7 @@ impl DraftScreen {
         self.selected = None;
         self.booster.clear();
         self.deadline = None;
+        crate::sounds::play(crate::sounds::Sound::DraftSelect);
         if let Some(picks) = picks {
             self.picks = picks;
         }
@@ -293,7 +297,8 @@ impl DraftScreen {
                 ));
             }
             if let Some(deadline) = self.deadline {
-                countdown(ui, deadline);
+                // The stock draft warns six seconds before a pick is made for you.
+                countdown(ui, deadline, 6, &mut self.warned);
             }
             if !self.sets.is_empty() {
                 ui.weak(self.sets.join(" · "));
@@ -380,6 +385,7 @@ pub struct LimitedEditor {
     query: String,
     basic_quantity: u16,
     last_edit: Option<Instant>,
+    warned: Option<Instant>,
 }
 
 impl LimitedEditor {
@@ -414,6 +420,7 @@ impl LimitedEditor {
             query: String::new(),
             basic_quantity: 1,
             last_edit: None,
+            warned: None,
         }
     }
 
@@ -438,7 +445,8 @@ impl LimitedEditor {
             ui.label("Time is up. Waiting for XMage to open the game.");
             return Ok(None);
         }
-        countdown(ui, self.deadline);
+        // The stock deck editor warns a minute before time runs out.
+        countdown(ui, self.deadline, 60, &mut self.warned);
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.query).hint_text("Find a card or printing"),
@@ -581,9 +589,14 @@ impl LimitedEditor {
     }
 }
 
-fn countdown(ui: &mut egui::Ui, deadline: Instant) {
+/// The time left, with the stock countdown sound once `warn_at` seconds remain.
+fn countdown(ui: &mut egui::Ui, deadline: Instant, warn_at: u64, warned: &mut Option<Instant>) {
     let remaining = deadline.saturating_duration_since(Instant::now());
     let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+    if seconds > 0 && seconds <= warn_at && *warned != Some(deadline) {
+        *warned = Some(deadline);
+        crate::sounds::play(crate::sounds::Sound::Countdown);
+    }
     ui.label(format!("{}:{:02} remaining", seconds / 60, seconds % 60));
     ui.ctx().request_repaint_after(Duration::from_secs(1));
 }

@@ -151,6 +151,15 @@ Cards after an empty line, or under a Sideboard, Commander or Companion heading,
 
 The **Formats** row checks the deck in Standard, Pioneer, Modern, Legacy, Vintage, Pauper, Historic, Commander, Oathbreaker and Brawl. A badge is green when the deck is legal, yellow when only its size is off, red when it isn't legal, and grey before **Refresh catalogue** has stored legality data. Hover a badge to see the problems. Sizes, copies, singleton rules, commanders and colour identity follow XMage's validators; banned, restricted and legal sets come from Scryfall's current data, so they can differ from an older XMage release's lists, and XMage still checks the deck when it takes a seat. Click a badge to make that the deck's format, as an MTG Arena deck has one: its problems show under the badges, and the cards it concerns turn red in the list.
 
+## Preferences
+
+Select **Preferences** in the header. Changes apply at once and are saved on this device.
+
+- **Appearance**: a dark or light theme, or one that follows the system; the interface size from 70 % to 200 %; and how long the pointer rests before card text appears. Ctrl and + or − change the size anywhere, and Ctrl and 0 returns to 100 % (Cmd on a Mac). The game table keeps its dark felt in either theme.
+- **Game**: your phase stops and the game settings XMage keeps for your session, the same as **Phase stops** in a game, plus how targets are chosen for you when only one fits (none, most, or all, as in the stock client) and whether XMage asks for the order of cards put into a graveyard together. They're sent to the server you're signed in to.
+- **Keys**: every game key, with the stock client's and MTG Arena's defaults. **Add a key** waits for the next key, or for modifiers pressed and let go together as a chord; a key taken from another command says so. Click a key to remove it, or restore the defaults.
+- **Sounds**: off unless you turn them on. The client plays the stock XMage client's own sounds for the same events: taps, spells and creatures entering, creatures dying, attacks and blocks, auto-pass, the game starting and ending, players joining and leaving, draft picks and timers, and a sound when a game asks you something while it isn't in front of you. Choose the sounds folder of an XMage installation (`mage-client/sounds`, or the installation's own folder). Windows plays them itself; macOS uses `afplay`, and Linux uses PipeWire's `pw-play`, PulseAudio's `paplay` or ALSA's `aplay`.
+
 ## Keeping up with XMage releases
 
 XMage servers accept only clients of their exact version, and XMage releases every few weeks: 1.4.62-V1 on 2026-10-03, 1.4.63-V1 on 2026-10-31, and 1.4.63-V2 on 2026-11-17. Each release therefore needs a client update. The release the client speaks is `VERSION` in `src/client.rs`, recorded with the launcher's build name in `tools/xmage-release/known.json`. A test keeps the two in step.

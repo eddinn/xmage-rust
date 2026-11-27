@@ -26,6 +26,7 @@ enum Kind {
     Open,
     /// Save, suggesting this file name.
     Save(String),
+    Folder,
 }
 
 struct Request {
@@ -91,6 +92,11 @@ pub fn open(context: &egui::Context, title: &str, filters: &[Filter]) -> Pending
     ask(context, title, filters, Kind::Open)
 }
 
+/// Asks the person for a folder.
+pub fn folder(context: &egui::Context, title: &str) -> Pending {
+    ask(context, title, &[], Kind::Folder)
+}
+
 /// Asks the person where to save a file, suggesting `file_name`.
 pub fn save(context: &egui::Context, title: &str, filters: &[Filter], file_name: &str) -> Pending {
     ask(context, title, filters, Kind::Save(file_name.to_owned()))
@@ -135,7 +141,7 @@ pub fn show(context: &egui::Context, parent: &eframe::Frame) {
         if !system_dialogs() {
             if state.typed.is_none() {
                 let path = match &request.kind {
-                    Kind::Open => String::new(),
+                    Kind::Open | Kind::Folder => String::new(),
                     Kind::Save(name) => state.folder.as_ref().map_or_else(
                         || name.clone(),
                         |folder| folder.join(name).display().to_string(),
@@ -187,6 +193,7 @@ fn spawn(
     }
     let chosen: Chosen = match request.kind {
         Kind::Open => Box::pin(dialog.pick_file()),
+        Kind::Folder => Box::pin(dialog.pick_folder()),
         Kind::Save(name) => Box::pin(dialog.set_file_name(name).save_file()),
     };
     let context = context.clone();
@@ -243,7 +250,7 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
                 "No system file dialog was found. Install xdg-desktop-portal or zenity to \
                  browse for files, or type the file's path.",
             )
-            .color(theme::MUTED),
+            .color(theme::palette().muted),
         );
         ui.add_space(4.0);
         let field = ui.add(
@@ -251,6 +258,7 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
                 .hint_text(match typed.request.kind {
                     Kind::Open => "/path/to/file",
                     Kind::Save(_) => "/path/to/new-file",
+                    Kind::Folder => "/path/to/folder",
                 })
                 .desired_width(480.0),
         );
@@ -263,6 +271,7 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
             let verb = match typed.request.kind {
                 Kind::Open => "Open",
                 Kind::Save(_) => "Save",
+                Kind::Folder => "Choose",
             };
             let submit = ui.add_enabled(ready, egui::Button::new(verb)).clicked()
                 || (ready
@@ -282,6 +291,10 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
     match local_path(&typed.path) {
         Ok(path) if matches!(typed.request.kind, Kind::Open) && !path.is_file() => {
             typed.error = Some(format!("{} isn't a file", path.display()));
+            None
+        }
+        Ok(path) if matches!(typed.request.kind, Kind::Folder) && !path.is_dir() => {
+            typed.error = Some(format!("{} isn't a folder", path.display()));
             None
         }
         Ok(path) => Some(Some(path)),
