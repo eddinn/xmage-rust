@@ -1,6 +1,7 @@
 use std::io::Write;
 
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 
 use uuid::Uuid;
 
@@ -35,6 +36,12 @@ pub struct Table {
     pub total_seats: u32,
     pub game_mode: String,
     pub deck_format: String,
+    pub rated: bool,
+    /// BEGINNER, CASUAL or SERIOUS, as XMage names the skill levels.
+    pub skill: String,
+    /// The most a player may have quit, such as "30%", or empty for no limit.
+    pub quit_ratio: String,
+    pub minimum_rating: String,
 }
 
 #[derive(Clone)]
@@ -744,7 +751,265 @@ impl Table {
             total_seats: total.parse().context("invalid total seat count")?,
             game_mode: value.field("gameType")?.text()?.to_owned(),
             deck_format: value.field("deckType")?.text()?.to_owned(),
+            rated: value
+                .field("rated")
+                .and_then(Value::integer)
+                .is_ok_and(|flag| flag != 0),
+            skill: value
+                .field("skillLevel")
+                .and_then(Value::text)
+                .unwrap_or_default()
+                .to_owned(),
+            quit_ratio: value
+                .field("quitRatio")
+                .and_then(Value::text)
+                .unwrap_or_default()
+                .to_owned(),
+            minimum_rating: value
+                .field("minimumRating")
+                .and_then(Value::text)
+                .unwrap_or_default()
+                .to_owned(),
         })
+    }
+}
+
+/// The stock lobby's table filters: groups of toggles, where a table shows when it matches a
+/// toggle that is on in every group. The toggles turned off are kept, so a new client starts
+/// with everything on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TableFilter {
+    pub off: std::collections::BTreeSet<String>,
+}
+
+/// One toggle: its key, its label, and which tables it covers.
+pub struct FilterToggle {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub matches: fn(&Table) -> bool,
+}
+
+fn format_is(table: &Table, prefixes: &[&str]) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| table.deck_format.starts_with(prefix))
+}
+
+const COMMANDER: [&str; 9] = [
+    "Commander",
+    "Duel Commander",
+    "Centurion Commander",
+    "Penny Dreadful Commander",
+    "Freeform Commander",
+    "Freeform Unlimited Commander",
+    "MTGO 1v1 Commander",
+    "Duel Brawl",
+    "Brawl",
+];
+
+fn known_format(table: &Table) -> bool {
+    format_is(
+        table,
+        &[
+            "Constructed - Standard",
+            "Constructed - Modern",
+            "Constructed - Pioneer",
+            "Constructed - Legacy",
+            "Constructed - Vintage",
+            "Constructed - Premodern",
+            "Tiny",
+            "Oathbreaker",
+            "Limited",
+        ],
+    ) || format_is(table, &COMMANDER)
+        || (table.deck_format.starts_with("Constructed") && table.deck_format.contains("Block"))
+}
+
+/// The groups in the stock lobby's order.
+pub const TABLE_FILTERS: [(&str, &[FilterToggle]); 6] = [
+    (
+        "State",
+        &[
+            FilterToggle {
+                key: "waiting",
+                label: "Waiting",
+                matches: |table| table.state.eq_ignore_ascii_case("waiting"),
+            },
+            FilterToggle {
+                key: "active",
+                label: "Playing",
+                matches: |table| !table.state.eq_ignore_ascii_case("waiting"),
+            },
+        ],
+    ),
+    (
+        "Type",
+        &[
+            FilterToggle {
+                key: "matches",
+                label: "Matches",
+                matches: |table| !table.tournament,
+            },
+            FilterToggle {
+                key: "constructed-tourney",
+                label: "Constructed tourney",
+                matches: |table| table.tournament && !table.limited,
+            },
+            FilterToggle {
+                key: "limited-tourney",
+                label: "Limited tourney",
+                matches: |table| table.tournament && table.limited,
+            },
+        ],
+    ),
+    (
+        "Format",
+        &[
+            FilterToggle {
+                key: "standard",
+                label: "Standard",
+                matches: |table| format_is(table, &["Constructed - Standard"]),
+            },
+            FilterToggle {
+                key: "pioneer",
+                label: "Pioneer",
+                matches: |table| format_is(table, &["Constructed - Pioneer"]),
+            },
+            FilterToggle {
+                key: "modern",
+                label: "Modern",
+                matches: |table| format_is(table, &["Constructed - Modern"]),
+            },
+            FilterToggle {
+                key: "legacy",
+                label: "Legacy",
+                matches: |table| format_is(table, &["Constructed - Legacy"]),
+            },
+            FilterToggle {
+                key: "vintage",
+                label: "Vintage",
+                matches: |table| format_is(table, &["Constructed - Vintage"]),
+            },
+            FilterToggle {
+                key: "premodern",
+                label: "Premodern",
+                matches: |table| format_is(table, &["Constructed - Premodern"]),
+            },
+            FilterToggle {
+                key: "block",
+                label: "Block",
+                matches: |table| {
+                    table.deck_format.starts_with("Constructed")
+                        && table.deck_format.contains("Block")
+                },
+            },
+            FilterToggle {
+                key: "commander",
+                label: "Commander",
+                matches: |table| format_is(table, &COMMANDER),
+            },
+            FilterToggle {
+                key: "oathbreaker",
+                label: "Oathbreaker",
+                matches: |table| format_is(table, &["Oathbreaker"]),
+            },
+            FilterToggle {
+                key: "tiny-leader",
+                label: "Tiny Leader",
+                matches: |table| format_is(table, &["Tiny"]),
+            },
+            FilterToggle {
+                key: "limited",
+                label: "Limited",
+                matches: |table| format_is(table, &["Limited"]),
+            },
+            FilterToggle {
+                key: "other-format",
+                label: "Other",
+                matches: |table| !known_format(table),
+            },
+        ],
+    ),
+    (
+        "Skill",
+        &[
+            FilterToggle {
+                key: "beginner",
+                label: "Beginner",
+                matches: |table| table.skill.eq_ignore_ascii_case("beginner"),
+            },
+            FilterToggle {
+                key: "casual",
+                label: "Casual",
+                matches: |table| {
+                    !matches!(
+                        table.skill.to_ascii_lowercase().as_str(),
+                        "beginner" | "serious"
+                    )
+                },
+            },
+            FilterToggle {
+                key: "serious",
+                label: "Serious",
+                matches: |table| table.skill.eq_ignore_ascii_case("serious"),
+            },
+        ],
+    ),
+    (
+        "Rating",
+        &[
+            FilterToggle {
+                key: "rated",
+                label: "Rated",
+                matches: |table| table.rated,
+            },
+            FilterToggle {
+                key: "unrated",
+                label: "Unrated",
+                matches: |table| !table.rated,
+            },
+        ],
+    ),
+    (
+        "Password",
+        &[
+            FilterToggle {
+                key: "open",
+                label: "Open",
+                matches: |table| !table.passworded,
+            },
+            FilterToggle {
+                key: "password",
+                label: "Password",
+                matches: |table| table.passworded,
+            },
+        ],
+    ),
+];
+
+impl TableFilter {
+    pub fn is_on(&self, key: &str) -> bool {
+        !self.off.contains(key)
+    }
+
+    pub fn toggle(&mut self, key: &str) {
+        if !self.off.remove(key) {
+            self.off.insert(key.to_owned());
+        }
+    }
+
+    /// Whether the table matches a toggle that is on in every group.
+    pub fn shows(&self, table: &Table) -> bool {
+        TABLE_FILTERS.iter().all(|(_, toggles)| {
+            toggles
+                .iter()
+                .any(|toggle| self.is_on(toggle.key) && (toggle.matches)(table))
+        })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.off.is_empty()
     }
 }
 
@@ -826,6 +1091,56 @@ impl Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn table(format: &str, tournament: bool, limited: bool) -> Table {
+        Table {
+            id: Uuid::nil(),
+            tournament,
+            limited,
+            passworded: false,
+            spectators: true,
+            controller: "Host".into(),
+            name: "Table".into(),
+            state: "WAITING".into(),
+            occupied_seats: 1,
+            total_seats: 2,
+            game_mode: "Two Player Duel".into(),
+            deck_format: format.into(),
+            rated: false,
+            skill: "CASUAL".into(),
+            quit_ratio: "100".into(),
+            minimum_rating: "0".into(),
+        }
+    }
+
+    #[test]
+    fn table_filters_need_a_match_in_every_group() {
+        let modern = table("Constructed - Modern", false, false);
+        let commander = table("Duel Commander", false, false);
+        let draft = table("Limited", true, true);
+        let pauper = table("Constructed - Pauper", false, false);
+        let mut filter = TableFilter::default();
+        for shown in [&modern, &commander, &draft, &pauper] {
+            assert!(filter.shows(shown), "everything shows at first");
+        }
+        filter.toggle("modern");
+        assert!(!filter.shows(&modern));
+        assert!(filter.shows(&commander));
+        filter.toggle("other-format");
+        assert!(!filter.shows(&pauper), "Pauper counts as another format");
+        filter.toggle("limited-tourney");
+        assert!(!filter.shows(&draft));
+        filter.toggle("modern");
+        assert!(filter.shows(&modern));
+        filter.toggle("open");
+        filter.toggle("password");
+        assert!(
+            !filter.shows(&modern),
+            "a group with nothing on shows nothing"
+        );
+        let saved = serde_json::to_string(&filter).unwrap();
+        assert_eq!(serde_json::from_str::<TableFilter>(&saved).unwrap(), filter);
+    }
 
     #[test]
     fn the_last_match_form_returns_while_the_server_offers_it() {

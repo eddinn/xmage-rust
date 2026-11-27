@@ -1145,7 +1145,8 @@ fn type_line(card: &Value) -> String {
     line
 }
 
-fn title_case(constant: &str) -> String {
+/// "FIRST_STRIKE" as "First Strike".
+pub fn title_case(constant: &str) -> String {
     constant
         .split('_')
         .filter(|word| !word.is_empty())

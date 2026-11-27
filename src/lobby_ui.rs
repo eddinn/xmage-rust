@@ -16,8 +16,8 @@ use crate::game_ui::{MatchAction, MatchPanel, MatchSession};
 use crate::keys::Keymap;
 use crate::lobby::{
     Attack, CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, ComputerSeat, FinishedMatch, LobbySnapshot,
-    MULLIGANS, MatchDraft, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS, Table,
-    WaitingTable,
+    MULLIGANS, MatchDraft, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS,
+    TABLE_FILTERS, Table, TableFilter, WaitingTable,
 };
 use crate::lobby_session::{Event, Request, Session};
 use crate::native_file::{self, Answer, DECK_FILES, Filter, Pending, TEXT_FILES};
@@ -66,6 +66,9 @@ pub struct Lobby {
     disconnecting: bool,
     close_after_disconnect: bool,
     only_open: bool,
+    /// The stock lobby's table filters, saved on this device.
+    table_filter: TableFilter,
+    filters_open: bool,
     query: String,
     page: LobbyPage,
     roster: Option<RoomRoster>,
@@ -408,6 +411,8 @@ impl DeckPicker {
 
 /// The setting key of the last match form.
 const MATCH_DRAFT: &str = "last-match";
+/// The setting key of the lobby's table filters.
+const TABLE_FILTERS_SETTING: &str = "table-filters";
 /// The saved keymap for games, as `keys::Keymap`.
 pub const KEYMAP: &str = "keymap";
 
@@ -489,6 +494,8 @@ impl Lobby {
             disconnecting: false,
             close_after_disconnect: false,
             only_open: false,
+            table_filter: store.setting(TABLE_FILTERS_SETTING)?.unwrap_or_default(),
+            filters_open: false,
             query: String::new(),
             page: LobbyPage::Tables,
             roster: None,
@@ -1827,6 +1834,12 @@ impl Lobby {
                 .add_enabled(!self.busy, egui::Button::new("Refresh"))
                 .clicked();
             ui.checkbox(&mut self.only_open, "Open seats only");
+            let label = if self.table_filter.is_default() {
+                "Filters".to_owned()
+            } else {
+                "Filters · on".to_owned()
+            };
+            ui.toggle_value(&mut self.filters_open, label);
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
                     .background_color(theme::palette().input)
@@ -1835,12 +1848,49 @@ impl Lobby {
                     .char_limit(100),
             );
         });
+        if self.filters_open {
+            ui.add_space(6.0);
+            let mut changed = false;
+            egui::Grid::new("table-filters")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    for (group, toggles) in TABLE_FILTERS {
+                        ui.label(RichText::new(group).small().color(theme::palette().muted));
+                        ui.horizontal_wrapped(|ui| {
+                            for toggle in toggles {
+                                if ui
+                                    .selectable_label(
+                                        self.table_filter.is_on(toggle.key),
+                                        toggle.label,
+                                    )
+                                    .clicked()
+                                {
+                                    self.table_filter.toggle(toggle.key);
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            if !self.table_filter.is_default() && ui.button("Show every table").clicked() {
+                self.table_filter = TableFilter::default();
+                changed = true;
+            }
+            if changed
+                && let Err(error) = store.save_setting(TABLE_FILTERS_SETTING, &self.table_filter)
+            {
+                self.notice = Some((format!("{error:#}"), true));
+            }
+        }
         ui.add_space(10.0);
         let mut join = None;
         let mut watch = None;
         let query = self.query.trim().to_lowercase();
         let tables = snapshot.tables.iter().filter(|table| {
-            (!self.only_open || table.can_join())
+            self.table_filter.shows(table)
+                && (!self.only_open || table.can_join())
                 && (query.is_empty()
                     || [
                         table.display_name(),
@@ -1854,6 +1904,8 @@ impl Lobby {
         if tables.clone().next().is_none() {
             let message = if !query.is_empty() {
                 "No tables match your search."
+            } else if !self.table_filter.is_default() && !snapshot.tables.is_empty() {
+                "No tables match the filters."
             } else if self.only_open {
                 "No tables with open seats."
             } else {
@@ -2958,9 +3010,23 @@ fn table_row(
                                 )
                                 .truncate(),
                             );
+                            // The host, then the stock lobby's skill, rating and quit limits.
+                            let mut details = vec![format!("Host · {}", table.controller)];
+                            if !table.skill.is_empty() {
+                                details.push(crate::game::title_case(&table.skill));
+                            }
+                            if table.rated {
+                                details.push("Rated".into());
+                            }
+                            if !table.quit_ratio.is_empty() && table.quit_ratio != "100" {
+                                details.push(format!("Quit at most {}%", table.quit_ratio));
+                            }
+                            if !table.minimum_rating.is_empty() && table.minimum_rating != "0" {
+                                details.push(format!("Rating {}+", table.minimum_rating));
+                            }
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!("Host · {}", table.controller))
+                                    RichText::new(details.join(" · "))
                                         .small()
                                         .color(theme::palette().muted),
                                 )
