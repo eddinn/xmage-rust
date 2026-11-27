@@ -2834,7 +2834,7 @@ impl Lobby {
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
                             tournament_fields(
-                                ui, snapshot, options, decks, sets, set_search, imports,
+                                ui, snapshot, options, decks, sets, set_search, imports, store,
                             );
                         });
                     let limited_ready = if options.imports_cube() {
@@ -3198,6 +3198,7 @@ fn grid_label(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     .inner
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tournament_fields(
     ui: &mut egui::Ui,
     snapshot: &LobbySnapshot,
@@ -3206,6 +3207,7 @@ fn tournament_fields(
     sets: &[(String, String)],
     set_search: &mut String,
     imports: &mut TournamentFiles,
+    store: &Store,
 ) {
     ui.label("Tournament name");
     ui.add(
@@ -3385,7 +3387,7 @@ fn tournament_fields(
             &snapshot.deck_formats,
         );
         ui.label("Saved deck");
-        decks.show(ui);
+        decks.show_for_format(ui, store, &options.match_rules.deck_format);
     }
     tournament_computer_fields(ui, snapshot, options);
     password_field(ui, "Table password (optional)", &mut options.password);

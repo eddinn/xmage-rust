@@ -257,6 +257,10 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - Each draft writes a `.draft` log to `gamelogs` (importable later in the deck editor).
 - Rust client: pick by selection and **Pick selected card** or double-click, confirms each loaded booster. Done in the Rust client: the pack as pictures with a selected card, the countdown sound, and the draft log. The selected card is marked for the server's timeout pick (`sendDraftCardMark`). Done too: the server's pick suggestions as numbered badges with the stock hint, and hiding picks (right-click, **Show all hidden cards**, F9), sent with each pick so XMage builds the main deck from the shown picks.
 
+### 3.4a Replays
+
+`TablesPanel` offers **Replay** on finished games: `replayInit` makes the server send `REPLAY_GAME`, and `replayStart`, `replayNext`, `replayPrevious` and `replaySkipForward` step through `REPLAY_INIT` and `REPLAY_UPDATE` views until `REPLAY_DONE`. The server can only replay games it saved, and saving is off unless its `config.xml` sets `saveGameActivated="true"`; the isolated stock server has the default `false`. Rust client: not built, as servers keep no games to replay by default.
+
 ### 3.5 Tournament panel
 
 `tournament/TournamentPanel.java`: name, type, state, start and end time, players with points and state, rounds with pairings and results; **Quit Tournament**; watching a running match. Rust client: tournament screen with standings and pairings.
