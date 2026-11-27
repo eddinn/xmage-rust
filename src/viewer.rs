@@ -629,18 +629,19 @@ impl Viewer {
         ui.add_space(14.0);
         let image_width = (ui.available_width() * 0.44).clamp(170.0, 275.0);
         ui.horizontal_top(|ui| {
-            art_preview(ui, card.texture.as_ref(), image_width);
+            art_preview(ui, card, image_width, &mut self.images);
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 if !face.type_line.is_empty() {
                     ui.label(RichText::new(&face.type_line).strong());
                 }
+                // Costs and rules show their mana and tap symbols drawn, as in a game.
                 if !face.mana_cost.is_empty() {
-                    ui.label(RichText::new(&face.mana_cost).color(theme::palette().accent));
+                    crate::mana::label(ui, &face.mana_cost, |text| RichText::new(text));
                 }
                 if !face.rules.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(&face.rules);
+                    crate::mana::label(ui, &face.rules, |text| RichText::new(text));
                 }
                 if !face.stats.is_empty() {
                     ui.add_space(8.0);
@@ -693,10 +694,21 @@ impl Viewer {
     }
 }
 
-fn art_preview(ui: &mut egui::Ui, texture: Option<&TextureHandle>, width: f32) {
+/// The printing's picture: one you saved, otherwise Scryfall's from the image cache.
+fn art_preview(ui: &mut egui::Ui, card: &Selected, width: f32, images: &mut CardImages) {
     let area = Vec2::new(width, width * 1.4);
     ui.allocate_ui_with_layout(area, egui::Layout::top_down(egui::Align::Center), |ui| {
-        if let Some(texture) = texture {
+        if card.printing.token {
+            let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
+            ui.painter().rect_filled(rect, 10, theme::palette().surface);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "No artwork saved",
+                egui::FontId::proportional(14.0),
+                theme::palette().muted,
+            );
+        } else if let Some(texture) = card.texture.as_ref() {
             ui.add(
                 egui::Image::new(texture)
                     .fit_to_exact_size(area)
@@ -708,14 +720,15 @@ fn art_preview(ui: &mut egui::Ui, texture: Option<&TextureHandle>, width: f32) {
                     .color(theme::palette().muted),
             );
         } else {
-            let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
-            ui.painter().rect_filled(rect, 10, theme::palette().surface);
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "No artwork saved",
-                egui::FontId::proportional(14.0),
-                theme::palette().muted,
+            let size = Vec2::new(width, width * crate::board::CARD_ASPECT);
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            crate::board::printing_picture(
+                ui,
+                rect,
+                &card.printing.name,
+                &card.printing.set_code,
+                &card.printing.number,
+                images,
             );
         }
     });

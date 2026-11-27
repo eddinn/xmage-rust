@@ -129,7 +129,7 @@ The same window opens on the catalogue with:
 
 On a fresh data directory, select **Download catalogue** to load the Scryfall Default Cards export. After the download, search locally by name, set, collector number, or type. Select **Cards** or **Tokens** to narrow the list. Open **Filters** to show only some colours (the mana symbols, C for colourless), mana values, card types, rarities, or cards legal in a format, like MTG Arena's filters. A card shows when it matches any choice within a group. A catalogue downloaded before the filters existed needs **Refresh catalogue** once to fill in what they use.
 
-Select a printing, choose its face when applicable, paste a direct PNG, JPEG, WebP, or GIF link into **Image download link**, and select **Save image**. The image is stored for that printing and face and opens from disk the next time you select it.
+Select a printing to see its picture, fetched from Scryfall and cached as in games, with its cost and rules drawn with mana symbols. To use your own picture instead, choose its face when applicable, paste a direct PNG, JPEG, WebP, or GIF link into **Image download link**, and select **Save image**. The image is stored for that printing and face and opens from disk the next time you select it.
 
 The catalogue also keeps Scryfall's image link for each printing and face. When a card first appears in a match, the client downloads its image from Scryfall's image host, one card at a time, and stores it in the catalogue. An image you saved yourself takes priority. Select **Refresh catalogue** once to add image links to a catalogue downloaded before this feature. Cards without an image keep a text tile with their name, types, and mana cost.
 
@@ -139,7 +139,7 @@ The SQLite database is stored under `%LOCALAPPDATA%\xmage-rust` on Windows, `~/L
 
 Open the catalogue window and select **Decks**. Search for a card on the left, select its printing, then set **Copies** and choose **Add to main** or **Add to sideboard**. Each section shows its card count and lets you change quantities or remove a printing.
 
-As in MTG Arena's collection, double-click a printing in the catalogue list to add a copy to the main deck, or right-click it to add a copy to the main deck or the sideboard.
+Each entry in the list shows its mana cost beside its name, as MTG Arena's deck list does. As in MTG Arena's collection, double-click a printing in the catalogue list to add a copy to the main deck, or right-click it to add a copy to the main deck or the sideboard.
 
 Enter a deck name and select **Save deck**. Use **Saved decks** to switch decks. The client reopens the last saved or opened deck on launch.
 

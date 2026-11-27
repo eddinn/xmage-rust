@@ -111,6 +111,8 @@ struct Numbers {
     stats: Stats,
     /// Each main-deck entry's mana value, or none for a land.
     values: Vec<Option<u32>>,
+    /// Each entry's mana cost by printing, in both sections, for the list.
+    costs: HashMap<(String, String), String>,
 }
 
 impl Editor {
@@ -291,13 +293,13 @@ impl Editor {
         }
         if ui.available_width() >= 590.0 {
             ui.columns(2, |columns| {
-                self.section(&mut columns[0], Zone::Main);
-                self.section(&mut columns[1], Zone::Sideboard);
+                self.section(&mut columns[0], Zone::Main, store);
+                self.section(&mut columns[1], Zone::Sideboard, store);
             });
         } else {
-            self.section(ui, Zone::Main);
+            self.section(ui, Zone::Main, store);
             ui.add_space(10.0);
-            self.section(ui, Zone::Sideboard);
+            self.section(ui, Zone::Sideboard, store);
         }
     }
 
@@ -624,6 +626,16 @@ impl Editor {
         {
             let mut cards = Vec::new();
             let mut values = Vec::new();
+            let mut costs = HashMap::new();
+            for entry in &self.deck.section(Zone::Sideboard).entries {
+                let cost = store
+                    .card_by_printing(&entry.set_code, &entry.number)
+                    .ok()
+                    .flatten()
+                    .and_then(|(_, faces)| faces.first().map(|face| face.mana_cost.clone()))
+                    .unwrap_or_default();
+                costs.insert((entry.set_code.clone(), entry.number.clone()), cost);
+            }
             for entry in &self.deck.section(Zone::Main).entries {
                 let faces = store
                     .card_by_printing(&entry.set_code, &entry.number)
@@ -657,6 +669,7 @@ impl Editor {
                     .unwrap_or_default();
                 let land = type_line.split_whitespace().any(|word| word == "Land");
                 values.push((!land).then(|| deck_stats::mana_value(&cost)));
+                costs.insert((entry.set_code.clone(), entry.number.clone()), cost.clone());
                 cards.push(StatCard {
                     cost,
                     type_line,
@@ -667,6 +680,7 @@ impl Editor {
                 fingerprint,
                 stats: deck_stats::stats(&cards),
                 values,
+                costs,
             });
         }
         self.numbers.as_ref().expect("numbers were just worked out")
@@ -846,7 +860,8 @@ impl Editor {
         }
     }
 
-    fn section(&mut self, ui: &mut egui::Ui, zone: Zone) {
+    fn section(&mut self, ui: &mut egui::Ui, zone: Zone, store: &Store) {
+        let costs = self.numbers(store).costs.clone();
         ui.push_id(zone, |ui| {
             let section = self.deck.section(zone);
             let title = match zone {
@@ -894,10 +909,19 @@ impl Editor {
                     ui.add_space(5.0);
                     let problem = card_problem(&entry.name);
                     let name = RichText::new(&entry.name).strong();
-                    ui.label(if problem.is_some() {
-                        name.color(theme::palette().danger)
-                    } else {
-                        name
+                    // The name with its cost beside it, as MTG Arena's deck list shows them.
+                    ui.horizontal(|ui| {
+                        ui.label(if problem.is_some() {
+                            name.color(theme::palette().danger)
+                        } else {
+                            name
+                        });
+                        if let Some(cost) = costs
+                            .get(&(entry.set_code.clone(), entry.number.clone()))
+                            .filter(|cost| !cost.is_empty())
+                        {
+                            mana::label(ui, cost, |text| RichText::new(text));
+                        }
                     });
                     if let Some(problem) = &problem {
                         ui.label(
