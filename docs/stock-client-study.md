@@ -255,7 +255,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - Picked cards: right-click **Hide this card**, F9 or the area menu **Show all hidden cards**; hidden cards are sent with the pick.
 - The pick timer plays a countdown sound at one minute; a tray message and taskbar blink when the window isn't active.
 - Each draft writes a `.draft` log to `gamelogs` (importable later in the deck editor).
-- Rust client: pick by selection and **Pick selected card** or double-click, confirms each loaded booster. Done in the Rust client: the pack as pictures with a selected card, the countdown sound, and the draft log. Marking for the server's timeout pick, pick suggestions and hiding picks remain.
+- Rust client: pick by selection and **Pick selected card** or double-click, confirms each loaded booster. Done in the Rust client: the pack as pictures with a selected card, the countdown sound, and the draft log. The selected card is marked for the server's timeout pick (`sendDraftCardMark`). Pick suggestions and hiding picks remain.
 
 ### 3.5 Tournament panel
 
@@ -331,4 +331,4 @@ Deck editor (the parity work in progress):
 
 Preferences and comfort (selected earlier): ~~interface size, theme, sounds, hotkey rebinding, plus tooltip delay, auto-target and graveyard-order settings~~ done on the Preferences screen (2026-11-27); the avatar remains.
 
-Lobby and draft: ~~table filters~~ done with the stock groups, ~~quit percentages~~ shown with skill and rating on each row; ~~saved table configurations~~ done as the stock two configs, last time and defaults, flags, ~~ignore list~~ done with the stock commands; ~~draft marking~~ done as a picture grid with a selected card, pick suggestions, hiding picks, ~~countdown sound~~ done with sounds, ~~draft logs~~ done in the stock format.
+Lobby and draft: ~~table filters~~ done with the stock groups, ~~quit percentages~~ shown with skill and rating on each row; ~~saved table configurations~~ done as the stock two configs, last time and defaults, flags, ~~ignore list~~ done with the stock commands; ~~draft marking~~ done as a picture grid whose selected card the server takes at timeout, pick suggestions, hiding picks, ~~countdown sound~~ done with sounds, ~~draft logs~~ done in the stock format.

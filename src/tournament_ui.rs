@@ -49,6 +49,12 @@ impl TournamentScreen {
             .map_or("Tournament", |view| &view.name)
     }
 
+    /// The draft's card mark to send, apart from other requests so it doesn't make the
+    /// screen wait.
+    pub fn take_mark(&mut self) -> Option<Request> {
+        self.draft.as_mut().and_then(DraftScreen::take_mark)
+    }
+
     pub fn in_activity(&self) -> bool {
         self.draft.is_some() || self.limited.is_some()
     }
@@ -242,6 +248,8 @@ pub struct DraftScreen {
     log_error: Option<String>,
     /// The pack last seen, whose pick the next picks show.
     logged_pack: Option<((i64, i64), Vec<DraftCard>)>,
+    /// A newly selected card to mark for the server.
+    mark: Option<Uuid>,
 }
 
 impl DraftScreen {
@@ -259,7 +267,17 @@ impl DraftScreen {
             log,
             log_error: None,
             logged_pack: None,
+            mark: None,
         }
+    }
+
+    /// The mark to send for the selected card, once.
+    fn take_mark(&mut self) -> Option<Request> {
+        self.mark.take().map(|card| Request::MarkDraft {
+            draft: self.start.id,
+            position: self.position,
+            card,
+        })
     }
 
     fn log_failed(&mut self, error: anyhow::Error) {
@@ -456,6 +474,9 @@ impl DraftScreen {
                                 picked = Some(pick(card.id));
                             } else if response.clicked() {
                                 self.selected = Some(card.id);
+                                // The stock grid marks the selected card for the server,
+                                // which takes it if time runs out.
+                                self.mark = Some(card.id);
                             }
                             response.on_hover_ui(|ui| details.show(ui, &card.printing, store));
                         }

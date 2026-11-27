@@ -1488,6 +1488,11 @@ impl Lobby {
         }
         let activity = event.in_activity();
         let request = event.show(ui, self.busy, store, images, self.games.is_empty());
+        if let Some(mark) = event.take_mark()
+            && let Err(error) = self.request(mark)
+        {
+            self.report(error);
+        }
         let chat = if !activity && self.tournament_chat.ready {
             ui.separator();
             ui.strong("Tournament chat");

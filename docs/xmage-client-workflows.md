@@ -199,7 +199,7 @@ A second pass reached round one in Jumpstart Swiss, Jumpstart Elimination, and c
 
 ### Draft pictures and log
 
-On 2026-11-27 a four-seat Booster Draft Elimination of Dominaria against three MAD computers on the isolated stock server showed each pack as a grid of card pictures (names on tiles where the lab had no picture cached). A double-click on a tile picked it. The draft log appeared in `draft-logs` as `Draft_<UTC time>_<draft id>.draft` with the event, time and players, the set heading, and every pack with the pick marked `-->`; after a client restart the server's own pick for the missed turn showed in the picks, and the next pick was logged in the stock way, from the picks that followed.
+On 2026-11-27 a four-seat Booster Draft Elimination of Dominaria against three MAD computers on the isolated stock server showed each pack as a grid of card pictures (names on tiles where the lab had no picture cached). A double-click on a tile picked it. The draft log appeared in `draft-logs` as `Draft_<UTC time>_<draft id>.draft` with the event, time and players, the set heading, and every pack with the pick marked `-->`; after a client restart the server's own pick for the missed turn showed in the picks, and the next pick was logged in the stock way, from the picks that followed. In a second draft with the Professional pick timer, selecting Short Sword and letting the timer run out made the server take Short Sword, and the log recorded that pick with the set code `DOM`.
 
 ## Feature parity
 

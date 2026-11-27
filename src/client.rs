@@ -530,6 +530,21 @@ impl Client {
         DraftPick::decode(&response).map(Some)
     }
 
+    /// Marks the card XMage picks for you if time runs out, as the stock draft grid does
+    /// when a card is selected.
+    pub fn mark_draft_card(&mut self, draft: Uuid, card: Uuid) -> Result<()> {
+        let session = self.rpc.session_id.clone();
+        self.rpc.call(
+            "sendDraftCardMark",
+            vec![
+                (UUID, jwrite::uuid(draft)),
+                (STRING, Out::Text(&session)),
+                (UUID, jwrite::uuid(card)),
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn join_game(&mut self, game: Uuid) -> Result<()> {
         let session = self.rpc.session_id.clone();
         self.rpc.call(

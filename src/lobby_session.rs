@@ -60,6 +60,12 @@ pub enum Request {
         position: (i64, i64),
         card: Uuid,
     },
+    /// The card XMage takes for you if the pick timer runs out.
+    MarkDraft {
+        draft: Uuid,
+        position: (i64, i64),
+        card: Uuid,
+    },
     SaveLimitedDeck {
         table: Uuid,
         deck: Deck,
@@ -316,6 +322,25 @@ impl RunningTournament {
             position,
             picks: reply.map(|pick| pick.picks),
         });
+        Ok(())
+    }
+
+    fn mark(
+        &mut self,
+        client: &mut Client,
+        draft_id: Uuid,
+        position: (i64, i64),
+        card: Uuid,
+    ) -> Result<()> {
+        let draft = self
+            .draft
+            .as_ref()
+            .filter(|draft| draft.id == draft_id)
+            .context("there is no active draft")?;
+        // A mark for a pack XMage has moved on from no longer matters.
+        if position == draft.last_booster && draft.available.contains(&card) {
+            client.mark_draft_card(draft_id, card)?;
+        }
         Ok(())
     }
 
@@ -1418,6 +1443,16 @@ fn handle_request(
                 .as_mut()
                 .context("there is no active tournament")?
                 .pick(client, draft, position, card, emit)?;
+        }
+        Request::MarkDraft {
+            draft,
+            position,
+            card,
+        } => {
+            tournament
+                .as_mut()
+                .context("there is no active tournament")?
+                .mark(client, draft, position, card)?;
         }
         Request::SaveLimitedDeck { table, deck } => {
             tournament
