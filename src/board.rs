@@ -806,6 +806,55 @@ fn paint_text_card(painter: &egui::Painter, rect: Rect, card: &GameCard) {
 
 /// A card's text: name, types, cost, rules, its keywords explained, and its state. The tooltip
 /// and the inspector both show it.
+/// A printing's picture from the image cache, or its name on a tile while the picture loads,
+/// for screens outside a game such as the deck view and the draft.
+pub fn printing_picture(
+    ui: &egui::Ui,
+    rect: Rect,
+    name: &str,
+    set: &str,
+    number: &str,
+    images: &mut CardImages,
+) {
+    let palette = crate::theme::palette();
+    let card = GameCard {
+        name: name.to_owned(),
+        art_name: name.to_owned(),
+        set: set.to_owned(),
+        number: number.to_owned(),
+        ..GameCard::default()
+    };
+    let painter = ui.painter();
+    let radius = rect.width() * 0.045;
+    painter.rect_filled(rect, radius, egui::Color32::from_black_alpha(90));
+    match images.texture(&card) {
+        Some(texture) => {
+            painter.add(
+                egui::epaint::RectShape::filled(rect, radius, egui::Color32::WHITE).with_texture(
+                    texture.id(),
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                ),
+            );
+        }
+        None => {
+            painter.rect(
+                rect,
+                radius,
+                palette.raised,
+                Stroke::new(1.0_f32, palette.border),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect.left_top() + vec2(8.0, 8.0),
+                egui::Align2::LEFT_TOP,
+                name,
+                egui::FontId::proportional(11.5),
+                palette.text,
+            );
+        }
+    }
+}
+
 pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     ui.strong(&card.name);
     let types = if card.type_line.is_empty() {

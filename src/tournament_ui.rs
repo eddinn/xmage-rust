@@ -1,13 +1,17 @@
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use eframe::egui;
 use uuid::Uuid;
 
+use crate::board;
+use crate::card_images::CardImages;
 use crate::catalogue::{Face, Store};
 use crate::deck::{Deck, Entry, Zone};
+use crate::draft_log::DraftLog;
 use crate::lobby_session::Request;
+use crate::theme;
 use crate::tournament::{
     BASICS, DraftCard, DraftProgress, DraftStart, PrintingRef, TournamentStart, TournamentView,
     validate_limited_pool,
@@ -52,6 +56,7 @@ impl TournamentScreen {
         ui: &mut egui::Ui,
         busy: bool,
         store: &Store,
+        images: &mut CardImages,
         can_watch_pairing: bool,
     ) -> Result<Option<Request>> {
         let mut show_result = None;
@@ -106,7 +111,7 @@ impl TournamentScreen {
             return Ok(show_result.or(request));
         }
         if let Some(draft) = &mut self.draft {
-            let request = draft.show(ui, blocked, store, &mut self.cards);
+            let request = draft.show(ui, blocked, store, &mut self.cards, images);
             return Ok(show_result.or(request));
         }
         if let Some(result) = &self.result {
@@ -230,10 +235,15 @@ pub struct DraftScreen {
     selected: Option<Uuid>,
     /// The deadline the countdown sound already played for.
     warned: Option<Instant>,
+    /// The stock client's draft log, while it can be written.
+    log: Option<DraftLog>,
+    log_error: Option<String>,
+    /// The pack last seen, whose pick the next picks show.
+    logged_pack: Option<((i64, i64), Vec<DraftCard>)>,
 }
 
 impl DraftScreen {
-    pub fn new(start: DraftStart) -> Self {
+    pub fn new(start: DraftStart, log: Option<DraftLog>) -> Self {
         Self {
             start,
             position: (0, 0),
@@ -244,26 +254,84 @@ impl DraftScreen {
             deadline: None,
             selected: None,
             warned: None,
+            log,
+            log_error: None,
+            logged_pack: None,
         }
     }
 
-    pub fn update(&mut self, progress: DraftProgress, deadline: Option<Instant>) {
+    fn log_failed(&mut self, error: anyhow::Error) {
+        self.log = None;
+        self.log_error = Some(format!("The draft log stopped: {error:#}"));
+    }
+
+    pub fn update(&mut self, progress: DraftProgress, deadline: Option<Instant>, store: &Store) {
         if self.start.id != progress.id {
             return;
         }
         self.sets = progress.sets;
         self.players = progress.players;
+        if !self.players.is_empty()
+            && let Some(log) = &mut self.log
+            && let Err(error) = log.header(&self.players, SystemTime::now())
+        {
+            self.log_failed(error);
+        }
         if let Some(pick) = progress.pick {
             if progress.position < self.position {
                 return;
             }
+            // As the stock log does, each pick is the card from the pack seen before that is now
+            // among your picks, which covers picks the server made when time ran out.
+            if let Some((position, pack)) = self.logged_pack.take()
+                && let Some(taken) = pick
+                    .picks
+                    .iter()
+                    .find(|card| pack.iter().any(|offered| offered.id == card.id))
+            {
+                self.log_pick(position, taken, &pack, store);
+            }
             self.picks = pick.picks;
             if pick.picking && !pick.booster.is_empty() {
+                if progress.position != self.position && pick.booster.len() == 1 {
+                    // The last card of a pack is yours whatever you do.
+                    self.log_pick(progress.position, &pick.booster[0], &pick.booster, store);
+                } else if progress.position != self.position {
+                    self.logged_pack = Some((progress.position, pick.booster.clone()));
+                }
                 self.position = progress.position;
                 self.booster = pick.booster;
                 self.deadline = deadline;
                 self.selected = None;
             }
+        }
+    }
+
+    /// Writes one pick to the draft log, under the pack's set code.
+    fn log_pick(
+        &mut self,
+        position: (i64, i64),
+        taken: &DraftCard,
+        pack: &[DraftCard],
+        store: &Store,
+    ) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        let name = |card: &DraftCard| {
+            store
+                .card_by_printing(&card.printing.set, &card.printing.number)
+                .ok()
+                .flatten()
+                .map_or_else(
+                    || format!("{} #{}", card.printing.set, card.printing.number),
+                    |(name, _)| name,
+                )
+        };
+        let names: Vec<String> = pack.iter().map(name).collect();
+        let set = taken.printing.set.to_ascii_uppercase();
+        if let Err(error) = log.pick(&set, position.0, position.1, &name(taken), &names) {
+            self.log_failed(error);
         }
     }
 
@@ -286,9 +354,15 @@ impl DraftScreen {
         busy: bool,
         store: &Store,
         details: &mut CardDetails,
+        images: &mut CardImages,
     ) -> Option<Request> {
         let ready =
             !self.booster.is_empty() && self.deadline.is_none_or(|time| time > Instant::now());
+        if let Some(error) = &self.log_error {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        } else if let Some(log) = &self.log {
+            ui.weak(format!("Logging your picks to {}", log.path().display()));
+        }
         ui.horizontal_wrapped(|ui| {
             if self.position.0 > 0 {
                 ui.strong(format!(
@@ -309,67 +383,98 @@ impl DraftScreen {
             }
         });
         let mut picked = None;
-        ui.columns(2, |columns| {
-            let [booster, picked_cards] = columns else {
-                return;
-            };
-            booster.strong(format!("Booster · {} cards", self.booster.len()));
-            if self.booster.is_empty() {
-                booster.label("Waiting for the next booster…");
-            }
-            egui::ScrollArea::vertical()
-                .id_salt("draft-booster-limited")
-                .max_height(320.0)
-                .show(booster, |ui| {
-                    for card in &self.booster {
-                        let label = details.get(&card.printing, store).name.clone();
-                        ui.push_id(card.id, |ui| {
-                            let response = ui.add_enabled(
-                                ready && !busy,
-                                egui::Button::selectable(self.selected == Some(card.id), label),
+        let pick = |card: Uuid| Request::PickDraft {
+            draft: self.start.id,
+            position: self.position,
+            card,
+        };
+        // The pack as card pictures, as MTG Arena and the stock draft grid show it: a click
+        // selects a card, a double-click or Pick takes it. Your picks list on the right.
+        let picks_width = (ui.available_width() * 0.24).clamp(200.0, 320.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - picks_width - 16.0).max(300.0));
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Pack · {} cards", self.booster.len()));
+                    let chosen = self
+                        .booster
+                        .iter()
+                        .find(|card| self.selected == Some(card.id));
+                    if let Some(card) = chosen
+                        && ui
+                            .add_enabled(ready && !busy, theme::primary("Pick"))
+                            .on_hover_text(details.get(&card.printing, store).name.clone())
+                            .clicked()
+                    {
+                        picked = Some(pick(card.id));
+                    }
+                });
+                if self.booster.is_empty() {
+                    ui.label("Waiting for the next pack…");
+                    return;
+                }
+                let width = 146.0;
+                let size = egui::vec2(width, width * board::CARD_ASPECT);
+                let columns = ((ui.available_width() + 10.0) / (size.x + 10.0))
+                    .floor()
+                    .max(1.0) as usize;
+                for row in self.booster.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        for card in row {
+                            let (rect, response) = ui.allocate_exact_size(
+                                size,
+                                if ready && !busy {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
                             );
+                            let name = details.get(&card.printing, store).name.clone();
+                            let selected = self.selected == Some(card.id);
+                            board::printing_picture(
+                                ui,
+                                rect,
+                                &name,
+                                &card.printing.set,
+                                &card.printing.number,
+                                images,
+                            );
+                            if selected || response.hovered() {
+                                ui.painter().rect_stroke(
+                                    rect.expand(2.0),
+                                    rect.width() * 0.05,
+                                    egui::Stroke::new(
+                                        if selected { 3.0_f32 } else { 1.5_f32 },
+                                        theme::palette().accent,
+                                    ),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
                             if response.double_clicked() {
-                                picked = Some(Request::PickDraft {
-                                    draft: self.start.id,
-                                    position: self.position,
-                                    card: card.id,
-                                });
+                                picked = Some(pick(card.id));
                             } else if response.clicked() {
                                 self.selected = Some(card.id);
                             }
                             response.on_hover_ui(|ui| details.show(ui, &card.printing, store));
-                        });
-                    }
-                });
-            if let Some(card) = self
-                .booster
-                .iter()
-                .find(|card| self.selected == Some(card.id))
-            {
-                if booster
-                    .add_enabled(ready && !busy, egui::Button::new("Pick selected card"))
-                    .clicked()
-                {
-                    picked = Some(Request::PickDraft {
-                        draft: self.start.id,
-                        position: self.position,
-                        card: card.id,
+                        }
                     });
                 }
-                booster.separator();
-                details.show(booster, &card.printing, store);
-            }
-            picked_cards.strong(format!("Your picks · {}", self.picks.len()));
-            egui::ScrollArea::vertical()
-                .id_salt("draft-picks-limited")
-                .max_height(360.0)
-                .show(picked_cards, |ui| {
-                    for card in &self.picks {
-                        let label = &details.get(&card.printing, store).name;
-                        ui.label(label)
-                            .on_hover_ui(|ui| details.show(ui, &card.printing, store));
-                    }
-                });
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(picks_width);
+                ui.strong(format!("Your picks · {}", self.picks.len()));
+                egui::ScrollArea::vertical()
+                    .id_salt("draft-picks-limited")
+                    .max_height(520.0)
+                    .show(ui, |ui| {
+                        for card in &self.picks {
+                            let label = &details.get(&card.printing, store).name;
+                            ui.label(label)
+                                .on_hover_ui(|ui| details.show(ui, &card.printing, store));
+                        }
+                    });
+            });
         });
         picked
     }

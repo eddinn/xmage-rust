@@ -18,6 +18,7 @@ pub enum Change {
     Game(GamePreferences),
     Keymap(Keymap),
     Sounds(SoundSettings),
+    DraftLog(bool),
 }
 
 /// The settings as they are now.
@@ -26,6 +27,9 @@ pub struct Current<'a> {
     pub game: GamePreferences,
     pub keymap: &'a Keymap,
     pub sounds: &'a SoundSettings,
+    pub draft_log: bool,
+    /// Where draft logs go, when the data folder is known.
+    pub draft_logs: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -88,7 +92,29 @@ impl PreferencesScreen {
                 );
                 ui.add_space(4.0);
                 game_preferences_form(ui, &mut game);
-                (game != current.game).then_some(Change::Game(game))
+                ui.separator();
+                ui.label(RichText::new("On this device").strong());
+                let mut draft_log = current.draft_log;
+                ui.checkbox(
+                    &mut draft_log,
+                    "Save a log of every draft, as the stock client does",
+                )
+                .on_hover_text(
+                    "MTGO-style .draft files listing each pack with your pick marked. Draft \
+                     review sites read them, and Import reads one back as a deck.",
+                );
+                if let Some(folder) = &current.draft_logs {
+                    ui.label(
+                        RichText::new(format!("Saved in {}", folder.display()))
+                            .small()
+                            .color(theme::palette().muted),
+                    );
+                }
+                if draft_log != current.draft_log {
+                    Some(Change::DraftLog(draft_log))
+                } else {
+                    (game != current.game).then_some(Change::Game(game))
+                }
             }
             Tab::Keys => self.keys(ui, current.keymap),
             Tab::Sounds => self.sounds(ui, current.sounds),

@@ -820,7 +820,22 @@ impl Lobby {
                 }
                 Ok(Some(Event::OpenDraft(start))) => {
                     if let Some(event) = &mut self.tournament {
-                        event.draft = Some(DraftScreen::new(start));
+                        // The stock client's draft log, on unless turned off in Preferences.
+                        let log = store
+                            .setting::<bool>(crate::draft_log::SETTING)
+                            .ok()
+                            .flatten()
+                            .unwrap_or(true)
+                            .then(|| store.directory())
+                            .flatten()
+                            .map(|folder| {
+                                crate::draft_log::DraftLog::new(
+                                    &folder.join(crate::draft_log::FOLDER),
+                                    start.id,
+                                    std::time::SystemTime::now(),
+                                )
+                            });
+                        event.draft = Some(DraftScreen::new(start, log));
                         self.show_tournament = true;
                         self.busy = false;
                     }
@@ -831,7 +846,7 @@ impl Lobby {
                         .as_mut()
                         .and_then(|event| event.draft.as_mut())
                     {
-                        draft.update(view, deadline);
+                        draft.update(view, deadline, store);
                     }
                 }
                 Ok(Some(Event::DraftPicked { position, picks })) => {
@@ -1196,7 +1211,7 @@ impl Lobby {
             && (self.show_tournament || self.current.is_none())
             && self.sideboard.is_none()
         {
-            self.show_tournament_panel(ui, store);
+            self.show_tournament_panel(ui, store, images);
             return;
         }
         if let Some(sideboard) = &mut self.sideboard {
@@ -1388,7 +1403,7 @@ impl Lobby {
         }
     }
 
-    fn show_tournament_panel(&mut self, ui: &mut egui::Ui, store: &Store) {
+    fn show_tournament_panel(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
         let event = self
             .tournament
             .as_mut()
@@ -1411,7 +1426,7 @@ impl Lobby {
             );
         }
         let activity = event.in_activity();
-        let request = event.show(ui, self.busy, store, self.games.is_empty());
+        let request = event.show(ui, self.busy, store, images, self.games.is_empty());
         let chat = if !activity && self.tournament_chat.ready {
             ui.separator();
             ui.strong("Tournament chat");

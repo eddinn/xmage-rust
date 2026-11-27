@@ -197,6 +197,10 @@ Sealed Swiss, Constructed Swiss, and Booster Draft Swiss with a server cube also
 
 A second pass reached round one in Jumpstart Swiss, Jumpstart Elimination, and custom Jumpstart Elimination with a server AI. The Jumpstart pools arrived as 40 main-deck cards. Custom cube files reached round one in both Sealed and Draft. The cube draft completed 45 picks with one game-playing AI and two draft bots. Constructed Elimination reached round one with MAD and Monte Carlo in separate runs using the host's deck. The Monte Carlo run enabled that optional stock plugin in a separate server fixture. The desktop form loaded both file types and hid draft-only bots in Jumpstart. The Rust client processes ran without Java on their runtime path.
 
+### Draft pictures and log
+
+On 2026-11-27 a four-seat Booster Draft Elimination of Dominaria against three MAD computers on the isolated stock server showed each pack as a grid of card pictures (names on tiles where the lab had no picture cached). A double-click on a tile picked it. The draft log appeared in `draft-logs` as `Draft_<UTC time>_<draft id>.draft` with the event, time and players, the set heading, and every pack with the pick marked `-->`; after a client restart the server's own pick for the missed turn showed in the picks, and the next pick was logged in the stock way, from the picks that followed.
+
 ## Feature parity
 
 Treat the stock V2 client as the reference for behavior and use the Rust interface to make the same actions easier to find. Keep network session state and screen state independent. A panel can close while an active tournament or game still exists on the server. Base available actions on server state, role and capability.

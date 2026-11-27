@@ -11,7 +11,6 @@ use crate::catalogue::{DeckSummary, Face, Printing, Store};
 use crate::deck::{Deck, Entry, Zone};
 use crate::deck_list::{self, ExportFormat, Format};
 use crate::deck_stats::{self, CURVE_STEPS, StatCard, Stats, TYPES};
-use crate::game::GameCard;
 use crate::lands::{self, LandCard};
 use crate::legality::{self, Check, FORMATS, Verdict};
 use crate::mana;
@@ -1474,46 +1473,18 @@ fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
     });
 }
 
-/// One deck entry as its picture, with its count, or its name while the picture loads.
+/// One deck entry as its picture, with its count.
 fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: &mut CardImages) {
-    let palette = theme::palette();
-    let card = GameCard {
-        name: entry.name.clone(),
-        art_name: entry.name.clone(),
-        set: entry.set_code.clone(),
-        number: entry.number.clone(),
-        ..GameCard::default()
-    };
-    let painter = ui.painter();
-    let radius = rect.width() * 0.045;
-    painter.rect_filled(rect, radius, egui::Color32::from_black_alpha(90));
-    match images.texture(&card) {
-        Some(texture) => {
-            painter.add(
-                egui::epaint::RectShape::filled(rect, radius, egui::Color32::WHITE).with_texture(
-                    texture.id(),
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                ),
-            );
-        }
-        None => {
-            painter.rect(
-                rect,
-                radius,
-                palette.raised,
-                egui::Stroke::new(1.0_f32, palette.border),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                rect.left_top() + egui::vec2(8.0, 8.0),
-                egui::Align2::LEFT_TOP,
-                &entry.name,
-                egui::FontId::proportional(11.5),
-                palette.text,
-            );
-        }
-    }
+    crate::board::printing_picture(
+        ui,
+        rect,
+        &entry.name,
+        &entry.set_code,
+        &entry.number,
+        images,
+    );
     if entry.quantity > 1 {
+        let painter = ui.painter();
         let badge = egui::Rect::from_min_size(
             egui::pos2(rect.right() - 30.0, rect.top() + 5.0),
             egui::vec2(25.0, 18.0),

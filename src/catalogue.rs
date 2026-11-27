@@ -768,6 +768,15 @@ impl Store {
         Ok(Self(connection))
     }
 
+    /// The folder holding the catalogue, where the client keeps its other files.
+    pub fn directory(&self) -> Option<PathBuf> {
+        self.0
+            .path()
+            .map(Path::new)
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    }
+
     pub fn game_preferences(&self) -> Result<GamePreferences> {
         let contents: Option<String> = self
             .0

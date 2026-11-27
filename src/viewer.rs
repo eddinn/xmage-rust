@@ -142,6 +142,7 @@ struct Viewer {
     appearance: Appearance,
     sounds: SoundSettings,
     preferences: PreferencesScreen,
+    draft_log: bool,
 }
 
 impl Viewer {
@@ -155,6 +156,7 @@ impl Viewer {
             .setting(theme::APPEARANCE_SETTING)?
             .unwrap_or_default();
         let sounds: SoundSettings = store.setting(sounds::SETTING)?.unwrap_or_default();
+        let draft_log = store.setting(crate::draft_log::SETTING)?.unwrap_or(true);
         sounds::configure(&sounds);
         let screen = if start_in_lobby {
             Screen::Lobby
@@ -187,6 +189,7 @@ impl Viewer {
             appearance,
             sounds,
             preferences: PreferencesScreen::default(),
+            draft_log,
         })
     }
 
@@ -201,6 +204,10 @@ impl Viewer {
             }
             Change::Game(preferences) => self.lobby.set_game_preferences(&self.store, preferences),
             Change::Keymap(keymap) => self.lobby.set_keymap(&self.store, keymap),
+            Change::DraftLog(on) => {
+                self.draft_log = on;
+                self.store.save_setting(crate::draft_log::SETTING, &on)
+            }
             Change::Sounds(settings) => {
                 sounds::configure(&settings);
                 let saved = self.store.save_setting(sounds::SETTING, &settings);
@@ -904,6 +911,11 @@ impl eframe::App for Viewer {
                                     game: self.lobby.game_preferences(),
                                     keymap: self.lobby.keymap(),
                                     sounds: &self.sounds,
+                                    draft_log: self.draft_log,
+                                    draft_logs: self
+                                        .store
+                                        .directory()
+                                        .map(|folder| folder.join(crate::draft_log::FOLDER)),
                                 },
                             )
                         })
