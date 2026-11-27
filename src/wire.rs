@@ -45,6 +45,13 @@ impl Wire {
         Ok(Self { stream, input })
     }
 
+    /// Sets the read timeout on both of the wire's handles to the socket. Windows keeps socket
+    /// timeouts per handle, so the clone the reader uses must be changed as well.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.stream.set_read_timeout(timeout)?;
+        self.input.get_ref().get_ref().set_read_timeout(timeout)
+    }
+
     fn send_version(&mut self, byte: u8) -> Result<()> {
         self.stream.write_all(&[0x77, 1, byte])?;
         Ok(())
@@ -258,7 +265,8 @@ fn listen_control(
 
 fn receive_callbacks(stream: TcpStream, events: &SyncSender<Callback>) -> Result<()> {
     let mut wire = Wire::open(stream)?;
-    wire.stream.set_read_timeout(None)?;
+    // Callbacks can be minutes apart, so this socket waits without a timeout.
+    wire.set_read_timeout(None)?;
     loop {
         let version = wire.input.read_transport_byte()?;
         if version == TRANSPORT_ACK {
@@ -574,4 +582,30 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
         },
         message: payload.field("message")?.text()?.to_owned(),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn clearing_the_timeout_reaches_the_reading_handle() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = thread::spawn(move || -> std::io::Result<()> {
+            let (mut peer, _) = listener.accept()?;
+            peer.write_all(&STREAM_HEADER)?;
+            // A pause longer than the socket's original timeout, as between callbacks.
+            thread::sleep(Duration::from_millis(900));
+            peer.write_all(&[0x77, 1, REMOTING_VERSION])
+        });
+        let stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_millis(300)))?;
+        let mut wire = Wire::open(stream)?;
+        wire.set_read_timeout(None)?;
+        assert_eq!(wire.input.read_transport_byte()?, REMOTING_VERSION);
+        server.join().expect("test server thread")?;
+        Ok(())
+    }
 }

@@ -209,6 +209,11 @@ pub struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
+    /// The source the reader reads from.
+    pub fn get_ref(&self) -> &R {
+        &self.input
+    }
+
     pub fn new(input: R) -> Result<Self> {
         let mut reader = Self {
             input,
