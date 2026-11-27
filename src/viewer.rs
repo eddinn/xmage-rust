@@ -10,6 +10,7 @@ use crate::card_images::CardImages;
 use crate::catalogue::{self, Face, KindFilter, Printing, Store};
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
+use crate::native_file;
 use crate::theme;
 
 pub const USAGE: &str = "xmage-rust catalogue [--data-dir DIRECTORY] [--sync | --import FILE]";
@@ -629,7 +630,7 @@ fn art_preview(ui: &mut egui::Ui, texture: Option<&TextureHandle>, width: f32) {
 }
 
 impl eframe::App for Viewer {
-    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }
@@ -695,5 +696,6 @@ impl eframe::App for Viewer {
             });
         self.deck_editor.show_dialog(context, &self.store);
         self.lobby.show_dialog(context, &self.store);
+        native_file::show(context, frame);
     }
 }

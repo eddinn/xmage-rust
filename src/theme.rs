@@ -111,13 +111,29 @@ pub fn apply(context: &egui::Context) {
 
 /// A small rounded label, such as a status or a count.
 pub fn pill(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui::Response {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.16))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.5)))
-        .corner_radius(99)
-        .inner_margin(Margin::symmetric(9, 2))
-        .show(ui, |ui| ui.label(RichText::new(text).small().color(color)))
-        .response
+    // One widget of its own size, so a wrapping row moves the whole pill to the next line
+    // instead of squeezing its text.
+    let galley = egui::WidgetText::from(RichText::new(text).small().color(color)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Small,
+    );
+    let margin = egui::vec2(9.0, 2.0);
+    let (rect, response) =
+        ui.allocate_exact_size(galley.size() + 2.0 * margin, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            rect.height() / 2.0,
+            color.gamma_multiply(0.16),
+            Stroke::new(1.0_f32, color.gamma_multiply(0.5)),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.min + margin, galley, color);
+    }
+    response
 }
 
 /// The emphasised button for the main action on a row or form.

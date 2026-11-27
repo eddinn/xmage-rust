@@ -23,6 +23,9 @@ const DEFAULT_CARD_WIDTH: f32 = 140.0;
 /// The right column's width and the gap between the table, its seats and the column.
 const COLUMN_WIDTH: f32 = 300.0;
 const LAYOUT_GAP: f32 = 10.0;
+/// The widest the priority actions are taken to be, and their width before it's measured.
+const ACTION_BAR_LIMIT: f32 = 640.0;
+const ACTION_BAR_WIDTH: f32 = 460.0;
 /// Each seat's sidebar with the player's name, life and counts.
 const SIDEBAR_WIDTH: f32 = 168.0;
 /// Stack cards shrink to fit the column down to this width; past it the column scrolls.
@@ -64,6 +67,8 @@ pub struct MatchPanel {
     card_list: Option<CardList>,
     /// The card open in the inspector, kept up to date while it stays in view.
     inspected: Option<GameCard>,
+    /// How wide the priority actions were last drawn, to decide where they fit.
+    action_width: f32,
     motion: Motion,
     life: HashMap<Uuid, LifeMark>,
     chat_enabled: bool,
@@ -133,6 +138,7 @@ impl MatchPanel {
             result_open: false,
             card_list: None,
             inspected: None,
+            action_width: ACTION_BAR_WIDTH,
             motion: Motion::default(),
             life: HashMap::new(),
             chat_open: true,
@@ -476,34 +482,52 @@ impl MatchPanel {
             && self.confirmation.is_none()
             && self.request.is_none();
         // One fixed line: whose turn it is, the steps, and your priority actions on the right.
-        ui.horizontal(|ui| {
-            theme::pill(ui, format!("Turn {}", view.turn), theme::ACCENT);
-            if !view.active_player.is_empty() {
-                theme::pill(ui, format!("{}'s turn", view.active_player), theme::TEXT);
-            }
-            if !view.priority_player.is_empty() {
-                theme::pill(
-                    ui,
-                    format!("Priority · {}", view.priority_player),
-                    theme::WARNING,
-                );
-            }
-            if let Some(skip) = local.and_then(|entry| entry.skip) {
-                theme::pill(ui, format!("Auto-pass · {}", skip.label()), theme::INFO);
-            }
-            ui.add_space(6.0);
-            phase_strip(ui, &view.step);
-            if player.is_none()
-                && let Some(status) = &self.status
-            {
-                theme::pill(ui, status, theme::MUTED);
-            }
-            if player.is_some() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.action_bar(ui, enabled, view, local, action);
-                });
-            }
-        });
+        let placed = ui
+            .horizontal(|ui| {
+                theme::pill(ui, format!("Turn {}", view.turn), theme::ACCENT);
+                if !view.active_player.is_empty() {
+                    theme::pill(ui, format!("{}'s turn", view.active_player), theme::TEXT);
+                }
+                if !view.priority_player.is_empty() {
+                    theme::pill(
+                        ui,
+                        format!("Priority · {}", view.priority_player),
+                        theme::WARNING,
+                    );
+                }
+                if let Some(skip) = local.and_then(|entry| entry.skip) {
+                    theme::pill(ui, format!("Auto-pass · {}", skip.label()), theme::INFO);
+                }
+                ui.add_space(6.0);
+                phase_strip(ui, &view.step);
+                if player.is_none()
+                    && let Some(status) = &self.status
+                {
+                    theme::pill(ui, status, theme::MUTED);
+                }
+                // Your actions sit at the right end when there's room for them, measured last
+                // frame; a narrow window gives them a row of their own instead of overlapping.
+                if player.is_some() && ui.available_width() >= self.action_width + 12.0 {
+                    let bar =
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let start = ui.cursor().right();
+                            self.action_bar(ui, enabled, view, local, action);
+                            start - ui.min_rect().left()
+                        });
+                    self.action_width = bar.inner.min(ACTION_BAR_LIMIT);
+                    true
+                } else {
+                    false
+                }
+            })
+            .inner;
+        if player.is_some() && !placed {
+            ui.horizontal(|ui| {
+                let start = ui.cursor().left();
+                self.action_bar(ui, enabled, view, local, action);
+                self.action_width = (ui.min_rect().right() - start).min(ACTION_BAR_LIMIT);
+            });
+        }
         ui.add_space(4.0);
         let mut answer = None;
 
@@ -638,14 +662,18 @@ impl MatchPanel {
                     positions: &mut positions,
                     motion: &mut self.motion,
                 };
+                // The window keeps within the table; its cards wrap into rows and scroll.
+                let width = (seats_area.width() * 0.7).clamp(320.0, 980.0);
                 egui::Window::new("Choose")
                     .id(egui::Id::new("prompt-cards"))
                     .default_pos(seats_area.center())
                     .pivot(egui::Align2::CENTER_CENTER)
-                    .default_width((seats_area.width() * 0.6).min(960.0))
+                    .default_width(width)
+                    .max_width(width)
                     .max_height(seats_area.height() * 0.85)
                     .show(ui.ctx(), |ui| {
                         ui.label(RichText::new(message).strong());
+                        ui.set_max_width(width);
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             prompt.card_choices(ui, enabled, &mut answer, action, &mut draw, 130.0);
                         });
@@ -1827,7 +1855,15 @@ impl BoardInteraction<'_> {
     /// The player's sidebar: who they are, life, library and hand, graveyard and exile, the mana
     /// pool, counters and designations.
     fn seat_sidebar(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        // A short seat, as with three or more players in a small window, packs the same
+        // details tighter: life beside the name, counts and zones in one block.
+        let compact = ui.available_height() < 250.0;
+        ui.spacing_mut().item_spacing = if compact {
+            egui::vec2(4.0, 4.0)
+        } else {
+            egui::vec2(6.0, 6.0)
+        };
+        let avatar = if compact { 30.0 } else { 38.0 };
         let ring = if seat.priority {
             theme::WARNING
         } else if seat.active {
@@ -1839,13 +1875,18 @@ impl BoardInteraction<'_> {
             .horizontal(|ui| {
                 // An avatar disc with the player's initial, ringed for the turn or priority.
                 let (disc, _) =
-                    ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(avatar, avatar), egui::Sense::hover());
                 let painter = ui.painter();
+                let radius = avatar * 0.45;
                 if seat.active || seat.priority {
-                    painter.circle_filled(disc.center(), 20.0, ring.gamma_multiply(0.16));
+                    painter.circle_filled(
+                        disc.center(),
+                        avatar / 2.0 + 1.0,
+                        ring.gamma_multiply(0.16),
+                    );
                 }
-                painter.circle_filled(disc.center(), 17.0, theme::RAISED);
-                painter.circle_stroke(disc.center(), 17.0, egui::Stroke::new(2.0_f32, ring));
+                painter.circle_filled(disc.center(), radius, theme::RAISED);
+                painter.circle_stroke(disc.center(), radius, egui::Stroke::new(2.0_f32, ring));
                 let initial: String = seat
                     .name
                     .chars()
@@ -1856,94 +1897,56 @@ impl BoardInteraction<'_> {
                     disc.center(),
                     egui::Align2::CENTER_CENTER,
                     initial,
-                    egui::FontId::proportional(16.0),
+                    egui::FontId::proportional(avatar * 0.42),
                     theme::TEXT,
                 );
+                if compact {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.life_total(ui, seat, egui::vec2(46.0, 30.0), 24.0);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            identity_text(ui, seat, local);
+                        });
+                    });
+                    return;
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(if local { "You" } else { &seat.name })
-                                .strong()
-                                .size(14.5)
-                                .color(theme::TEXT),
-                        )
-                        .truncate(),
-                    );
-                    let (state, tone) = if seat.left {
-                        ("Left the game", theme::DANGER)
-                    } else if seat.priority {
-                        ("Priority", theme::WARNING)
-                    } else if seat.active {
-                        ("Active turn", theme::ACCENT)
-                    } else if seat.human {
-                        ("Waiting", theme::MUTED)
-                    } else {
-                        ("Computer", theme::MUTED)
-                    };
-                    let state = if seat.clock > 0 {
-                        format!("{state} · {}:{:02}", seat.clock / 60, seat.clock % 60)
-                    } else {
-                        state.to_owned()
-                    };
-                    ui.label(RichText::new(state).small().color(tone));
+                    identity_text(ui, seat, local);
                 });
             })
             .response
             .rect;
 
-        // The life total glows red or green when it changes and shows the change rising.
-        let mark = self.life.get(&seat.id).copied();
-        let life_row = ui
-            .horizontal(|ui| {
-                let (life, _) =
-                    ui.allocate_exact_size(egui::vec2(74.0, 34.0), egui::Sense::hover());
-                let painter = ui.painter();
-                let elapsed = mark.map_or(f64::INFINITY, |mark| self.now - mark.at);
-                let glow = 1.0 - theme::ease_in(elapsed, LIFE_FLASH_SECONDS);
-                let change = mark.map_or(0, |mark| mark.change);
-                let tone = if change < 0 {
-                    theme::DANGER
-                } else {
-                    theme::ACCENT
-                };
-                painter.text(
-                    life.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    seat.life.to_string(),
-                    egui::FontId::proportional(30.0),
-                    theme::mix(theme::TEXT, tone, glow),
-                );
-                if glow > 0.0 && change != 0 {
-                    let rise = 1.0 - glow;
-                    painter.text(
-                        life.right_top() + egui::vec2(-2.0, 4.0 - 14.0 * rise),
-                        egui::Align2::RIGHT_TOP,
-                        format!("{change:+}"),
-                        egui::FontId::proportional(14.0),
-                        tone.gamma_multiply(glow),
-                    );
-                }
-                // Other players' hands as face-down backs; XMage sends only their count.
+        // The life total, with other players' hands as face-down backs beside it.
+        let life_row = if compact {
+            identity
+        } else {
+            ui.horizontal(|ui| {
+                self.life_total(ui, seat, egui::vec2(74.0, 34.0), 30.0);
+                // XMage sends only the count of another player's hand.
                 if !local {
                     hand_backs(ui, seat.hand_count);
                 }
             })
             .response
-            .rect;
+            .rect
+        };
         // Arrows that attack or target a player point at their name and life total.
         self.draw
             .positions
             .players
             .insert(seat.id, identity.union(life_row));
 
-        ui.horizontal_wrapped(|ui| {
+        let counts = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             theme::pill(ui, format!("Library {}", seat.library_count), theme::MUTED);
             theme::pill(ui, format!("Hand {}", seat.hand_count), theme::MUTED);
-        });
-        self.zone_toggles(ui, seat);
-        self.mana_pool(ui, seat, local);
+        };
+        if !compact {
+            ui.horizontal_wrapped(counts);
+            self.zone_toggles(ui, seat);
+            self.mana_pool(ui, seat, local);
+        }
 
         let mut marks: Vec<(String, Color32)> = seat
             .counters
@@ -1975,6 +1978,21 @@ impl BoardInteraction<'_> {
                 theme::TEXT,
             ));
         }
+        if compact {
+            // One block of counts, zones and marks, and the mana pool only while it holds mana.
+            ui.horizontal_wrapped(|ui| {
+                counts(ui);
+                self.zone_buttons(ui, seat);
+                for (text, tone) in marks {
+                    theme::pill(ui, text, tone);
+                }
+                self.seat_menu(ui, seat, local, "…");
+            });
+            if seat.mana.iter().any(|&count| count > 0) {
+                self.mana_pool(ui, seat, local);
+            }
+            return;
+        }
         if !marks.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -1983,12 +2001,44 @@ impl BoardInteraction<'_> {
                 }
             });
         }
-        self.seat_menu(ui, seat, local);
+        self.seat_menu(ui, seat, local, "Options");
+    }
+
+    /// The life total, which glows red or green when it changes and shows the change rising.
+    fn life_total(&self, ui: &mut egui::Ui, seat: &GamePlayer, size: egui::Vec2, font: f32) {
+        let mark = self.life.get(&seat.id).copied();
+        let (life, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let painter = ui.painter();
+        let elapsed = mark.map_or(f64::INFINITY, |mark| self.now - mark.at);
+        let glow = 1.0 - theme::ease_in(elapsed, LIFE_FLASH_SECONDS);
+        let change = mark.map_or(0, |mark| mark.change);
+        let tone = if change < 0 {
+            theme::DANGER
+        } else {
+            theme::ACCENT
+        };
+        painter.text(
+            life.left_center(),
+            egui::Align2::LEFT_CENTER,
+            seat.life.to_string(),
+            egui::FontId::proportional(font),
+            theme::mix(theme::TEXT, tone, glow),
+        );
+        if glow > 0.0 && change != 0 {
+            let rise = 1.0 - glow;
+            painter.text(
+                life.right_top() + egui::vec2(-2.0, 4.0 - 14.0 * rise),
+                egui::Align2::RIGHT_TOP,
+                format!("{change:+}"),
+                egui::FontId::proportional(font * 0.47),
+                tone.gamma_multiply(glow),
+            );
+        }
     }
 
     /// A seat's options: deck views for your own seat and computers (the only ones XMage
     /// shows), asking another player to show their hand, and your own game settings.
-    fn seat_menu(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
+    fn seat_menu(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool, label: &str) {
         let decks = self.menus.player_actions && (local || !seat.human);
         // Computers always agree; people answer a request XMage shows them.
         let ask = !local
@@ -2001,7 +2051,7 @@ impl BoardInteraction<'_> {
         }
         let modes = self.menus.modes;
         let mut chosen = None;
-        ui.menu_button("Options", |ui| {
+        let menu = ui.menu_button(RichText::new(label).small(), |ui| {
             let mut button = |ui: &mut egui::Ui, action: PlayerAction| {
                 if ui.button(action.label()).clicked() {
                     chosen = Some(action);
@@ -2060,6 +2110,9 @@ impl BoardInteraction<'_> {
                 }
             }
         });
+        if label != "Options" {
+            menu.response.on_hover_text("Options");
+        }
         if chosen.is_some() {
             self.request = chosen;
         }
@@ -2212,22 +2265,27 @@ impl BoardInteraction<'_> {
     fn zone_toggles(&mut self, ui: &mut egui::Ui, seat: &GamePlayer) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            for (label, cards) in Self::zones(seat) {
-                let id = zone_id(seat.id, label);
-                let opened = ui
-                    .ctx()
-                    .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
-                let toggle = ui.add_enabled(
-                    !cards.is_empty(),
-                    egui::Button::new(RichText::new(format!("{label} {}", cards.len())).small())
-                        .selected(opened)
-                        .corner_radius(99),
-                );
-                if toggle.clicked() {
-                    ui.ctx().data_mut(|data| data.insert_temp(id, !opened));
-                }
-            }
+            self.zone_buttons(ui, seat);
         });
+    }
+
+    /// The graveyard, exile and command buttons that open those zones on the seat.
+    fn zone_buttons(&mut self, ui: &mut egui::Ui, seat: &GamePlayer) {
+        for (label, cards) in Self::zones(seat) {
+            let id = zone_id(seat.id, label);
+            let opened = ui
+                .ctx()
+                .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+            let toggle = ui.add_enabled(
+                !cards.is_empty(),
+                egui::Button::new(RichText::new(format!("{label} {}", cards.len())).small())
+                    .selected(opened)
+                    .corner_radius(99),
+            );
+            if toggle.clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(id, !opened));
+            }
+        }
     }
 }
 
@@ -2432,4 +2490,37 @@ fn find_card<'a>(
         .chain(prompt.into_iter().flat_map(Prompt::cards))
         .chain(hands.iter().flat_map(|hand| &hand.cards))
         .find(|card| card.id == id)
+}
+
+/// A player's name and state line: priority, active turn, waiting, a computer, or left.
+fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.add(
+            egui::Label::new(
+                RichText::new(if local { "You" } else { &seat.name })
+                    .strong()
+                    .size(14.5)
+                    .color(theme::TEXT),
+            )
+            .truncate(),
+        );
+        let (state, tone) = if seat.left {
+            ("Left the game", theme::DANGER)
+        } else if seat.priority {
+            ("Priority", theme::WARNING)
+        } else if seat.active {
+            ("Active turn", theme::ACCENT)
+        } else if seat.human {
+            ("Waiting", theme::MUTED)
+        } else {
+            ("Computer", theme::MUTED)
+        };
+        let state = if seat.clock > 0 {
+            format!("{state} · {}:{:02}", seat.clock / 60, seat.clock % 60)
+        } else {
+            state.to_owned()
+        };
+        ui.add(egui::Label::new(RichText::new(state).small().color(tone)).truncate());
+    });
 }

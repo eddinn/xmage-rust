@@ -439,6 +439,10 @@ impl Store {
                 slot INTEGER PRIMARY KEY CHECK (slot = 1),
                 contents TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                contents TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS server_profiles (
                 server TEXT PRIMARY KEY COLLATE NOCASE,
                 username TEXT NOT NULL,
@@ -469,6 +473,30 @@ impl Store {
             "INSERT INTO game_preferences (slot, contents) VALUES (1, ?)
              ON CONFLICT(slot) DO UPDATE SET contents = excluded.contents",
             [contents],
+        )?;
+        Ok(())
+    }
+
+    /// A setting saved as JSON under `key`, such as the last match form.
+    pub fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let contents: Option<String> = self
+            .0
+            .query_row(
+                "SELECT contents FROM settings WHERE key = ?",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        contents
+            .map(|contents| serde_json::from_str(&contents).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn save_setting<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO settings (key, contents) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET contents = excluded.contents",
+            [key, &serde_json::to_string(value)?],
         )?;
         Ok(())
     }

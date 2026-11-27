@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use eframe::egui::{self, RichText};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,14 +9,16 @@ use uuid::Uuid;
 use crate::card_images::CardImages;
 use crate::catalogue::{DeckSummary, ServerProfile, Store};
 use crate::client::{AccountAction, perform_account_action, validate_login_name};
-use crate::deck::{Deck, Zone, local_path};
+use crate::deck::{Deck, Zone};
 use crate::game::{GamePreferences, plain_text};
 use crate::game_ui::{MatchAction, MatchPanel};
 use crate::lobby::{
     Attack, CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, ComputerSeat, FinishedMatch, LobbySnapshot,
-    MULLIGANS, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS, Table, WaitingTable,
+    MULLIGANS, MatchDraft, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS, Table,
+    WaitingTable,
 };
 use crate::lobby_session::{Event, Request, Session};
+use crate::native_file::{self, Answer, DECK_FILES, Filter, Pending, TEXT_FILES};
 use crate::theme;
 use crate::tournament::{
     CUSTOM_CUBE, DraftTiming, JumpstartPacks, TournamentComputer, TournamentOptions,
@@ -292,42 +295,55 @@ struct TournamentFiles {
 
 #[derive(Default)]
 struct TournamentFile {
-    path: String,
+    /// The chosen file's name, once it loaded.
+    name: Option<String>,
     status: String,
+    pending: Option<Pending>,
 }
 
 impl TournamentFile {
     fn show<T>(
         &mut self,
         ui: &mut egui::Ui,
-        hint: &str,
+        title: &str,
+        filter: Filter,
         loaded: &mut Option<T>,
-        read: impl FnOnce(&str) -> Result<(T, String)>,
+        read: impl FnOnce(&Path) -> Result<(T, String)>,
     ) {
-        ui.horizontal_wrapped(|ui| {
-            let path = ui.add(
-                egui::TextEdit::singleline(&mut self.path)
-                    .hint_text(hint)
-                    .desired_width(260.0),
-            );
-            if path.changed() {
-                *loaded = None;
-                self.status.clear();
+        if let Some(pending) = &self.pending {
+            match pending.answer() {
+                Answer::Waiting => {}
+                Answer::Cancelled => self.pending = None,
+                Answer::Chosen(path) => {
+                    self.pending = None;
+                    (*loaded, self.name, self.status) = match read(&path) {
+                        Ok((value, status)) => (
+                            Some(value),
+                            path.file_name()
+                                .map(|name| name.to_string_lossy().into_owned()),
+                            status,
+                        ),
+                        Err(error) => (None, None, format!("{error:#}")),
+                    };
+                }
             }
+        }
+        ui.horizontal_wrapped(|ui| {
+            let label = if loaded.is_some() {
+                "Choose another file…"
+            } else {
+                "Choose a file…"
+            };
             if ui
-                .add_enabled(!self.path.trim().is_empty(), egui::Button::new("Load"))
+                .add_enabled(self.pending.is_none(), egui::Button::new(label))
                 .clicked()
             {
-                self.status = match read(&self.path) {
-                    Ok((value, status)) => {
-                        *loaded = Some(value);
-                        status
-                    }
-                    Err(error) => {
-                        *loaded = None;
-                        format!("{error:#}")
-                    }
-                };
+                self.pending = Some(native_file::open(ui.ctx(), title, &[filter]));
+            }
+            if self.pending.is_some() {
+                ui.weak("Waiting for the file dialog…");
+            } else if let Some(name) = self.name.as_ref().filter(|_| loaded.is_some()) {
+                ui.label(name);
             }
         });
         if !self.status.is_empty() {
@@ -373,6 +389,39 @@ impl DeckPicker {
         let deck = self.decks.get(selected).context("choose a saved deck")?;
         Ok(store.load_deck(&deck.id)?.0)
     }
+}
+
+/// The setting key of the last match form.
+const MATCH_DRAFT: &str = "last-match";
+
+/// A deck format list with a search field, since servers offer dozens of formats.
+fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[String]) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(selected.as_str())
+        .width(300.0)
+        .height(340.0)
+        .show_ui(ui, |ui| {
+            let search_id = egui::Id::new((id, "search"));
+            let mut search = ui
+                .data_mut(|data| data.get_temp::<String>(search_id))
+                .unwrap_or_default();
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut search)
+                    .hint_text("Find a format")
+                    .desired_width(280.0),
+            );
+            if !field.has_focus() && search.is_empty() {
+                field.request_focus();
+            }
+            let needle = search.to_lowercase();
+            for format in formats
+                .iter()
+                .filter(|format| needle.is_empty() || format.to_lowercase().contains(&needle))
+            {
+                ui.selectable_value(selected, format.clone(), format);
+            }
+            ui.data_mut(|data| data.insert_temp(search_id, search));
+        });
 }
 
 fn deck_choice(ui: &mut egui::Ui, decks: &[DeckSummary], selected: &mut usize) {
@@ -1778,7 +1827,39 @@ impl Lobby {
                 return;
             };
             let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+            // The form starts from the last match created, while the server still offers it.
+            let draft = store
+                .setting::<MatchDraft>(MATCH_DRAFT)
+                .ok()
+                .flatten()
+                .and_then(|draft| draft.options(snapshot).map(|options| (draft, options)));
             DeckPicker::new(store).map(|decks| {
+                if let Some((draft, options)) = draft {
+                    let computers = draft
+                        .computers
+                        .iter()
+                        .filter_map(|(kind, skill, deck)| {
+                            Some(ComputerDraft {
+                                kind: snapshot
+                                    .computer_kinds
+                                    .iter()
+                                    .copied()
+                                    .find(|known| known.protocol_name() == kind)?,
+                                skill: *skill,
+                                deck_index: decks
+                                    .decks
+                                    .iter()
+                                    .position(|saved| saved.name == *deck)
+                                    .unwrap_or(decks.selected),
+                            })
+                        })
+                        .collect();
+                    return Some(Dialog::Create {
+                        decks,
+                        computers,
+                        options,
+                    });
+                }
                 Some(Dialog::Create {
                     decks,
                     computers: Vec::new(),
@@ -2124,6 +2205,27 @@ impl Lobby {
                     decks,
                     computers,
                 } => (|| {
+                    // Remember the form for the next match; a failed save only loses that.
+                    let draft = MatchDraft::new(
+                        options,
+                        computers
+                            .iter()
+                            .map(|computer| {
+                                (
+                                    computer.kind.protocol_name().to_owned(),
+                                    computer.skill,
+                                    decks
+                                        .decks
+                                        .get(computer.deck_index)
+                                        .map(|deck| deck.name.clone())
+                                        .unwrap_or_default(),
+                                )
+                            })
+                            .collect(),
+                    );
+                    if let Err(error) = store.save_setting(MATCH_DRAFT, &draft) {
+                        eprintln!("Could not save the match form: {error:#}");
+                    }
                     let mut options = options.clone();
                     options.computers = computers
                         .iter()
@@ -2291,10 +2393,11 @@ fn tournament_fields(
                 ui.label("Cube deck (.dck)");
                 imports.cube.show(
                     ui,
-                    "Paste a .dck file path",
+                    "Choose the cube's deck",
+                    DECK_FILES,
                     &mut options.cube_deck,
                     |path| {
-                        let deck = Deck::read_dck(&local_path(path)?)?;
+                        let deck = Deck::read_dck(path)?;
                         validate_cube_deck(&deck)?;
                         let status = format!(
                             "{} · {} main-deck cards",
@@ -2311,10 +2414,11 @@ fn tournament_fields(
                 ui.label("Jumpstart packs (.txt)");
                 imports.jumpstart.show(
                     ui,
-                    "Paste a .txt file path",
+                    "Choose the Jumpstart packs",
+                    TEXT_FILES,
                     &mut options.jumpstart_packs,
                     |path| {
-                        let packs = JumpstartPacks::read(&local_path(path)?)?;
+                        let packs = JumpstartPacks::read(path)?;
                         let status = format!("{} packs loaded", packs.count);
                         Ok((packs, status))
                     },
@@ -2384,18 +2488,12 @@ fn tournament_fields(
                 }
             });
         ui.label("Deck format");
-        egui::ComboBox::from_id_salt("tournament-format")
-            .selected_text(&options.match_rules.deck_format)
-            .height(310.0)
-            .show_ui(ui, |ui| {
-                for format in &snapshot.deck_formats {
-                    ui.selectable_value(
-                        &mut options.match_rules.deck_format,
-                        format.clone(),
-                        format,
-                    );
-                }
-            });
+        format_choice(
+            ui,
+            "tournament-format",
+            &mut options.match_rules.deck_format,
+            &snapshot.deck_formats,
+        );
         ui.label("Saved deck");
         decks.show(ui);
     }
@@ -2488,15 +2586,12 @@ fn create_fields(ui: &mut egui::Ui, snapshot: &LobbySnapshot, options: &mut Matc
             }
         });
     ui.label("Deck format");
-    egui::ComboBox::from_id_salt("match-format")
-        .selected_text(&options.deck_format)
-        .width(300.0)
-        .height(340.0)
-        .show_ui(ui, |ui| {
-            for format in &snapshot.deck_formats {
-                ui.selectable_value(&mut options.deck_format, format.clone(), format);
-            }
-        });
+    format_choice(
+        ui,
+        "match-format",
+        &mut options.deck_format,
+        &snapshot.deck_formats,
+    );
     if let Some(mode) = snapshot
         .game_modes
         .iter()

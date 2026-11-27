@@ -18,6 +18,7 @@ mod lobby_session;
 mod lobby_ui;
 mod mana;
 mod motion;
+mod native_file;
 mod theme;
 mod tournament;
 mod tournament_ui;

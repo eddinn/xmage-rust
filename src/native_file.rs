@@ -1,0 +1,322 @@
+//! The system's own open and save dialogs: Explorer's on Windows, Finder's on macOS, and the
+//! desktop portal's (or zenity's) on Linux.
+//!
+//! A screen asks with [`open`] or [`save`] and keeps the [`Pending`] it gets back until the
+//! answer comes. At the end of each frame the app calls [`show`], which opens the waiting
+//! dialogs with the app window as their parent so they stay on top of it. The dialog runs
+//! beside the app, which keeps drawing; the answer arrives on a channel and wakes the app.
+//! Where Linux has neither the portal nor zenity, a typed path stands in for the dialog.
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+
+use eframe::egui;
+
+use crate::deck::local_path;
+use crate::theme;
+
+/// A file type the dialog offers: its name and its extensions without the dot.
+pub type Filter = (&'static str, &'static [&'static str]);
+
+pub const DECK_FILES: Filter = ("XMage deck", &["dck"]);
+pub const TEXT_FILES: Filter = ("Text file", &["txt"]);
+
+enum Kind {
+    Open,
+    /// Save, suggesting this file name.
+    Save(String),
+}
+
+struct Request {
+    title: String,
+    filters: Vec<Filter>,
+    kind: Kind,
+    answer: mpsc::Sender<Option<PathBuf>>,
+}
+
+/// A path typed by hand, where no system dialog exists.
+struct Typed {
+    request: Request,
+    path: String,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    waiting: Vec<Request>,
+    typed: Option<Typed>,
+    /// The folder of the last file chosen, where the next dialog opens.
+    folder: Option<PathBuf>,
+}
+
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<State>>);
+
+impl Shared {
+    fn of(context: &egui::Context) -> Self {
+        context.data_mut(|data| {
+            data.get_temp_mut_or_default::<Shared>(egui::Id::new("native-file-dialogs"))
+                .clone()
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A dialog that's open or about to open.
+pub struct Pending(mpsc::Receiver<Option<PathBuf>>);
+
+pub enum Answer {
+    Waiting,
+    Cancelled,
+    Chosen(PathBuf),
+}
+
+impl Pending {
+    /// The person's answer once they've given it. Each answer comes once.
+    pub fn answer(&self) -> Answer {
+        match self.0.try_recv() {
+            Ok(Some(path)) => Answer::Chosen(path),
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => Answer::Cancelled,
+            Err(mpsc::TryRecvError::Empty) => Answer::Waiting,
+        }
+    }
+}
+
+/// Asks the person for a file to open.
+pub fn open(context: &egui::Context, title: &str, filters: &[Filter]) -> Pending {
+    ask(context, title, filters, Kind::Open)
+}
+
+/// Asks the person where to save a file, suggesting `file_name`.
+pub fn save(context: &egui::Context, title: &str, filters: &[Filter], file_name: &str) -> Pending {
+    ask(context, title, filters, Kind::Save(file_name.to_owned()))
+}
+
+fn ask(context: &egui::Context, title: &str, filters: &[Filter], kind: Kind) -> Pending {
+    let (answer, receiver) = mpsc::channel();
+    Shared::of(context).lock().waiting.push(Request {
+        title: title.to_owned(),
+        filters: filters.to_vec(),
+        kind,
+        answer,
+    });
+    context.request_repaint();
+    Pending(receiver)
+}
+
+/// A name for a file made from free text, such as a deck name, without the characters file
+/// systems refuse.
+pub fn file_name(text: &str, extension: &str) -> String {
+    let name: String = text
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim_matches(['.', ' ']);
+    let name = if name.is_empty() { "deck" } else { name };
+    format!("{name}.{extension}")
+}
+
+/// Opens the dialogs screens asked for, and draws a typed path where there's no system dialog.
+pub fn show(context: &egui::Context, parent: &eframe::Frame) {
+    let shared = Shared::of(context);
+    let mut state = shared.lock();
+    for request in std::mem::take(&mut state.waiting) {
+        if !system_dialogs() {
+            if state.typed.is_none() {
+                let path = match &request.kind {
+                    Kind::Open => String::new(),
+                    Kind::Save(name) => state.folder.as_ref().map_or_else(
+                        || name.clone(),
+                        |folder| folder.join(name).display().to_string(),
+                    ),
+                };
+                state.typed = Some(Typed {
+                    request,
+                    path,
+                    error: None,
+                });
+            }
+            // A second request while one is typed is dropped, which answers it as cancelled.
+            continue;
+        }
+        spawn(context, &shared, state.folder.as_deref(), request, parent);
+    }
+    if let Some(mut typed) = state.typed.take() {
+        drop(state);
+        if let Some(answer) = typed_path(context, &mut typed) {
+            if let Some(folder) = answer.as_deref().and_then(Path::parent) {
+                shared.lock().folder = Some(folder.to_path_buf());
+            }
+            let _ = typed.request.answer.send(answer);
+        } else {
+            shared.lock().typed = Some(typed);
+        }
+    }
+}
+
+type Chosen = Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>;
+
+/// Opens one system dialog. It starts here, on the app's thread, as macOS wants, and a worker
+/// waits for the answer.
+fn spawn(
+    context: &egui::Context,
+    shared: &Shared,
+    folder: Option<&Path>,
+    request: Request,
+    parent: &eframe::Frame,
+) {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(&request.title)
+        .set_parent(parent);
+    for (name, extensions) in &request.filters {
+        dialog = dialog.add_filter(*name, extensions);
+    }
+    if let Some(folder) = folder {
+        dialog = dialog.set_directory(folder);
+    }
+    let chosen: Chosen = match request.kind {
+        Kind::Open => Box::pin(dialog.pick_file()),
+        Kind::Save(name) => Box::pin(dialog.set_file_name(name).save_file()),
+    };
+    let context = context.clone();
+    let shared = shared.clone();
+    let answer = request.answer;
+    // If the worker can't start, the dropped sender answers the screen as cancelled.
+    let _ = std::thread::Builder::new()
+        .name("file-dialog".into())
+        .spawn(move || {
+            let path = pollster::block_on(chosen).map(|file| file.path().to_path_buf());
+            if let Some(folder) = path.as_deref().and_then(Path::parent) {
+                shared.lock().folder = Some(folder.to_path_buf());
+            }
+            let _ = answer.send(path);
+            context.request_repaint();
+        });
+}
+
+/// Whether the system can show file dialogs. Windows and macOS always can. Linux needs the
+/// desktop portal, which D-Bus starts on demand from its service file, or zenity.
+fn system_dialogs() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        let mut data = var("XDG_DATA_DIRS")
+            .map(|dirs| std::env::split_paths(&dirs).collect::<Vec<_>>())
+            .unwrap_or_else(|| vec!["/usr/local/share".into(), "/usr/share".into()]);
+        if let Some(home) = var("XDG_DATA_HOME") {
+            data.push(home.into());
+        } else if let Some(home) = var("HOME") {
+            data.push(PathBuf::from(home).join(".local/share"));
+        }
+        let portal = data.iter().any(|dir| {
+            dir.join("dbus-1/services/org.freedesktop.portal.Desktop.service")
+                .is_file()
+        });
+        let zenity = var("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|dir| dir.join("zenity").is_file())
+        });
+        portal || zenity
+    })
+}
+
+/// The typed stand-in. Returns the answer once there is one.
+fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathBuf>> {
+    let modal = egui::Modal::new(egui::Id::new("typed-file-path")).show(context, |ui| {
+        ui.set_width(495.0);
+        ui.heading(&typed.request.title);
+        ui.label(
+            egui::RichText::new(
+                "No system file dialog was found. Install xdg-desktop-portal or zenity to \
+                 browse for files, or type the file's path.",
+            )
+            .color(theme::MUTED),
+        );
+        ui.add_space(4.0);
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut typed.path)
+                .hint_text(match typed.request.kind {
+                    Kind::Open => "/path/to/file",
+                    Kind::Save(_) => "/path/to/new-file",
+                })
+                .desired_width(480.0),
+        );
+        if let Some(error) = &typed.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.add_space(7.0);
+        ui.horizontal(|ui| {
+            let ready = !typed.path.trim().is_empty();
+            let verb = match typed.request.kind {
+                Kind::Open => "Open",
+                Kind::Save(_) => "Save",
+            };
+            let submit = ui.add_enabled(ready, egui::Button::new(verb)).clicked()
+                || (ready
+                    && field.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+            (submit, ui.button("Cancel").clicked())
+        })
+        .inner
+    });
+    let (submit, cancel) = modal.inner;
+    if cancel || modal.should_close() {
+        return Some(None);
+    }
+    if !submit {
+        return None;
+    }
+    match local_path(&typed.path) {
+        Ok(path) if matches!(typed.request.kind, Kind::Open) && !path.is_file() => {
+            typed.error = Some(format!("{} isn't a file", path.display()));
+            None
+        }
+        Ok(path) => Some(Some(path)),
+        Err(error) => {
+            typed.error = Some(format!("{error:#}"));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_drop_what_file_systems_refuse() {
+        assert_eq!(file_name("Mono Red", "dck"), "Mono Red.dck");
+        assert_eq!(file_name("R/G: Aggro?", "dck"), "R-G- Aggro-.dck");
+        assert_eq!(file_name("  ..  ", "dck"), "deck.dck");
+        assert_eq!(file_name("Tabs\tand\nlines", "txt"), "Tabs-and-lines.txt");
+    }
+
+    #[test]
+    fn answers_come_once_and_a_dropped_dialog_is_cancelled() {
+        let context = egui::Context::default();
+        let pending = open(&context, "Import", &[DECK_FILES]);
+        assert!(matches!(pending.answer(), Answer::Waiting));
+        let request = Shared::of(&context).lock().waiting.pop().expect("queued");
+        assert_eq!(request.filters, vec![DECK_FILES]);
+        request
+            .answer
+            .send(Some(PathBuf::from("deck.dck")))
+            .expect("open");
+        assert!(matches!(pending.answer(), Answer::Chosen(path) if path == Path::new("deck.dck")));
+        drop(request);
+        assert!(matches!(pending.answer(), Answer::Cancelled));
+    }
+}

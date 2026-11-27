@@ -263,6 +263,117 @@ pub const CLOCK_BUFFER: [(i32, &str); 10] = [
     (25, "SEC__25"),
     (30, "SEC__30"),
 ];
+/// The last match form, saved so the next one starts from it. The password isn't kept.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MatchDraft {
+    pub name: String,
+    pub game_mode: String,
+    pub deck_format: String,
+    pub seats: u32,
+    pub attack: String,
+    pub range: String,
+    pub wins: i32,
+    pub spectators: bool,
+    pub rollbacks: bool,
+    pub clock_minutes: i32,
+    pub buffer_seconds: i32,
+    pub skill: String,
+    pub mulligan: String,
+    pub free_mulligans: i32,
+    pub start_life: Option<i32>,
+    pub start_hand: Option<i32>,
+    pub planechase: bool,
+    pub rated: bool,
+    pub maximum_quit_ratio: i32,
+    pub minimum_rating: i32,
+    pub commander_power: i32,
+    /// Computer seats as their kind, skill and the saved deck's name.
+    pub computers: Vec<(String, i32, String)>,
+}
+
+impl MatchDraft {
+    pub fn new(options: &MatchOptions, computers: Vec<(String, i32, String)>) -> Self {
+        let rules = &options.rules;
+        Self {
+            name: options.name.clone(),
+            game_mode: options.game_mode.clone(),
+            deck_format: options.deck_format.clone(),
+            seats: options.seats,
+            attack: options.attack.protocol_name().to_owned(),
+            range: options.range.protocol_name().to_owned(),
+            wins: options.wins,
+            spectators: options.spectators,
+            rollbacks: options.rollbacks,
+            clock_minutes: rules.clock_minutes,
+            buffer_seconds: rules.buffer_seconds,
+            skill: rules.skill.to_owned(),
+            mulligan: rules.mulligan.to_owned(),
+            free_mulligans: rules.free_mulligans,
+            start_life: rules.start_life,
+            start_hand: rules.start_hand,
+            planechase: rules.planechase,
+            rated: rules.rated,
+            maximum_quit_ratio: rules.maximum_quit_ratio,
+            minimum_rating: rules.minimum_rating,
+            commander_power: rules.commander_power,
+            computers,
+        }
+    }
+
+    /// The saved form as options, if the server still offers its mode and format.
+    pub fn options(&self, snapshot: &LobbySnapshot) -> Option<MatchOptions> {
+        let mode = snapshot
+            .game_modes
+            .iter()
+            .find(|mode| mode.name == self.game_mode)?;
+        snapshot
+            .deck_formats
+            .contains(&self.deck_format)
+            .then_some(())?;
+        let label = |table: &[(&'static str, &'static str)], saved: &str, default: &'static str| {
+            table
+                .iter()
+                .find(|(label, _)| *label == saved)
+                .map_or(default, |(label, _)| *label)
+        };
+        let defaults = MatchRules::default();
+        Some(MatchOptions {
+            name: self.name.clone(),
+            game_mode: self.game_mode.clone(),
+            deck_format: self.deck_format.clone(),
+            seats: self.seats.clamp(mode.min_seats, mode.max_seats),
+            password: String::new(),
+            attack: Attack::ALL
+                .into_iter()
+                .find(|attack| attack.protocol_name() == self.attack)
+                .unwrap_or(Attack::Multiple),
+            range: Range::ALL
+                .into_iter()
+                .find(|range| range.protocol_name() == self.range)
+                .unwrap_or(Range::All),
+            wins: self.wins.max(1),
+            spectators: self.spectators,
+            rollbacks: self.rollbacks,
+            rules: MatchRules {
+                clock_minutes: self.clock_minutes,
+                buffer_seconds: self.buffer_seconds,
+                skill: label(&SKILL_LEVELS, &self.skill, defaults.skill),
+                mulligan: label(&MULLIGANS, &self.mulligan, defaults.mulligan),
+                free_mulligans: self.free_mulligans,
+                start_life: self.start_life,
+                start_hand: self.start_hand,
+                planechase: self.planechase,
+                rated: self.rated,
+                maximum_quit_ratio: self.maximum_quit_ratio,
+                minimum_rating: self.minimum_rating,
+                commander_power: self.commander_power,
+            },
+            computers: Vec::new(),
+        })
+    }
+}
+
 pub const SKILL_LEVELS: [(&str, &str); 3] = [
     ("Beginner", "BEGINNER"),
     ("Casual", "CASUAL"),
@@ -709,5 +820,53 @@ impl Mode {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_match_form_returns_while_the_server_offers_it() {
+        let snapshot = LobbySnapshot {
+            tables: Vec::new(),
+            game_modes: vec![Mode {
+                name: "Free For All".into(),
+                min_seats: 3,
+                max_seats: 10,
+                use_attack: true,
+                use_range: true,
+            }],
+            tournament_modes: Vec::new(),
+            cubes: Vec::new(),
+            deck_formats: vec!["Constructed - Vintage".into()],
+            computer_kinds: Vec::new(),
+            draft_bot_available: false,
+        };
+        let draft = MatchDraft {
+            name: "kt".into(),
+            game_mode: "Free For All".into(),
+            deck_format: "Constructed - Vintage".into(),
+            seats: 4,
+            attack: "LEFT".into(),
+            skill: "Serious".into(),
+            mulligan: "Vancouver".into(),
+            ..MatchDraft::default()
+        };
+        let options = draft
+            .options(&snapshot)
+            .expect("the server offers the form");
+        assert_eq!((options.seats, options.attack.protocol_name()), (4, "LEFT"));
+        assert_eq!(
+            (options.rules.skill, options.rules.mulligan),
+            ("Serious", "Vancouver")
+        );
+        assert!(options.password.is_empty());
+        let gone = MatchDraft {
+            deck_format: "Constructed - Gone".into(),
+            ..draft
+        };
+        assert!(gone.options(&snapshot).is_none());
     }
 }

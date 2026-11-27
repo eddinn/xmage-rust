@@ -2,8 +2,8 @@
 name = "xmage-rust"
 version = "0.1.0"
 edition = "2024"
-# Let chains (`if let … && let …`) need Rust 1.88.
-rust-version = "1.88"
+# rfd, the file dialogs, needs Rust 1.92.
+rust-version = "1.92"
 license = "MIT"
 description = "Rust client and local card catalogue for XMage servers"
 
@@ -12,6 +12,10 @@ anyhow = "1"
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# The system's own open and save dialogs.
+rfd = "0.18.0"
+# Waits for a file dialog's answer on a worker thread.
+pollster = "1.0.1"
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

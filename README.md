@@ -21,7 +21,7 @@ mkdir -p ~/.local/share/applications
 sed "s|^Exec=.*|Exec=$HOME/.local/bin/xmage-rust|" xmage-rust.desktop > ~/.local/share/applications/xmage-rust.desktop
 ```
 
-**XMage Rust** then appears in the application menu. To build from source on any of the three, install Rust 1.88 or later and run `cargo build --release --locked`. On Windows, Rust's MSVC toolchain and the Windows SDK it installs supply the resource compiler that embeds the icon.
+**XMage Rust** then appears in the application menu. To build from source on any of the three, install Rust 1.92 or later and run `cargo build --release --locked`. On Windows, Rust's MSVC toolchain and the Windows SDK it installs supply the resource compiler that embeds the icon.
 
 ## Run
 
@@ -66,8 +66,8 @@ Under **Match options**, choose a clock, priority buffer, mulligan rule, startin
 4. In Draft and Sealed, move cards from your pool to the main deck, add basic lands, and click **Submit deck** with at least 40 main-deck cards. Jumpstart starts with two packs in the main deck. Review the combined deck and submit it from the same screen. The client saves edits to XMage during deck building so the server can use them when the timer expires.
 5. XMage publishes standings and pairings and opens each player's round-one match. Open **Tournament standings** from the game to view the event.
 
-- **Custom cube**. Choose a Cube event and **Cube From Deck**, paste the path to an XMage `.dck` file, and select **Load**. XMage builds boosters from the file's main deck, including repeat copies.
-- **Custom Jumpstart**. Choose **Jumpstart Elimination (Custom)**, paste the path to a UTF-8 `.txt` file, and select **Load**. Write one card entry per line as `QUANTITY SET COLLECTOR_NUMBER Card name`. Separate packs with a blank line. Lines starting with `#` are comments. Two 20-card packs give players a ready-to-submit deck.
+- **Custom cube**. Choose a Cube event and **Cube From Deck**, select **Choose a file…**, and pick an XMage `.dck` file in your system's file dialog. XMage builds boosters from the file's main deck, including repeat copies.
+- **Custom Jumpstart**. Choose **Jumpstart Elimination (Custom)**, select **Choose a file…**, and pick a UTF-8 `.txt` file. Write one card entry per line as `QUANTITY SET COLLECTOR_NUMBER Card name`. Separate packs with a blank line. Lines starting with `#` are comments. Two 20-card packs give players a ready-to-submit deck.
 - **Computer seats**. Expand **Computer seats**, set the number of bots, and choose from the types the server advertises. Constructed bots use the host's saved deck. Draft bots fill out the draft and concede their matches. Other AI types play their pairings.
 
 Download or import the catalogue before a Limited event to see card names and rules. Known printings display their details, and the server's set and collector number identify every card in the pool.
@@ -118,7 +118,7 @@ Open the catalogue window and select **Decks**. Search for a card on the left, s
 
 Enter a deck name and select **Save deck**. Use **Saved decks** to switch decks. The client reopens the last saved or opened deck on launch.
 
-Choose **Import .dck** or **Export .dck** and paste the file path. On WSL, you can also paste a Windows drive path. Export requires explicit permission to replace an existing file. Imported entries missing from the local catalogue remain in the deck with their original printing identifiers.
+Choose **Import .dck** or **Export .dck** and pick the file in your system's own file dialog: Explorer's on Windows, Finder's on macOS, and the desktop portal's on Linux (zenity where there's no portal). Export suggests the deck's name, and the dialog asks before replacing a file. On a Linux desktop with neither the portal nor zenity, the client asks for a typed path instead, and on WSL a Windows drive path works there too. Imported entries missing from the local catalogue remain in the deck with their original printing identifiers.
 
 ## Keeping up with XMage releases
 
@@ -158,6 +158,6 @@ No differences: 43 classes and 69 enum constants match the release.
 
 ## Verify
 
-`cargo test --locked` checks Java serialization framing, modified UTF-8, lobby match and deck payloads, list decoding, end-of-game, game-error and sideboard-view callbacks, deck-list grouping, Limited and Jumpstart pools, XMage deck round-tripping, multiface card naming, rules-text entities, server profiles, card image links and image matching, battlefield rows, piles, tapped-card rotation, rounded card pictures, fixed seat regions and card fitting, the hand fan, card and arrow animation, arrows, keyword detection and icon glyphs, player counters and designations, the app icon, the protocol schema export and the version handshake, mana symbols, hand requests, and deck storage across database reopen. For a lobby integration check, run `--lobby` against a stock 1.4.63-V2 server with guest login enabled. For a chat check, send a message from a second client after at least two server lease intervals and confirm it appears in the Rust client's output.
+`cargo test --locked` checks Java serialization framing, modified UTF-8, lobby match and deck payloads, list decoding, end-of-game, game-error and sideboard-view callbacks, deck-list grouping, Limited and Jumpstart pools, XMage deck round-tripping, multiface card naming, rules-text entities, server profiles, card image links and image matching, battlefield rows, piles, tapped-card rotation, rounded card pictures, fixed seat regions and card fitting, the hand fan, card and arrow animation, arrows, keyword detection and icon glyphs, player counters and designations, the app icon, the protocol schema export and the version handshake, mana symbols, hand requests, saved match settings, export file names and file dialog answers, and deck storage across database reopen. For a lobby integration check, run `--lobby` against a stock 1.4.63-V2 server with guest login enabled. For a chat check, send a message from a second client after at least two server lease intervals and confirm it appears in the Rust client's output.
 
 Native server support is planned. The stock-client workflows for table creation, the card catalogue, image downloads, and deck editing are documented in [XMage client workflows](docs/xmage-client-workflows.md).

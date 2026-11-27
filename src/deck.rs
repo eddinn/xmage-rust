@@ -305,7 +305,16 @@ impl Deck {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        let builder = &mut tempfile::Builder::new();
+        // A temporary file starts readable by its owner alone. The export is an ordinary file,
+        // so it gets the permissions the umask allows any new file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        let mut temporary = builder
+            .tempfile_in(parent)
             .with_context(|| format!("creating an export in {}", parent.display()))?;
         self.write_dck(&mut temporary)?;
         temporary.as_file().sync_all()?;
@@ -418,6 +427,20 @@ mod tests {
         let path = directory.path().join("round-trip.dck");
         deck.export_dck(&path, false)?;
         assert!(deck.export_dck(&path, false).is_err());
+        // An export is an ordinary file: the umask decides who reads it, not the temporary file.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let status = std::fs::read_to_string("/proc/self/status")?;
+            let umask = status
+                .lines()
+                .find_map(|line| line.strip_prefix("Umask:"))
+                .map(|mask| u32::from_str_radix(mask.trim(), 8))
+                .transpose()?
+                .expect("Linux reports the umask");
+            let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o666 & !umask);
+        }
         let mut reopened = Deck::read_dck(&path)?;
         assert_eq!(reopened.name, "Édition test");
         assert_eq!(reopened.author, "Local tester");
