@@ -48,7 +48,7 @@ cargo build --release --locked
 
 Open **Lobby** and enter a username. Include a password to sign in on a server that requires an account. Leave the password empty to connect as a guest on servers that allow it. **Create account** and **Reset password** use the selected server's email service. The client remembers the server and username locally after a sign-in. It keeps the password in memory for the active session.
 
-On a fresh install, the server field starts at XMage Beta. Enter another compatible host and port or choose a saved entry under **Recent servers**. If the connection drops, use **Reconnect** to ask XMage to restore the waiting room or match. The server can expire disconnected sessions.
+On a fresh install, the server field starts at XMage Beta. Enter another compatible host and port or choose a saved entry under **Recent servers**. If the connection drops, the client reconnects by itself, as MTG Arena does: after 1, 3, 10, 30 and 60 seconds, with a countdown, and XMage restores the waiting room or match. **Reconnect now** tries at once, and **Disconnect** gives up. After five failed tries it waits for you. The server can expire disconnected sessions.
 
 **Players** lists who is online with their ratings; **Whisper** starts a whisper to them in the lobby chat (the server's `\w name text`), and **Ignore** or **Unignore** changes your ignore list. Whispers show as "Whisper from" and "Whisper to", as in the stock chat.
 

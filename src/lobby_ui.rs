@@ -146,7 +146,15 @@ struct AccountDialog {
 struct Reconnect {
     message: String,
     connecting: bool,
+    /// Failed tries since the connection was lost, and when the next automatic one starts,
+    /// as MTG Arena reconnects by itself; none once the delays are used up.
+    attempts: usize,
+    next_at: Option<Instant>,
 }
+
+/// Seconds before each automatic reconnect: soon at first, then less often, within the time
+/// XMage keeps a lost session.
+const RECONNECT_DELAYS: [u64; 5] = [1, 3, 10, 30, 60];
 
 struct Waiting {
     joined: JoinedTable,
@@ -743,9 +751,19 @@ impl Lobby {
                     self.busy = false;
                     self.dialog = None;
                     self.submitted = None;
+                    // A loss reported while reconnecting is a failed try.
+                    let attempts = match &self.reconnect {
+                        Some(previous) if previous.connecting => previous.attempts + 1,
+                        Some(previous) => previous.attempts,
+                        None => 0,
+                    };
                     self.reconnect = Some(Reconnect {
                         message,
                         connecting: false,
+                        attempts,
+                        next_at: RECONNECT_DELAYS
+                            .get(attempts)
+                            .map(|seconds| Instant::now() + Duration::from_secs(*seconds)),
                     });
                 }
                 Ok(Some(Event::Reconnected)) => {
@@ -1275,12 +1293,32 @@ impl Lobby {
         if let Some(reconnect) = &mut self.reconnect {
             ui.heading("Connection lost");
             ui.label(&reconnect.message);
+            let now = Instant::now();
+            let due = !reconnect.connecting
+                && !self.disconnecting
+                && reconnect.next_at.is_some_and(|at| now >= at);
+            if reconnect.connecting {
+                ui.label("Reconnecting…");
+            } else if let Some(at) = reconnect.next_at {
+                let left = at.saturating_duration_since(now).as_secs() + 1;
+                ui.label(format!(
+                    "Reconnecting in {left} s (try {} of {}).",
+                    reconnect.attempts + 1,
+                    RECONNECT_DELAYS.len()
+                ));
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            } else {
+                ui.label(format!(
+                    "Stopped reconnecting by itself after {} tries.",
+                    RECONNECT_DELAYS.len()
+                ));
+            }
             let (retry, disconnect) = ui
                 .horizontal(|ui| {
                     let retry = ui
                         .add_enabled(
                             !reconnect.connecting && !self.disconnecting,
-                            egui::Button::new("Reconnect"),
+                            egui::Button::new("Reconnect now"),
                         )
                         .clicked();
                     if reconnect.connecting || self.disconnecting {
@@ -1292,11 +1330,12 @@ impl Lobby {
                     (retry, disconnect)
                 })
                 .inner;
-            if retry {
+            if retry || due {
                 match self.request(Request::Reconnect) {
                     Ok(()) => {
                         if let Some(reconnect) = &mut self.reconnect {
                             reconnect.connecting = true;
+                            reconnect.next_at = None;
                         }
                     }
                     Err(error) => self.end_session(ui.ctx(), Some(format!("{error:#}"))),
