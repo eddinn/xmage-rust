@@ -10,8 +10,8 @@ use crate::catalogue::{Face, Printing, Store};
 use crate::deck::{Deck, Zone};
 use crate::game::{
     Amount, Answer, CardList, CardZone, ChoiceHint, ChoiceItem, GameCard, GameEvent, GamePlayer,
-    GamePreferences, GamePrompt, GameResult, GameUpdate, GameView, ManaColor, PlayerAction, STOPS,
-    StartedGame, TextAction, plain_text,
+    GamePreferences, GamePrompt, GameResult, GameUpdate, GameView, LogPiece, ManaColor,
+    PlayerAction, STOPS, StartedGame, TextAction, log_pieces, plain_text,
 };
 use crate::keys::{Chord, Command, Keymap};
 use crate::mana;
@@ -112,6 +112,8 @@ pub struct MatchPanel {
     log_selected: bool,
     /// MTG Arena's mute: other players' talk in this match is hidden.
     muted: bool,
+    /// The objects each game log line names, by message, for the card on hover.
+    log_links: HashMap<i64, Vec<LogPiece>>,
     keymap: Keymap,
     chord: Chord,
     /// Your saved stops and whether full control overrides them, as the lobby last sent them.
@@ -252,6 +254,7 @@ impl MatchPanel {
             log: VecDeque::new(),
             log_selected: false,
             muted: false,
+            log_links: HashMap::new(),
             keymap: Keymap::default(),
             chord: Chord::default(),
             preferences: GamePreferences::default(),
@@ -498,11 +501,22 @@ impl MatchPanel {
         {
             return;
         }
-        if entries.len() >= 300 {
-            entries.pop_front();
+        if entries.len() >= 300
+            && let Some(old) = entries.pop_front()
+        {
+            self.log_links.remove(&old.message_id);
         }
         if let Some(sound) = event.sound.as_deref().and_then(Sound::of_chat) {
             sounds::play(sound);
+        }
+        if event.kind == "GAME" {
+            let pieces = log_pieces(&event.message);
+            if pieces
+                .iter()
+                .any(|piece| matches!(piece, LogPiece::Object { .. }))
+            {
+                self.log_links.insert(event.message_id, pieces);
+            }
         }
         event.message = plain_text(&event.message);
         entries.push_back(event);
@@ -767,7 +781,7 @@ impl MatchPanel {
                     .id_salt("match-chat"),
             );
             chat_ui.set_clip_rect(chat_card.intersect(ui.clip_rect()));
-            self.show_chat(&mut chat_ui, busy, action);
+            self.show_chat(&mut chat_ui, busy, action, store, images);
             egui::Rect::from_min_max(
                 egui::pos2(column.left(), chat_card.bottom() + LAYOUT_GAP),
                 column.max,
@@ -1706,7 +1720,14 @@ impl MatchPanel {
         }
     }
 
-    fn show_chat(&mut self, ui: &mut egui::Ui, busy: bool, action: &mut Option<MatchAction>) {
+    fn show_chat(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        action: &mut Option<MatchAction>,
+        store: &Store,
+        images: &mut CardImages,
+    ) {
         let chat = self.chat_enabled;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.log_selected, false, "Chat");
@@ -1779,6 +1800,21 @@ impl MatchPanel {
             .show(ui, |ui| {
                 for entry in entries {
                     if muted && muted_line(entry, me.as_deref()) {
+                        continue;
+                    }
+                    if self.log_selected
+                        && let Some(pieces) = self.log_links.get(&entry.message_id)
+                        && let Some(view) = &self.view
+                    {
+                        log_line(
+                            ui,
+                            pieces,
+                            view,
+                            self.prompt.as_ref(),
+                            &self.hands,
+                            store,
+                            images,
+                        );
                         continue;
                     }
                     if entry.sender.is_empty() || self.log_selected {
@@ -3936,6 +3972,61 @@ fn catalogue_card(printing: &Printing, faces: &[Face]) -> GameCard {
             .unwrap_or_default(),
         ..GameCard::default()
     }
+}
+
+/// A game log line with the objects it names highlighted, as the stock log links them: hover
+/// one to see the card, as it is in the game when it is still there, otherwise its printing
+/// from the catalogue.
+fn log_line(
+    ui: &mut egui::Ui,
+    pieces: &[LogPiece],
+    view: &GameView,
+    prompt: Option<&Prompt>,
+    hands: &[CardZone],
+    store: &Store,
+    images: &mut CardImages,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for piece in pieces {
+            match piece {
+                LogPiece::Text(text) if mana::has_symbols(text) => {
+                    mana::label(ui, text, |text| RichText::new(text));
+                }
+                LogPiece::Text(text) => {
+                    ui.label(text.as_str());
+                }
+                LogPiece::Object {
+                    name,
+                    id,
+                    alternative,
+                } => {
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(name).color(theme::palette().accent))
+                            .sense(egui::Sense::hover()),
+                    );
+                    response.on_hover_ui(|ui| {
+                        let card = id
+                            .and_then(|id| find_card(view, prompt, hands, id))
+                            .cloned()
+                            .or_else(|| {
+                                store
+                                    .preferred_printing(alternative.as_deref().unwrap_or(name))
+                                    .ok()
+                                    .flatten()
+                                    .map(|(printing, faces)| catalogue_card(&printing, &faces))
+                            });
+                        match card {
+                            Some(card) => card_preview(ui, &card, images),
+                            None => {
+                                ui.label(name.as_str());
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    });
 }
 
 /// A card's picture with its text beside the pointer, for hints.

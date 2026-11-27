@@ -1553,6 +1553,88 @@ pub fn plain_text(html: &str) -> String {
     decode_entities(&output)
 }
 
+/// A piece of a game log line: plain text, or an object XMage names in it. The server marks
+/// those as `<font color=… object_id='…' alternative_name='…'>Name</font>` (`GameLog`), and the
+/// stock log turns them into links that show the card on hover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogPiece {
+    Text(String),
+    Object {
+        name: String,
+        id: Option<Uuid>,
+        /// The name to look up when it differs from the one shown, such as a face's.
+        alternative: Option<String>,
+    },
+}
+
+/// A log line's pieces, in order; text runs are plain text with entities decoded.
+pub fn log_pieces(html: &str) -> Vec<LogPiece> {
+    let attribute = |tag: &str, name: &str| {
+        let start = tag.find(&format!("{name}='"))? + name.len() + 2;
+        let end = tag[start..].find('\'')? + start;
+        Some(tag[start..end].to_owned())
+    };
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let mut rest = html;
+    while let Some(open) = rest.find("<font") {
+        let Some(close) = rest[open..].find('>').map(|close| open + close) else {
+            break;
+        };
+        let tag = &rest[open..close];
+        let Some(object_id) = attribute(tag, "object_id") else {
+            text.push_str(&rest[..close + 1]);
+            rest = &rest[close + 1..];
+            continue;
+        };
+        let Some(end) = rest[close..].find("</font>").map(|end| close + end) else {
+            break;
+        };
+        text.push_str(&rest[..open]);
+        if !text.is_empty() {
+            pieces.push(LogPiece::Text(plain_text(&std::mem::take(&mut text))));
+        }
+        pieces.push(LogPiece::Object {
+            name: plain_text(&rest[close + 1..end]),
+            id: Uuid::parse_str(&object_id).ok(),
+            alternative: attribute(tag, "alternative_name")
+                .map(|name| url_decode(&name))
+                .filter(|name| !name.is_empty()),
+        });
+        rest = &rest[end + "</font>".len()..];
+    }
+    text.push_str(rest);
+    if !text.is_empty() {
+        pieces.push(LogPiece::Text(plain_text(&text)));
+    }
+    pieces.retain(|piece| !matches!(piece, LogPiece::Text(text) if text.is_empty()));
+    pieces
+}
+
+/// Decodes `%XX` escapes and `+`, as XMage's `CardUtil.urlEncode` writes names.
+fn url_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => out.push(b' '),
+            b'%' if index + 2 < bytes.len() => {
+                match u8::from_str_radix(&text[index + 1..index + 3], 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        index += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            byte => out.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Decodes the HTML entities XMage puts in rules text. XMage sometimes leaves out the closing
 /// semicolon, as in `&bull Each player`, so a name ends at the first other character.
 fn decode_entities(text: &str) -> String {
@@ -1605,6 +1687,29 @@ fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_lines_keep_the_objects_they_name() {
+        let line = "<font color='#F0F8FF' object_id='00000000-0000-0000-0000-000000000007' \
+                    alternative_name='Delver+of+Secrets'>Insectile Aberration</font> attacks \
+                    <font color='#20B2AA'>Computer 1</font> &amp; deals 3";
+        assert_eq!(
+            log_pieces(line),
+            [
+                LogPiece::Object {
+                    name: "Insectile Aberration".into(),
+                    id: Some(Uuid::from_u128(7)),
+                    alternative: Some("Delver of Secrets".into()),
+                },
+                LogPiece::Text(" attacks Computer 1 & deals 3".into()),
+            ]
+        );
+        assert_eq!(
+            log_pieces("Turn 2 Computer 1"),
+            [LogPiece::Text("Turn 2 Computer 1".into())]
+        );
+        assert_eq!(url_decode("Fire+%2F%2F+Ice"), "Fire // Ice");
+    }
 
     #[test]
     fn card_lists_group_printings_and_fill_names_from_the_catalogue() {
