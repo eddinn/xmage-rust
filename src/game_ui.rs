@@ -1700,7 +1700,7 @@ impl MatchPanel {
                     } else {
                         mana::label(
                             ui,
-                            &format!("{} · {}", entry.sender, entry.message),
+                            &format!("{} · {}", entry.speaker(), entry.message),
                             |text| RichText::new(text),
                         );
                     }

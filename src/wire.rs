@@ -99,6 +99,18 @@ pub struct ChatEvent {
     pub sound: Option<String>,
 }
 
+impl ChatEvent {
+    /// Who the line is from, as the stock chat names it: "Whisper from" or "Whisper to" a
+    /// player for whispers, the sender otherwise.
+    pub fn speaker(&self) -> String {
+        match self.kind.as_str() {
+            "WHISPER_FROM" => format!("Whisper from {}", self.sender),
+            "WHISPER_TO" => format!("Whisper to {}", self.sender),
+            _ => self.sender.clone(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct JoinedTable {
     pub room: Uuid,
@@ -634,6 +646,21 @@ fn text_or_empty<'a>(value: &'a Value, field: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whispers_name_both_ends_as_the_stock_chat_does() {
+        let event = |kind: &str| ChatEvent {
+            room: Uuid::nil(),
+            message_id: 1,
+            kind: kind.into(),
+            sender: "bob".into(),
+            message: "hi".into(),
+            sound: None,
+        };
+        assert_eq!(event("WHISPER_FROM").speaker(), "Whisper from bob");
+        assert_eq!(event("WHISPER_TO").speaker(), "Whisper to bob");
+        assert_eq!(event("TALK").speaker(), "bob");
+    }
     use std::net::TcpListener;
 
     #[test]

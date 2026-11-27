@@ -50,6 +50,8 @@ Open **Lobby** and enter a username. Include a password to sign in on a server t
 
 On a fresh install, the server field starts at XMage Beta. Enter another compatible host and port or choose a saved entry under **Recent servers**. If the connection drops, use **Reconnect** to ask XMage to restore the waiting room or match. The server can expire disconnected sessions.
 
+**Players** lists who is online with their ratings; **Whisper** starts a whisper to them in the lobby chat (the server's `\w name text`), and **Ignore** or **Unignore** changes your ignore list. Whispers show as "Whisper from" and "Whisper to", as in the stock chat.
+
 The table list refreshes automatically. Search by table, format, game mode, or host, or use **Open seats only**. **Filters** has the stock lobby's toggles: waiting or playing tables, matches or Constructed or Limited tournaments, format families, skill level, rated or unrated, and open or password tables. A table shows when it matches a toggle that is on in every group, and the filters are kept on this device. Each row lists the host, the skill level, whether the table is rated, and any quit or rating limit. **Lobby chat**, **Players**, and **Match history** open the live chat, searchable roster, and published results.
 
 - **Play vs computer** starts a game against the computer in one click, as MTG Arena's Play does: your last match's settings and deck, with every other seat a computer, started as soon as the table is ready.

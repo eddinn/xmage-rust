@@ -188,7 +188,7 @@ impl RoomChat {
                     if entry.sender.is_empty() {
                         ui.label(&entry.message);
                     } else {
-                        ui.label(format!("{} · {}", entry.sender, entry.message));
+                        ui.label(format!("{} · {}", entry.speaker(), entry.message));
                     }
                 }
             });
@@ -1577,10 +1577,14 @@ impl Lobby {
             roster.active_games
         ));
         let query = self.player_search.trim().to_lowercase();
+        let server = self.server.trim().to_owned();
+        let me = self.guest.trim().to_owned();
+        let mut whisper = None;
+        let mut toggle_ignore = None;
         egui::Grid::new("room-players")
             .striped(true)
             .show(ui, |ui| {
-                for heading in ["Player", "Activity", "Constructed", "Limited"] {
+                for heading in ["Player", "Activity", "Constructed", "Limited", ""] {
                     ui.strong(heading);
                 }
                 ui.end_row();
@@ -1604,9 +1608,38 @@ impl Lobby {
                     } else {
                         "—".into()
                     });
+                    // Whisper through the server's \w command, or ignore, as the stock chat
+                    // commands do.
+                    ui.horizontal(|ui| {
+                        if !player.name.eq_ignore_ascii_case(&me) {
+                            if ui.small_button("Whisper").clicked() {
+                                whisper = Some(player.name.clone());
+                            }
+                            let ignored = self.ignore.is_ignored(&server, &player.name);
+                            if ui
+                                .small_button(if ignored { "Unignore" } else { "Ignore" })
+                                .clicked()
+                            {
+                                toggle_ignore = Some((player.name.clone(), ignored));
+                            }
+                        }
+                    });
                     ui.end_row();
                 }
             });
+        if let Some(name) = whisper {
+            self.lobby_chat.input = format!("\\w {name} ");
+            self.page = LobbyPage::Chat;
+        }
+        if let Some((name, ignored)) = toggle_ignore {
+            let reply = if ignored {
+                self.ignore.remove(&server, &name)
+            } else {
+                self.ignore.add(&server, &name)
+            };
+            self.ignore_changed = true;
+            self.notice = Some((reply, false));
+        }
     }
 
     fn show_history(&mut self, ui: &mut egui::Ui, opened: bool) {
