@@ -1241,7 +1241,7 @@ impl Lobby {
                 deck: Some(deck),
                 ..
             }
-            | Request::SubmitLimitedDeck { table, deck } => {
+            | Request::SubmitLimitedDeck { table, deck, .. } => {
                 self.decks.insert(*table, deck.clone());
                 self.last_deck = Some(deck.clone());
             }

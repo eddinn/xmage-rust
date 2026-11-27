@@ -355,14 +355,36 @@ pub const BASICS: [(&str, &str); 5] = [
     ("Forest", "266"),
 ];
 
+/// Whether `offer` is `pool` with only basic lands added, as XMage offers the deck as last
+/// saved when a client rejoins deck building.
+pub fn offer_extends_pool(offer: &Deck, pool: &Deck) -> bool {
+    let offer = offer.pool();
+    let pool = pool.pool();
+    pool.iter()
+        .all(|(key, count)| offer.get(key).copied().unwrap_or(0) >= *count)
+        && offer.iter().all(|(key @ (set, number), count)| {
+            *count <= pool.get(key).copied().unwrap_or(0)
+                || (set == "DOM" && BASICS.iter().any(|(_, basic)| basic == number))
+        })
+}
+
 pub fn validate_limited_pool(original: &Deck, candidate: &Deck) -> Result<()> {
     let original = original.pool();
     let candidate_counts = candidate.pool();
+    let missing: Vec<String> = original
+        .iter()
+        .filter_map(|((set, number), count)| {
+            let have = candidate_counts
+                .get(&(set.clone(), *number))
+                .copied()
+                .unwrap_or(0);
+            (have < *count).then(|| format!("{} × [{set}:{number}]", count - have))
+        })
+        .collect();
     ensure!(
-        original
-            .iter()
-            .all(|(key, count)| candidate_counts.get(key).unwrap_or(&0) >= count),
-        "keep all cards from the original pool in your main deck or sideboard"
+        missing.is_empty(),
+        "keep all cards from the original pool in your main deck or sideboard; missing {}",
+        missing.join(", ")
     );
     for (key @ (set, number), copies) in &candidate_counts {
         let supplied = original.get(key).copied().unwrap_or(0);
@@ -521,6 +543,41 @@ fn display(value: &Value, field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rejoin_offer_is_the_pool_plus_basics_only() -> Result<()> {
+        let pool = Deck::parse("NAME:P\nSB: 1 [DOM:143] Siege-Gang Commander\n", "p")?;
+        let rejoin = Deck::parse(
+            "NAME:P\n8 [DOM:250] Plains\nSB: 1 [DOM:143] Siege-Gang Commander\n",
+            "p",
+        )?;
+        assert!(offer_extends_pool(&rejoin, &pool));
+        assert!(offer_extends_pool(&pool, &pool));
+        let changed = Deck::parse("NAME:P\n1 [DOM:1] Board the Weatherlight\n", "p")?;
+        assert!(
+            !offer_extends_pool(&changed, &pool),
+            "a different pool is not kept"
+        );
+        let grown = Deck::parse(
+            "NAME:P\n1 [DOM:1] Board the Weatherlight\nSB: 1 [DOM:143] Siege-Gang Commander\n",
+            "p",
+        )?;
+        assert!(
+            !offer_extends_pool(&grown, &pool),
+            "only basics may be added"
+        );
+        // Taking out a basic added before the restart is fine against the first pool.
+        let built = Deck::parse(
+            "NAME:P\n7 [DOM:250] Plains\nSB: 1 [DOM:143] Siege-Gang Commander\n",
+            "p",
+        )?;
+        assert!(validate_limited_pool(&pool, &built).is_ok());
+        let error = validate_limited_pool(&rejoin, &built)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("missing 1 × [DOM:250]"), "{error}");
+        Ok(())
+    }
 
     #[test]
     fn pick_suggestions_decode_and_never_stop_a_draft() -> Result<()> {

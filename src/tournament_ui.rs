@@ -748,11 +748,16 @@ impl LimitedEditor {
                 }
             }
         }
+        let original = if sideboarding {
+            deck.clone()
+        } else {
+            first_offer(store, table, &deck)
+        };
         Self {
             table,
             view: PoolView::Pictures,
             deadline,
-            original: deck.clone(),
+            original,
             deck,
             sideboarding,
             submitted: false,
@@ -924,6 +929,7 @@ impl LimitedEditor {
             return Ok(Some(Request::SubmitLimitedDeck {
                 table: self.table,
                 deck: self.deck.clone(),
+                pool: self.original.clone(),
             }));
         }
         if let Some(last) = self.last_edit {
@@ -934,6 +940,7 @@ impl LimitedEditor {
                 return Ok(Some(Request::SaveLimitedDeck {
                     table: self.table,
                     deck: self.deck.clone(),
+                    pool: self.original.clone(),
                 }));
             }
             ui.ctx()
@@ -1207,6 +1214,35 @@ impl LimitedEditor {
     }
 }
 
+/// The setting holding the pool XMage first offered for the Limited event being built.
+const FIRST_OFFER: &str = "limited-pool";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FirstOffer {
+    table: String,
+    deck: Deck,
+}
+
+/// The pool as XMage first offered it for this table. After a client restart XMage sends the
+/// deck as last saved, with any basics added; the first offer, kept on this device, still
+/// tells pool cards from added ones. A failed save only loses that distinction.
+fn first_offer(store: &Store, table: Uuid, deck: &Deck) -> Deck {
+    let table = table.to_string();
+    if let Ok(Some(saved)) = store.setting::<FirstOffer>(FIRST_OFFER)
+        && saved.table == table
+    {
+        return saved.deck;
+    }
+    let _ = store.save_setting(
+        FIRST_OFFER,
+        &FirstOffer {
+            table,
+            deck: deck.clone(),
+        },
+    );
+    deck.clone()
+}
+
 /// An entry's cost (both halves of a split card) and front type line, from the catalogue.
 fn cost_and_type(details: &mut CardDetails, store: &Store, entry: &Entry) -> (String, String) {
     let printing = PrintingRef {
@@ -1246,4 +1282,27 @@ fn countdown(ui: &mut egui::Ui, deadline: Instant, warn_at: u64, warned: &mut Op
     }
     ui.label(format!("{}:{:02} remaining", seconds / 60, seconds % 60));
     ui.ctx().request_repaint_after(Duration::from_secs(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restart_keeps_the_pool_first_offered() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let table = Uuid::from_u128(5);
+        let pool = Deck::parse("NAME:Pool\nSB: 1 [DOM:143] Siege-Gang Commander\n", "pool")?;
+        assert_eq!(first_offer(&store, table, &pool), pool);
+        // XMage sends the deck as last saved, with the basics added before the restart.
+        let saved = Deck::parse(
+            "NAME:Pool\n14 [DOM:262] Mountain\nSB: 1 [DOM:143] Siege-Gang Commander\n",
+            "pool",
+        )?;
+        assert_eq!(first_offer(&store, table, &saved), pool);
+        // A new event starts again from what XMage offers.
+        assert_eq!(first_offer(&store, Uuid::from_u128(6), &saved), saved);
+        Ok(())
+    }
 }

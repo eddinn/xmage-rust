@@ -17,7 +17,7 @@ use crate::game::{
 use crate::lobby::{FinishedMatch, LobbySnapshot, MatchOptions, RoomRoster, Table, WaitingTable};
 use crate::tournament::{
     DraftCard, DraftProgress, DraftStart, PoolOffer, TournamentOptions, TournamentStart,
-    TournamentView, validate_limited_pool,
+    TournamentView, offer_extends_pool, validate_limited_pool,
 };
 use crate::wire::{Callback, ChatEvent, JoinedTable, UserRequest};
 
@@ -68,13 +68,17 @@ pub enum Request {
         position: (i64, i64),
         card: Uuid,
     },
+    /// `pool` is the pool XMage first offered, as the editor kept it; after a client restart
+    /// XMage offers the deck as last saved, which already holds any basics added.
     SaveLimitedDeck {
         table: Uuid,
         deck: Deck,
+        pool: Deck,
     },
     SubmitLimitedDeck {
         table: Uuid,
         deck: Deck,
+        pool: Deck,
     },
     Answer {
         game: Uuid,
@@ -352,6 +356,7 @@ impl RunningTournament {
         client: &mut Client,
         table: Uuid,
         deck: Deck,
+        pool: &Deck,
         submit: bool,
         emit: &impl Fn(Event),
     ) -> Result<()> {
@@ -370,7 +375,14 @@ impl RunningTournament {
                 <= 2_000,
             "XMage accepts at most 2,000 cards per deck"
         );
-        validate_limited_pool(&build.original, &deck)?;
+        // After a restart XMage offers the deck as last saved: the first pool plus added
+        // basics. The editor's first pool is then the one to keep; any other pool is not.
+        let original = if offer_extends_pool(&build.original, pool) {
+            pool
+        } else {
+            &build.original
+        };
+        validate_limited_pool(original, &deck)?;
         if submit {
             ensure!(
                 deck.section(crate::deck::Zone::Main).total() >= 40,
@@ -1458,17 +1470,17 @@ fn handle_request(
                 .context("there is no active tournament")?
                 .mark(client, draft, position, card)?;
         }
-        Request::SaveLimitedDeck { table, deck } => {
+        Request::SaveLimitedDeck { table, deck, pool } => {
             tournament
                 .as_mut()
                 .context("there is no active tournament")?
-                .save_deck(client, table, deck, false, emit)?;
+                .save_deck(client, table, deck, &pool, false, emit)?;
         }
-        Request::SubmitLimitedDeck { table, deck } => {
+        Request::SubmitLimitedDeck { table, deck, pool } => {
             tournament
                 .as_mut()
                 .context("there is no active tournament")?
-                .save_deck(client, table, deck, true, emit)?;
+                .save_deck(client, table, deck, &pool, true, emit)?;
         }
         Request::RefreshTournament => {
             let event = tournament
