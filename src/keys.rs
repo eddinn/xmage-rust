@@ -194,6 +194,14 @@ impl Keymap {
             .join(" · ")
     }
 
+    /// The command's last key, for a button: Space rather than F2 by default.
+    pub fn last_hint(&self, command: Command) -> String {
+        self.bindings(command)
+            .last()
+            .map(|binding| binding.text())
+            .unwrap_or_default()
+    }
+
     /// The command a key press this frame runs. A key needs its exact modifiers, so Enter and
     /// Shift+Enter are different commands; held keys don't repeat a command.
     pub fn pressed(&self, input: &egui::InputState) -> Option<Command> {

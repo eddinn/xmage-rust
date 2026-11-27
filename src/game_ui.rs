@@ -35,6 +35,8 @@ const SIDEBAR_WIDTH: f32 = 168.0;
 const STACK_MIN_WIDTH: f32 = 96.0;
 /// How long a life total glows and shows its change after it moves.
 const LIFE_FLASH_SECONDS: f64 = 1.4;
+/// How long the Victory or Defeat banner holds before it fades over a second.
+const BANNER_SECONDS: f64 = 4.0;
 
 /// A player's last life total and when it last changed, for the life flash.
 #[derive(Clone, Copy)]
@@ -100,6 +102,8 @@ pub struct MatchPanel {
     typing: bool,
     /// A question arrived that the lobby may sound when the game isn't in front of you.
     attention: bool,
+    /// When the result's banner first showed.
+    banner_since: Option<f64>,
 }
 
 /// What the lobby tells a match each frame.
@@ -228,6 +232,7 @@ impl MatchPanel {
             full_control: false,
             typing: false,
             attention: false,
+            banner_since: None,
         }
     }
 
@@ -750,10 +755,26 @@ impl MatchPanel {
             stack.stack_column(&mut stack_ui, view, &self.hands);
         }
 
-        // Your dock: what XMage asks on the left, your hand on the right.
+        // Your dock: what XMage asks on the left, your hand on the right. While XMage waits
+        // for you it takes the stock client's phase tint: blue in a main phase, red in combat,
+        // green otherwise.
         let mut hand_rect = None;
+        let hint = self.keymap.last_hint(Command::Confirm);
         if let (Some(dock), Some(player_id)) = (dock, player) {
+            let waiting = enabled && self.prompt.is_some();
             glass(ui.painter(), dock, false);
+            if waiting {
+                let breath = 0.5 + 0.5 * (now * 2.2).sin() as f32;
+                let tint = phase_tint(&view.step);
+                ui.painter()
+                    .rect_filled(dock, 14.0_f32, tint.gamma_multiply(0.07 + 0.04 * breath));
+                ui.painter().rect_stroke(
+                    dock,
+                    14.0_f32,
+                    egui::Stroke::new(1.5_f32, tint.gamma_multiply(0.45 + 0.3 * breath)),
+                    egui::StrokeKind::Inside,
+                );
+            }
             let inner = dock.shrink(12.0);
             let panel = egui::Rect::from_min_size(
                 inner.min,
@@ -780,7 +801,7 @@ impl MatchPanel {
                 .show(&mut prompt_ui, |ui| {
                     if let Some(prompt) = &mut self.prompt {
                         mana::label(ui, prompt.message(), |text| RichText::new(text).strong());
-                        prompt.controls(ui, player_id, enabled, &mut answer, action);
+                        prompt.controls(ui, player_id, enabled, &hint, &mut answer, action);
                         if prompt.has_card_choices() {
                             ui.weak("Choose from the cards shown over the table.");
                         }
@@ -824,6 +845,11 @@ impl MatchPanel {
             }
         }
 
+        let mulligan = enabled
+            && self
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| matches!(prompt.kind, GamePrompt::Mulligan(_)));
         // The empty table answers a right-click with the game menu; cards and seats drawn
         // after it take their own clicks.
         let felt = ui.interact(
@@ -857,19 +883,36 @@ impl MatchPanel {
             },
             request: None,
         };
+        board.seats(ui, view, local, seats_area);
+        // While you decide on a mulligan, the opening hand shows large over the table, as in
+        // MTG Arena; the dock keeps the question and its answers.
         if let Some(rect) = hand_rect {
+            let rect = if mulligan {
+                ui.painter()
+                    .rect_filled(seats_area, 14.0_f32, Color32::from_black_alpha(160));
+                opening_hand_rect(seats_area, view.hand.len())
+            } else {
+                rect
+            };
             let mut hand_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("match-hand"));
             hand_ui.set_clip_rect(rect.expand(12.0).intersect(ui.clip_rect()));
             hand_ui.label(
-                RichText::new(format!("YOUR HAND · {}", view.hand.len()))
-                    .small()
-                    .strong()
-                    .color(theme::MUTED),
+                RichText::new(format!(
+                    "{} · {}",
+                    if mulligan {
+                        "OPENING HAND"
+                    } else {
+                        "YOUR HAND"
+                    },
+                    view.hand.len()
+                ))
+                .small()
+                .strong()
+                .color(theme::MUTED),
             );
             board.hand(&mut hand_ui, &view.hand);
         }
-        board.seats(ui, view, local, seats_area);
         ui.allocate_rect(area, egui::Sense::hover());
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
@@ -897,6 +940,20 @@ impl MatchPanel {
         for arrow in &arrows {
             let age = self.motion.arrow_age(arrow.from_id, arrow.to_id);
             board::paint_arrow(painter, arrow, now, age);
+        }
+        // The result's banner holds for a few seconds and fades, leaving the final board.
+        if self.ended
+            && let Some(result) = &self.result
+        {
+            let since = *self.banner_since.get_or_insert(now);
+            let opacity = (1.0 - (now - since - BANNER_SECONDS) as f32).clamp(0.0, 1.0);
+            if opacity > 0.0 {
+                let mut painter = ui.painter().clone();
+                painter.multiply_opacity(opacity);
+                result_banner(&painter, seats_area, result);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            }
         }
         // Keep drawing while anything moves; a still board doesn't repaint.
         let flashing = self
@@ -1704,7 +1761,15 @@ impl MatchPanel {
             if response.inner || response.should_close() {
                 self.messages.pop_front();
             }
-        } else if let Some(result) = self.result.as_ref().filter(|_| self.result_open) {
+        } else if let Some(result) = self.result.as_ref().filter(|_| {
+            // At the end of a match the Victory or Defeat banner shows first, as in MTG Arena.
+            let now = context.input(|input| input.time);
+            self.result_open
+                && !(self.ended
+                    && self
+                        .banner_since
+                        .is_none_or(|since| now - since < BANNER_SECONDS + 1.0))
+        }) {
             let response = egui::Modal::new(egui::Id::new("game-result")).show(context, |ui| {
                 let heading = RichText::new(if result.game_info.is_empty() {
                     "Game over"
@@ -1843,6 +1908,10 @@ impl Prompt {
     fn confirm_key(&self) -> Option<Answer> {
         match &self.kind {
             GamePrompt::Select { .. } => Some(Answer::Boolean(false)),
+            GamePrompt::Mulligan(_) => Some(Answer::Boolean(false)),
+            GamePrompt::Target {
+                required: false, ..
+            } => Some(Answer::Boolean(false)),
             GamePrompt::Question { yes, .. } if yes == "Yes" || yes == "OK" => {
                 Some(Answer::Boolean(true))
             }
@@ -1986,10 +2055,14 @@ impl Prompt {
         ui: &mut egui::Ui,
         player: Uuid,
         enabled: bool,
+        hint: &str,
         answer: &mut Option<Answer>,
         orders: &mut Option<MatchAction>,
     ) {
         let id = self.id;
+        let main = |ui: &mut egui::Ui, label: &str, value: Answer, answer: &mut Option<Answer>| {
+            primary_answer(ui, label, hint, value, answer);
+        };
         ui.add_enabled_ui(enabled, |ui| match &self.kind {
             GamePrompt::StartingPlayer(targets) => {
                 ui.horizontal_wrapped(|ui| {
@@ -2009,7 +2082,7 @@ impl Prompt {
             }
             GamePrompt::Mulligan(_) => {
                 ui.horizontal(|ui| {
-                    respond(ui, "Keep hand", Answer::Boolean(false), answer);
+                    main(ui, "Keep hand", Answer::Boolean(false), answer);
                     respond(ui, "Mulligan", Answer::Boolean(true), answer);
                 });
             }
@@ -2020,7 +2093,11 @@ impl Prompt {
                 ..
             } => {
                 ui.horizontal_wrapped(|ui| {
-                    respond(ui, yes, Answer::Boolean(true), answer);
+                    if yes == "Yes" || yes == "OK" {
+                        main(ui, yes, Answer::Boolean(true), answer);
+                    } else {
+                        respond(ui, yes, Answer::Boolean(true), answer);
+                    }
                     respond(ui, no, Answer::Boolean(false), answer);
                     // XMage can answer the same question by itself for the rest of the game.
                     if let Some(text) = auto_answer {
@@ -2064,20 +2141,16 @@ impl Prompt {
                     });
                 }
                 if !required {
-                    respond(ui, "Done", Answer::Boolean(false), answer);
+                    main(ui, "Done", Answer::Boolean(false), answer);
                 }
             }
             GamePrompt::Select {
                 special, combat, ..
             } => {
                 ui.horizontal_wrapped(|ui| {
-                    respond(
+                    main(
                         ui,
-                        if combat.is_some() {
-                            "Confirm combat choices"
-                        } else {
-                            "Pass priority"
-                        },
+                        pass_label(&self.view, combat.is_some()),
                         Answer::Boolean(false),
                         answer,
                     );
@@ -2089,7 +2162,7 @@ impl Prompt {
             GamePrompt::Mana { confirm, .. } => {
                 ui.horizontal_wrapped(|ui| {
                     if *confirm {
-                        respond(ui, "Confirm", Answer::Boolean(true), answer);
+                        main(ui, "Confirm", Answer::Boolean(true), answer);
                     }
                     if self.view.special {
                         respond(
@@ -2120,7 +2193,7 @@ impl Prompt {
             GamePrompt::Pile { .. } => {}
             GamePrompt::Amount { range, .. } => {
                 amount_field(ui, range, &mut self.amounts[0]);
-                respond(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
+                main(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
                 respond(ui, "Cancel", Answer::Boolean(false), answer);
             }
             GamePrompt::MultiAmount { range, amounts } => {
@@ -2958,6 +3031,135 @@ fn zone_id(seat: Uuid, label: &str) -> egui::Id {
     egui::Id::new(("seat-zone", seat, label))
 }
 
+/// Where the opening hand shows during a mulligan: as large as the table allows, up to the
+/// hand's full card size, centred.
+fn opening_hand_rect(table: egui::Rect, count: usize) -> egui::Rect {
+    const GAP: f32 = 8.0;
+    const LABEL: f32 = 30.0;
+    let count = count.max(1) as f32;
+    let width = ((table.width() * 0.92 - GAP * (count - 1.0)) / count)
+        .min((table.height() * 0.8 - LABEL - 10.0) / board::CARD_ASPECT)
+        .clamp(60.0, 200.0);
+    let size = egui::vec2(
+        width * count + GAP * (count - 1.0),
+        LABEL + width * board::CARD_ASPECT + 10.0,
+    );
+    egui::Rect::from_center_size(table.center(), size)
+}
+
+/// MTG Arena's word at the end of a game, large over the table: Victory or Defeat, with the
+/// game's line from XMage under it.
+fn result_banner(painter: &egui::Painter, table: egui::Rect, result: &GameResult) {
+    let (word, color) = if result.won {
+        ("Victory", theme::ACCENT)
+    } else {
+        ("Defeat", theme::DANGER)
+    };
+    let title = painter.layout_no_wrap(word.into(), egui::FontId::proportional(64.0), color);
+    let line = plain_text(&result.game_info);
+    let detail = painter.layout(
+        line,
+        egui::FontId::proportional(16.0),
+        theme::TEXT,
+        table.width() * 0.6,
+    );
+    let size = egui::vec2(
+        title.size().x.max(detail.size().x) + 96.0,
+        title.size().y + detail.size().y + 52.0,
+    );
+    let plate = egui::Rect::from_center_size(table.center(), size);
+    painter.rect_filled(plate.expand(6.0), 22.0_f32, color.gamma_multiply(0.12));
+    painter.rect_filled(plate, 18.0_f32, Color32::from_black_alpha(200));
+    painter.rect_stroke(
+        plate,
+        18.0_f32,
+        egui::Stroke::new(1.5_f32, color.gamma_multiply(0.7)),
+        egui::StrokeKind::Inside,
+    );
+    let top = plate.top() + 20.0;
+    painter.galley(
+        egui::pos2(plate.center().x - title.size().x / 2.0, top),
+        title.clone(),
+        color,
+    );
+    painter.galley(
+        egui::pos2(
+            plate.center().x - detail.size().x / 2.0,
+            top + title.size().y + 10.0,
+        ),
+        detail,
+        theme::TEXT,
+    );
+}
+
+/// The stock helper panel's tint while XMage waits for you: blue in a main phase, red in
+/// combat, green in the other steps.
+fn phase_tint(step: &str) -> Color32 {
+    match step {
+        "PRECOMBAT_MAIN" | "POSTCOMBAT_MAIN" => theme::INFO,
+        "BEGIN_COMBAT"
+        | "DECLARE_ATTACKERS"
+        | "DECLARE_BLOCKERS"
+        | "FIRST_COMBAT_DAMAGE"
+        | "COMBAT_DAMAGE"
+        | "END_COMBAT" => theme::DANGER,
+        _ => theme::ACCENT,
+    }
+}
+
+/// The main button's words, as MTG Arena puts them: Resolve while something is on the stack,
+/// Attack or No attacks and Block or No blocks in combat, and Pass otherwise.
+fn pass_label(view: &GameView, combat: bool) -> &'static str {
+    let attackers = view.combat.iter().any(|group| !group.attackers.is_empty());
+    let blockers = view.combat.iter().any(|group| !group.blockers.is_empty());
+    match (combat, view.step.as_str()) {
+        (true, "DECLARE_ATTACKERS") if attackers => "Attack",
+        (true, "DECLARE_ATTACKERS") => "No attacks",
+        (true, "DECLARE_BLOCKERS") if blockers => "Block",
+        (true, "DECLARE_BLOCKERS") => "No blocks",
+        (true, _) => "Confirm combat choices",
+        (false, _) if !view.stack.is_empty() => "Resolve",
+        (false, _) => "Pass",
+    }
+}
+
+/// The answer most moves take, as MTG Arena's big button: filled with the accent, with its
+/// key beside the words, glowing while it waits.
+fn primary_answer(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    value: Answer,
+    answer: &mut Option<Answer>,
+) {
+    let glow = ui.painter().add(egui::Shape::Noop);
+    let mut button = egui::Button::new(RichText::new(label).strong().color(theme::BACKGROUND))
+        .fill(theme::ACCENT)
+        .min_size(egui::vec2(120.0, 34.0));
+    if !hint.is_empty() {
+        button = button.shortcut_text(
+            RichText::new(hint)
+                .small()
+                .color(theme::BACKGROUND.gamma_multiply(0.75)),
+        );
+    }
+    let response = ui.add(button);
+    if ui.is_enabled() {
+        let breath = 0.5 + 0.5 * (ui.input(|input| input.time) * 2.2).sin() as f32;
+        ui.painter().set(
+            glow,
+            egui::Shape::rect_filled(
+                response.rect.expand(3.0 + 2.0 * breath),
+                12.0_f32,
+                theme::ACCENT.gamma_multiply(0.12 + 0.12 * breath),
+            ),
+        );
+    }
+    if response.clicked() {
+        *answer = Some(value);
+    }
+}
+
 fn respond(
     ui: &mut egui::Ui,
     label: impl Into<egui::WidgetText>,
@@ -3740,6 +3942,32 @@ mod phase_strip_tests {
         let theirs = click_upkeep(false).expect("a click changes a stop");
         assert_eq!(theirs.opponent_turn[0], !defaults.opponent_turn[0]);
         assert_eq!(theirs.own_turn, defaults.own_turn);
+    }
+
+    #[test]
+    fn the_main_button_speaks_as_mtg_arena_does() {
+        let mut view = GameView {
+            step: "PRECOMBAT_MAIN".into(),
+            ..GameView::default()
+        };
+        assert_eq!(pass_label(&view, false), "Pass");
+        view.stack.push(GameCard::default());
+        assert_eq!(pass_label(&view, false), "Resolve");
+        view.stack.clear();
+        view.step = "DECLARE_ATTACKERS".into();
+        assert_eq!(pass_label(&view, true), "No attacks");
+        view.combat.push(crate::game::CombatGroup {
+            attackers: vec![GameCard::default()],
+            ..Default::default()
+        });
+        assert_eq!(pass_label(&view, true), "Attack");
+        view.step = "DECLARE_BLOCKERS".into();
+        assert_eq!(pass_label(&view, true), "No blocks");
+        view.combat[0].blockers.push(GameCard::default());
+        assert_eq!(pass_label(&view, true), "Block");
+        assert_eq!(phase_tint("COMBAT_DAMAGE"), theme::DANGER);
+        assert_eq!(phase_tint("POSTCOMBAT_MAIN"), theme::INFO);
+        assert_eq!(phase_tint("UPKEEP"), theme::ACCENT);
     }
 
     #[test]

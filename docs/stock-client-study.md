@@ -303,6 +303,7 @@ His direction (2026-11-27): use what MTG Arena does well wherever it fits, witho
 - **Passing**: Space passes to the next stop, Enter passes until the opponent does something, Shift+Enter passes the turn (same sources). XMage equivalents: pass priority (`false` answer), `PASS_PRIORITY_UNTIL_STACK_RESOLVED` or the next-turn skips (F4/F9).
 - **Phase stops on the phase bar**: clicking a phase sets a stop, orange for your turn and blue for the opponent's ([flipsidegaming](https://flipsidegaming.com/blogs/magic-blog/mtg-arena-hot-keys-and-using-the-interface)). XMage equivalent: the user's skip steps (`UserSkipPrioritySteps`), which the Rust client already sends from **Phase stops**.
 - Already in the Rust client: keyword icons on the battlefield, target arrows, hover enlargement of the card's text, click-to-target.
+- Done in the Rust client (2026-11-28): the main answer as a large button with Arena's words (Pass, Resolve, Attack, No attacks, Block, No blocks, Keep hand), the opening hand large during the mulligan, and a Victory or Defeat banner before the match result.
 - Done in the Rust client (2026-11-27): Space, Enter and Shift+Enter beside the stock F2, F4 and F6; Z for undo; Ctrl+Shift toggles full control, sent as every stop on in `UserSkipPrioritySteps` and your own stops again when it ends; the phase bar's amber and blue stop marks, changed by a click. Holding Ctrl for a moment of full control maps to the stock Ctrl+click hold priority, which keeps priority after you cast.
 
 ## 7. Gaps by priority
@@ -314,7 +315,7 @@ Game play first, since every game depends on it:
 3. ~~Choice dialog: sub-message, the special checkbox with its `#` answer, the server's sort order, card hints on items.~~ Done, as a window over the table. Beyond the stock client, items from your deck come first, then those seen this game (his request, 2026-11-27).
 4. ~~Hold priority with Ctrl+click (Cmd+click on macOS).~~ Done.
 5. ~~Show which skip is active on **Auto-pass** (the `isPassed…` flags).~~ Done: a pill on the turn line and a mark in the menu, with each skip's keys.
-6. Prompt area tinted by phase while the game waits for you, and the "feedback needed" sound.
+6. ~~Prompt area tinted by phase while the game waits for you, and the "feedback needed" sound.~~ Done: the dock's tint, and the sound when sounds are on.
 7. ~~Right-click menu on the empty battlefield.~~ Done, with the stock items and MTG Arena's full control.
 8. Mouse-wheel enlarged card; reordering the hand by dragging.
 9. Multi-amount header, title and running total.
