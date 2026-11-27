@@ -12,6 +12,7 @@ mod game;
 mod game_ui;
 mod java;
 mod jwrite;
+mod keywords;
 mod lobby;
 mod lobby_session;
 mod lobby_ui;

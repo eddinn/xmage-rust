@@ -85,6 +85,8 @@ pub fn apply(context: &egui::Context) {
     style.spacing.window_margin = Margin::same(18);
     style.spacing.scroll = egui::style::ScrollStyle::floating();
     style.animation_time = 0.18;
+    // Card text shows after the pointer rests a moment, so tooltips don't flicker over the board.
+    style.interaction.tooltip_delay = 0.7;
     style.text_styles = BTreeMap::from([
         (
             TextStyle::Heading,

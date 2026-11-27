@@ -18,6 +18,13 @@ use crate::wire::{ChatEvent, RollbackRequest};
 
 const ERROR_REPORT_LOG_LINES: usize = 20;
 const DEFAULT_CARD_WIDTH: f32 = 140.0;
+/// The right column's width and the gap between the table, its seats and the column.
+const COLUMN_WIDTH: f32 = 300.0;
+const LAYOUT_GAP: f32 = 10.0;
+/// Each seat's sidebar with the player's name, life and counts.
+const SIDEBAR_WIDTH: f32 = 168.0;
+/// Stack cards shrink to fit the column down to this width; past it the column scrolls.
+const STACK_MIN_WIDTH: f32 = 96.0;
 /// How long a life total glows and shows its change after it moves.
 const LIFE_FLASH_SECONDS: f64 = 1.4;
 
@@ -46,8 +53,8 @@ pub struct MatchPanel {
     result: Option<GameResult>,
     result_open: bool,
     card_list: Option<CardList>,
-    /// The smallest card size the seats fitted last frame, which the hand follows.
-    fitted_width: f32,
+    /// The card open in the inspector, kept up to date while it stays in view.
+    inspected: Option<GameCard>,
     motion: Motion,
     life: HashMap<Uuid, LifeMark>,
     chat_enabled: bool,
@@ -95,7 +102,7 @@ impl MatchPanel {
             result: None,
             result_open: false,
             card_list: None,
-            fitted_width: DEFAULT_CARD_WIDTH,
+            inspected: None,
             motion: Motion::default(),
             life: HashMap::new(),
             chat_open: true,
@@ -330,8 +337,6 @@ impl MatchPanel {
                 };
             }
         }
-        // The hand follows last frame's fitted size, within a range that keeps it readable.
-        let width = self.fitted_width.clamp(96.0, 170.0);
         let mut positions = Positions::default();
         let attackers: HashSet<Uuid> = view
             .combat
@@ -352,7 +357,8 @@ impl MatchPanel {
             && self.settings.is_none()
             && self.confirmation.is_none()
             && self.rollback.is_none();
-        ui.horizontal_wrapped(|ui| {
+        // One fixed line: whose turn it is, the steps, and your priority actions on the right.
+        ui.horizontal(|ui| {
             theme::pill(ui, format!("Turn {}", view.turn), theme::ACCENT);
             if !view.active_player.is_empty() {
                 theme::pill(ui, format!("{}'s turn", view.active_player), theme::TEXT);
@@ -369,113 +375,166 @@ impl MatchPanel {
             }
             ui.add_space(6.0);
             phase_strip(ui, &view.step);
+            if player.is_none()
+                && let Some(status) = &self.status
+            {
+                theme::pill(ui, status, theme::MUTED);
+            }
+            if player.is_some() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.action_bar(ui, enabled, view, local, action);
+                });
+            }
         });
         ui.add_space(4.0);
         let mut answer = None;
-        egui::SidePanel::right("match-activity")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::SURFACE)
-                    .inner_margin(egui::Margin::same(12))
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER)),
-            )
-            .resizable(true)
-            .default_width(300.0)
-            .width_range(220.0..=460.0)
-            .show_inside(ui, |ui| {
-                if self.chat_open {
-                    let height = (ui.available_height() * 0.42).max(150.0);
-                    ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-                        self.show_chat(ui, busy, action)
-                    });
-                    ui.separator();
-                }
-                let mut column = BoardInteraction {
-                    player,
-                    answer: &mut answer,
-                    prompt: self.prompt.as_ref().filter(|_| enabled),
-                    draw: CardDraw {
-                        images: &mut *images,
-                        positions: &mut positions,
-                        motion: &mut self.motion,
-                    },
-                    width,
-                    attackers: &attackers,
-                    blockers: &blockers,
-                    now,
-                    life: &self.life,
-                    deck_views: false,
-                    deck_request: None,
-                };
-                column.stack_column(ui, view);
-            });
 
-        if let Some(player_id) = player {
-            egui::TopBottomPanel::bottom("match-hand")
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::SURFACE)
-                        .inner_margin(egui::Margin::symmetric(14, 10))
-                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER)),
-                )
-                .show_inside(ui, |ui| {
+        // The screen is fixed rectangles that never move or resize while the game runs: the
+        // table on the left with the seats and your dock, and the right column with the chat
+        // and the stack. Only cards move, and they resize to fit their space.
+        let area = ui.available_rect_before_wrap();
+        let column = egui::Rect::from_min_max(
+            egui::pos2(area.right() - COLUMN_WIDTH, area.top()),
+            area.max,
+        );
+        let table = egui::Rect::from_min_max(
+            area.min,
+            egui::pos2(column.left() - LAYOUT_GAP, area.bottom()),
+        );
+        let dock = player.map(|_| {
+            let height = (table.height() * 0.24).clamp(150.0, 250.0);
+            egui::Rect::from_min_max(egui::pos2(table.left(), table.bottom() - height), table.max)
+        });
+        let seats_area = dock.map_or(table, |dock| {
+            egui::Rect::from_min_max(
+                table.min,
+                egui::pos2(table.right(), dock.top() - LAYOUT_GAP),
+            )
+        });
+        theme::paint_felt(ui.painter(), table);
+
+        // The right column: chat on top, then the stack and revealed cards, as rounded cards.
+        let stack_card = if self.chat_open {
+            let chat_card = egui::Rect::from_min_size(
+                column.min,
+                egui::vec2(
+                    column.width(),
+                    ((column.height() - LAYOUT_GAP) * 0.45).max(150.0),
+                ),
+            );
+            column_card(ui.painter(), chat_card);
+            let mut chat_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(chat_card.shrink(12.0))
+                    .id_salt("match-chat"),
+            );
+            chat_ui.set_clip_rect(chat_card.intersect(ui.clip_rect()));
+            self.show_chat(&mut chat_ui, busy, action);
+            egui::Rect::from_min_max(
+                egui::pos2(column.left(), chat_card.bottom() + LAYOUT_GAP),
+                column.max,
+            )
+        } else {
+            column
+        };
+        column_card(ui.painter(), stack_card);
+        {
+            let mut stack_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(stack_card.shrink(12.0))
+                    .id_salt("match-stack"),
+            );
+            stack_ui.set_clip_rect(stack_card.shrink(1.0).intersect(ui.clip_rect()));
+            let mut stack = BoardInteraction {
+                player,
+                answer: &mut answer,
+                prompt: self.prompt.as_ref().filter(|_| enabled),
+                draw: CardDraw {
+                    images: &mut *images,
+                    positions: &mut positions,
+                    motion: &mut self.motion,
+                },
+                width: DEFAULT_CARD_WIDTH,
+                attackers: &attackers,
+                blockers: &blockers,
+                now,
+                life: &self.life,
+                deck_views: false,
+                deck_request: None,
+            };
+            stack.stack_column(&mut stack_ui, view);
+        }
+
+        // Your dock: what XMage asks on the left, your hand on the right.
+        let mut hand_rect = None;
+        if let (Some(dock), Some(player_id)) = (dock, player) {
+            glass(ui.painter(), dock, false);
+            let inner = dock.shrink(12.0);
+            let panel = egui::Rect::from_min_size(
+                inner.min,
+                egui::vec2((inner.width() * 0.3).clamp(240.0, 400.0), inner.height()),
+            );
+            ui.painter().vline(
+                panel.right() + 8.0,
+                inner.y_range(),
+                egui::Stroke::new(1.0_f32, Color32::from_white_alpha(16)),
+            );
+            hand_rect = Some(egui::Rect::from_min_max(
+                egui::pos2(panel.right() + 18.0, inner.top()),
+                inner.max,
+            ));
+            let mut prompt_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(panel)
+                    .id_salt("match-prompt"),
+            );
+            prompt_ui.set_clip_rect(panel.expand(4.0).intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical()
+                .id_salt("game-choice")
+                .auto_shrink([false, false])
+                .show(&mut prompt_ui, |ui| {
                     if let Some(prompt) = &mut self.prompt {
                         ui.label(RichText::new(prompt.message()).strong());
-                        egui::ScrollArea::vertical()
-                            .id_salt("game-choice")
-                            .max_height(155.0)
-                            .show(ui, |ui| {
-                                let mut draw = CardDraw {
-                                    images: &mut *images,
-                                    positions: &mut positions,
-                                    motion: &mut self.motion,
-                                };
-                                let width = (width * 0.75).min(96.0);
-                                prompt.controls(
-                                    ui,
-                                    player_id,
-                                    enabled,
-                                    &mut answer,
-                                    &mut draw,
-                                    width,
-                                )
-                            });
+                        prompt.controls(ui, player_id, enabled, &mut answer);
+                        if prompt.has_card_choices() {
+                            ui.weak("Choose from the cards shown over the table.");
+                        }
                     } else if let Some(status) = &self.status {
                         ui.label(status);
+                    } else {
+                        ui.weak("Waiting for the game…");
                     }
                     if self.ended {
                         ui.strong("Game ended");
                     }
-                    self.action_bar(ui, enabled, view, local, &mut answer, action);
-                    ui.label(format!("Your hand · {}", view.hand.len()));
-                    // The hand always fits one row, shrinking cards as it grows.
-                    let count = view.hand.len().max(1) as f32;
-                    let hand_width = ((ui.available_width() - 8.0 * (count - 1.0)) / count)
-                        .clamp(*board::FIT_WIDTHS.start(), width);
-                    let mut board = BoardInteraction {
-                        player,
-                        answer: &mut answer,
-                        prompt: self.prompt.as_ref().filter(|_| enabled),
-                        draw: CardDraw {
-                            images: &mut *images,
-                            positions: &mut positions,
-                            motion: &mut self.motion,
-                        },
-                        width: hand_width,
-                        attackers: &attackers,
-                        blockers: &blockers,
-                        now,
-                        life: &self.life,
-                        deck_views: false,
-                        deck_request: None,
-                    };
-                    board.cards(ui, &view.hand, false, hand_width);
                 });
-        } else if let Some(status) = &self.status {
-            ui.label(status);
+
+            // Cards to choose from outside the battlefield, such as a library search, open over
+            // the table instead of growing the dock.
+            if let Some(prompt) = &mut self.prompt
+                && prompt.has_card_choices()
+            {
+                let message = prompt.message().to_owned();
+                let mut draw = CardDraw {
+                    images: &mut *images,
+                    positions: &mut positions,
+                    motion: &mut self.motion,
+                };
+                egui::Window::new("Choose")
+                    .id(egui::Id::new("prompt-cards"))
+                    .default_pos(seats_area.center())
+                    .pivot(egui::Align2::CENTER_CENTER)
+                    .default_width((seats_area.width() * 0.6).min(960.0))
+                    .max_height(seats_area.height() * 0.85)
+                    .show(ui.ctx(), |ui| {
+                        ui.label(RichText::new(message).strong());
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            prompt.card_choices(ui, enabled, &mut answer, &mut draw, 130.0);
+                        });
+                    });
+            }
         }
 
-        theme::paint_felt(ui.painter(), ui.available_rect_before_wrap());
         let mut board = BoardInteraction {
             player,
             answer: &mut answer,
@@ -485,7 +544,7 @@ impl MatchPanel {
                 positions: &mut positions,
                 motion: &mut self.motion,
             },
-            width: self.fitted_width,
+            width: DEFAULT_CARD_WIDTH,
             attackers: &attackers,
             blockers: &blockers,
             now,
@@ -493,11 +552,35 @@ impl MatchPanel {
             deck_views: enabled,
             deck_request: None,
         };
-        board.seats(ui, view, local);
-        self.fitted_width = board.width;
+        if let Some(rect) = hand_rect {
+            let mut hand_ui =
+                ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("match-hand"));
+            hand_ui.set_clip_rect(rect.expand(12.0).intersect(ui.clip_rect()));
+            hand_ui.label(
+                RichText::new(format!("YOUR HAND · {}", view.hand.len()))
+                    .small()
+                    .strong()
+                    .color(theme::MUTED),
+            );
+            board.hand(&mut hand_ui, &view.hand);
+        }
+        board.seats(ui, view, local, seats_area);
+        ui.allocate_rect(area, egui::Sense::hover());
         if let Some(request) = board.deck_request {
             *action = Some(MatchAction::Player(request));
         }
+        // A right-click, or a click on a card that isn't a choice, opens the inspector, which
+        // follows the card's state until it is closed.
+        let inspected = positions
+            .inspected
+            .or(self.inspected.as_ref().map(|card| card.id));
+        if let Some(id) = inspected
+            && let Some(card) = find_card(view, self.prompt.as_ref(), id)
+        {
+            self.inspected = Some(card.clone());
+        }
+        self.show_inspector(ui.ctx(), images, seats_area);
+
         // Arrows go on top of the board and hand but under dialogs and tooltips.
         let arrows = board::arrows(view, &positions);
         let painter = ui.painter();
@@ -551,93 +634,116 @@ impl MatchPanel {
         }
     }
 
+    /// Your priority actions, laid out right to left at the end of the status line.
     fn action_bar(
         &mut self,
         ui: &mut egui::Ui,
         enabled: bool,
         view: &GameView,
         local: Option<&GamePlayer>,
-        answer: &mut Option<Answer>,
         action: &mut Option<MatchAction>,
     ) {
-        ui.horizontal_wrapped(|ui| {
-            let priority = self.prompt.as_ref().is_some_and(|prompt| {
-                matches!(prompt.kind, GamePrompt::Select { combat: None, .. })
-            });
-            if let Some(local) = local {
-                for (index, color) in ManaColor::ALL.into_iter().enumerate() {
-                    if local.mana[index] > 0 {
-                        let mana = Answer::Mana(color);
-                        let can_pay = enabled
-                            && self.prompt.as_ref().is_some_and(|prompt| {
-                                self.start.player.is_some_and(|player| {
-                                    prompt.kind.accepts(&mana, &prompt.view, player)
-                                })
-                            });
-                        let label = format!("{} ×{}", color.symbol(), local.mana[index]);
-                        if ui.add_enabled(can_pay, egui::Button::new(label)).clicked() {
-                            *answer = Some(mana);
-                        }
-                    }
+        let priority = self
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| matches!(prompt.kind, GamePrompt::Select { combat: None, .. }));
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.menu_button("Game actions", |ui| {
+                let undo = priority
+                    && view.stack.is_empty()
+                    && local.is_some_and(|entry| entry.undo_available);
+                if ui
+                    .add_enabled(undo, egui::Button::new(PlayerAction::Undo.label()))
+                    .clicked()
+                {
+                    *action = Some(MatchAction::Player(PlayerAction::Undo));
+                    ui.close();
                 }
-            }
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.menu_button("Auto-pass", |ui| {
-                    for skip in PlayerAction::SKIPS {
-                        if ui.button(skip.label()).clicked() {
-                            *action = Some(MatchAction::Player(skip));
+                if view.rollback_allowed && local.is_some_and(|entry| entry.priority) {
+                    for (turns, label) in [
+                        "Current turn",
+                        "Previous turn",
+                        "Two turns back",
+                        "Three turns back",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if ui.button(format!("Rollback · {label}")).clicked() {
+                            self.confirmation = Some(PlayerAction::Rollback(turns as i32));
                             ui.close();
                         }
                     }
-                });
-                if ui.button(PlayerAction::CancelSkip.label()).clicked() {
-                    *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
                 }
-                let hold = if self.holding {
-                    PlayerAction::ReleasePriority
-                } else {
-                    PlayerAction::HoldPriority
-                };
-                if ui
-                    .add_enabled(priority, egui::Button::new(hold.label()))
-                    .clicked()
-                {
-                    *action = Some(MatchAction::Player(hold));
+                if ui.button(PlayerAction::Concede.label()).clicked() {
+                    self.confirmation = Some(PlayerAction::Concede);
+                    ui.close();
                 }
-                ui.menu_button("Game actions", |ui| {
-                    let undo = priority
-                        && view.stack.is_empty()
-                        && local.is_some_and(|entry| entry.undo_available);
-                    if ui
-                        .add_enabled(undo, egui::Button::new(PlayerAction::Undo.label()))
-                        .clicked()
-                    {
-                        *action = Some(MatchAction::Player(PlayerAction::Undo));
+            });
+            let hold = if self.holding {
+                PlayerAction::ReleasePriority
+            } else {
+                PlayerAction::HoldPriority
+            };
+            if ui
+                .add_enabled(priority, egui::Button::new(hold.label()))
+                .clicked()
+            {
+                *action = Some(MatchAction::Player(hold));
+            }
+            if ui.button(PlayerAction::CancelSkip.label()).clicked() {
+                *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
+            }
+            ui.menu_button("Auto-pass", |ui| {
+                for skip in PlayerAction::SKIPS {
+                    if ui.button(skip.label()).clicked() {
+                        *action = Some(MatchAction::Player(skip));
                         ui.close();
                     }
-                    if view.rollback_allowed && local.is_some_and(|entry| entry.priority) {
-                        for (turns, label) in [
-                            "Current turn",
-                            "Previous turn",
-                            "Two turns back",
-                            "Three turns back",
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            if ui.button(format!("Rollback · {label}")).clicked() {
-                                self.confirmation = Some(PlayerAction::Rollback(turns as i32));
-                                ui.close();
-                            }
-                        }
-                    }
-                    if ui.button(PlayerAction::Concede.label()).clicked() {
-                        self.confirmation = Some(PlayerAction::Concede);
-                        ui.close();
-                    }
-                });
+                }
             });
         });
+    }
+
+    /// The card inspector: the card's picture beside its text, abilities explained.
+    fn show_inspector(
+        &mut self,
+        context: &egui::Context,
+        images: &mut CardImages,
+        area: egui::Rect,
+    ) {
+        let Some(card) = &self.inspected else {
+            return;
+        };
+        let texture = images.texture(card);
+        let mut open = true;
+        egui::Window::new(RichText::new(&card.name).strong())
+            .id(egui::Id::new("card-inspector"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(area.center())
+            .pivot(egui::Align2::CENTER_CENTER)
+            .show(context, |ui| {
+                ui.horizontal_top(|ui| {
+                    if let Some(texture) = &texture {
+                        ui.add(
+                            egui::Image::new((
+                                texture.id(),
+                                egui::vec2(320.0, (320.0 * board::CARD_ASPECT).round()),
+                            ))
+                            .corner_radius(320.0 * board::CORNER_RADIUS),
+                        );
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(300.0);
+                        board::card_text(ui, card);
+                    });
+                });
+            });
+        if !open || context.input(|input| input.key_pressed(Key::Escape)) {
+            self.inspected = None;
+        }
     }
 
     fn show_chat(&mut self, ui: &mut egui::Ui, busy: bool, action: &mut Option<MatchAction>) {
@@ -979,14 +1085,74 @@ impl Prompt {
         }
     }
 
+    /// Whether the prompt offers cards that aren't on the table, which open in a window.
+    fn has_card_choices(&self) -> bool {
+        match &self.kind {
+            GamePrompt::Target { cards, .. } => !cards.is_empty(),
+            GamePrompt::Pile { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// The cards this prompt shows, for the inspector.
+    fn cards(&self) -> Vec<&GameCard> {
+        match &self.kind {
+            GamePrompt::Target { cards, .. } => cards.iter().collect(),
+            GamePrompt::Pile { piles, .. } => piles.iter().flatten().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Cards to choose from, or piles to choose between, for the choice window.
+    fn card_choices(
+        &self,
+        ui: &mut egui::Ui,
+        enabled: bool,
+        answer: &mut Option<Answer>,
+        draw: &mut CardDraw<'_>,
+        width: f32,
+    ) {
+        ui.add_enabled_ui(enabled, |ui| match &self.kind {
+            GamePrompt::Target { targets, cards, .. } => {
+                ui.horizontal_wrapped(|ui| {
+                    for card in cards {
+                        let look = Look {
+                            selectable: targets.contains(&card.id),
+                            ..Look::default()
+                        };
+                        if draw.card(ui, card, width, look) {
+                            *answer = Some(Answer::Choose(card.id));
+                        }
+                    }
+                });
+            }
+            GamePrompt::Pile { piles, .. } => {
+                for (index, cards) in piles.iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        respond(
+                            ui,
+                            format!("Pile {} · {} cards", index + 1, cards.len()),
+                            Answer::Boolean(index == 0),
+                            answer,
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for card in cards {
+                                draw.card(ui, card, width, Look::default());
+                            }
+                        });
+                    });
+                }
+            }
+            _ => {}
+        });
+    }
+
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
         player: Uuid,
         enabled: bool,
         answer: &mut Option<Answer>,
-        draw: &mut CardDraw<'_>,
-        width: f32,
     ) {
         ui.add_enabled_ui(enabled, |ui| match &self.kind {
             GamePrompt::StartingPlayer(targets) => {
@@ -1018,24 +1184,12 @@ impl Prompt {
                 });
             }
             GamePrompt::Target {
-                targets,
-                cards,
-                required,
-                ..
+                targets, required, ..
             } => {
                 ui.horizontal_wrapped(|ui| {
                     for seat in &self.view.players {
                         if targets.contains(&seat.id) {
                             respond(ui, &seat.name, Answer::Choose(seat.id), answer);
-                        }
-                    }
-                    for card in cards {
-                        let look = Look {
-                            selectable: targets.contains(&card.id),
-                            ..Look::default()
-                        };
-                        if draw.card(ui, card, width, look) {
-                            *answer = Some(Answer::Choose(card.id));
                         }
                     }
                     if !required {
@@ -1102,23 +1256,7 @@ impl Prompt {
                     respond(ui, "Cancel", Answer::Text(None), answer);
                 }
             }
-            GamePrompt::Pile { piles, .. } => {
-                for (index, cards) in piles.iter().enumerate() {
-                    ui.push_id(index, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            respond(
-                                ui,
-                                format!("Pile {}", index + 1),
-                                Answer::Boolean(index == 0),
-                                answer,
-                            );
-                            for card in cards {
-                                draw.card(ui, card, width, Look::default());
-                            }
-                        });
-                    });
-                }
-            }
+            GamePrompt::Pile { .. } => {}
             GamePrompt::Amount { range, .. } => {
                 amount_field(ui, range, &mut self.amounts[0]);
                 respond(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
@@ -1170,8 +1308,15 @@ struct BoardInteraction<'a> {
 }
 
 impl BoardInteraction<'_> {
-    /// Draws every seat in its fixed region, fitting each seat's cards so nothing scrolls.
-    fn seats(&mut self, ui: &mut egui::Ui, view: &GameView, local: Option<&GamePlayer>) {
+    /// Draws every seat in its fixed region: the player's sidebar on the left and the
+    /// battlefield beside it, its cards fitted so nothing scrolls.
+    fn seats(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &GameView,
+        local: Option<&GamePlayer>,
+        area: egui::Rect,
+    ) {
         let mut seats: Vec<_> = view
             .players
             .iter()
@@ -1181,40 +1326,45 @@ impl BoardInteraction<'_> {
         // The local player, or the last seat for a spectator, sits at the bottom; seats above
         // are mirrored so every player's lands face their own edge.
         let bottom = seats.len().saturating_sub(1);
-        let area = ui.available_rect_before_wrap();
-        let regions = board::seat_regions(area, seats.len(), 10.0);
+        let regions = board::seat_regions(area, seats.len(), LAYOUT_GAP);
         let (attackers, blockers) = (self.attackers, self.blockers);
         let role =
             |id: Uuid| u8::from(attackers.contains(&id)) + 2 * u8::from(blockers.contains(&id));
         let mut smallest = f32::INFINITY;
         for (index, (seat, region)) in seats.iter().zip(&regions).enumerate() {
             let top = index != bottom;
+            glass(ui.painter(), *region, seat.active);
+            let inner = region.shrink(board::SEAT_MARGIN);
+            let sidebar =
+                egui::Rect::from_min_size(inner.min, egui::vec2(SIDEBAR_WIDTH, inner.height()));
+            let field = egui::Rect::from_min_max(
+                egui::pos2(sidebar.right() + board::SEAT_MARGIN + 1.0, inner.top()),
+                inner.max,
+            );
+            ui.painter().vline(
+                sidebar.right() + board::SEAT_MARGIN / 2.0,
+                inner.y_range(),
+                egui::Stroke::new(1.0_f32, Color32::from_white_alpha(14)),
+            );
+            let mut side_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(sidebar)
+                    .id_salt(("seat-side", seat.id)),
+            );
+            side_ui.set_clip_rect(sidebar.expand(4.0).intersect(ui.clip_rect()));
+            self.seat_sidebar(&mut side_ui, seat, Some(seat.id) == self.player);
+
             let open: Vec<usize> = self
                 .open_zones(ui.ctx(), seat)
                 .iter()
                 .map(|(_, cards)| cards.len())
                 .collect();
-            let width = board::fit_width(region.size(), |width, area| {
-                board::seat_height(width, area, seat, top, &open, &role)
+            let width = board::fit_width(field.size(), |width, inner| {
+                board::seat_height(width, inner, seat, top, &open, &role)
             });
             smallest = smallest.min(width);
             self.width = width;
-            let painter = ui.painter();
-            painter.rect_filled(*region, 14.0_f32, Color32::from_black_alpha(70));
-            painter.rect_stroke(
-                *region,
-                14.0_f32,
-                egui::Stroke::new(
-                    1.0_f32,
-                    if seat.active {
-                        theme::ACCENT.gamma_multiply(0.5)
-                    } else {
-                        Color32::from_white_alpha(18)
-                    },
-                ),
-                egui::StrokeKind::Inside,
-            );
-            // Each player's name sits at their own edge of the table.
+            // Lands sit at each player's own edge of the table.
             let layout = if top {
                 egui::Layout::top_down(egui::Align::Min)
             } else {
@@ -1222,21 +1372,21 @@ impl BoardInteraction<'_> {
             };
             let mut seat_ui = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(region.shrink(board::SEAT_MARGIN))
+                    .max_rect(field)
                     .layout(layout)
                     .id_salt(("seat", seat.id)),
             );
             seat_ui.set_clip_rect(region.intersect(ui.clip_rect()));
             self.battlefield(&mut seat_ui, seat, top);
         }
-        ui.allocate_rect(area, egui::Sense::hover());
         if smallest.is_finite() {
             self.width = smallest;
         }
     }
 
     /// The right column under the chat: the stack, newest first, then revealed and looked-at
-    /// cards, sized to fit the column.
+    /// cards. Each section folds; cards shrink to fit the open sections down to a readable
+    /// size, and the column scrolls past that.
     fn stack_column(&mut self, ui: &mut egui::Ui, view: &GameView) {
         let mut sections: Vec<(String, Vec<&GameCard>)> = vec![(
             format!("STACK · {}", view.stack.len()),
@@ -1248,23 +1398,62 @@ impl BoardInteraction<'_> {
             } else {
                 &zone.label
             };
-            sections.push((label.to_uppercase(), zone.cards.iter().collect()));
+            sections.push((
+                format!("{} · {}", label.to_uppercase(), zone.cards.len()),
+                zone.cards.iter().collect(),
+            ));
         }
-        let counts: Vec<usize> = sections.iter().map(|(_, cards)| cards.len()).collect();
+        let context = ui.ctx().clone();
+        let states: Vec<_> = (0..sections.len())
+            .map(|index| {
+                let id = ui.make_persistent_id(("stack-section", index));
+                egui::collapsing_header::CollapsingState::load_with_default_open(&context, id, true)
+            })
+            .collect();
+        let counts: Vec<usize> = sections
+            .iter()
+            .zip(&states)
+            .map(|((_, cards), state)| if state.is_open() { cards.len() } else { 0 })
+            .collect();
         let width = board::fit_sections(
             ui.available_size() - egui::vec2(0.0, 8.0),
             &counts,
-            30.0,
+            34.0,
             150.0,
-        );
-        for (index, (title, cards)) in sections.into_iter().enumerate() {
-            ui.label(RichText::new(title).small().strong().color(theme::MUTED));
-            if cards.is_empty() && index == 0 {
-                ui.weak("Nothing on the stack");
-            }
-            self.cards(ui, cards, false, width);
-            ui.add_space(6.0);
-        }
+        )
+        .max(STACK_MIN_WIDTH);
+        egui::ScrollArea::vertical()
+            .id_salt("stack-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (index, ((title, cards), mut state)) in
+                    sections.into_iter().zip(states).enumerate()
+                {
+                    // The whole title folds the section, not only its triangle.
+                    let label =
+                        egui::Label::new(RichText::new(title).small().strong().color(theme::MUTED))
+                            .sense(egui::Sense::click());
+                    let clicked = ui
+                        .horizontal(|ui| {
+                            state.show_toggle_button(
+                                ui,
+                                egui::collapsing_header::paint_default_icon,
+                            );
+                            ui.add(label).clicked()
+                        })
+                        .inner;
+                    if clicked {
+                        state.toggle(ui);
+                    }
+                    state.show_body_unindented(ui, |ui| {
+                        if cards.is_empty() && index == 0 {
+                            ui.weak("Nothing on the stack");
+                        }
+                        self.cards(ui, cards, false, width);
+                    });
+                    state.store(ui.ctx());
+                }
+            });
     }
 
     fn legal(&self, id: Uuid) -> bool {
@@ -1284,6 +1473,42 @@ impl BoardInteraction<'_> {
             attacking: self.attackers.contains(&card.id),
             blocking: self.blockers.contains(&card.id),
             battlefield,
+        }
+    }
+
+    /// Your hand as a fan, sized to the dock's height: cards sit side by side while they fit and
+    /// overlap evenly as the hand grows. The card under the pointer lifts above its neighbours.
+    fn hand(&mut self, ui: &mut egui::Ui, cards: &[GameCard]) {
+        if cards.is_empty() {
+            ui.weak("No cards in hand");
+            return;
+        }
+        let room = ui.available_size();
+        let width = ((room.y - 10.0).max(40.0) / board::CARD_ASPECT)
+            .floor()
+            .min(200.0);
+        let size = board::slot_size(width, false);
+        let (_, area) = ui.allocate_space(room);
+        let rects: Vec<egui::Rect> = board::fan_offsets(room.x, cards.len(), size.x, 8.0)
+            .into_iter()
+            .map(|offset| {
+                egui::Rect::from_min_size(
+                    egui::pos2(area.left() + offset, area.bottom() - size.y),
+                    size,
+                )
+            })
+            .collect();
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let raised =
+            pointer.and_then(|pointer| rects.iter().rposition(|rect| rect.contains(pointer)));
+        let order = (0..cards.len())
+            .filter(|index| Some(*index) != raised)
+            .chain(raised);
+        for index in order {
+            let look = self.look(&cards[index], false);
+            if self.draw.card_at(ui, rects[index], &cards[index], look) {
+                *self.answer = Some(Answer::Choose(cards[index].id));
+            }
         }
     }
 
@@ -1309,12 +1534,9 @@ impl BoardInteraction<'_> {
         }
     }
 
-    /// One seat inside its region. A top seat reads down from its name; the bottom seat reads up
-    /// from its name, so lands face each player's edge and creatures meet in the middle.
+    /// One seat's battlefield: any opened zones at the player's edge, then the permanents. A top
+    /// seat reads down and the bottom seat reads up, so creatures meet in the middle.
     fn battlefield(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, top: bool) {
-        let local = Some(seat.id) == self.player;
-        self.seat_header(ui, seat, local);
-        self.zone_toggles(ui, seat);
         for (label, cards) in self.open_zones(ui.ctx(), seat) {
             ui.label(
                 RichText::new(label.to_uppercase())
@@ -1328,7 +1550,10 @@ impl BoardInteraction<'_> {
         self.permanents(ui, seat, top);
     }
 
-    fn seat_header(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
+    /// The player's sidebar: who they are, life, library and hand, graveyard and exile, the mana
+    /// pool, counters and designations.
+    fn seat_sidebar(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         let ring = if seat.priority {
             theme::WARNING
         } else if seat.active {
@@ -1336,106 +1561,238 @@ impl BoardInteraction<'_> {
         } else {
             theme::BORDER
         };
-        let mark = self.life.get(&seat.id).copied();
-        let player = ui.horizontal(|ui| {
-            // An avatar disc with the player's initial, ringed for the turn or priority.
-            let (disc, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
-            let painter = ui.painter().clone();
-            if seat.active || seat.priority {
-                painter.circle_filled(disc.center(), 22.0, ring.gamma_multiply(0.16));
-            }
-            painter.circle_filled(disc.center(), 18.0, theme::RAISED);
-            painter.circle_stroke(disc.center(), 18.0, egui::Stroke::new(2.0_f32, ring));
-            let initial: String = seat
-                .name
-                .chars()
-                .take(1)
-                .flat_map(char::to_uppercase)
-                .collect();
-            painter.text(
-                disc.center(),
-                egui::Align2::CENTER_CENTER,
-                initial,
-                egui::FontId::proportional(17.0),
-                theme::TEXT,
-            );
-
-            // The life total glows red or green when it changes and shows the change rising.
-            let (life, _) = ui.allocate_exact_size(egui::vec2(58.0, 40.0), egui::Sense::hover());
-            let elapsed = mark.map_or(f64::INFINITY, |mark| self.now - mark.at);
-            let glow = 1.0 - theme::ease_in(elapsed, LIFE_FLASH_SECONDS);
-            let change = mark.map_or(0, |mark| mark.change);
-            let tone = if change < 0 {
-                theme::DANGER
-            } else {
-                theme::ACCENT
-            };
-            painter.text(
-                life.left_center(),
-                egui::Align2::LEFT_CENTER,
-                seat.life.to_string(),
-                egui::FontId::proportional(28.0),
-                theme::mix(theme::TEXT, tone, glow),
-            );
-            if glow > 0.0 && change != 0 {
-                let rise = 1.0 - glow;
+        let identity = ui
+            .horizontal(|ui| {
+                // An avatar disc with the player's initial, ringed for the turn or priority.
+                let (disc, _) =
+                    ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::hover());
+                let painter = ui.painter();
+                if seat.active || seat.priority {
+                    painter.circle_filled(disc.center(), 20.0, ring.gamma_multiply(0.16));
+                }
+                painter.circle_filled(disc.center(), 17.0, theme::RAISED);
+                painter.circle_stroke(disc.center(), 17.0, egui::Stroke::new(2.0_f32, ring));
+                let initial: String = seat
+                    .name
+                    .chars()
+                    .take(1)
+                    .flat_map(char::to_uppercase)
+                    .collect();
                 painter.text(
-                    life.right_top() + egui::vec2(-4.0, 6.0 - 16.0 * rise),
-                    egui::Align2::RIGHT_TOP,
-                    format!("{change:+}"),
-                    egui::FontId::proportional(15.0),
-                    tone.gamma_multiply(glow),
+                    disc.center(),
+                    egui::Align2::CENTER_CENTER,
+                    initial,
+                    egui::FontId::proportional(16.0),
+                    theme::TEXT,
                 );
-            }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if local { "You" } else { &seat.name })
+                                .strong()
+                                .size(14.5)
+                                .color(theme::TEXT),
+                        )
+                        .truncate(),
+                    );
+                    let (state, tone) = if seat.left {
+                        ("Left the game", theme::DANGER)
+                    } else if seat.priority {
+                        ("Priority", theme::WARNING)
+                    } else if seat.active {
+                        ("Active turn", theme::ACCENT)
+                    } else if seat.human {
+                        ("Waiting", theme::MUTED)
+                    } else {
+                        ("Computer", theme::MUTED)
+                    };
+                    let state = if seat.clock > 0 {
+                        format!("{state} · {}:{:02}", seat.clock / 60, seat.clock % 60)
+                    } else {
+                        state.to_owned()
+                    };
+                    ui.label(RichText::new(state).small().color(tone));
+                });
+            })
+            .response
+            .rect;
 
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.label(
-                    RichText::new(if local { "You" } else { &seat.name })
-                        .strong()
-                        .size(15.0)
-                        .color(theme::TEXT),
+        // The life total glows red or green when it changes and shows the change rising.
+        let mark = self.life.get(&seat.id).copied();
+        let life_row = ui
+            .horizontal(|ui| {
+                let (life, _) =
+                    ui.allocate_exact_size(egui::vec2(74.0, 34.0), egui::Sense::hover());
+                let painter = ui.painter();
+                let elapsed = mark.map_or(f64::INFINITY, |mark| self.now - mark.at);
+                let glow = 1.0 - theme::ease_in(elapsed, LIFE_FLASH_SECONDS);
+                let change = mark.map_or(0, |mark| mark.change);
+                let tone = if change < 0 {
+                    theme::DANGER
+                } else {
+                    theme::ACCENT
+                };
+                painter.text(
+                    life.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    seat.life.to_string(),
+                    egui::FontId::proportional(30.0),
+                    theme::mix(theme::TEXT, tone, glow),
                 );
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    theme::pill(ui, format!("{} library", seat.library_count), theme::MUTED);
-                    theme::pill(ui, format!("{} hand", seat.hand_count), theme::MUTED);
-                    if seat.clock > 0 {
-                        theme::pill(
-                            ui,
-                            format!("{}:{:02}", seat.clock / 60, seat.clock % 60),
-                            if seat.priority {
-                                theme::WARNING
-                            } else {
-                                theme::MUTED
-                            },
-                        );
-                    }
-                    if seat.priority {
-                        theme::pill(ui, "Priority", theme::WARNING);
-                    }
-                });
-            });
-            // XMage answers deck requests for the player's own seat and computers only.
-            if self.deck_views && (local || !seat.human) {
-                ui.menu_button("Deck", |ui| {
-                    for request in [
-                        PlayerAction::ViewDeck(seat.id),
-                        PlayerAction::ViewSideboard(seat.id),
-                    ] {
-                        if ui.button(request.label()).clicked() {
-                            self.deck_request = Some(request);
-                            ui.close();
-                        }
-                    }
-                });
-            }
-        });
-        // Arrows that attack or target a player point at the avatar and life total.
+                if glow > 0.0 && change != 0 {
+                    let rise = 1.0 - glow;
+                    painter.text(
+                        life.right_top() + egui::vec2(-2.0, 4.0 - 14.0 * rise),
+                        egui::Align2::RIGHT_TOP,
+                        format!("{change:+}"),
+                        egui::FontId::proportional(14.0),
+                        tone.gamma_multiply(glow),
+                    );
+                }
+                // Other players' hands as face-down backs; XMage sends only their count.
+                if !local {
+                    hand_backs(ui, seat.hand_count);
+                }
+            })
+            .response
+            .rect;
+        // Arrows that attack or target a player point at their name and life total.
         self.draw
             .positions
             .players
-            .insert(seat.id, player.response.rect);
+            .insert(seat.id, identity.union(life_row));
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            theme::pill(ui, format!("Library {}", seat.library_count), theme::MUTED);
+            theme::pill(ui, format!("Hand {}", seat.hand_count), theme::MUTED);
+        });
+        self.zone_toggles(ui, seat);
+        self.mana_pool(ui, seat, local);
+
+        let mut marks: Vec<(String, Color32)> = seat
+            .counters
+            .iter()
+            .map(|(name, count)| {
+                let tone = match name.to_lowercase().as_str() {
+                    "poison" => theme::DANGER,
+                    "energy" => theme::WARNING,
+                    "experience" => theme::INFO,
+                    _ => theme::MUTED,
+                };
+                (format!("{} {count}", title_word(name)), tone)
+            })
+            .collect();
+        if seat.monarch {
+            marks.push(("👑 Monarch".into(), theme::WARNING));
+        }
+        if seat.initiative {
+            marks.push(("Initiative".into(), theme::ACCENT));
+        }
+        marks.extend(
+            seat.designations
+                .iter()
+                .map(|name| (name.clone(), theme::INFO)),
+        );
+        if seat.wins_needed > 1 {
+            marks.push((
+                format!("Wins {}/{}", seat.wins, seat.wins_needed),
+                theme::TEXT,
+            ));
+        }
+        if !marks.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                for (text, tone) in marks {
+                    theme::pill(ui, text, tone);
+                }
+            });
+        }
+        // XMage answers deck requests for the player's own seat and computers only.
+        if self.deck_views && (local || !seat.human) {
+            ui.menu_button("Deck", |ui| {
+                for request in [
+                    PlayerAction::ViewDeck(seat.id),
+                    PlayerAction::ViewSideboard(seat.id),
+                ] {
+                    if ui.button(request.label()).clicked() {
+                        self.deck_request = Some(request);
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
+
+    /// The mana pool as six coloured discs with their amounts. While XMage asks you to pay, a
+    /// colour you hold breathes and a click spends it.
+    fn mana_pool(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (index, color) in ManaColor::ALL.into_iter().enumerate() {
+                let count = seat.mana[index];
+                let mana = Answer::Mana(color);
+                let payable = local
+                    && count > 0
+                    && self
+                        .prompt
+                        .zip(self.player)
+                        .is_some_and(|(prompt, player)| {
+                            prompt.kind.accepts(&mana, &prompt.view, player)
+                        });
+                let sense = if payable {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                };
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), sense);
+                let painter = ui.painter();
+                let fill = mana_fill(color);
+                if payable {
+                    let breath = 0.5 + 0.5 * (self.now * 4.0).sin() as f32;
+                    painter.circle_filled(
+                        rect.center(),
+                        11.5,
+                        theme::ACCENT.gamma_multiply(0.25 + 0.35 * breath),
+                    );
+                }
+                painter.circle_filled(
+                    rect.center(),
+                    9.5,
+                    if count > 0 {
+                        fill
+                    } else {
+                        fill.gamma_multiply(0.18)
+                    },
+                );
+                painter.circle_stroke(
+                    rect.center(),
+                    9.5,
+                    egui::Stroke::new(1.0_f32, Color32::from_black_alpha(120)),
+                );
+                let (text, ink) = if count > 0 {
+                    (count.to_string(), Color32::from_rgb(16, 18, 22))
+                } else {
+                    (color.symbol().to_owned(), Color32::from_white_alpha(90))
+                };
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(11.5),
+                    ink,
+                );
+                let hint = format!(
+                    "{} mana: {count}{}",
+                    title_word(color.name()),
+                    if payable { " · click to pay" } else { "" }
+                );
+                if response.on_hover_text(hint).clicked() && payable {
+                    *self.answer = Some(mana);
+                }
+            }
+        });
     }
 
     fn permanents(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, top: bool) {
@@ -1513,8 +1870,8 @@ impl BoardInteraction<'_> {
     }
 
     fn zone_toggles(&mut self, ui: &mut egui::Ui, seat: &GamePlayer) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             for (label, cards) in Self::zones(seat) {
                 let id = zone_id(seat.id, label);
                 let opened = ui
@@ -1522,7 +1879,7 @@ impl BoardInteraction<'_> {
                     .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
                 let toggle = ui.add_enabled(
                     !cards.is_empty(),
-                    egui::Button::new(RichText::new(format!("{label} · {}", cards.len())).small())
+                    egui::Button::new(RichText::new(format!("{label} {}", cards.len())).small())
                         .selected(opened)
                         .corner_radius(99),
                 );
@@ -1557,7 +1914,7 @@ fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) {
     });
 }
 
-/// The turn's steps as a track with a highlight that slides to the current step.
+/// The turn's steps as a track with the current step highlighted.
 fn phase_strip(ui: &mut egui::Ui, step: &str) {
     const STEPS: [(&str, &str); 11] = [
         ("UNTAP", "Untap"),
@@ -1608,23 +1965,8 @@ fn phase_strip(ui: &mut egui::Ui, step: &str) {
         left += width;
     }
     let current = STEPS.iter().position(|(value, _)| *value == displayed);
-    // The highlight slides within the track. Animating its offset from the track's left edge,
-    // not its screen position, keeps it settled wherever the row places the track.
-    let highlight = current.map(|index| {
-        let id = ui.id().with("phase-highlight");
-        let offset = ui.ctx().animate_value_with_time(
-            id.with("offset"),
-            slots[index].left() - track.left(),
-            0.25,
-        );
-        let width = ui
-            .ctx()
-            .animate_value_with_time(id.with("width"), slots[index].width(), 0.25);
-        egui::Rect::from_min_size(
-            egui::pos2(track.left() + offset, track.top()),
-            egui::vec2(width, track.height()),
-        )
-    });
+    // The highlight sits on the current step; the window stays still, so it doesn't slide.
+    let highlight = current.map(|index| slots[index]);
     if let Some(pill) = highlight {
         painter.rect_filled(
             pill.expand(2.0),
@@ -1633,9 +1975,8 @@ fn phase_strip(ui: &mut egui::Ui, step: &str) {
         );
         painter.rect_filled(pill, 99.0_f32, theme::ACCENT);
     }
-    // A label turns dark only while the sliding highlight sits under it.
-    for (galley, slot) in galleys.into_iter().zip(&slots) {
-        let covered = highlight.is_some_and(|pill| pill.contains(slot.center()));
+    for (index, (galley, slot)) in galleys.into_iter().zip(&slots).enumerate() {
+        let covered = current == Some(index);
         let color = if covered {
             theme::BACKGROUND
         } else {
@@ -1643,4 +1984,105 @@ fn phase_strip(ui: &mut egui::Ui, step: &str) {
         };
         painter.galley(slot.min + padding, galley, color);
     }
+}
+
+/// A rounded card in the right column, matching the seats' corners.
+fn column_card(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, 14.0_f32, theme::SURFACE);
+    painter.rect_stroke(
+        rect,
+        14.0_f32,
+        egui::Stroke::new(1.0_f32, theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// A small fan of face-down card backs, one per card in a player's hand (up to seven).
+fn hand_backs(ui: &mut egui::Ui, count: i64) {
+    let shown = usize::try_from(count.clamp(0, 7)).unwrap_or(0);
+    if shown == 0 {
+        return;
+    }
+    let back = egui::vec2(15.0, 21.0);
+    let step = 8.0;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(back.x + step * (shown - 1) as f32, 34.0),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter();
+    for index in 0..shown {
+        let card = egui::Rect::from_min_size(
+            egui::pos2(
+                rect.left() + step * index as f32,
+                rect.center().y - back.y / 2.0,
+            ),
+            back,
+        );
+        // A dark edge separates each back from the one beneath it.
+        painter.rect_filled(card.expand(1.0), 3.0_f32, Color32::from_black_alpha(160));
+        painter.rect_filled(card, 2.5_f32, Color32::from_rgb(86, 58, 36));
+        painter.rect_stroke(
+            card.shrink(2.0),
+            1.5_f32,
+            egui::Stroke::new(1.0_f32, Color32::from_rgb(186, 140, 80)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The glass panel under a seat or the dock, outlined in the accent for the active player.
+fn glass(painter: &egui::Painter, rect: egui::Rect, active: bool) {
+    painter.rect_filled(rect, 14.0_f32, Color32::from_black_alpha(70));
+    painter.rect_stroke(
+        rect,
+        14.0_f32,
+        egui::Stroke::new(
+            1.0_f32,
+            if active {
+                theme::ACCENT.gamma_multiply(0.5)
+            } else {
+                Color32::from_white_alpha(18)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+}
+
+fn mana_fill(color: ManaColor) -> Color32 {
+    match color {
+        ManaColor::White => Color32::from_rgb(246, 238, 206),
+        ManaColor::Blue => Color32::from_rgb(110, 172, 236),
+        ManaColor::Black => Color32::from_rgb(168, 156, 166),
+        ManaColor::Red => Color32::from_rgb(238, 118, 96),
+        ManaColor::Green => Color32::from_rgb(112, 194, 128),
+        ManaColor::Colorless => Color32::from_rgb(196, 198, 206),
+    }
+}
+
+/// "POISON" or "poison" as "Poison".
+fn title_word(word: &str) -> String {
+    let lower = word.to_lowercase();
+    let mut characters = lower.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// A card anywhere in the game view or the current prompt, by id.
+fn find_card<'a>(view: &'a GameView, prompt: Option<&'a Prompt>, id: Uuid) -> Option<&'a GameCard> {
+    let seats = view.players.iter().flat_map(|seat| {
+        seat.battlefield
+            .iter()
+            .chain(&seat.graveyard)
+            .chain(&seat.exile)
+            .chain(&seat.command)
+            .chain(&seat.sideboard)
+    });
+    view.hand
+        .iter()
+        .chain(&view.stack)
+        .chain(seats)
+        .chain(view.zones.iter().flat_map(|zone| &zone.cards))
+        .chain(prompt.into_iter().flat_map(Prompt::cards))
+        .find(|card| card.id == id)
 }

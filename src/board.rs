@@ -14,11 +14,14 @@ use uuid::Uuid;
 
 use crate::card_images::CardImages;
 use crate::game::{GameCard, GamePlayer, GameView};
+use crate::keywords;
 use crate::motion::Motion;
 use crate::theme;
 
 /// Scryfall's card images are 488 × 680, and cards keep that shape so pictures never stretch.
 pub const CARD_ASPECT: f32 = 680.0 / 488.0;
+/// A printed card's corner radius as a share of its width.
+pub const CORNER_RADIUS: f32 = 0.045;
 const PILE_LIMIT: usize = 5;
 /// Each card in a pile moves right and down by these fractions of the card's size.
 const PILE_STEP: Vec2 = Vec2::new(0.07, 0.10);
@@ -39,6 +42,9 @@ pub struct Positions {
     pub cards: HashMap<Uuid, Rect>,
     pub players: HashMap<Uuid, Rect>,
     pub hovered: Option<Uuid>,
+    /// The card the player asked to inspect this frame, with a right-click or a click on a card
+    /// that isn't a choice.
+    pub inspected: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -152,13 +158,10 @@ impl CardDraw<'_> {
         let placed = self.motion.place(card.id, target);
         let rect = placed.rect;
         let tapped = look.battlefield && card.tapped;
-        let sense = if look.selectable {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
+        // Every card takes clicks: a legal choice is chosen, any other card opens the
+        // inspector, and a right-click always does.
         let id = ui.id().with(("card", card.id));
-        let response = ui.interact(rect, id, sense);
+        let response = ui.interact(rect, id, Sense::click());
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, look.selectable, &card.name)
         });
@@ -188,9 +191,16 @@ impl CardDraw<'_> {
             let time = context.input(|input| input.time);
             paint_card(&painter, &pose, card, look, texture.as_ref(), lift, time);
         }
-        let clicked = look.selectable && response.clicked();
-        response.on_hover_ui(|ui| details(ui, card, texture.as_ref()));
-        clicked
+        let chosen = look.selectable && response.clicked();
+        if response.secondary_clicked() || (response.clicked() && !look.selectable) {
+            self.positions.inspected = Some(card.id);
+        }
+        // The card's text follows after the pointer rests on it a moment.
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(300.0);
+            card_text(ui, card);
+        });
+        chosen
     }
 
     /// Draws a pile or a host with its attachments in the area `flow` gave the slot.
@@ -218,8 +228,6 @@ impl CardDraw<'_> {
 pub const FIT_WIDTHS: std::ops::RangeInclusive<f32> = 24.0..=240.0;
 /// Space inside a seat's region around its content.
 pub const SEAT_MARGIN: f32 = 12.0;
-/// A seat's name line with the avatar, its zone line, and the spacing around them.
-const SEAT_CHROME: f32 = 48.0 + 32.0 + 12.0;
 /// Spacing after each row of permanents.
 const ROW_CHROME: f32 = 12.0;
 /// The title over an opened zone and the spacing after it.
@@ -263,17 +271,16 @@ pub fn seat_regions(area: Rect, seats: usize, gap: f32) -> Vec<Rect> {
         .collect()
 }
 
-/// The height one seat's content needs at a card width: name and zone lines, permanent rows,
-/// and the cards of any opened zone.
+/// The height a seat's battlefield needs at a card width: its permanent rows and the cards of
+/// any opened zone. The player's name, life and counts sit in the seat's sidebar.
 pub fn seat_height(
     width: f32,
-    area_width: f32,
+    inner: f32,
     seat: &GamePlayer,
     top: bool,
     open_zones: &[usize],
     role: &impl Fn(Uuid) -> u8,
 ) -> f32 {
-    let inner = area_width - 2.0 * SEAT_MARGIN;
     let permanents: f32 = rows(seat, top, role)
         .iter()
         .map(|row| {
@@ -288,7 +295,7 @@ pub fn seat_height(
             ZONE_CHROME + flow_rects(inner, &sizes, Vec2::new(8.0, 10.0)).1
         })
         .sum();
-    2.0 * SEAT_MARGIN + SEAT_CHROME + permanents.max(18.0) + zones
+    permanents.max(18.0) + zones
 }
 
 /// The largest card width, in steps of two points, whose content fits `available`.
@@ -315,6 +322,16 @@ pub fn fit_sections(area: Vec2, counts: &[usize], title: f32, largest: f32) -> f
             })
             .sum()
     })
+}
+
+/// Left offsets for a hand of `count` cards in `available` width: side by side with `gap`
+/// when they fit, otherwise overlapping evenly so the last card ends at the edge.
+pub fn fan_offsets(available: f32, count: usize, width: f32, gap: f32) -> Vec<f32> {
+    if count <= 1 {
+        return vec![0.0; count];
+    }
+    let step = ((available - width) / (count - 1) as f32).clamp(12.0, width + gap);
+    (0..count).map(|index| index as f32 * step).collect()
 }
 
 /// Places boxes left to right in lines that wrap at `width`, each aligned to the bottom of
@@ -380,12 +397,7 @@ fn paint_card(
     if card.face_down {
         paint_back(painter, bounds);
     } else if let Some(texture) = texture {
-        let mut mesh = Mesh::with_texture(texture.id());
-        mesh.add_rect_with_uv(
-            pose.upright,
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        let mut mesh = picture_mesh(texture.id(), pose.upright);
         mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
         painter.add(Shape::mesh(mesh));
     } else {
@@ -408,6 +420,9 @@ fn paint_card(
                 Stroke::new(width * 0.03, Color32::from_white_alpha(200)),
             );
         }
+    }
+    if look.battlefield && !card.face_down {
+        keyword_row(painter, pose, &keywords::of_card(card));
     }
     let loyalty = card.stats.ends_with("loyalty");
     for (index, (name, count)) in card
@@ -488,6 +503,97 @@ fn paint_card(
             theme::mix(theme::ACCENT, Color32::WHITE, 0.35 * lift).gamma_multiply(breath),
         );
     }
+}
+
+/// A permanent's keywords as round icons along the lower frame, above the artist strip and
+/// left of the power and toughness. Gained keywords are ringed in blue, as in MTG Arena; an
+/// ellipsis stands for those that don't fit.
+fn keyword_row(painter: &egui::Painter, pose: &Pose, found: &[keywords::Found]) {
+    if found.is_empty() {
+        return;
+    }
+    let width = pose.upright.width();
+    let size = (width * 0.17).clamp(11.0, 24.0);
+    let step = size + 2.0;
+    let room = ((width * 0.62 / step).floor() as usize).max(1);
+    let shown = if found.len() > room {
+        room - 1
+    } else {
+        found.len()
+    };
+    let center = |index: usize| {
+        pose.point(
+            (width * 0.06 + size / 2.0 + index as f32 * step) / width,
+            0.80,
+        )
+    };
+    let font = FontId::proportional(size * 0.62);
+    let disc = |index: usize, glyph: &str, color: Color32, ring: Stroke| {
+        let at = center(index);
+        painter.circle_filled(at, size / 2.0 + 1.0, Color32::from_black_alpha(90));
+        painter.circle_filled(
+            at,
+            size / 2.0,
+            Color32::from_rgba_unmultiplied(18, 24, 33, 235),
+        );
+        painter.circle_stroke(at, size / 2.0 - ring.width / 2.0, ring);
+        painter.text(at, Align2::CENTER_CENTER, glyph, font.clone(), color);
+    };
+    for (index, found) in found.iter().take(shown).enumerate() {
+        let ring = if found.gained {
+            Stroke::new(2.0_f32, theme::INFO)
+        } else {
+            Stroke::new(1.0_f32, found.keyword.color.gamma_multiply(0.6))
+        };
+        disc(index, found.keyword.glyph, found.keyword.color, ring);
+    }
+    if found.len() > shown {
+        disc(
+            shown,
+            "…",
+            theme::TEXT,
+            Stroke::new(1.0_f32, Color32::from_white_alpha(70)),
+        );
+    }
+}
+
+/// A card picture as a rounded rectangle, so the corners of the scanned card don't show. The
+/// mesh turns with the card, which egui's rounded image shapes can't.
+fn picture_mesh(texture: egui::TextureId, rect: Rect) -> Mesh {
+    const STEPS: usize = 5;
+    let radius = rect.width() * CORNER_RADIUS;
+    let uv = |point: Pos2| {
+        pos2(
+            (point.x - rect.left()) / rect.width(),
+            (point.y - rect.top()) / rect.height(),
+        )
+    };
+    let mut mesh = Mesh::with_texture(texture);
+    let vertex = |point: Pos2| egui::epaint::Vertex {
+        pos: point,
+        uv: uv(point),
+        color: Color32::WHITE,
+    };
+    mesh.vertices.push(vertex(rect.center()));
+    // Corners clockwise from the top right, each a quarter circle.
+    let corners = [
+        (rect.right_top() + vec2(-radius, radius), -FRAC_PI_2),
+        (rect.right_bottom() + vec2(-radius, -radius), 0.0),
+        (rect.left_bottom() + vec2(radius, -radius), FRAC_PI_2),
+        (rect.left_top() + vec2(radius, radius), std::f32::consts::PI),
+    ];
+    for (center, start) in corners {
+        for step in 0..=STEPS {
+            let angle = start + FRAC_PI_2 * step as f32 / STEPS as f32;
+            mesh.vertices
+                .push(vertex(center + radius * vec2(angle.cos(), angle.sin())));
+        }
+    }
+    let rim = mesh.vertices.len() as u32 - 1;
+    for index in 1..=rim {
+        mesh.add_triangle(0, index, index % rim + 1);
+    }
+    mesh
 }
 
 fn stats_badge(stats: &str) -> Option<(String, Color32)> {
@@ -586,14 +692,9 @@ fn paint_text_card(painter: &egui::Painter, rect: Rect, card: &GameCard) {
     }
 }
 
-fn details(ui: &mut egui::Ui, card: &GameCard, texture: Option<&TextureHandle>) {
-    ui.set_max_width(270.0);
-    if let Some(texture) = texture {
-        ui.image((
-            texture.id(),
-            Vec2::new(250.0, (250.0 * CARD_ASPECT).round()),
-        ));
-    }
+/// A card's text: name, types, cost, rules, its keywords explained, and its state. The tooltip
+/// and the inspector both show it.
+pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     ui.strong(&card.name);
     let types = if card.type_line.is_empty() {
         &card.types
@@ -605,12 +706,41 @@ fn details(ui: &mut egui::Ui, card: &GameCard, texture: Option<&TextureHandle>) 
             ui.label(line);
         }
     }
+    let found = keywords::of_card(card);
+    if !found.is_empty() {
+        ui.add_space(2.0);
+        for found in &found {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    egui::RichText::new(found.keyword.glyph)
+                        .color(found.keyword.color)
+                        .size(15.0),
+                );
+                let title = egui::RichText::new(&found.text).strong();
+                ui.label(if found.gained {
+                    title.color(theme::INFO)
+                } else {
+                    title
+                });
+                let meaning = if found.gained {
+                    format!("{} Gained.", found.keyword.meaning)
+                } else {
+                    found.keyword.meaning.to_owned()
+                };
+                ui.label(egui::RichText::new(meaning).weak());
+            });
+        }
+    }
     let mut facts = Vec::new();
     if !card.set.is_empty() {
         facts.push(format!("{} #{}", card.set, card.number));
     }
     if !card.stats.is_empty() {
         facts.push(card.stats.clone());
+    }
+    if card.tapped {
+        facts.push("Tapped".into());
     }
     if card.damage > 0 {
         facts.push(format!("{} damage marked", card.damage));
@@ -1161,14 +1291,14 @@ mod tests {
             let seat = &seat;
             move |width, area| seat_height(width, area, seat, true, zones, &|_| 0)
         };
-        let roomy = fit_width(Vec2::new(2400.0, 500.0), measure(&[]));
+        let roomy = fit_width(Vec2::new(2400.0, 400.0), measure(&[]));
         let tight = fit_width(Vec2::new(1200.0, 350.0), measure(&[]));
         assert!(roomy > tight, "{roomy} > {tight}");
-        assert!(measure(&[])(roomy, 2400.0) <= 500.0);
-        assert!(roomy == *FIT_WIDTHS.end() || measure(&[])(roomy + 2.0, 2400.0) > 500.0);
+        assert!(measure(&[])(roomy, 2400.0) <= 400.0);
+        assert!(roomy == *FIT_WIDTHS.end() || measure(&[])(roomy + 2.0, 2400.0) > 400.0);
         // Opening a graveyard of ten cards shrinks the board's cards to keep it all visible.
-        let with_graveyard = fit_width(Vec2::new(2400.0, 500.0), measure(&[10]));
-        assert!(measure(&[10])(with_graveyard, 2400.0) <= 500.0);
+        let with_graveyard = fit_width(Vec2::new(2400.0, 400.0), measure(&[10]));
+        assert!(measure(&[10])(with_graveyard, 2400.0) <= 400.0);
         assert!(with_graveyard < roomy, "{with_graveyard} < {roomy}");
         assert_eq!(
             fit_width(Vec2::new(300.0, 50.0), measure(&[])),
@@ -1217,6 +1347,35 @@ mod tests {
         let curve = arrow_curve(Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0));
         assert_eq!(bezier(&curve, 0.0), Pos2::new(0.0, 0.0));
         assert_eq!(bezier(&curve, 1.0), Pos2::new(100.0, 0.0));
+    }
+
+    #[test]
+    fn pictures_keep_their_rectangle_with_rounded_corners() {
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 139.0));
+        let mesh = picture_mesh(egui::TextureId::default(), rect);
+        let bounds = mesh.calc_bounds();
+        assert!((bounds.min - rect.min).length() < 0.01 && (bounds.max - rect.max).length() < 0.01);
+        // Every rim point maps to its own place in the picture, and none sits in a corner.
+        for vertex in &mesh.vertices {
+            let expected = pos2(
+                (vertex.pos.x - rect.left()) / rect.width(),
+                (vertex.pos.y - rect.top()) / rect.height(),
+            );
+            assert!((vertex.uv - expected).length() < 1e-5);
+            assert!(vertex.pos.distance(rect.left_top()) > 1.0);
+        }
+        assert_eq!(mesh.indices.len() % 3, 0);
+    }
+
+    #[test]
+    fn a_crowded_hand_overlaps_instead_of_shrinking() {
+        assert_eq!(fan_offsets(1000.0, 3, 100.0, 8.0), vec![0.0, 108.0, 216.0]);
+        // Ten cards of 100 in 640 points overlap evenly and end exactly at the edge.
+        let crowded = fan_offsets(640.0, 10, 100.0, 8.0);
+        assert_eq!(crowded.len(), 10);
+        assert!((crowded[9] + 100.0 - 640.0).abs() < 0.01);
+        assert_eq!(fan_offsets(640.0, 1, 100.0, 8.0), vec![0.0]);
+        assert!(fan_offsets(640.0, 0, 100.0, 8.0).is_empty());
     }
 
     #[test]

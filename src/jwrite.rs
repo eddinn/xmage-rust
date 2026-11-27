@@ -989,6 +989,18 @@ mod tests {
     class!(TEST_PLAYER, "mage.view.PlayerView", 1, None, 2, {
         "controlled": "Z", "hasLeft": "Z", "life": "I", "wins": "I", "name": "Ljava/lang/String;",
     });
+    class!(TEST_SEAT, "mage.view.PlayerView", 1, None, 2, {
+        "handCount": "I", "hasLeft": "Z", "initiative": "Z", "isHuman": "Z", "libraryCount": "I",
+        "life": "I", "monarch": "Z", "wins": "I", "winsNeeded": "I",
+        "battlefield": "Ljava/util/Map;", "commandList": "Ljava/util/List;",
+        "counters": "Ljava/util/List;", "designationNames": "Ljava/util/List;",
+        "exile": "Lmage/view/CardsView;", "graveyard": "Lmage/view/CardsView;",
+        "manaPool": "Lmage/view/ManaPoolView;", "name": "Ljava/lang/String;",
+        "playerId": "Ljava/util/UUID;", "sideboard": "Lmage/view/CardsView;",
+    });
+    class!(TEST_COUNTER, "mage.view.CounterView", 1, None, 2, {
+        "count": "I", "name": "Ljava/lang/String;",
+    });
     class!(TEST_GAME_END, "mage.view.GameEndView", 1, None, 2, {
         "won": "Z", "wins": "I", "winsNeeded": "I", "additionalInfo": "Ljava/lang/String;",
         "endTime": "Ljava/util/Date;", "gameInfo": "Ljava/lang/String;",
@@ -1017,6 +1029,61 @@ mod tests {
         callback.write(&mut bytes)?;
         let value = Reader::new(bytes.as_slice())?.read_object()?;
         crate::wire::decode_callback(&value)?.context("callback was ignored")
+    }
+
+    #[test]
+    fn player_views_carry_counters_designations_and_match_wins() -> Result<()> {
+        let counter = |name, count| {
+            record(
+                &TEST_COUNTER,
+                vec![("count", Int(count)), ("name", Text(name))],
+            )
+        };
+        let seat = record(
+            &TEST_SEAT,
+            vec![
+                ("handCount", Int(5)),
+                ("hasLeft", Bool(false)),
+                ("initiative", Bool(true)),
+                ("isHuman", Bool(true)),
+                ("libraryCount", Int(40)),
+                ("life", Int(17)),
+                ("monarch", Bool(true)),
+                ("wins", Int(1)),
+                ("winsNeeded", Int(2)),
+                ("battlefield", Out::Null),
+                ("commandList", array_list(Vec::new())),
+                (
+                    "counters",
+                    array_list(vec![counter("poison", 3), counter("energy", 2)]),
+                ),
+                (
+                    "designationNames",
+                    array_list(vec![Text("City's Blessing")]),
+                ),
+                ("exile", Out::Null),
+                ("graveyard", Out::Null),
+                ("manaPool", Out::Null),
+                ("name", Text("Host")),
+                ("playerId", uuid(uuid::Uuid::from_u64_pair(5, 6))),
+                ("sideboard", Out::Null),
+            ],
+        );
+        let mut bytes = STREAM_HEADER.to_vec();
+        seat.write(&mut bytes)?;
+        let value = Reader::new(bytes.as_slice())?.read_object()?;
+        let seat = crate::game::GamePlayer::decode(&value)?;
+        assert_eq!(
+            seat.counters,
+            vec![("poison".to_owned(), 3), ("energy".to_owned(), 2)]
+        );
+        assert_eq!(seat.designations, vec!["City's Blessing".to_owned()]);
+        assert!(seat.monarch && seat.initiative && !seat.left && seat.human);
+        assert_eq!(
+            (seat.wins, seat.wins_needed, seat.life, seat.hand_count),
+            (1, 2, 17, 5)
+        );
+        Ok(())
     }
 
     #[test]

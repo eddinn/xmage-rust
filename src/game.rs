@@ -397,6 +397,16 @@ pub struct GamePlayer {
     pub priority: bool,
     pub undo_available: bool,
     pub skip: Option<PlayerAction>,
+    /// Player counters, such as poison or energy.
+    pub counters: Vec<(String, i64)>,
+    /// Games won in the match, and the wins needed when the match has more than one game.
+    pub wins: i64,
+    pub wins_needed: i64,
+    pub monarch: bool,
+    pub initiative: bool,
+    /// Other designations XMage names, such as "City's Blessing".
+    pub designations: Vec<String>,
+    pub left: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -416,6 +426,8 @@ pub struct GameCard {
     /// Supertypes, card types and subtypes, such as "Legendary Creature — Human Soldier".
     pub type_line: String,
     pub rules: String,
+    /// A permanent's rules as printed, to tell which abilities it gained.
+    pub original_rules: Option<String>,
     pub tapped: bool,
     pub summoning_sickness: bool,
     pub stats: String,
@@ -557,7 +569,7 @@ impl GameView {
 }
 
 impl GamePlayer {
-    fn decode(value: &Value) -> Result<Self> {
+    pub(crate) fn decode(value: &Value) -> Result<Self> {
         ensure!(
             value.class_name() == "mage.view.PlayerView",
             "expected an XMage PlayerView"
@@ -591,6 +603,22 @@ impl GamePlayer {
             skip: PlayerAction::SKIPS
                 .into_iter()
                 .find(|action| field_bool(value, action.passed_field())),
+            counters: counter_list(value),
+            wins: field_number(value, "wins"),
+            wins_needed: field_number(value, "winsNeeded"),
+            monarch: field_bool(value, "monarch"),
+            initiative: field_bool(value, "initiative"),
+            designations: value
+                .field("designationNames")
+                .and_then(Value::list_items)
+                .map(|items| {
+                    items
+                        .filter_map(|item| item.text().ok())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            left: field_bool(value, "hasLeft"),
         })
     }
 }
@@ -838,20 +866,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         (_, _, _, defense) if !defense.is_empty() => format!("{defense} defense"),
         _ => String::new(),
     };
-    let counters = card
-        .field("counters")
-        .and_then(Value::list_items)
-        .map(|items| {
-            items
-                .map(|counter| {
-                    (
-                        field_text(counter, "name").to_owned(),
-                        field_number(counter, "count"),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let counters = counter_list(card);
     let name = plain_text(&name);
     let art_name = plain_text(art_name);
     let this = if art_name.is_empty() {
@@ -860,6 +875,13 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         &art_name
     };
     let rules = rules_text(&listed("rules", "\n"), this);
+    // A permanent carries the card as printed, before effects changed it; it is missing for
+    // cards the viewer may not see.
+    let original_rules = card
+        .field("original")
+        .ok()
+        .filter(|original| !hidden && !matches!(original, Value::Null))
+        .map(|original| rules_text(&text_list(original, "rules", "\n"), this));
     GameCard {
         id,
         name,
@@ -882,6 +904,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         },
         types,
         rules,
+        original_rules,
         tapped: field_bool(card, "tapped"),
         summoning_sickness: field_bool(card, "summoningSickness"),
         stats,
@@ -1116,6 +1139,24 @@ fn field_uuid(value: &Value, field: &str) -> Option<Uuid> {
     value.field(field).and_then(read_uuid).ok()
 }
 
+/// XMage's `CounterView` list on a card or player, as names and counts.
+fn counter_list(value: &Value) -> Vec<(String, i64)> {
+    value
+        .field("counters")
+        .and_then(Value::list_items)
+        .map(|items| {
+            items
+                .map(|counter| {
+                    (
+                        field_text(counter, "name").to_owned(),
+                        field_number(counter, "count"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn text_list(value: &Value, field: &str, separator: &str) -> String {
     value
         .field(field)
@@ -1168,7 +1209,7 @@ fn decode_entities(text: &str) -> String {
             "bull" => Some('•'),
             "minus" => Some('−'),
             "times" => Some('×'),
-            "rarr" => Some('→'),
+            "rarr" => Some('➡'),
             _ => name.strip_prefix('#').and_then(|number| {
                 match number.strip_prefix(['x', 'X']) {
                     Some(hex) => u32::from_str_radix(hex, 16).ok(),

@@ -1701,9 +1701,9 @@ impl Lobby {
                         ui.label(format!("Seat {}    {player}{you}", index + 1));
                         if waiting.owner && table.is_waiting() {
                             for (label, neighbor) in [
-                                ("↑", index.checked_sub(1)),
+                                ("⏶", index.checked_sub(1)),
                                 (
-                                    "↓",
+                                    "⏷",
                                     (index + 1 < details.players.len()).then_some(index + 1),
                                 ),
                             ] {
