@@ -372,6 +372,8 @@ pub struct GamePreferences {
     pub auto_target_level: u8,
     /// Whether XMage asks for the order of cards put into a graveyard together.
     pub graveyard_order: bool,
+    /// Your flag, which XMage shows other players beside your name.
+    pub flag: crate::flags::Flag,
 }
 
 impl Default for GamePreferences {
@@ -397,6 +399,7 @@ impl Default for GamePreferences {
             allow_hand_requests: true,
             auto_target_level: 1,
             graveyard_order: false,
+            flag: crate::flags::Flag::default(),
         }
     }
 }
@@ -574,6 +577,8 @@ pub struct GamePlayer {
     /// Other designations XMage names, such as "City's Blessing".
     pub designations: Vec<String>,
     pub left: bool,
+    /// The player's flag code from their user data, as the stock seat shows it.
+    pub flag: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -771,6 +776,11 @@ impl GamePlayer {
         Ok(Self {
             id: read_uuid(value.field("playerId")?)?,
             name: value.field("name")?.text()?.to_owned(),
+            flag: value
+                .field("userData")
+                .ok()
+                .map(|data| field_text(data, "flagName").to_owned())
+                .unwrap_or_default(),
             human: field_bool(value, "isHuman"),
             life: value.field("life")?.integer()?,
             library_count: value.field("libraryCount")?.integer()?,

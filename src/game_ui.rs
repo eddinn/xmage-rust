@@ -3990,15 +3990,19 @@ fn clock(seat: &GamePlayer, elapsed: f64) -> Option<(i64, bool)> {
 fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, elapsed: f64) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        ui.add(
-            egui::Label::new(
-                RichText::new(if local { "You" } else { &seat.name })
-                    .strong()
-                    .size(14.5)
-                    .color(theme::TEXT),
-            )
-            .truncate(),
-        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(if local { "You" } else { &seat.name })
+                        .strong()
+                        .size(14.5)
+                        .color(theme::TEXT),
+                )
+                .truncate(),
+            );
+            crate::flags::show(ui, &seat.flag);
+        });
         let (state, tone) = if seat.left {
             ("Left the game", theme::DANGER)
         } else if seat.priority {

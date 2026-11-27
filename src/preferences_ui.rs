@@ -91,6 +91,8 @@ impl PreferencesScreen {
                      them. The turn line in a game changes the stops too.",
                 );
                 ui.add_space(4.0);
+                flag_choice(ui, &mut game.flag);
+                ui.add_space(4.0);
                 game_preferences_form(ui, &mut game);
                 ui.separator();
                 ui.label(RichText::new("On this device").strong());
@@ -400,6 +402,53 @@ fn unbound(bindings: Vec<Binding>, binding: Binding) -> Vec<Binding> {
         .into_iter()
         .filter(|kept| *kept != binding)
         .collect()
+}
+
+/// Your flag, chosen from the stock client's list with a field to find one; XMage shows it to
+/// other players beside your name.
+fn flag_choice(ui: &mut egui::Ui, flag: &mut crate::flags::Flag) {
+    ui.horizontal(|ui| {
+        ui.label("Your flag");
+        egui::ComboBox::from_id_salt("preferences-flag")
+            .selected_text(flag.name())
+            .height(320.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                let id = ui.make_persistent_id("preferences-flag-find");
+                let mut find: String = ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut find)
+                        .hint_text("Find a country")
+                        .desired_width(f32::INFINITY),
+                );
+                if !field.has_focus() && find.is_empty() {
+                    field.request_focus();
+                }
+                let needle = find.trim().to_lowercase();
+                let before = *flag;
+                for (name, code) in crate::flags::FLAGS {
+                    if !needle.is_empty()
+                        && !name.to_lowercase().contains(&needle)
+                        && code != needle
+                    {
+                        continue;
+                    }
+                    if let Some(choice) = crate::flags::Flag::from_code(code) {
+                        ui.selectable_value(flag, choice, name);
+                    }
+                }
+                if *flag != before {
+                    find.clear();
+                    ui.close();
+                }
+                ui.data_mut(|data| data.insert_temp(id, find));
+            });
+        ui.label(
+            RichText::new("Shown to other players beside your name.")
+                .small()
+                .color(theme::palette().muted),
+        );
+    });
 }
 
 #[cfg(test)]

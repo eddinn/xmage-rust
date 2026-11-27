@@ -1740,10 +1740,13 @@ impl Lobby {
                     .iter()
                     .filter(|player| player.name.to_lowercase().contains(&query))
                 {
-                    ui.label(&player.name).on_hover_text(format!(
-                        "Matches · {}\nTournaments · {}",
-                        player.match_history, player.tournament_history
-                    ));
+                    ui.horizontal(|ui| {
+                        ui.label(&player.name).on_hover_text(format!(
+                            "Matches · {}\nTournaments · {}",
+                            player.match_history, player.tournament_history
+                        ));
+                        crate::flags::show(ui, &player.flag);
+                    });
                     ui.label(&player.activity);
                     ui.label(if player.constructed_rating > 0 {
                         player.constructed_rating.to_string()
@@ -2359,6 +2362,9 @@ impl Lobby {
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(format!("Seat {}    {player}{you}", index + 1));
+                        if let Some(flag) = details.flags.get(index) {
+                            crate::flags::show(ui, flag);
+                        }
                         if waiting.owner && table.is_waiting() {
                             for (label, neighbor) in [
                                 ("⏶", index.checked_sub(1)),

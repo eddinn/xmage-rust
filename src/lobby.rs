@@ -56,6 +56,8 @@ pub struct Mode {
 pub struct WaitingTable {
     pub table: Table,
     pub players: Vec<Option<String>>,
+    /// Each seat's flag code, beside `players`.
+    pub flags: Vec<String>,
 }
 
 pub struct RoomRoster {
@@ -65,6 +67,7 @@ pub struct RoomRoster {
 
 pub struct RoomPlayer {
     pub name: String,
+    pub flag: String,
     pub activity: String,
     pub match_history: String,
     pub tournament_history: String,
@@ -95,6 +98,7 @@ impl RoomRoster {
             .map(|value| {
                 Ok(RoomPlayer {
                     name: value.field("userName")?.text()?.to_owned(),
+                    flag: display_field(value, "flagName").unwrap_or_default(),
                     activity: display_field(value, "infoGames")?,
                     match_history: display_field(value, "matchHistory")?,
                     tournament_history: display_field(value, "tourneyHistory")?,
@@ -1019,19 +1023,28 @@ impl WaitingTable {
             return Ok(None);
         }
         let table = Table::decode(&value)?;
-        let players = value
-            .field("seats")?
-            .list_items()?
-            .map(|seat| {
-                ensure!(
-                    seat.class_name() == "mage.view.SeatView",
-                    "expected an XMage SeatView"
-                );
-                let player = seat.field("playerName")?.text()?;
-                Ok((!player.is_empty()).then(|| player.to_owned()))
-            })
-            .collect::<Result<_>>()?;
-        Ok(Some(Self { table, players }))
+        let mut players = Vec::new();
+        let mut flags = Vec::new();
+        for seat in value.field("seats")?.list_items()? {
+            ensure!(
+                seat.class_name() == "mage.view.SeatView",
+                "expected an XMage SeatView"
+            );
+            let player = seat.field("playerName")?.text()?;
+            players.push((!player.is_empty()).then(|| player.to_owned()));
+            flags.push(
+                seat.field("flagName")
+                    .ok()
+                    .and_then(|flag| flag.text().ok())
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+        Ok(Some(Self {
+            table,
+            players,
+            flags,
+        }))
     }
 }
 

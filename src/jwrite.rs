@@ -1071,7 +1071,7 @@ pub fn guest_preferences(preferences: GamePreferences) -> Out<'static> {
                 "useSameSettingsForReplacementEffects",
                 Bool(preferences.remember_replacements),
             ),
-            ("flagName", Text("world.png")),
+            ("flagName", Text(preferences.flag.code())),
             ("matchHistory", Text("")),
             ("requestedHandPlayersList", hashmap(Vec::new())),
             ("tourneyHistory", Text("")),
