@@ -145,7 +145,7 @@ Open the catalogue window and select **Decks**. Search for a card on the left, s
 
 **My decks** shows every saved deck as a deck box, as MTG Arena's Decks page does: the deck's card, its name, its size, and its format when you have chosen one. Click a box to open the deck, or the first box to start a new one; **Edit deck** goes back to the open deck. A deck's box shows its most expensive spell until you right-click a card in the **Cards** view and choose **Use as deck box**.
 
-Each entry in the list shows its mana cost beside its name, as MTG Arena's deck list does. **Sort** keeps the order you added cards in, or sorts by mana value with lands last as MTG Arena does, by name, or by colour. As in MTG Arena's collection, double-click a printing in the catalogue list to add a copy to the main deck, or right-click it to add a copy to the main deck or the sideboard.
+Each entry in the list shows its mana cost beside its name, as MTG Arena's deck list does. **Sort** keeps the order you added cards in, or sorts by mana value with lands last as MTG Arena does, by name, or by colour. As in MTG Arena's collection, double-click a printing in the catalogue list to add a copy to the main deck, or right-click it to add a copy to the main deck or the sideboard. You can also drag a printing from the catalogue onto the deck, as in MTG Arena and the stock editor: the picture follows the pointer, the editor outlines where it will go, and letting go over the sideboard column adds it there, anywhere else to the main deck.
 
 Enter a deck name and select **Save deck**. Use **Saved decks** to switch decks. The client reopens the last saved or opened deck on launch.
 
