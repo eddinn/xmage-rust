@@ -855,7 +855,7 @@ impl eframe::App for Viewer {
         self.lobby.poll(context, &self.store);
         let focused = context.input(|input| input.focused);
         self.lobby
-            .sound_attention(focused && self.screen == Screen::Lobby);
+            .sound_attention(context, focused && self.screen == Screen::Lobby, focused);
         if !active && (self.lobby.in_game() || self.lobby.in_tournament()) {
             self.screen = Screen::Lobby;
         }

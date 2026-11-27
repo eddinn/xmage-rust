@@ -530,11 +530,17 @@ impl Lobby {
     }
 
     /// Plays the stock "feedback needed" sound for a game that asks you something while it
-    /// isn't in front of you: another tab, another screen, or another window.
-    pub fn sound_attention(&mut self, in_front: bool) {
+    /// isn't in front of you: another tab, another screen, or another window. When the window
+    /// isn't in front, its taskbar entry also asks for attention, as MTG Arena's does.
+    pub fn sound_attention(&mut self, context: &egui::Context, in_front: bool, focused: bool) {
         for panel in &mut self.games {
             if panel.take_attention() && !(in_front && self.current == Some(panel.game())) {
                 crate::sounds::play(crate::sounds::Sound::FeedbackNeeded);
+                if !focused {
+                    context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Informational,
+                    ));
+                }
             }
         }
     }

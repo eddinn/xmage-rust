@@ -9,7 +9,9 @@ use crate::board;
 use crate::card_images::CardImages;
 use crate::catalogue::{Face, Store};
 use crate::deck::{Deck, Entry, Zone};
+use crate::deck_editor::land_cards;
 use crate::draft_log::DraftLog;
+use crate::lands;
 use crate::lobby_session::Request;
 use crate::theme;
 use crate::tournament::{
@@ -568,22 +570,50 @@ impl LimitedEditor {
             }
         });
         let mut added = None;
+        let mut suggest = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Add basic lands");
             ui.add(egui::DragValue::new(&mut self.basic_quantity).range(1..=40));
             for (name, number) in BASICS {
                 if ui.add_enabled(editing, egui::Button::new(name)).clicked() {
-                    added = Some(Entry {
+                    added = Some(vec![Entry {
                         set_code: "DOM".into(),
                         number: number.into(),
                         name: name.into(),
                         quantity: self.basic_quantity,
-                    });
+                    }]);
                 }
             }
+            // As MTG Arena and the stock land dialog suggest them: basics up to 40 cards, by the
+            // colours your spells ask for.
+            if ui
+                .add_enabled(editing, egui::Button::new("Suggest lands"))
+                .on_hover_text("Fill the deck to 40 cards with basics in your spells' colours.")
+                .clicked()
+            {
+                suggest = true;
+            }
         });
-        if let Some(land) = added {
-            self.deck.add_printing(Zone::Main, land)?;
+        if suggest {
+            let counts = lands::suggest(40, &land_cards(&self.deck, store)?);
+            added = Some(
+                BASICS
+                    .iter()
+                    .zip(counts)
+                    .filter(|(_, count)| *count > 0)
+                    .map(|((name, number), count)| Entry {
+                        set_code: "DOM".into(),
+                        number: (*number).into(),
+                        name: (*name).into(),
+                        quantity: count as u16,
+                    })
+                    .collect(),
+            );
+        }
+        if let Some(lands) = added {
+            for land in lands {
+                self.deck.add_printing(Zone::Main, land)?;
+            }
             self.last_edit = Some(Instant::now());
         }
         let query = self.query.trim().to_lowercase();

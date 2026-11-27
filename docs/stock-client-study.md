@@ -37,7 +37,7 @@ What is selectable (`prepareSelectableView`, line 1786): for each prompt the cli
 - A second line comes from the client (turn and step on `SELECT`) and from the server's `SECOND_MESSAGE` option. The Rust client shows `secondMessage`.
 - **Special** shows with the text from `SPECIAL_BUTTON` (e.g. **All attack**), else "Special" when the view says a special action exists.
 - **Undo** sends `PlayerAction.UNDO`; it's enabled on `SELECT` when the player has saved states and the stack is empty.
-- The panel's background tints while the game waits for you: blue in main phases, red in combat, green otherwise (`HelperPanel.setGameNeedFeedback`, line 303). **Gap:** the Rust dock doesn't tint by phase.
+- The panel's background tints while the game waits for you: blue in main phases, red in combat, green otherwise (`HelperPanel.setGameNeedFeedback`, line 303). Done in the Rust client: the dock takes the same tint while XMage waits for you.
 - Focus moves to the panel's button unless the chat input has focus, so Enter or Space answers.
 - Right-click on **Yes**/**No** opens auto-answer items: for the same text, or the same text and ability, plus reset. XMage 1.4.63-V2 no longer sends `originalId`, so only the text variant works (see the workflow notes).
 
@@ -47,8 +47,8 @@ What is selectable (`prepareSelectableView`, line 1786): for each prompt the cli
 
 - **Click** sends the card's ID, or the ability's ID for an ability card on the stack (`DefaultActionCallback.mouseClicked`). The server decides: cast, activate, or ask with the ability picker (`HumanPlayer.priority`, server module `Mage.Server.Plugins/Mage.Player.Human`).
 - **Hover** shows the card in the big card preview and, after the tooltip delay (preference, 300 ms default), an info popup next to the card. Hover also draws arrows to targets, from the source, to paired and banded cards and to enchanted players (`handleMouseMoveOverNewCard`, line 493). The Rust client matches this with the tooltip and hover arrows.
-- **Mouse wheel** over a card opens an enlarged view; one direction shows the normal card, the other the alternate (back face or rotated). Turning the wheel back closes it (`mouseWheelMoved`, line 597). **Gap:** no wheel enlargement in the Rust client; its inspector opens by right-click.
-- **Drag** works in the hand only: cards drag sideways to reorder the hand; a press without movement is a click (`mouseDragged`, line 342). **Gap:** the Rust hand can't be reordered.
+- **Mouse wheel** over a card opens an enlarged view; one direction shows the normal card, the other the alternate (back face or rotated). Turning the wheel back closes it (`mouseWheelMoved`, line 597). Done in the Rust client as MTG Arena's hover: the picture enlarged beside the text; the inspector still opens by right-click.
+- **Drag** works in the hand only: cards drag sideways to reorder the hand; a press without movement is a click (`mouseDragged`, line 342). Done in the Rust client: drag within the hand to reorder it, or onto the table to play the card.
 - **Right-click** on a card raises a context menu event; in a game it's used by the trigger-order cards (`GamePanel.getShowCardsEventListener`, line 3053). Right-click on the battlefield opens the player menu (1.5).
 - **Ctrl+click** (Cmd on macOS) or Ctrl+Enter/Space on any action holds priority: the client sends `HOLD_PRIORITY` and shows a hold notice until the next priority (`GamePanel.handleEvent`, line 3160). The Rust client sends `HOLD_PRIORITY` before an answer given with Ctrl or Cmd held, besides its **Hold priority** button.
 
@@ -61,7 +61,7 @@ What is selectable (`prepareSelectableView`, line 1786): for each prompt the cli
 - Counters: life, poison, energy, experience, rad, ticket; hand and library counts; graveyard count with "Card Types: N" in its tooltip (for delirium-style counts); exile and command zone counts. Graveyard and exile counts turn the active colour when they hold a playable or choosable card.
 - Clicks: graveyard opens a graveyard window, exile an exile dialog, command zone an emblems dialog, library the top-of-library window (for cards that let you look at or play from the top), and a hints button the card hints helper.
 - The match timer shows on the avatar and beside it, green while in buffer time, red under five minutes. The tooltip has name, flag, match wins, and match time left.
-- Rust client: seat sidebar with the same counts, designations and zone buttons, a click on the seat for a choice. **Gap:** avatar pictures and flags, the top-of-library window, card-type count in the graveyard tooltip, buffer-time and under-five-minutes timer colours, the card hints helper.
+- Rust client: seat sidebar with the same counts, designations and zone buttons, a click on the seat for a choice, the clock in the stock colours counting down, and the graveyard's card-type count on hover. **Gap:** avatar pictures and flags, the top-of-library window.
 
 ### 1.5 Battlefield right-click menu
 
@@ -77,7 +77,7 @@ What is selectable (`prepareSelectableView`, line 1786): for each prompt the cli
 - **View deck**, **View sideboard**.
 - Spectators get **Stop watching** and **Request permission to see hand cards**.
 
-The Rust client has the same actions in **Game actions**, **Auto-pass** and each seat's **Options**. **Gap:** no right-click menu on the battlefield. Right-click on an empty part of the battlefield can open it without taking right-click on a card away from the inspector.
+The Rust client has the same actions in **Game actions**, **Auto-pass** and each seat's **Options**. Done in the Rust client: a right-click on the empty table opens the same menu, with full control. Right-click on an empty part of the battlefield can open it without taking right-click on a card away from the inspector.
 
 ### 1.6 Choice dialog
 
@@ -108,7 +108,7 @@ The Rust client has the same actions in **Game actions**, **Auto-pass** and each
 | F11 | Skip to the end step before your next turn |
 | F12 | Switch in and out of the chat input |
 
-The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and rebinding.
+The Rust client has F2–F5, F7, F9–F12 fixed. Done in the Rust client: F6 and rebinding on the Preferences screen, with MTG Arena's keys beside the stock ones. F8 (macros) remains.
 
 ### 1.8 Ability picker
 
@@ -130,7 +130,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and r
 - A left click on the phase bar opens Preferences on the phase-stops tab.
 - **Switch hand** picks which hand fills the hand area when the player may see other hands.
 - Concede asks for confirmation first.
-- **Gap:** the Rust **Auto-pass** menu doesn't show which skip is active, and has no macro recording.
+- Done in the Rust client: the menu marks the active skip and shows each skip's keys. Macro recording remains.
 
 ### 1.10 Other game dialogs
 
@@ -138,7 +138,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and r
 - `CardInfoWindowDialog`: windows for revealed cards, looked-at cards, graveyards, exile, sideboards and the companion. They stay open, update their marks with each prompt, and keep their title with the card count.
 - `PickPileDialog`: two piles with **Choose pile 1** / **Choose pile 2**.
 - `PickNumberDialog`: spinner with min and max, Enter confirms.
-- `PickMultiNumberDialog`: title and header from options; one spinner per row with mana symbols; a "N out of M" counter; **Choose** button. **Gap:** the Rust amount fields don't show the header, title or running total.
+- `PickMultiNumberDialog`: title and header from options; one spinner per row with mana symbols; a "N out of M" counter; **Choose** button. Done in the Rust client: title, header, "N out of M", and Cancel only with `canCancel`.
 - `GameEndDialog`: game and match result, game and match duration, life at end, match score, player info; plays won or lost sound.
 - `UserRequestDialog`: up to three buttons, each sending a player action (rollback, hand requests, concede confirmations).
 
@@ -169,7 +169,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and r
 - Local commands `/ignore` and `/unignore` keep an ignore list per server; other commands go to the server.
 - Message colours by type: status, personal info, whisper to and from, game messages; a profanity filter preference (off, filter, hide).
 - F12 moves focus into and out of the chat input.
-- **Gap:** the Rust client has no ignore list or profanity filter.
+- Done in the Rust client: the ignore list and its commands. A profanity filter remains.
 
 ## 2. Deck editor
 
@@ -186,7 +186,7 @@ The stock editor keeps no deck library. **NEW**, **LOAD** and **SAVE** work on `
 - The clipboard dialog prefills its text box with format examples followed by the clipboard; Escape closes it. On **Import** it strips the examples, uses the Arena importer when `MtgaImporter.isMTGA` recognises the text (Arena, Moxfield, Archidekt: `Deck`/`Sideboard`/`Commander` headers and `4 Name (SET) 123` lines), otherwise the plain-text importer (`DeckImportClipboardDialog.onOK`).
 - Problems found during import show in one warning ("Found problems with deck"), and the deck is validated right after.
 - **Export** asks **To file** or **To clipboard**. Formats: XMage `.dck`, XMage with info, MTGO, MTG Arena (`DeckFormats`). The clipboard dialog picks a format, shows the text, and copies it.
-- Rust client: `.dck` import and export through the system dialogs. **Gap:** clipboard import (new or append), the other file formats, drag and drop, clipboard export, MTGO and Arena export.
+- Rust client: `.dck` import and export through the system dialogs. Done in the Rust client: clipboard import (new or append) with MTG Arena's one click, every stock format, dropped files, clipboard export, MTGO and Arena export.
 
 ### 2.3 Legality
 
@@ -207,7 +207,7 @@ The validators' rules, read from the server's `mage-deck-constructed` and `mage-
 | Momir Basic | 60 basic lands only |
 | Limited | main deck at least 40 |
 
-The Rust client can't run the Java validators. It can check sizes, copies and singleton exactly, and banned, restricted, legal-set and colour-identity rules from the catalogue's Scryfall data, which follows current rules rather than XMage 1.4.63's own lists. **Gap:** no legality display at all yet. **Decided (2026-11-27):** both: a badge row for the formats, and a click on a badge lists that format's problems and marks the cards they concern. Scryfall's data drives the banned, restricted, set and colour checks; XMage still checks the deck at the table.
+The Rust client can't run the Java validators. It can check sizes, copies and singleton exactly, and banned, restricted, legal-set and colour-identity rules from the catalogue's Scryfall data, which follows current rules rather than XMage 1.4.63's own lists. Done in the Rust client (2026-11-27) as decided. **Decided (2026-11-27):** both: a badge row for the formats, and a click on a badge lists that format's problems and marks the cards they concern. Scryfall's data drives the banned, restricted, set and colour checks; XMage still checks the deck at the table.
 
 ### 2.4 Basic lands
 
@@ -215,7 +215,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 
 - Counts for Plains, Island, Swamp, Mountain, Forest; **Deck size** (40 by default); **From set** with search, the default taken from the deck's own sets when building Limited, and **<Random lands>**; **Only full art lands**; snow basics only in free building.
 - **Suggest lands** fills the counts up to the deck size: it finds the deck's colours from single-colour mana symbols, counts coloured symbols (hybrid symbols split between deck colours), subtracts what non-basic lands already produce, and splits the remaining lands by those weights (`landCountSuggestion`).
-- **Gap:** the Rust Limited editor adds basics by hand; the free editor has no land helper.
+- Done in the Rust client: **Lands…** in the free editor and **Suggest lands** in the Limited editor.
 
 ### 2.5 Card search and deck view
 
@@ -223,7 +223,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - `DragCardGrid`: the deck shown as card images in columns sorted by mana value, type, colour, rarity or name (creatures optionally in their own row), with a count per column and land and creature counts. Cards drag between main deck and sideboard; double-click moves them. Menus hide and show cards, select by criteria, analyse mana (coloured symbols and land types), "bling" (swap to special printings) and switch to the oldest non-promo printing.
 - `ManaBarChart`, `ManaPieChart`: mana curve and colour charts.
 - **Deck generator** (`deck/generator/`): random deck by colours, format and size, with ratio sliders for creatures, non-creatures and lands.
-- Rust client: text search with All/Cards/Tokens, a text deck list with quantities. **Gap:** colour, type, rarity and format filters; image views; drag and drop; charts; the generator. **Decided (2026-11-27):** stay a list and add the tools: filters, clipboard import and export, more formats, lands, legality.
+- Rust client: text search with All/Cards/Tokens, a text deck list with quantities. Done in the Rust client: colour, mana value, type, rarity and format filters; a card view by mana value; MTG Arena's mana curve; the generator. Dragging from the catalogue remains. **Decided (2026-11-27):** stay a list and add the tools: filters, clipboard import and export, more formats, lands, legality.
 
 ## 3. Lobby, tables, tournaments, draft
 
@@ -234,17 +234,17 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - Columns: M/T, Deck Type, Name, Seats, Owner / Players, Game Type, Info, Status, Password, Created / Started, Skill Level, Rated, Quit %, Min Rating, Action. Column widths and order are saved. Sorting puts open seats first, newest first.
 - Toggle filters: state (waiting, active, finished); type (match, constructed tournament, limited tournament); format groups (block, Standard, Modern, Pioneer, Legacy, Vintage, Premodern, Commander family, Tiny Leaders, Oathbreaker, Limited, other); skill (beginner, casual, serious); rated or unrated; with or without password. Tables of ignored users are hidden.
 - A second list shows finished matches with duration, start and end.
-- Rust client: tables with **Open seats only** and a search field, plus **Match history**. **Gap:** the state, type, format, skill, rated and password toggles, and column sorting.
+- Rust client: tables with **Open seats only** and a search field, plus **Match history**. Done in the Rust client: the state, type, format, skill, rated and password toggles. Column sorting remains.
 
 ### 3.2 Creating and waiting
 
 - `dialog/NewTableDialog.java` options: name, password, deck type, time limit, buffer time, game type, rollbacks, spectators, players with their types and skill, skill level, wins, allowed quit %, EDH power level, minimum rating, rated, custom options (mulligan, range of influence, attack option). Settings save to and load from "config 1", "config 2", "last time", or defaults.
 - `dialog/TableWaitingDialog.java`: seats with **Move Up** / **Move Down**, **Start**, **Cancel**; sounds when a player joins or leaves and when the game can start.
-- Rust client: the same options, remembers the last match. **Gap:** the two saved configurations.
+- Rust client: the same options, remembers the last match. Done in the Rust client: the two saved configurations, last time and defaults.
 
 ### 3.3 Players and chat
 
-`table/PlayersChatPanel.java`: online players with flag, name, constructed rating, limited rating, matches, match quit % (MQP), tournaments, tournament quit % (TQP), and current games. Chat colours whispers. Rust client: players list with ratings. **Gap:** flags, quit percentages, ignore list.
+`table/PlayersChatPanel.java`: online players with flag, name, constructed rating, limited rating, matches, match quit % (MQP), tournaments, tournament quit % (TQP), and current games. Chat colours whispers. Rust client: players list with ratings. Done in the Rust client: the ignore list, and quit and rating limits on table rows. Flags remain.
 
 ### 3.4 Draft
 
@@ -255,7 +255,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - Picked cards: right-click **Hide this card**, F9 or the area menu **Show all hidden cards**; hidden cards are sent with the pick.
 - The pick timer plays a countdown sound at one minute; a tray message and taskbar blink when the window isn't active.
 - Each draft writes a `.draft` log to `gamelogs` (importable later in the deck editor).
-- Rust client: pick by selection and **Pick selected card** or double-click, confirms each loaded booster. **Gap:** marking for the server's timeout pick, pick suggestions, hiding picks, countdown sound and notification, draft logs.
+- Rust client: pick by selection and **Pick selected card** or double-click, confirms each loaded booster. Done in the Rust client: the pack as pictures with a selected card, the countdown sound, and the draft log. Marking for the server's timeout pick, pick suggestions and hiding picks remain.
 
 ### 3.5 Tournament panel
 
@@ -275,7 +275,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - **Sounds**: the four groups and match music (1.11).
 - **Network**: server, port, user name, remembered password (stored unencrypted).
 
-Rust client: **Phase stops** covers the phases-and-priority tab and the mana and hand settings; `askMoveToGraveOrder` is always off, `autoTargetLevel` always 1, `avatarId` always 0. **Gap:** interface size, themes and backgrounds, image options, sounds, hotkey rebinding, avatar choice, tooltip delay, the auto-target and graveyard-order settings.
+Rust client: **Phase stops** covers the phases-and-priority tab and the mana and hand settings; `askMoveToGraveOrder` is always off, `autoTargetLevel` always 1, `avatarId` always 0. Done in the Rust client on the Preferences screen: interface size, dark, light or system theme, sounds, key rebinding, tooltip delay, the auto-target and graveyard-order settings. Backgrounds, image options and the avatar remain.
 
 ## 5. Main window
 
@@ -283,7 +283,7 @@ Rust client: **Phase stops** covers the phases-and-priority tab and the mana and
 
 - **Card Viewer** (`deckeditor/collection/viewer/MageBook.java`): browses one set as pages of card images, with page sounds.
 - **Feedback** sends a message to the server's developers.
-- Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. **Gap:** a page-by-page set viewer, feedback, system notifications when the window is in the background.
+- Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. Done in the Rust client: the taskbar entry asks for attention, with the sound, when a game needs you while the window is in the background. A page-by-page set viewer and feedback remain.
 
 ## 6. MTG Arena patterns
 

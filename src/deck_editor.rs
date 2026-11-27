@@ -1179,36 +1179,7 @@ impl Editor {
 
     /// The deck's main cards for the land suggestion, one per copy.
     fn land_cards(&self, store: &Store) -> Result<Vec<LandCard>> {
-        let mut cards = Vec::new();
-        for entry in &self.deck.section(Zone::Main).entries {
-            let faces = store
-                .card_by_printing(&entry.set_code, &entry.number)?
-                .map(|(_, faces)| faces)
-                .unwrap_or_default();
-            let front = faces.first();
-            let type_line = front.map(|face| face.type_line.as_str()).unwrap_or("");
-            let identity = match store.card_rules(&entry.name)? {
-                Some(rules) => rules.identity,
-                // Before a catalogue refresh: the colours of the mana symbols in its text.
-                None => {
-                    let text: String = faces.iter().map(|face| face.rules.as_str()).collect();
-                    lands::COLOURS
-                        .iter()
-                        .filter(|colour| text.contains(&format!("{{{colour}}}")))
-                        .collect()
-                }
-            };
-            let card = LandCard {
-                cost: front.map(|face| face.mana_cost.clone()).unwrap_or_default(),
-                land: type_line.contains("Land"),
-                basic: type_line.contains("Basic"),
-                identity,
-            };
-            for _ in 0..entry.quantity {
-                cards.push(card.clone());
-            }
-        }
-        Ok(cards)
+        land_cards(&self.deck, store)
     }
 
     fn show_lands(&mut self, context: &egui::Context, store: &Store, mut lands: LandsDialog) {
@@ -1705,6 +1676,41 @@ fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: &mut CardIm
             egui::Color32::WHITE,
         );
     }
+}
+
+/// The main deck as the land suggestion sees it: each card's cost, whether it is a land or a
+/// basic, and the colours a non-basic land makes.
+pub fn land_cards(deck: &Deck, store: &Store) -> Result<Vec<LandCard>> {
+    let mut cards = Vec::new();
+    for entry in &deck.section(Zone::Main).entries {
+        let faces = store
+            .card_by_printing(&entry.set_code, &entry.number)?
+            .map(|(_, faces)| faces)
+            .unwrap_or_default();
+        let front = faces.first();
+        let type_line = front.map(|face| face.type_line.as_str()).unwrap_or("");
+        let identity = match store.card_rules(&entry.name)? {
+            Some(rules) => rules.identity,
+            // Before a catalogue refresh: the colours of the mana symbols in its text.
+            None => {
+                let text: String = faces.iter().map(|face| face.rules.as_str()).collect();
+                lands::COLOURS
+                    .iter()
+                    .filter(|colour| text.contains(&format!("{{{colour}}}")))
+                    .collect()
+            }
+        };
+        let card = LandCard {
+            cost: front.map(|face| face.mana_cost.clone()).unwrap_or_default(),
+            land: type_line.contains("Land"),
+            basic: type_line.contains("Basic"),
+            identity,
+        };
+        for _ in 0..entry.quantity {
+            cards.push(card.clone());
+        }
+    }
+    Ok(cards)
 }
 
 fn deck_fingerprint(deck: &Deck) -> u64 {
