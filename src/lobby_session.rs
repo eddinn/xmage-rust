@@ -69,31 +69,45 @@ pub enum Request {
         deck: Deck,
     },
     Answer {
+        game: Uuid,
         message_id: i64,
         answer: Answer,
     },
-    GameAction(PlayerAction),
+    GameAction {
+        game: Uuid,
+        action: PlayerAction,
+    },
     /// A player action with text, then optionally an answer to the current prompt, as the
     /// stock client sends a remembered answer together with the answer itself.
     GameTextAction {
+        game: Uuid,
         action: TextAction,
         text: String,
         answer: Option<(i64, Answer)>,
     },
     /// A player action followed by an answer, such as "always put this trigger first".
     GameActionThenAnswer {
+        game: Uuid,
         action: PlayerAction,
         message_id: i64,
         answer: Answer,
     },
     AnswerDialog {
+        game: Uuid,
         message_id: i64,
         button: usize,
     },
     GamePreferences(GamePreferences),
-    GameChat(String),
-    SubmitSideboard(Deck),
-    QuitMatch,
+    GameChat {
+        game: Uuid,
+        message: String,
+    },
+    SubmitSideboard {
+        game: Uuid,
+        deck: Deck,
+    },
+    /// Leave a match you play in, or stop watching a game.
+    QuitMatch(Uuid),
     Reconnect,
     Disconnect,
 }
@@ -125,7 +139,6 @@ pub enum Event {
     TournamentChat(ChatEvent),
     TournamentChatSent,
     TournamentOver(String),
-    ReturnToTournament,
     OpenDraft(DraftStart),
     DraftProgress {
         view: DraftProgress,
@@ -149,22 +162,29 @@ pub enum Event {
         title: Option<String>,
     },
     Game(GameEvent),
-    GameError(String),
+    GameError(Uuid, String),
     GameResult(GameResult),
-    CardList(CardList),
-    Answered(i64),
-    ActionSent(PlayerAction),
+    CardList(Uuid, CardList),
+    Answered(Uuid, i64),
+    ActionSent(Uuid, PlayerAction),
     Request(UserRequest),
-    RequestReplied(i64),
+    RequestReplied(Uuid, i64),
     TextActionSent,
     PreferencesSent,
-    ChatSent,
-    GameChat(ChatEvent),
+    ChatSent(Uuid),
+    GameChat(Uuid, ChatEvent),
     Sideboard {
+        game: Uuid,
         deadline: Instant,
         deck: Deck,
     },
-    SideboardSubmitted,
+    SideboardSubmitted(Uuid),
+    /// A game closed: you left it, stopped watching it, or XMage didn't restore it. A
+    /// tournament's own screen takes over again when `to_tournament` is set.
+    GameClosed {
+        game: Uuid,
+        to_tournament: bool,
+    },
     Returned(Option<String>),
     Rejected(String),
     Notice(String),
@@ -189,12 +209,14 @@ enum Place {
         table: Uuid,
         deadline: Instant,
     },
-    Game(Box<ActiveGame>),
 }
 
+/// Where the user is in the lobby, a running tournament, and every game open at once: games
+/// played and watched run beside the lobby, so another table can be joined or watched.
 struct Location {
     place: Place,
     tournament: Option<RunningTournament>,
+    games: Vec<ActiveGame>,
 }
 
 struct RunningTournament {
@@ -350,6 +372,8 @@ struct ActiveGame {
     deck: Option<Deck>,
     sideboard_deadline: Option<Instant>,
     ended: bool,
+    /// After a reconnect, until XMage announces the game again.
+    restoring: bool,
 }
 
 impl ActiveGame {
@@ -366,6 +390,7 @@ impl ActiveGame {
             deck,
             sideboard_deadline: None,
             ended: false,
+            restoring: false,
         }
     }
 
@@ -497,7 +522,6 @@ impl Place {
     fn chat(&self) -> Option<Uuid> {
         match self {
             Self::Waiting { chat, .. } => *chat,
-            Self::Game(game) => game.chat,
             _ => None,
         }
     }
@@ -555,6 +579,7 @@ fn run(
     let mut location = Location {
         place: Place::Lobby,
         tournament: None,
+        games: Vec::new(),
     };
     let mut restoring = false;
     while let Err(mut error) = run_connected(
@@ -585,14 +610,21 @@ fn run(
         };
         restoring = true;
     }
-    let Location { place, tournament } = location;
+    let Location {
+        place,
+        tournament,
+        games,
+    } = location;
     let leave = place
         .waiting_table()
         .map_or(Ok(()), |table| client.leave_table(table));
-    if let Place::Game(game) = &place
-        && game.start.player.is_none()
-    {
-        let _ = client.stop_watching(game.start.game);
+    for game in &games {
+        if game.start.player.is_none() {
+            let _ = client.stop_watching(game.start.game);
+        }
+        if let Some(chat) = game.chat {
+            let _ = client.leave_chat(chat);
+        }
     }
     if let Some(chat) = place.chat() {
         let _ = client.leave_chat(chat);
@@ -613,7 +645,11 @@ fn run_connected(
     preferences: &mut GamePreferences,
     restoring: bool,
 ) -> Result<()> {
-    let Location { place, tournament } = location;
+    let Location {
+        place,
+        tournament,
+        games,
+    } = location;
     let mut snapshot = client.lobby_snapshot()?;
     emit(Event::Connected(snapshot.clone()));
     let chat = match client.join_lobby(guest) {
@@ -640,25 +676,36 @@ fn run_connected(
                 reopening_watch = resume_watch(client, place, event.start.table, emit);
             }
         }
+        // Every open game waits for XMage to announce it again; watched games are asked for.
+        for game in games.iter_mut() {
+            game.chat = None;
+            game.prompt = None;
+            game.restoring = true;
+            if game.start.player.is_none()
+                && let Err(error) = client.watch_table(game.start.table)
+            {
+                emit(Event::Notice(format!(
+                    "Could not reopen a watched game. {error:#}"
+                )));
+            }
+        }
+        if !games.is_empty() {
+            restore_deadline = Some(Instant::now() + START_TIMEOUT);
+        }
         match place {
             Place::Lobby if tournament.is_some() => {
                 restore_deadline = Some(Instant::now() + START_TIMEOUT);
             }
-            Place::Lobby => emit(Event::Reconnected),
-            Place::Game(game) if game.start.player.is_none() => {
-                let table = game.start.table;
-                reopening_watch = resume_watch(client, place, table, emit);
+            Place::Lobby => {
+                if games.is_empty() {
+                    emit(Event::Reconnected);
+                }
             }
             Place::WaitingForWatch { table, .. } => {
                 if !reopening_watch {
                     let table = *table;
                     reopening_watch = resume_watch(client, place, table, emit);
                 }
-            }
-            Place::Game(game) => {
-                game.chat = None;
-                game.prompt = None;
-                restore_deadline = Some(Instant::now() + START_TIMEOUT);
             }
             Place::Waiting {
                 start_deadline,
@@ -684,8 +731,8 @@ fn run_connected(
                 }
                 Callback::Joined(seat)
                     if (restore_deadline.is_some()
-                            && place.waiting_table() == Some(seat.table))
-                            || (matches!(place, Place::Lobby) && tournament.is_none()) =>
+                        && place.waiting_table() == Some(seat.table))
+                        || (matches!(place, Place::Lobby) && tournament.is_none()) =>
                 {
                     let Some(details) = client.waiting_table(seat.table)? else {
                         continue;
@@ -706,14 +753,22 @@ fn run_connected(
                 Callback::TournamentStarted(start)
                     if place.waiting_table() == Some(start.table)
                         || matches!(place, Place::WaitingForWatch { table, .. } if start.player.is_none() && start.table == *table)
-                        || (restore_deadline.is_some() && tournament.as_ref().is_some_and(|event| event.start.id == start.id))
-                        || (start.player.is_some() && tournament.is_none() && matches!(place, Place::Lobby | Place::Game(_))) =>
+                        || (restore_deadline.is_some()
+                            && tournament
+                                .as_ref()
+                                .is_some_and(|event| event.start.id == start.id))
+                        || (start.player.is_some()
+                            && tournament.is_none()
+                            && matches!(place, Place::Lobby)) =>
                 {
                     let mut deck = match place {
                         Place::Waiting { deck, .. } => deck.take(),
                         _ => None,
                     };
-                    if let Some(previous) = tournament.as_ref().filter(|event| event.start.id == start.id) {
+                    if let Some(previous) = tournament
+                        .as_ref()
+                        .filter(|event| event.start.id == start.id)
+                    {
                         if deck.is_none() {
                             deck = previous.deck.clone();
                         }
@@ -728,15 +783,25 @@ fn run_connected(
                         *place = Place::Lobby;
                     }
                     let chat = client.join_tournament_chat(start.id, guest)?;
-                    *tournament = Some(RunningTournament { start, deck, draft: None, building: None, chat, ended: false });
-                    emit(Event::OpenTournament { start, chat_enabled: chat.is_some() });
+                    *tournament = Some(RunningTournament {
+                        start,
+                        deck,
+                        draft: None,
+                        building: None,
+                        chat,
+                        ended: false,
+                    });
+                    emit(Event::OpenTournament {
+                        start,
+                        chat_enabled: chat.is_some(),
+                    });
                     if start.player.is_some() {
                         client.join_tournament_session(start.id)?;
                     }
                     if let Some(view) = client.tournament_view(start.id)? {
                         emit(Event::TournamentView(view));
                     }
-                    if !matches!(place, Place::Game(_))
+                    if games.iter().all(|game| !game.restoring)
                         && (restore_deadline.take().is_some() || reopening_watch)
                     {
                         reopening_watch = false;
@@ -744,7 +809,9 @@ fn run_connected(
                     }
                 }
                 Callback::TournamentView(view)
-                    if tournament.as_ref().is_some_and(|event| event.start.id == view.id) =>
+                    if tournament
+                        .as_ref()
+                        .is_some_and(|event| event.start.id == view.id) =>
                 {
                     emit(Event::TournamentView(view));
                 }
@@ -757,9 +824,15 @@ fn run_connected(
                     }
                 }
                 Callback::DraftStarted(start) => {
-                    if let Some(event) = tournament.as_mut().filter(|event| event.start.table == start.table && event.start.player == Some(start.player)) {
+                    if let Some(event) = tournament.as_mut().filter(|event| {
+                        event.start.table == start.table && event.start.player == Some(start.player)
+                    }) {
                         client.join_draft(start.id)?;
-                        event.draft = Some(RunningDraft { id: start.id, last_booster: (0, 0), available: Vec::new() });
+                        event.draft = Some(RunningDraft {
+                            id: start.id,
+                            last_booster: (0, 0),
+                            available: Vec::new(),
+                        });
                         emit(Event::OpenDraft(start));
                         for view in early_draft.drain(..) {
                             event.draft_progress(client, view, emit)?;
@@ -767,45 +840,62 @@ fn run_connected(
                     }
                 }
                 Callback::DraftProgress(view) => {
-                    if let Some(event) = tournament.as_mut().filter(|event| event.draft.as_ref().is_some_and(|draft| draft.id == view.id)) {
+                    if let Some(event) = tournament.as_mut().filter(|event| {
+                        event
+                            .draft
+                            .as_ref()
+                            .is_some_and(|draft| draft.id == view.id)
+                    }) {
                         event.draft_progress(client, view, emit)?;
                     } else if early_draft.len() < 12 {
                         early_draft.push_back(view);
                     }
                 }
                 Callback::DraftOver(id) => {
-                    if let Some(event) = tournament.as_mut().filter(|event| event.draft.as_ref().is_some_and(|draft| draft.id == id)) {
+                    if let Some(event) = tournament
+                        .as_mut()
+                        .filter(|event| event.draft.as_ref().is_some_and(|draft| draft.id == id))
+                    {
                         event.draft = None;
                         emit(Event::DraftOver);
                     }
                 }
                 Callback::Construct(offer) => {
-                    if let Some(event) = tournament.as_mut().filter(|event| event.start.player.is_some() && event.start.table == offer.table) {
+                    if let Some(event) = tournament.as_mut().filter(|event| {
+                        event.start.player.is_some() && event.start.table == offer.table
+                    }) {
                         event.begin_build(offer, false, emit)?;
                     }
                 }
                 Callback::Started(start)
-                    if (start.player.is_some()
-                        && (place.waiting_table() == Some(start.table)
-                            || (matches!(place, Place::Lobby) && tournament.is_none())
-                            || tournament.as_ref().is_some_and(|event| Some(event.start.table) == start.parent_table
-                                && !matches!(place, Place::Game(game) if game.start.game == start.game && restore_deadline.is_none()))))
-                        || matches!(place, Place::WaitingForWatch { table, .. } if start.player.is_none() && start.table == *table)
-                        || matches!(place, Place::Game(active) if start.table == active.start.table
-                            && (start.game != active.start.game || restore_deadline.is_some())
-                            && start.player.is_some() == active.start.player.is_some()) =>
+                    if accepts_start(place, tournament.as_ref(), games, &start) =>
                 {
+                    // A match's next game replaces its finished one at the same table.
+                    let previous = games.iter().position(|game| {
+                        game.start.table == start.table
+                            && game.start.player.is_some() == start.player.is_some()
+                    });
                     let deck = match place {
-                        Place::Waiting { deck, .. } => deck.clone(),
-                        Place::Game(previous) if previous.start.table == start.table => previous.deck.clone(),
-                        _ => tournament.as_mut().filter(|event| Some(event.start.table) == start.parent_table)
-                            .and_then(|event| {
-                                event.building = None;
-                                event.draft = None;
-                                event.deck.clone()
+                        Place::Waiting { table, deck, .. } if *table == start.table => deck.clone(),
+                        _ => previous
+                            .and_then(|index| games[index].deck.clone())
+                            .or_else(|| {
+                                tournament
+                                    .as_mut()
+                                    .filter(|event| Some(event.start.table) == start.parent_table)
+                                    .and_then(|event| {
+                                        event.building = None;
+                                        event.draft = None;
+                                        event.deck.clone()
+                                    })
                             }),
                     };
-                    if let Some(chat) = place.chat() {
+                    let from_place = place.waiting_table() == Some(start.table)
+                        || matches!(place, Place::WaitingForWatch { table, .. } if *table == start.table);
+                    if from_place && let Some(chat) = place.chat() {
+                        let _ = client.leave_chat(chat);
+                    }
+                    if let Some(chat) = previous.and_then(|index| games[index].chat) {
                         let _ = client.leave_chat(chat);
                     }
                     let chat = match client.join_game_chat(start.game, guest) {
@@ -822,7 +912,16 @@ fn run_connected(
                             if let Some(chat) = chat {
                                 let _ = client.leave_chat(chat);
                             }
-                            *place = Place::Lobby;
+                            if from_place {
+                                *place = Place::Lobby;
+                            }
+                            if let Some(index) = previous {
+                                let lost = games.remove(index);
+                                emit(Event::GameClosed {
+                                    game: lost.start.game,
+                                    to_tournament: false,
+                                });
+                            }
                             if reopening_watch {
                                 reopening_watch = false;
                                 emit(Event::Returned(None));
@@ -846,44 +945,57 @@ fn run_connected(
                             .find(|table| table.id == start.table)
                             .map(|table| table.display_name().to_owned()),
                     });
-                    for event in early_views.drain(..) {
+                    let (own, others): (VecDeque<_>, VecDeque<_>) = early_views
+                        .drain(..)
+                        .partition(|event: &GameEvent| event.game == start.game);
+                    early_views = others;
+                    for event in own {
                         game.update(event, emit);
                     }
-                    *place = Place::Game(Box::new(game));
-                    if restore_deadline.take().is_some() || reopening_watch {
+                    match previous {
+                        Some(index) => games[index] = game,
+                        None => games.push(game),
+                    }
+                    if from_place {
+                        *place = Place::Lobby;
+                    }
+                    let restored = games.iter().all(|game| !game.restoring);
+                    if (restored && restore_deadline.take().is_some()) || reopening_watch {
                         reopening_watch = false;
                         emit(Event::Reconnected);
                     }
                 }
-                Callback::Game(event) => match place {
-                    Place::Game(game)
-                        if game.start.game == event.game && restore_deadline.is_none() =>
+                Callback::Game(event) => {
+                    match games
+                        .iter_mut()
+                        .find(|game| game.start.game == event.game && !game.restoring)
                     {
-                        game.update(event, emit)
-                    }
-                    _ => {
-                        if early_views.len() >= 16 {
-                            early_views.pop_front();
+                        Some(game) => game.update(event, emit),
+                        None => {
+                            if early_views.len() >= 16 {
+                                early_views.pop_front();
+                            }
+                            early_views.push_back(event);
                         }
-                        early_views.push_back(event);
                     }
-                },
-                Callback::GameIssue { game, message } if matches!(place, Place::Game(active) if game == active.start.game) =>
+                }
+                Callback::GameIssue { game, message }
+                    if games.iter().any(|active| active.start.game == game) =>
                 {
                     emit(Event::Notice(message));
                 }
-                Callback::GameError { game, message } if matches!(place, Place::Game(active) if game == active.start.game) =>
+                Callback::GameError { game, message }
+                    if games.iter().any(|active| active.start.game == game) =>
                 {
-                    emit(Event::GameError(message));
+                    emit(Event::GameError(game, message));
                 }
-                Callback::GameResult(result) if matches!(place, Place::Game(active) if result.game == active.start.game) =>
+                Callback::GameResult(result)
+                    if games.iter().any(|active| active.start.game == result.game) =>
                 {
                     emit(Event::GameResult(result));
                 }
                 Callback::DeckView(offer) => {
-                    if let Place::Game(game) = place
-                        && game.start.table == offer.table
-                    {
+                    if let Some(game) = games.iter().find(|game| game.start.table == offer.table) {
                         // XMage names the viewed deck after its player.
                         let own = game.start.player.is_some_and(|player| {
                             game.view.as_ref().is_some_and(|view| {
@@ -897,53 +1009,64 @@ fn run_connected(
                                 .into_iter()
                                 .map(|card| (String::new(), card.set, card.number))
                         });
-                        emit(Event::CardList(CardList::new(
-                            if own {
-                                "Your deck".into()
-                            } else {
-                                format!("Deck · {}", offer.name)
-                            },
-                            vec![
-                                CardSection::new("Main deck", main),
-                                CardSection::new("Sideboard", sideboard),
-                            ],
-                        )));
+                        emit(Event::CardList(
+                            game.start.game,
+                            CardList::new(
+                                if own {
+                                    "Your deck".into()
+                                } else {
+                                    format!("Deck · {}", offer.name)
+                                },
+                                vec![
+                                    CardSection::new("Main deck", main),
+                                    CardSection::new("Sideboard", sideboard),
+                                ],
+                            ),
+                        ));
                     }
                 }
-                Callback::SideboardView { table, game: game_id, player } => {
-                    if let Place::Game(game) = place
-                        && game.start.table == table
-                        && game.start.game == game_id
+                Callback::SideboardView {
+                    table,
+                    game: game_id,
+                    player,
+                } => {
+                    if let Some(game) = games
+                        .iter()
+                        .find(|game| game.start.table == table && game.start.game == game_id)
                         && let Some(seat) = game
                             .view
                             .as_ref()
                             .and_then(|view| view.players.iter().find(|seat| seat.id == player))
                     {
-                        emit(Event::CardList(CardList::sideboard(
-                            seat,
-                            game.start.player == Some(player),
-                        )));
+                        emit(Event::CardList(
+                            game.start.game,
+                            CardList::sideboard(seat, game.start.player == Some(player)),
+                        ));
                     }
                 }
-                Callback::Chat(event) if matches!(place, Place::Game(game) if game.chat == Some(event.room)) =>
-                {
-                    emit(Event::GameChat(event));
+                Callback::Chat(event) if games.iter().any(|game| game.chat == Some(event.room)) => {
+                    if let Some(game) = games.iter().find(|game| game.chat == Some(event.room)) {
+                        emit(Event::GameChat(game.start.game, event));
+                    }
                 }
                 Callback::Chat(event) if matches!(place, Place::Waiting { chat, .. } if *chat == Some(event.room)) => {
                     emit(Event::TableChat(event))
                 }
                 Callback::Chat(event) if Some(event.room) == chat => emit(Event::LobbyChat(event)),
-                Callback::Chat(message) if tournament.as_ref().is_some_and(|event| event.chat == Some(message.room)) => {
+                Callback::Chat(message)
+                    if tournament
+                        .as_ref()
+                        .is_some_and(|event| event.chat == Some(message.room)) =>
+                {
                     emit(Event::TournamentChat(message));
                 }
                 Callback::Request(request) => {
-                    if let Place::Game(game) = place
+                    if let Some(game) = games
+                        .iter_mut()
+                        .find(|game| game.start.game == request.game)
                         && !game.ended
-                        && game.start.game == request.game
                         && game.start.player.is_some()
-                        && game
-                            .last_request
-                            .is_none_or(|id| request.message_id > id)
+                        && game.last_request.is_none_or(|id| request.message_id > id)
                     {
                         game.last_request = Some(request.message_id);
                         game.pending_request = Some((
@@ -955,7 +1078,9 @@ fn run_connected(
                 }
                 Callback::Sideboard(offer) => {
                     if offer.limited
-                        && let Some(event) = tournament.as_mut().filter(|event| Some(event.start.table) == offer.parent && event.start.player.is_some())
+                        && let Some(event) = tournament.as_mut().filter(|event| {
+                            Some(event.start.table) == offer.parent && event.start.player.is_some()
+                        })
                     {
                         event.begin_build(offer, true, emit)?;
                         if restore_deadline.take().is_some() {
@@ -963,17 +1088,27 @@ fn run_connected(
                         }
                         continue;
                     }
-                    if let Place::Game(game) = place
-                        && game.start.table == offer.table
+                    if let Some(game) = games
+                        .iter_mut()
+                        .find(|game| game.start.table == offer.table)
                         && let Some(previous) = &game.deck
                     {
-                        let printings = offer.pool.map(|cards| cards.into_iter().map(|card| (card.set, card.number)).collect());
+                        let printings = offer.pool.map(|cards| {
+                            cards
+                                .into_iter()
+                                .map(|card| (card.set, card.number))
+                                .collect()
+                        });
                         match previous.with_match_view(offer.name, printings) {
                             Ok(deck) => {
                                 let deadline =
                                     Instant::now() + Duration::from_secs(u64::from(offer.seconds));
                                 game.sideboard_deadline = Some(deadline);
-                                emit(Event::Sideboard { deadline, deck });
+                                emit(Event::Sideboard {
+                                    game: game.start.game,
+                                    deadline,
+                                    deck,
+                                });
                                 if restore_deadline.take().is_some() {
                                     emit(Event::Reconnected);
                                 }
@@ -1001,7 +1136,18 @@ fn run_connected(
                 Request::GamePreferences(updated) => Some(*updated),
                 _ => None,
             };
-            let result = handle_request(client, guest, &snapshot, place, tournament, emit, request);
+            let result = handle_request(
+                client,
+                guest,
+                &snapshot,
+                Where {
+                    place,
+                    tournament,
+                    games,
+                },
+                emit,
+                request,
+            );
             if let Err(error) = result {
                 emit(Event::Rejected(format!("{error:#}")));
             } else if let Some(updated) = updated {
@@ -1022,13 +1168,29 @@ fn run_connected(
 
         if let Some(deadline) = restore_deadline {
             if Instant::now() >= deadline {
-                *place = Place::Lobby;
-                *tournament = None;
+                // Games XMage didn't announce again are gone; the others keep running.
+                let lost: Vec<Uuid> = games
+                    .iter()
+                    .filter(|game| game.restoring)
+                    .map(|game| game.start.game)
+                    .collect();
+                games.retain(|game| !game.restoring);
+                for game in lost {
+                    emit(Event::GameClosed {
+                        game,
+                        to_tournament: false,
+                    });
+                    emit(Event::Notice("XMage did not restore a game.".into()));
+                }
+                if !matches!(place, Place::Lobby) || tournament.is_some() {
+                    *place = Place::Lobby;
+                    *tournament = None;
+                    emit(Event::Returned(Some(
+                        "XMage did not restore the active table.".into(),
+                    )));
+                }
                 restore_deadline = None;
                 early_views.clear();
-                emit(Event::Returned(Some(
-                    "XMage did not restore the active table.".into(),
-                )));
                 emit(Event::Reconnected);
             }
         } else if Instant::now() >= refresh_at {
@@ -1085,7 +1247,6 @@ fn run_connected(
                         refresh_at = *deadline;
                     }
                 }
-                Place::Game(_) => {}
             }
         }
     }
@@ -1117,11 +1278,15 @@ fn handle_request(
     client: &mut Client,
     guest: &str,
     snapshot: &LobbySnapshot,
-    place: &mut Place,
-    tournament: &mut Option<RunningTournament>,
+    here: Where<'_>,
     emit: &impl Fn(Event),
     request: Request,
 ) -> Result<()> {
+    let Where {
+        place,
+        tournament,
+        games,
+    } = here;
     match request {
         Request::Refresh => {}
         Request::RefreshPlayers => emit(Event::Players(client.lobby_roster()?)),
@@ -1290,10 +1455,23 @@ fn handle_request(
             if event.start.player.is_some() && !event.ended {
                 client.quit_tournament(event.start.id)?;
             }
-            if let Place::Game(game) = place
-                && game.start.player.is_none()
-            {
-                client.stop_watching(game.start.game)?;
+            // The tournament's own games close with it.
+            let table = event.start.table;
+            let (closing, kept): (Vec<_>, Vec<_>) = games
+                .drain(..)
+                .partition(|game| game.start.parent_table == Some(table));
+            *games = kept;
+            for game in closing {
+                if game.start.player.is_none() {
+                    client.stop_watching(game.start.game)?;
+                }
+                if let Some(chat) = game.chat {
+                    let _ = client.leave_chat(chat);
+                }
+                emit(Event::GameClosed {
+                    game: game.start.game,
+                    to_tournament: false,
+                });
             }
             for chat in [event.chat, place.chat()].into_iter().flatten() {
                 let _ = client.leave_chat(chat);
@@ -1302,119 +1480,115 @@ fn handle_request(
             *place = Place::Lobby;
             emit(Event::Returned(None));
         }
-        Request::Answer { message_id, answer } => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no active match");
-            };
-            game.answer(client, message_id, answer)?;
-            emit(Event::Answered(message_id));
+        Request::Answer {
+            game,
+            message_id,
+            answer,
+        } => {
+            open_game(games, game)?.answer(client, message_id, answer)?;
+            emit(Event::Answered(game, message_id));
         }
-        Request::GameAction(action) => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no active game");
-            };
-            game.action(client, action)?;
-            emit(Event::ActionSent(action));
+        Request::GameAction { game, action } => {
+            open_game(games, game)?.action(client, action)?;
+            emit(Event::ActionSent(game, action));
         }
-        Request::AnswerDialog { message_id, button } => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no active game");
-            };
-            let Some((current, actions)) = &game.pending_request else {
+        Request::AnswerDialog {
+            game,
+            message_id,
+            button,
+        } => {
+            let active = open_game(games, game)?;
+            let Some((current, actions)) = &active.pending_request else {
                 anyhow::bail!("the request is no longer open");
             };
             ensure!(*current == message_id, "the request is no longer open");
             let action = *actions.get(button).context("that answer is not offered")?;
             if let Some(action) = action {
-                client.game_action(game.start.game, action)?;
+                client.game_action(game, action)?;
             }
-            game.pending_request = None;
-            emit(Event::RequestReplied(message_id));
+            active.pending_request = None;
+            emit(Event::RequestReplied(game, message_id));
         }
         Request::GameTextAction {
+            game,
             action,
             text,
             answer,
         } => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no active game");
-            };
+            let active = open_game(games, game)?;
             ensure!(
-                game.start.player.is_some() && !game.ended,
+                active.start.player.is_some() && !active.ended,
                 "only a player in a running game can do that"
             );
-            client.game_text_action(game.start.game, action, &text)?;
+            client.game_text_action(game, action, &text)?;
             emit(Event::TextActionSent);
             if let Some((message_id, answer)) = answer {
-                game.answer(client, message_id, answer)?;
-                emit(Event::Answered(message_id));
+                active.answer(client, message_id, answer)?;
+                emit(Event::Answered(game, message_id));
             }
         }
         Request::GameActionThenAnswer {
+            game,
             action,
             message_id,
             answer,
         } => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no active game");
-            };
-            game.action(client, action)?;
-            emit(Event::ActionSent(action));
-            game.answer(client, message_id, answer)?;
-            emit(Event::Answered(message_id));
+            let active = open_game(games, game)?;
+            active.action(client, action)?;
+            emit(Event::ActionSent(game, action));
+            active.answer(client, message_id, answer)?;
+            emit(Event::Answered(game, message_id));
         }
         Request::GamePreferences(preferences) => {
             client.set_game_preferences(preferences)?;
             emit(Event::PreferencesSent);
         }
-        Request::GameChat(message) => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no active game");
-            };
-            let chat = game.chat.context("match chat is unavailable")?;
+        Request::GameChat { game, message } => {
+            let chat = open_game(games, game)?
+                .chat
+                .context("match chat is unavailable")?;
             client.send_chat(chat, guest, &message)?;
-            emit(Event::ChatSent);
+            emit(Event::ChatSent(game));
         }
-        Request::SubmitSideboard(deck) => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no active match");
-            };
-            let deadline = game
+        Request::SubmitSideboard { game, deck } => {
+            let active = open_game(games, game)?;
+            let deadline = active
                 .sideboard_deadline
                 .context("XMage is not accepting a sideboard submission")?;
             ensure!(Instant::now() < deadline, "the sideboard timer has expired");
             ensure!(
-                game.deck
+                active
+                    .deck
                     .as_ref()
                     .is_some_and(|original| original.same_pool(&deck)),
                 "sideboarding must keep the submitted card pool"
             );
-            client.submit_sideboard(game.start.table, &deck)?;
-            game.deck = Some(deck);
-            game.sideboard_deadline = None;
-            emit(Event::SideboardSubmitted);
+            client.submit_sideboard(active.start.table, &deck)?;
+            active.deck = Some(deck);
+            active.sideboard_deadline = None;
+            emit(Event::SideboardSubmitted(game));
         }
-        Request::QuitMatch => {
-            let Place::Game(game) = place else {
-                anyhow::bail!("there is no match to leave");
-            };
-            if game.start.player.is_some() {
-                client.quit_match(game.start.game)?;
+        Request::QuitMatch(game) => {
+            let index = games
+                .iter()
+                .position(|active| active.start.game == game)
+                .context("there is no match to leave")?;
+            let active = games.remove(index);
+            if active.start.player.is_some() {
+                client.quit_match(game)?;
             } else {
-                client.stop_watching(game.start.game)?;
+                client.stop_watching(game)?;
             }
-            if let Some(chat) = game.chat
+            if let Some(chat) = active.chat
                 && let Err(error) = client.leave_chat(chat)
             {
                 emit(Event::Notice(format!(
                     "Could not leave match chat: {error:#}"
                 )));
             }
-            *place = Place::Lobby;
-            emit(if tournament.is_some() {
-                Event::ReturnToTournament
-            } else {
-                Event::Returned(None)
+            emit(Event::GameClosed {
+                game,
+                to_tournament: tournament.is_some(),
             });
         }
         Request::Reconnect | Request::Disconnect => unreachable!("handled before other requests"),
@@ -1428,6 +1602,48 @@ fn handle_request(
         }
     }
     Ok(())
+}
+
+/// The parts of the session's location a request may change.
+struct Where<'a> {
+    place: &'a mut Place,
+    tournament: &'a mut Option<RunningTournament>,
+    games: &'a mut Vec<ActiveGame>,
+}
+
+/// An open game by ID, unless it is waiting to be restored.
+fn open_game(games: &mut [ActiveGame], game: Uuid) -> Result<&mut ActiveGame> {
+    games
+        .iter_mut()
+        .find(|active| active.start.game == game && !active.restoring)
+        .context("that game is no longer open")
+}
+
+/// Whether to open a game XMage announces: one started from the table you wait at, a
+/// tournament's next match, the next game of an open match, one being restored after a
+/// reconnect, a game you asked to watch, or one XMage starts for you in the lobby.
+fn accepts_start(
+    place: &Place,
+    tournament: Option<&RunningTournament>,
+    games: &[ActiveGame],
+    start: &StartedGame,
+) -> bool {
+    let same_seat = |game: &ActiveGame| {
+        game.start.table == start.table && game.start.player.is_some() == start.player.is_some()
+    };
+    let known = games.iter().find(|game| same_seat(game));
+    if known.is_some_and(|game| game.restoring || game.start.game != start.game) {
+        return true;
+    }
+    let fresh = games.iter().all(|game| game.start.game != start.game);
+    if start.player.is_some() {
+        fresh
+            && (place.waiting_table() == Some(start.table)
+                || (matches!(place, Place::Lobby) && tournament.is_none())
+                || tournament.is_some_and(|event| Some(event.start.table) == start.parent_table))
+    } else {
+        fresh && matches!(place, Place::WaitingForWatch { table, .. } if *table == start.table)
+    }
 }
 
 fn enter_waiting(
@@ -1511,5 +1727,41 @@ fn join(
             Ok((seat, Some(deck)))
         }
         _ => unreachable!("non-join request handled in the worker"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(table: u64, game: u64, player: bool) -> StartedGame {
+        StartedGame {
+            table: Uuid::from_u64_pair(1, table),
+            game: Uuid::from_u64_pair(2, game),
+            player: player.then(|| Uuid::from_u64_pair(3, 1)),
+            parent_table: None,
+        }
+    }
+
+    #[test]
+    fn games_open_beside_each_other_and_a_match_moves_to_its_next_game() {
+        let lobby = Place::Lobby;
+        let mut games = vec![ActiveGame::new(start(1, 1, true), None, None)];
+        // A game XMage starts for you in the lobby opens beside the one you play.
+        assert!(accepts_start(&lobby, None, &games, &start(2, 2, true)));
+        // The same game again is a duplicate, unless it is being restored.
+        assert!(!accepts_start(&lobby, None, &games, &start(1, 1, true)));
+        games[0].restoring = true;
+        assert!(accepts_start(&lobby, None, &games, &start(1, 1, true)));
+        games[0].restoring = false;
+        // The match's next game at the same table replaces the finished one.
+        assert!(accepts_start(&lobby, None, &games, &start(1, 3, true)));
+        // A game to watch opens only when asked for.
+        assert!(!accepts_start(&lobby, None, &games, &start(4, 4, false)));
+        let watching = Place::WaitingForWatch {
+            table: Uuid::from_u64_pair(1, 4),
+            deadline: Instant::now(),
+        };
+        assert!(accepts_start(&watching, None, &games, &start(4, 4, false)));
     }
 }

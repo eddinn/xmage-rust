@@ -3,6 +3,7 @@ use eframe::egui::{self, RichText};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 use crate::card_images::CardImages;
 use crate::catalogue::{DeckSummary, ServerProfile, Store};
@@ -37,7 +38,10 @@ pub struct Lobby {
     session: Option<Session>,
     snapshot: Option<LobbySnapshot>,
     waiting: Option<Waiting>,
-    game: Option<MatchPanel>,
+    /// Every open game, played or watched, in the order they opened.
+    games: Vec<MatchPanel>,
+    /// The game on screen, or the lobby when none.
+    current: Option<Uuid>,
     tournament: Option<TournamentScreen>,
     tournament_chat: RoomChat,
     show_tournament: bool,
@@ -169,6 +173,7 @@ impl RoomChat {
 }
 
 struct Sideboard {
+    game: Uuid,
     original: Deck,
     deck: Deck,
     deadline: Instant,
@@ -195,12 +200,15 @@ impl Sideboard {
                     .add_enabled(editing, egui::Button::new("Submit deck"))
                     .clicked()
                 {
-                    Some(Request::SubmitSideboard(self.deck.clone()))
+                    Some(Request::SubmitSideboard {
+                        game: self.game,
+                        deck: self.deck.clone(),
+                    })
                 } else if ui
                     .add_enabled(!busy, egui::Button::new("Leave match"))
                     .clicked()
                 {
-                    Some(Request::QuitMatch)
+                    Some(Request::QuitMatch(self.game))
                 } else {
                     if ui
                         .add_enabled(
@@ -249,7 +257,9 @@ impl Sideboard {
 }
 
 enum LeaveMatch {
-    ToLobby,
+    /// Leave one match, or stop watching one game.
+    Game(Uuid),
+    /// Leave every open match and close the window.
     CloseWindow,
     CloseTournament,
 }
@@ -394,7 +404,8 @@ impl Lobby {
             session: None,
             snapshot: None,
             waiting: None,
-            game: None,
+            games: Vec::new(),
+            current: None,
             tournament: None,
             tournament_chat: RoomChat::default(),
             show_tournament: false,
@@ -454,7 +465,8 @@ impl Lobby {
         self.lobby_chat = RoomChat::default();
         self.page = LobbyPage::Tables;
         self.waiting = None;
-        self.game = None;
+        self.games.clear();
+        self.current = None;
         self.tournament = None;
         self.tournament_chat = RoomChat::default();
         self.show_tournament = false;
@@ -480,7 +492,7 @@ impl Lobby {
                     .is_some_and(|event| event.start.player.is_some() && event.result.is_none())
             {
                 self.leave_match = Some(LeaveMatch::CloseTournament);
-            } else if self.game.is_some() && self.reconnect.is_none() {
+            } else if !self.games.is_empty() && self.reconnect.is_none() {
                 self.leave_match = Some(LeaveMatch::CloseWindow);
             } else {
                 self.close_after_disconnect = true;
@@ -615,7 +627,7 @@ impl Lobby {
                         self.tournament_chat = RoomChat::default();
                     }
                     self.tournament_chat.ready = chat_enabled;
-                    self.show_tournament = self.game.is_none();
+                    self.show_tournament = self.current.is_none();
                     self.busy = false;
                     self.notice = None;
                 }
@@ -642,13 +654,30 @@ impl Lobby {
                         self.busy = false;
                     }
                 }
-                Ok(Some(Event::ReturnToTournament)) => {
-                    self.game = None;
-                    self.sideboard = None;
-                    self.leave_match = None;
-                    self.show_tournament = true;
+                Ok(Some(Event::GameClosed {
+                    game,
+                    to_tournament,
+                })) => {
+                    self.games.retain(|panel| panel.game() != game);
+                    if self.current == Some(game) {
+                        self.current = self.games.last().map(MatchPanel::game);
+                    }
+                    if self
+                        .sideboard
+                        .as_ref()
+                        .is_some_and(|sideboard| sideboard.game == game)
+                    {
+                        self.sideboard = None;
+                    }
+                    if matches!(self.leave_match, Some(LeaveMatch::Game(leaving)) if leaving == game)
+                    {
+                        self.leave_match = None;
+                    }
+                    if to_tournament && self.tournament.is_some() {
+                        self.show_tournament = true;
+                    }
                     self.busy = false;
-                    if self.close_after_disconnect {
+                    if self.close_after_disconnect && self.games.is_empty() {
                         self.disconnect(context);
                     }
                 }
@@ -719,113 +748,129 @@ impl Lobby {
                     chat_enabled,
                     title,
                 })) => {
+                    // A match's next game takes the place of its finished one.
+                    let previous = self.games.iter().position(|panel| {
+                        panel.table() == start.table && panel.watching() == start.player.is_none()
+                    });
                     let title = self
                         .waiting
                         .take()
+                        .filter(|waiting| waiting.joined.table == start.table)
                         .and_then(|waiting| waiting.details)
-                        .map_or_else(
-                            || {
-                                title.unwrap_or_else(|| {
-                                    self.game
-                                        .as_ref()
-                                        .map_or_else(
-                                            || {
-                                                self.tournament
-                                                    .as_ref()
-                                                    .map_or("Match", TournamentScreen::title)
-                                            },
-                                            MatchPanel::title,
-                                        )
-                                        .to_owned()
-                                })
-                            },
-                            |details| details.table.display_name().to_owned(),
-                        );
-                    self.game = Some(MatchPanel::new(start, title, chat_enabled));
+                        .map(|details| details.table.display_name().to_owned())
+                        .or(title)
+                        .or_else(|| previous.map(|index| self.games[index].title().to_owned()))
+                        .unwrap_or_else(|| {
+                            self.tournament
+                                .as_ref()
+                                .map_or("Match", TournamentScreen::title)
+                                .to_owned()
+                        });
+                    let panel = MatchPanel::new(start, title, chat_enabled);
+                    match previous {
+                        Some(index) => self.games[index] = panel,
+                        None => self.games.push(panel),
+                    }
+                    self.current = Some(start.game);
                     if let Some(event) = &mut self.tournament {
                         event.limited = None;
                         event.draft = None;
                     }
                     self.show_tournament = false;
-                    self.sideboard = None;
+                    if self
+                        .sideboard
+                        .as_ref()
+                        .is_some_and(|sideboard| sideboard.game == start.game || previous.is_some())
+                    {
+                        self.sideboard = None;
+                    }
                     self.busy = false;
                     self.notice = None;
                 }
                 Ok(Some(Event::Game(event))) => {
-                    if let Some(game) = &mut self.game {
-                        game.update(event);
+                    if let Some(panel) = self.panel(event.game) {
+                        panel.update(event);
                     }
                 }
-                Ok(Some(Event::GameError(message))) => {
-                    if let Some(game) = &mut self.game {
-                        game.receive_error(message);
+                Ok(Some(Event::GameError(game, message))) => {
+                    if let Some(panel) = self.panel(game) {
+                        panel.receive_error(message);
                     }
                 }
                 Ok(Some(Event::GameResult(result))) => {
-                    if let Some(game) = &mut self.game {
-                        game.receive_result(result);
+                    if let Some(panel) = self.panel(result.game) {
+                        panel.receive_result(result);
                     }
                 }
-                Ok(Some(Event::CardList(list))) => {
-                    if let Some(game) = &mut self.game {
-                        game.show_cards(list);
+                Ok(Some(Event::CardList(game, list))) => {
+                    if let Some(panel) = self.panel(game) {
+                        panel.show_cards(list);
                     }
                 }
-                Ok(Some(Event::Answered(id))) => {
+                Ok(Some(Event::Answered(game, id))) => {
                     self.busy = false;
-                    if let Some(game) = &mut self.game {
-                        game.answered(id);
+                    if let Some(panel) = self.panel(game) {
+                        panel.answered(id);
                     }
                 }
-                Ok(Some(Event::ActionSent(action))) => {
+                Ok(Some(Event::ActionSent(game, action))) => {
                     self.busy = false;
-                    if let Some(game) = &mut self.game {
-                        game.action_sent(action);
+                    if let Some(panel) = self.panel(game) {
+                        panel.action_sent(action);
                     }
                 }
                 Ok(Some(Event::Request(request))) => {
-                    if let Some(game) = &mut self.game {
-                        game.receive_request(request);
+                    if let Some(panel) = self.panel(request.game) {
+                        panel.receive_request(request);
                     }
                 }
-                Ok(Some(Event::RequestReplied(message_id))) => {
+                Ok(Some(Event::RequestReplied(game, message_id))) => {
                     self.busy = false;
-                    if let Some(game) = &mut self.game {
-                        game.request_replied(message_id);
+                    if let Some(panel) = self.panel(game) {
+                        panel.request_replied(message_id);
                     }
                 }
                 Ok(Some(Event::TextActionSent)) => self.busy = false,
                 Ok(Some(Event::PreferencesSent)) => {
                     self.busy = false;
                 }
-                Ok(Some(Event::ChatSent)) => {
+                Ok(Some(Event::ChatSent(game))) => {
                     self.busy = false;
-                    if let Some(game) = &mut self.game {
-                        game.chat_sent();
+                    if let Some(panel) = self.panel(game) {
+                        panel.chat_sent();
                     }
                 }
-                Ok(Some(Event::GameChat(event))) => {
-                    if let Some(game) = &mut self.game {
-                        game.receive_chat(event);
+                Ok(Some(Event::GameChat(game, event))) => {
+                    if let Some(panel) = self.panel(game) {
+                        panel.receive_chat(event);
                     }
                 }
-                Ok(Some(Event::Sideboard { deadline, deck })) => {
+                Ok(Some(Event::Sideboard {
+                    game,
+                    deadline,
+                    deck,
+                })) => {
                     self.sideboard = Some(Sideboard {
+                        game,
                         original: deck.clone(),
                         deck,
                         deadline,
                         submitted: false,
                     });
                 }
-                Ok(Some(Event::SideboardSubmitted)) => {
+                Ok(Some(Event::SideboardSubmitted(game))) => {
                     self.busy = false;
-                    if let Some(sideboard) = &mut self.sideboard {
+                    if let Some(sideboard) = self
+                        .sideboard
+                        .as_mut()
+                        .filter(|sideboard| sideboard.game == game)
+                    {
                         sideboard.submitted = true;
                     }
                 }
                 Ok(Some(Event::Returned(message))) => {
+                    // Back in the lobby from a waiting room or a tournament; open games stay.
                     self.waiting = None;
-                    self.game = None;
                     self.tournament = None;
                     self.tournament_chat = RoomChat::default();
                     self.show_tournament = false;
@@ -862,7 +907,66 @@ impl Lobby {
     }
 
     pub fn in_game(&self) -> bool {
-        self.game.is_some() && !self.show_tournament
+        self.current.is_some() && !self.show_tournament
+    }
+
+    fn panel(&mut self, game: Uuid) -> Option<&mut MatchPanel> {
+        self.games.iter_mut().find(|panel| panel.game() == game)
+    }
+
+    /// The lobby (or tournament) and every open game, as tabs. A game waiting for your answer
+    /// is marked, so a prompt in a game you aren't looking at isn't missed.
+    fn game_tabs(&mut self, ui: &mut egui::Ui) {
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let home = if self.tournament.is_some() {
+                "Tournament"
+            } else if self.waiting() {
+                "Waiting room"
+            } else {
+                "Lobby"
+            };
+            let on_home = self.current.is_none() || self.show_tournament;
+            if ui
+                .add(egui::Button::new(home).selected(on_home).corner_radius(99))
+                .clicked()
+            {
+                chosen = Some(None);
+            }
+            for panel in &self.games {
+                let mut label = panel.title().to_owned();
+                if panel.watching() {
+                    label.push_str(" · watching");
+                }
+                let mut text = RichText::new(label);
+                if panel.waiting_for_you() {
+                    text = text.color(theme::WARNING);
+                }
+                let selected = !on_home && self.current == Some(panel.game());
+                let tab = ui.add(egui::Button::new(text).selected(selected).corner_radius(99));
+                let tab = if panel.waiting_for_you() {
+                    tab.on_hover_text("XMage is waiting for your answer")
+                } else {
+                    tab
+                };
+                if tab.clicked() {
+                    chosen = Some(Some(panel.game()));
+                }
+            }
+        });
+        ui.add_space(6.0);
+        match chosen {
+            Some(None) => {
+                self.current = None;
+                self.show_tournament = self.tournament.is_some();
+            }
+            Some(Some(game)) => {
+                self.current = Some(game);
+                self.show_tournament = false;
+            }
+            None => {}
+        }
     }
 
     pub fn in_tournament(&self) -> bool {
@@ -918,8 +1022,11 @@ impl Lobby {
             }
             return;
         }
+        if !self.games.is_empty() {
+            self.game_tabs(ui);
+        }
         if self.tournament.is_some()
-            && (self.show_tournament || self.game.is_none())
+            && (self.show_tournament || self.current.is_none())
             && self.sideboard.is_none()
         {
             self.show_tournament_panel(ui, store);
@@ -936,7 +1043,9 @@ impl Lobby {
             }
             let action = sideboard.show(ui, self.busy);
             match action {
-                Ok(Some(Request::QuitMatch)) => self.leave_match = Some(LeaveMatch::ToLobby),
+                Ok(Some(Request::QuitMatch(game))) => {
+                    self.leave_match = Some(LeaveMatch::Game(game));
+                }
                 Ok(Some(request)) => {
                     self.run_action(request);
                 }
@@ -945,7 +1054,9 @@ impl Lobby {
             }
             return;
         }
-        if let Some(game) = &mut self.game {
+        if let Some(id) = self.current
+            && let Some(index) = self.games.iter().position(|panel| panel.game() == id)
+        {
             if self.tournament.is_some() && ui.button("Tournament standings").clicked() {
                 self.show_tournament = true;
                 ui.ctx().request_repaint();
@@ -960,20 +1071,30 @@ impl Lobby {
                     message,
                 );
             }
-            let watching = game.watching();
-            match game.show(ui, self.busy, self.preferences, store, images) {
+            let panel = &mut self.games[index];
+            let watching = panel.watching();
+            let action = panel.show(ui, self.busy, self.preferences, store, images);
+            match action {
                 Some(MatchAction::Leave) if watching => {
-                    self.run_action(Request::QuitMatch);
+                    self.run_action(Request::QuitMatch(id));
                 }
-                Some(MatchAction::Leave) => self.leave_match = Some(LeaveMatch::ToLobby),
+                Some(MatchAction::Leave) => self.leave_match = Some(LeaveMatch::Game(id)),
                 Some(MatchAction::Answer { message_id, answer }) => {
-                    self.run_action(Request::Answer { message_id, answer });
+                    self.run_action(Request::Answer {
+                        game: id,
+                        message_id,
+                        answer,
+                    });
                 }
                 Some(MatchAction::Player(action)) => {
-                    self.run_action(Request::GameAction(action));
+                    self.run_action(Request::GameAction { game: id, action });
                 }
                 Some(MatchAction::Request { message_id, button }) => {
-                    self.run_action(Request::AnswerDialog { message_id, button });
+                    self.run_action(Request::AnswerDialog {
+                        game: id,
+                        message_id,
+                        button,
+                    });
                 }
                 Some(MatchAction::Text {
                     action,
@@ -981,6 +1102,7 @@ impl Lobby {
                     answer,
                 }) => {
                     self.run_action(Request::GameTextAction {
+                        game: id,
                         action,
                         text,
                         answer,
@@ -992,6 +1114,7 @@ impl Lobby {
                     answer,
                 }) => {
                     self.run_action(Request::GameActionThenAnswer {
+                        game: id,
                         action,
                         message_id,
                         answer,
@@ -1007,7 +1130,7 @@ impl Lobby {
                     }
                 }
                 Some(MatchAction::Chat(message)) => {
-                    self.run_action(Request::GameChat(message));
+                    self.run_action(Request::GameChat { game: id, message });
                 }
                 None => {}
             }
@@ -1089,8 +1212,11 @@ impl Lobby {
             .tournament
             .as_mut()
             .expect("tournament screen has a session");
-        if self.game.is_some() && !event.in_activity() && ui.button("Back to match").clicked() {
+        if !self.games.is_empty() && !event.in_activity() && ui.button("Back to match").clicked() {
             self.show_tournament = false;
+            if self.current.is_none() {
+                self.current = self.games.last().map(MatchPanel::game);
+            }
             ui.ctx().request_repaint();
         }
         if let Some((message, error)) = &self.notice {
@@ -1104,7 +1230,7 @@ impl Lobby {
             );
         }
         let activity = event.in_activity();
-        let request = event.show(ui, self.busy, store, self.game.is_none());
+        let request = event.show(ui, self.busy, store, self.games.is_empty());
         let chat = if !activity && self.tournament_chat.ready {
             ui.separator();
             ui.strong("Tournament chat");
@@ -1815,7 +1941,13 @@ impl Lobby {
 
     pub fn show_dialog(&mut self, context: &egui::Context, store: &Store) {
         if let Some(intent) = self.leave_match.take() {
-            let watching = self.game.as_ref().is_some_and(MatchPanel::watching);
+            let watching = match intent {
+                LeaveMatch::Game(game) => self
+                    .games
+                    .iter()
+                    .any(|panel| panel.game() == game && panel.watching()),
+                _ => self.games.iter().all(MatchPanel::watching),
+            };
             let tournament = matches!(intent, LeaveMatch::CloseTournament);
             let dialog = egui::Modal::new(egui::Id::new("leave-live-match")).show(context, |ui| {
                 ui.heading(if tournament {
@@ -1850,12 +1982,21 @@ impl Lobby {
                     intent,
                     LeaveMatch::CloseWindow | LeaveMatch::CloseTournament
                 );
-                let request = if tournament {
-                    Request::QuitTournament
-                } else {
-                    Request::QuitMatch
+                let requests: Vec<Request> = match intent {
+                    LeaveMatch::CloseTournament => vec![Request::QuitTournament],
+                    LeaveMatch::Game(game) => vec![Request::QuitMatch(game)],
+                    // Closing the window leaves every open match first.
+                    LeaveMatch::CloseWindow => self
+                        .games
+                        .iter()
+                        .map(|panel| Request::QuitMatch(panel.game()))
+                        .collect(),
                 };
-                if self.run_action(request) {
+                let mut sent = true;
+                for request in requests {
+                    sent &= self.run_action(request);
+                }
+                if sent {
                     self.close_after_disconnect = close;
                 }
             } else if !dialog.inner.0 && !dialog.should_close() {

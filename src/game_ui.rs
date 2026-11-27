@@ -143,6 +143,19 @@ impl MatchPanel {
         }
     }
 
+    pub fn game(&self) -> Uuid {
+        self.start.game
+    }
+
+    pub fn table(&self) -> Uuid {
+        self.start.table
+    }
+
+    /// XMage is waiting for this player's answer.
+    pub fn waiting_for_you(&self) -> bool {
+        self.prompt.is_some() && !self.watching() && !self.ended
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
