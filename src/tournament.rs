@@ -1,10 +1,14 @@
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 
 use crate::deck::{Deck, Entry, Zone};
 use crate::game::plain_text;
 use crate::java::Value;
-use crate::lobby::MatchOptions;
+use crate::lobby::{ComputerKind, MatchOptions};
 use crate::wire::read_uuid;
 
 #[derive(Clone)]
@@ -16,11 +20,16 @@ pub struct TournamentMode {
     pub limited: bool,
     pub draft: bool,
     pub cube: bool,
+    pub jumpstart: bool,
     pub elimination: bool,
     pub custom_boosters: bool,
 }
 
 impl TournamentMode {
+    pub fn imports_jumpstart(&self) -> bool {
+        self.jumpstart && self.name.contains("(Custom)")
+    }
+
     pub fn decode(value: &Value) -> Result<Self> {
         let min_seats = u32::try_from(number(value, "minPlayers")?)?;
         let max_seats = u32::try_from(number(value, "maxPlayers")?)?;
@@ -36,8 +45,9 @@ impl TournamentMode {
             limited: flag(value, "limited"),
             draft: flag(value, "draft"),
             cube: flag(value, "cubeBooster"),
+            jumpstart: flag(value, "jumpstart"),
             elimination: flag(value, "elimination"),
-            custom_boosters: ["random", "reshuffled", "richMan", "jumpstart"]
+            custom_boosters: ["random", "reshuffled", "richMan"]
                 .into_iter()
                 .any(|field| flag(value, field)),
         })
@@ -81,8 +91,108 @@ pub struct TournamentOptions {
     pub match_rules: MatchOptions,
     pub packs: Vec<String>,
     pub cube: String,
+    pub cube_deck: Option<Deck>,
+    pub jumpstart_packs: Option<JumpstartPacks>,
+    pub computers: Vec<TournamentComputer>,
     pub construction_minutes: i32,
     pub timing: DraftTiming,
+}
+
+pub const CUSTOM_CUBE: &str = "Cube From Deck";
+
+impl TournamentOptions {
+    pub fn imports_cube(&self) -> bool {
+        self.mode.cube && self.cube.starts_with(CUSTOM_CUBE)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TournamentComputer {
+    pub kind: ComputerKind,
+    pub skill: i32,
+}
+
+pub fn validate_cube_deck(deck: &Deck) -> Result<()> {
+    ensure!(
+        (1..=2000).contains(&deck.section(Zone::Main).total()),
+        "the cube needs 1 to 2,000 cards in its main deck"
+    );
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct JumpstartPacks {
+    pub count: usize,
+    pub text: String,
+}
+
+impl JumpstartPacks {
+    // The stock server falls back to built-in packs above this UTF-16 limit.
+    const MAX_UNITS: usize = 300_000;
+
+    pub fn read(path: &Path) -> Result<Self> {
+        let mut text = String::new();
+        File::open(path)
+            .with_context(|| format!("opening {}", path.display()))?
+            .take((Self::MAX_UNITS * 3 + 1) as u64)
+            .read_to_string(&mut text)
+            .context("reading the Jumpstart pack list as UTF-8")?;
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Result<Self> {
+        ensure!(
+            text.encode_utf16().count() <= Self::MAX_UNITS,
+            "XMage accepts at most 300,000 UTF-16 units of Jumpstart pack data"
+        );
+        let mut count = 0;
+        let mut current = 0;
+        let mut normalized = String::new();
+        for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                current = 0;
+            } else if !line.starts_with('#') {
+                let mut parts = line.splitn(4, ' ');
+                let amount = parts.next().unwrap_or_default();
+                let set = parts.next().unwrap_or_default();
+                let number = parts.next().unwrap_or_default();
+                let name = parts.next().unwrap_or_default().trim();
+                let copies: u16 = amount.parse().with_context(|| {
+                    format!("Jumpstart line {} has an invalid quantity", index + 1)
+                })?;
+                ensure!(
+                    copies > 0
+                        && !set.is_empty()
+                        && !number.is_empty()
+                        && !name.is_empty()
+                        && !line.chars().any(char::is_control),
+                    "Jumpstart line {} needs quantity, set code, collector number and card name",
+                    index + 1
+                );
+                if !normalized.is_empty() {
+                    normalized.push('\n');
+                }
+                if current == 0 {
+                    count += 1;
+                    if !normalized.is_empty() {
+                        normalized.push('\n');
+                    }
+                }
+                current += u32::from(copies);
+                ensure!(
+                    current <= 1000,
+                    "Jumpstart pack {count} exceeds 1,000 cards"
+                );
+                normalized.push_str(line);
+            }
+        }
+        ensure!(count > 0, "the file contains no Jumpstart packs");
+        Ok(Self {
+            count,
+            text: normalized,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -373,6 +483,32 @@ fn display(value: &Value, field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jumpstart_import_preserves_printings_and_drops_empty_packs() -> Result<()> {
+        let packs = JumpstartPacks::parse(
+            "\u{feff}# themes\r\n\r\n20 DOM 250 Plains\r\n\r\n# comment\r\n\r\n20 DOM 14 Dauntless Bodyguard\r\n\r\n",
+        )?;
+        assert_eq!(packs.count, 2);
+        assert_eq!(
+            packs.text,
+            "20 DOM 250 Plains\n\n20 DOM 14 Dauntless Bodyguard"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn jumpstart_import_reports_invalid_entries_and_empty_files() {
+        for line in ["20 DOM 250", "0 DOM 250 Plains", "20 DOM  250 Plains"] {
+            let error = JumpstartPacks::parse(&format!("# comment\n{line}"))
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("line 2"));
+        }
+        assert!(JumpstartPacks::parse("# comment\n\n").is_err());
+        assert!(JumpstartPacks::parse("1001 DOM 250 Plains").is_err());
+        assert!(JumpstartPacks::parse(&"🦀".repeat(150_001)).is_err());
+    }
 
     #[test]
     fn limited_decks_keep_printing_counts_and_allow_added_main_deck_basics() -> Result<()> {

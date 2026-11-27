@@ -1,6 +1,6 @@
 # xmage-rust
 
-Rust client for XMage **1.4.63-V2** servers. The headless commands read live tables, server capabilities, and lobby chat as a guest. The desktop client supports guest and registered sessions, matches, and Constructed, Draft, and Sealed tournaments. It also searches printings, displays card and token artwork, and edits local decks. The client requires no Java runtime.
+Rust client for XMage **1.4.63-V2** servers. The headless commands read live tables, server capabilities, and lobby chat as a guest. The desktop client supports guest and registered sessions, matches, and Constructed, Draft, Sealed, and Jumpstart tournaments. It also searches printings, displays card and token artwork, and edits local decks. The client requires no Java runtime.
 
 ## Run
 
@@ -37,13 +37,17 @@ The table list refreshes automatically. Search by table, format, game mode, or h
 
 Under **Match options**, choose a clock, priority buffer, mulligan rule, starting life or hand size, eligibility limits, and other table settings. The default clock is 25 minutes with no buffer. If the server advertises computer opponents for matches, expand **Computer opponents** to give each computer seat a saved deck and skill level.
 
-## Tournaments, draft, and sealed
+## Tournaments
 
-1. Choose **Create tournament**. Select a server-advertised Constructed, Booster Draft, or Sealed event, including Swiss and elimination modes. Choose the number of seats and the event settings. For Limited, choose the booster set codes or a built-in server cube. For Constructed, choose a saved deck and format.
-2. Join a tournament from its live table row. The server supplies cards in Draft and Sealed. When all seats are filled, the host chooses **Start tournament**.
+1. Choose **Create tournament**. Select a server-advertised Constructed, Booster Draft, Sealed, or Jumpstart event. Choose the number of seats and the event settings. For Constructed, choose a saved deck and format.
+2. Join a tournament from its live table row. The server supplies cards in Draft, Sealed, and Jumpstart. When all seats are filled, the host chooses **Start tournament**.
 3. In Draft, choose a card and click **Pick selected card** before the timer runs out. The screen shows your picks, pack, and pick number. Hover cards or select one to read its details from the local catalogue.
-4. In Draft and Sealed, move cards from your pool to the main deck, add basic lands, and click **Submit deck** with at least 40 main-deck cards. The client saves edits to XMage during deck building so the server can use them when the timer expires.
+4. In Draft and Sealed, move cards from your pool to the main deck, add basic lands, and click **Submit deck** with at least 40 main-deck cards. Jumpstart starts with two packs in the main deck. Review the combined deck and submit it from the same screen. The client saves edits to XMage during deck building so the server can use them when the timer expires.
 5. XMage publishes standings and pairings and opens each player's round-one match. Open **Tournament standings** from the game to view the event.
+
+- **Custom cube**. Choose a Cube event and **Cube From Deck**, paste the path to an XMage `.dck` file, and select **Load**. XMage builds boosters from the file's main deck, including repeat copies.
+- **Custom Jumpstart**. Choose **Jumpstart Elimination (Custom)**, paste the path to a UTF-8 `.txt` file, and select **Load**. Write one card entry per line as `QUANTITY SET COLLECTOR_NUMBER Card name`. Separate packs with a blank line. Lines starting with `#` are comments. Two 20-card packs give players a ready-to-submit deck.
+- **Computer seats**. Expand **Computer seats**, set the number of bots, and choose from the types the server advertises. Constructed bots use the host's saved deck. Draft bots fill out the draft and concede their matches. Other AI types play their pairings.
 
 Download or import the catalogue before a Limited event to see card names and rules. Known printings display their details, and the server's set and collector number identify every card in the pool.
 

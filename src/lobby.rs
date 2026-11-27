@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::deck::Deck;
 use crate::game::plain_text;
 use crate::java::{Object, Value};
-use crate::tournament::{TournamentMode, TournamentOptions};
+use crate::tournament::{TournamentMode, TournamentOptions, validate_cube_deck};
 use crate::wire::read_uuid;
 
 #[derive(Clone)]
@@ -18,6 +18,7 @@ pub struct LobbySnapshot {
     pub cubes: Vec<String>,
     pub deck_formats: Vec<String>,
     pub computer_kinds: Vec<ComputerKind>,
+    pub draft_bot_available: bool,
 }
 
 #[derive(Clone)]
@@ -280,6 +281,7 @@ pub const MULLIGANS: [(&str, &str); 6] = [
 pub enum ComputerKind {
     Mad,
     MonteCarlo,
+    DraftBot,
 }
 
 impl ComputerKind {
@@ -287,6 +289,7 @@ impl ComputerKind {
         match self {
             Self::Mad => "Computer - mad",
             Self::MonteCarlo => "Computer - monte carlo",
+            Self::DraftBot => "Draft bot",
         }
     }
 
@@ -294,6 +297,7 @@ impl ComputerKind {
         match self {
             Self::Mad => "COMPUTER_MAD",
             Self::MonteCarlo => "COMPUTER_MONTE_CARLO",
+            Self::DraftBot => "COMPUTER_DRAFT_BOT",
         }
     }
 }
@@ -326,10 +330,7 @@ impl LobbySnapshot {
             .items()?
             .iter()
             .map(|cube| cube.text().map(str::to_owned))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|cube| cube != "Cube From Deck")
-            .collect();
+            .collect::<Result<_>>()?;
         let deck_formats = state
             .field("deckTypes")?
             .items()?
@@ -345,6 +346,9 @@ impl LobbySnapshot {
                     .any(|player| player.text().ok() == Some(kind.protocol_name()))
             })
             .collect();
+        let draft_bot_available = player_types
+            .iter()
+            .any(|player| player.text().ok() == Some(ComputerKind::DraftBot.protocol_name()));
         Ok(Self {
             tables: Vec::new(),
             game_modes,
@@ -352,6 +356,7 @@ impl LobbySnapshot {
             cubes,
             deck_formats,
             computer_kinds,
+            draft_bot_available,
         })
     }
 
@@ -413,6 +418,16 @@ impl LobbySnapshot {
         Ok(())
     }
 
+    pub fn tournament_computer_kinds(
+        &self,
+        mode: &TournamentMode,
+    ) -> impl Iterator<Item = ComputerKind> + '_ {
+        self.computer_kinds
+            .iter()
+            .copied()
+            .chain((mode.draft && self.draft_bot_available).then_some(ComputerKind::DraftBot))
+    }
+
     pub fn validate_tournament(
         &self,
         options: &TournamentOptions,
@@ -424,10 +439,7 @@ impl LobbySnapshot {
             .find(|mode| mode.name == options.mode.name)
             .context("choose a tournament type the server advertises")?;
         ensure!(!options.name.trim().is_empty(), "enter a tournament name");
-        ensure!(
-            !mode.custom_boosters,
-            "choose a standard booster or server cube tournament"
-        );
+        ensure!(!mode.custom_boosters, "choose a supported tournament type");
         ensure!(
             (mode.min_seats..=mode.max_seats).contains(&options.seats),
             "{} allows {} to {} seats",
@@ -435,6 +447,18 @@ impl LobbySnapshot {
             mode.min_seats,
             mode.max_seats
         );
+        ensure!(
+            options.computers.len() < options.seats as usize,
+            "leave at least one seat for the host"
+        );
+        for seat in &options.computers {
+            ensure!(
+                self.tournament_computer_kinds(mode)
+                    .any(|kind| kind == seat.kind)
+                    && (1..=10).contains(&seat.skill),
+                "choose an available computer type and a skill of 1 to 10"
+            );
+        }
         if !mode.elimination {
             ensure!(
                 (2..=10).contains(&options.rounds),
@@ -450,6 +474,19 @@ impl LobbySnapshot {
                 ensure!(
                     self.cubes.contains(&options.cube),
                     "choose a cube the server advertises"
+                );
+                if options.imports_cube() {
+                    validate_cube_deck(
+                        options
+                            .cube_deck
+                            .as_ref()
+                            .context("load a cube deck file")?,
+                    )?;
+                }
+            } else if mode.jumpstart {
+                ensure!(
+                    !mode.imports_jumpstart() || options.jumpstart_packs.is_some(),
+                    "load a custom Jumpstart pack list"
                 );
             } else {
                 ensure!(

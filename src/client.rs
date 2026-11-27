@@ -837,11 +837,31 @@ impl Client {
             "XMage did not create the tournament"
         );
         let table = wire::read_uuid(result.field("tableId")?)?;
-        let joined = self.join_tournament(table, deck, username, &options.password);
-        if joined.is_err() {
-            let _ = self.remove_table(table);
+        let joined = (|| {
+            for (index, seat) in options.computers.iter().enumerate() {
+                let name = format!("{} {}", seat.kind.label(), index + 1);
+                if !self.join_tournament_seat(
+                    table,
+                    deck,
+                    &name,
+                    "",
+                    jwrite::computer_seat(seat.kind),
+                    seat.skill,
+                )? {
+                    return self.await_join(table, false, true);
+                }
+            }
+            self.join_tournament(table, deck, username, &options.password)
+        })();
+        match joined {
+            Ok(callback) => Ok(callback),
+            Err(error) => match self.remove_table(table) {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(error.context(format!(
+                    "Could not confirm removal of new tournament {table}: {cleanup:#}"
+                ))),
+            },
         }
-        joined
     }
 
     pub fn join_tournament(
@@ -854,6 +874,24 @@ impl Client {
         if let Some(deck) = deck {
             validate_deck(deck)?;
         }
+        let accepted =
+            self.join_tournament_seat(table, deck, username, password, jwrite::human_seat(), 1)?;
+        let joined = self.await_join(table, accepted, true);
+        if accepted && joined.is_err() {
+            let _ = self.leave_table(table);
+        }
+        joined
+    }
+
+    fn join_tournament_seat(
+        &mut self,
+        table: Uuid,
+        deck: Option<&Deck>,
+        name: &str,
+        password: &str,
+        kind: Out<'static>,
+        skill: i32,
+    ) -> Result<bool> {
         let session = self.rpc.session_id.clone();
         let response = self.rpc.call(
             "roomJoinTournament",
@@ -861,9 +899,9 @@ impl Client {
                 (STRING, Out::Text(&session)),
                 (UUID, jwrite::uuid(self.room)),
                 (UUID, jwrite::uuid(table)),
-                (STRING, Out::Text(username)),
-                ("mage.players.PlayerType", jwrite::human_seat()),
-                ("int", jwrite::integer(1)),
+                (STRING, Out::Text(name)),
+                ("mage.players.PlayerType", kind),
+                ("int", jwrite::integer(skill)),
                 (
                     "mage.cards.decks.DeckCardLists",
                     deck.map_or(Out::Null, jwrite::deck_lists),
@@ -871,12 +909,7 @@ impl Client {
                 (STRING, Out::Text(password)),
             ],
         )?;
-        let accepted = succeeded(&response)?;
-        let joined = self.await_join(table, accepted, true);
-        if accepted && joined.is_err() {
-            let _ = self.leave_table(table);
-        }
-        joined
+        succeeded(&response)
     }
 
     pub fn join_match(

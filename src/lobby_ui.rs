@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::catalogue::{DeckSummary, ServerProfile, Store};
 use crate::client::{AccountAction, perform_account_action, validate_login_name};
-use crate::deck::{Deck, Zone};
+use crate::deck::{Deck, Zone, local_path};
 use crate::game::{GamePreferences, plain_text};
 use crate::game_ui::{MatchAction, MatchPanel};
 use crate::lobby::{
@@ -14,7 +14,10 @@ use crate::lobby::{
     MULLIGANS, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS, Table, WaitingTable,
 };
 use crate::lobby_session::{Event, Request, Session};
-use crate::tournament::{DraftTiming, TournamentOptions};
+use crate::tournament::{
+    CUSTOM_CUBE, DraftTiming, JumpstartPacks, TournamentComputer, TournamentOptions,
+    validate_cube_deck,
+};
 use crate::tournament_ui::{DraftScreen, LimitedEditor, TournamentScreen};
 use crate::wire::{ChatEvent, JoinedTable};
 
@@ -260,12 +263,65 @@ enum Dialog {
         decks: DeckPicker,
         sets: Vec<(String, String)>,
         set_search: String,
+        imports: TournamentFiles,
     },
     Join {
         table: Table,
         password: String,
         decks: DeckPicker,
     },
+}
+
+#[derive(Default)]
+struct TournamentFiles {
+    cube: TournamentFile,
+    jumpstart: TournamentFile,
+}
+
+#[derive(Default)]
+struct TournamentFile {
+    path: String,
+    status: String,
+}
+
+impl TournamentFile {
+    fn show<T>(
+        &mut self,
+        ui: &mut egui::Ui,
+        hint: &str,
+        loaded: &mut Option<T>,
+        read: impl FnOnce(&str) -> Result<(T, String)>,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            let path = ui.add(
+                egui::TextEdit::singleline(&mut self.path)
+                    .hint_text(hint)
+                    .desired_width(260.0),
+            );
+            if path.changed() {
+                *loaded = None;
+                self.status.clear();
+            }
+            if ui
+                .add_enabled(!self.path.trim().is_empty(), egui::Button::new("Load"))
+                .clicked()
+            {
+                self.status = match read(&self.path) {
+                    Ok((value, status)) => {
+                        *loaded = Some(value);
+                        status
+                    }
+                    Err(error) => {
+                        *loaded = None;
+                        format!("{error:#}")
+                    }
+                };
+            }
+        });
+        if !self.status.is_empty() {
+            ui.label(&self.status);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1552,7 +1608,16 @@ impl Lobby {
                     rounds: 2,
                     packs: vec!["DOM".into(); mode.boosters],
                     mode,
-                    cube: snapshot.cubes.first().cloned().unwrap_or_default(),
+                    cube: snapshot
+                        .cubes
+                        .iter()
+                        .find(|cube| !cube.starts_with(CUSTOM_CUBE))
+                        .or_else(|| snapshot.cubes.first())
+                        .cloned()
+                        .unwrap_or_default(),
+                    cube_deck: None,
+                    jumpstart_packs: None,
+                    computers: Vec::new(),
                     construction_minutes: 10,
                     timing: DraftTiming::Regular,
                     match_rules: MatchOptions {
@@ -1575,6 +1640,7 @@ impl Lobby {
                     decks: DeckPicker::new(store)?,
                     sets: store.catalogue_sets()?,
                     set_search: String::new(),
+                    imports: TournamentFiles::default(),
                 }))
             })()
         } else if create {
@@ -1823,15 +1889,22 @@ impl Lobby {
                     decks,
                     sets,
                     set_search,
+                    imports,
                 } => {
                     ui.heading("Create tournament");
                     egui::ScrollArea::vertical()
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
-                            tournament_fields(ui, snapshot, options, decks, sets, set_search);
+                            tournament_fields(
+                                ui, snapshot, options, decks, sets, set_search, imports,
+                            );
                         });
-                    let limited_ready = if options.mode.cube {
+                    let limited_ready = if options.imports_cube() {
+                        options.cube_deck.is_some()
+                    } else if options.mode.cube {
                         !options.cube.is_empty()
+                    } else if options.mode.jumpstart {
+                        !options.mode.imports_jumpstart() || options.jumpstart_packs.is_some()
                     } else {
                         options.packs.len() == options.mode.boosters
                             && options.packs.iter().all(|code| !code.trim().is_empty())
@@ -1995,6 +2068,7 @@ fn tournament_fields(
     decks: &mut DeckPicker,
     sets: &[(String, String)],
     set_search: &mut String,
+    imports: &mut TournamentFiles,
 ) {
     ui.label("Tournament name");
     ui.add(
@@ -2068,6 +2142,42 @@ fn tournament_fields(
                         ui.selectable_value(&mut options.cube, cube.clone(), cube);
                     }
                 });
+            if options.imports_cube() {
+                ui.label("Cube deck (.dck)");
+                imports.cube.show(
+                    ui,
+                    "Paste a .dck file path",
+                    &mut options.cube_deck,
+                    |path| {
+                        let deck = Deck::read_dck(&local_path(path)?)?;
+                        validate_cube_deck(&deck)?;
+                        let status = format!(
+                            "{} · {} main-deck cards",
+                            deck.name,
+                            deck.section(Zone::Main).total()
+                        );
+                        Ok((deck, status))
+                    },
+                );
+            }
+        } else if options.mode.jumpstart {
+            options.packs.clear();
+            if options.mode.imports_jumpstart() {
+                ui.label("Jumpstart packs (.txt)");
+                imports.jumpstart.show(
+                    ui,
+                    "Paste a .txt file path",
+                    &mut options.jumpstart_packs,
+                    |path| {
+                        let packs = JumpstartPacks::read(&local_path(path)?)?;
+                        let status = format!("{} packs loaded", packs.count);
+                        Ok((packs, status))
+                    },
+                );
+                ui.weak("Use one card entry per line, such as 20 DOM 250 Plains. Separate packs with a blank line.");
+            } else {
+                ui.weak("The server combines two built-in Jumpstart packs for each player.");
+            }
         } else {
             options.packs.resize(options.mode.boosters, "DOM".into());
             if !sets.is_empty() {
@@ -2144,6 +2254,7 @@ fn tournament_fields(
         ui.label("Saved deck");
         decks.show(ui);
     }
+    tournament_computer_fields(ui, snapshot, options);
     password_field(ui, "Table password (optional)", &mut options.password);
     egui::CollapsingHeader::new("Pairing options").show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -2156,6 +2267,61 @@ fn tournament_fields(
             "Allow rollbacks by agreement",
         );
         match_rule_fields(ui, &mut options.match_rules.rules, false);
+    });
+}
+
+fn tournament_computer_fields(
+    ui: &mut egui::Ui,
+    snapshot: &LobbySnapshot,
+    options: &mut TournamentOptions,
+) {
+    let kinds = snapshot
+        .tournament_computer_kinds(&options.mode)
+        .collect::<Vec<_>>();
+    let Some(&default) = kinds.first() else {
+        options.computers.clear();
+        return;
+    };
+    let maximum = options.seats.saturating_sub(1) as usize;
+    options.computers.retain(|seat| kinds.contains(&seat.kind));
+    options.computers.truncate(maximum);
+    egui::CollapsingHeader::new("Computer seats").show(ui, |ui| {
+        let mut count = options.computers.len();
+        ui.horizontal(|ui| {
+            ui.label("Computer seats");
+            ui.add(egui::DragValue::new(&mut count).range(0..=maximum));
+            ui.weak(format!("{} human seats", options.seats as usize - count));
+        });
+        options.computers.resize(
+            count,
+            TournamentComputer {
+                kind: default,
+                skill: 2,
+            },
+        );
+        if count > 0 && !options.mode.limited {
+            ui.weak("Computer players use the saved deck selected above.");
+        }
+        for (index, seat) in options.computers.iter_mut().enumerate() {
+            ui.push_id(("tournament-computer", index), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Computer {}", index + 1));
+                    egui::ComboBox::from_id_salt("kind")
+                        .selected_text(seat.kind.label())
+                        .show_ui(ui, |ui| {
+                            for &kind in &kinds {
+                                ui.selectable_value(&mut seat.kind, kind, kind.label());
+                            }
+                        });
+                    if seat.kind == ComputerKind::DraftBot {
+                        ui.weak("Makes picks and concedes matches");
+                    } else {
+                        ui.label("Skill");
+                        ui.add(egui::DragValue::new(&mut seat.skill).range(1..=10));
+                    }
+                });
+            });
+        }
     });
 }
 

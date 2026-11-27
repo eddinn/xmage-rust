@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::deck::{Deck, Section, Zone};
 use crate::game::{GamePreferences, ManaColor, PlayerAction, STOPS};
-use crate::java::write_utf;
+use crate::java::{write_string, write_utf};
 use crate::lobby::{
     CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, MULLIGANS, MatchOptions, SKILL_LEVELS,
 };
@@ -221,6 +221,39 @@ class!(DECK_CARD, "mage.cards.decks.DeckCardInfo", 0xefdb51fa76aaa5ac, None, 2, 
     "setCode": "Ljava/lang/String;",
 });
 
+class!(CUBE_DECK, "mage.cards.decks.Deck", 7603560771746445647, None, 2, {
+    "cards": "Ljava/util/Set;", "name": "Ljava/lang/String;", "sideboard": "Ljava/util/Set;",
+});
+// CubeFromDeck only reads printing identities from these serializable classes.
+class!(MAGE_OBJECT, "mage.MageObjectImpl", 0xcdd0db8936c086cd, None, 2, {
+    "cardNumber": "Ljava/lang/String;", "expansionSetCode": "Ljava/lang/String;",
+    "name": "Ljava/lang/String;", "objectId": "Ljava/util/UUID;",
+});
+class!(
+    CARD_IMPL,
+    "mage.cards.CardImpl",
+    1,
+    Some(&MAGE_OBJECT),
+    2,
+    {}
+);
+class!(
+    MOCK_CARD,
+    "mage.cards.mock.MockCard",
+    0xe44aa23762c631fe,
+    Some(&CARD_IMPL),
+    2,
+    {}
+);
+class!(
+    HASH_SET,
+    "java.util.HashSet",
+    0xba44859596b8b734,
+    None,
+    3,
+    {}
+);
+
 pub enum Out<'a> {
     Null,
     Text(&'a str),
@@ -239,10 +272,7 @@ impl Out<'_> {
     pub fn write(&self, stream: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::Null => stream.push(0x70),
-            Self::Text(value) => {
-                stream.push(0x74);
-                write_utf(stream, value)?;
-            }
+            Self::Text(value) => write_string(stream, value),
             Self::Bool(value) => stream.push(u8::from(*value)),
             Self::Int(value) => stream.extend(value.to_be_bytes()),
             Self::Long(value) => stream.extend(value.to_be_bytes()),
@@ -590,6 +620,37 @@ fn match_options_record(options: &MatchOptions, use_seats: bool) -> Out<'_> {
     )
 }
 
+fn cube_deck(deck: &Deck) -> Out<'_> {
+    let section = deck.section(Zone::Main);
+    let size = section.total() as u32;
+    let mut header = Vec::new();
+    header.extend(size.max(16).to_be_bytes());
+    header.extend(0.75_f32.to_be_bytes());
+    header.extend(size.to_be_bytes());
+    let mut cards = vec![Out::Block(header)];
+    for entry in &section.entries {
+        for _ in 0..entry.quantity {
+            cards.push(record(
+                &MOCK_CARD,
+                vec![
+                    ("cardNumber", Text(&entry.number)),
+                    ("expansionSetCode", Text(&entry.set_code)),
+                    ("name", Text(&entry.name)),
+                    ("objectId", uuid(uuid::Uuid::new_v4())),
+                ],
+            ));
+        }
+    }
+    record(
+        &CUBE_DECK,
+        vec![
+            ("cards", Out::Record(&HASH_SET, Vec::new(), cards)),
+            ("name", Text(&deck.name)),
+            ("sideboard", empty_set()),
+        ],
+    )
+}
+
 pub fn tournament_options(options: &TournamentOptions) -> Out<'_> {
     let mut limited = vec![
         (
@@ -600,12 +661,19 @@ pub fn tournament_options(options: &TournamentOptions) -> Out<'_> {
                 0
             }),
         ),
-        ("isJumpstart", Bool(false)),
+        ("isJumpstart", Bool(options.mode.jumpstart)),
         ("isRandom", Bool(false)),
         ("isReshuffled", Bool(false)),
         ("isRichMan", Bool(false)),
         ("numberBoosters", Int(0)),
-        ("cubeFromDeck", Null),
+        (
+            "cubeFromDeck",
+            if options.imports_cube() {
+                options.cube_deck.as_ref().map_or(Null, cube_deck)
+            } else {
+                Null
+            },
+        ),
         ("draftCube", Null),
         (
             "draftCubeName",
@@ -615,7 +683,17 @@ pub fn tournament_options(options: &TournamentOptions) -> Out<'_> {
                 Text("")
             },
         ),
-        ("jumpstartPacks", Null),
+        (
+            "jumpstartPacks",
+            if options.mode.imports_jumpstart() {
+                options
+                    .jumpstart_packs
+                    .as_ref()
+                    .map_or(Null, |packs| Text(&packs.text))
+            } else {
+                Null
+            },
+        ),
         (
             "sets",
             array_list(options.packs.iter().map(|pack| Text(pack)).collect()),
@@ -660,7 +738,18 @@ pub fn tournament_options(options: &TournamentOptions) -> Out<'_> {
             ("password", Text(&options.password)),
             (
                 "playerTypes",
-                array_list((0..options.seats).map(|_| human_seat()).collect()),
+                array_list(
+                    std::iter::once(human_seat())
+                        .chain(
+                            options
+                                .computers
+                                .iter()
+                                .map(|seat| computer_seat(seat.kind)),
+                        )
+                        .chain(std::iter::repeat_with(human_seat))
+                        .take(options.seats as usize)
+                        .collect(),
+                ),
             ),
             ("tournamentType", Text(&options.mode.name)),
         ],

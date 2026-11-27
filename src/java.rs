@@ -525,6 +525,27 @@ fn continuation(bytes: &mut &[u8]) -> Result<u16> {
 pub fn write_utf(output: &mut Vec<u8>, value: &str) -> Result<()> {
     let start = output.len();
     output.extend([0, 0]);
+    encode_modified_utf(output, value);
+    let length =
+        u16::try_from(output.len() - start - 2).context("modified UTF-8 exceeds 65535 bytes")?;
+    output[start..start + 2].copy_from_slice(&length.to_be_bytes());
+    Ok(())
+}
+
+pub fn write_string(output: &mut Vec<u8>, value: &str) {
+    let start = output.len();
+    output.extend([0x74, 0, 0]);
+    encode_modified_utf(output, value);
+    let length = output.len() - start - 3;
+    if let Ok(short) = u16::try_from(length) {
+        output[start + 1..start + 3].copy_from_slice(&short.to_be_bytes());
+    } else {
+        output[start] = 0x7c;
+        output.splice(start + 1..start + 3, (length as u64).to_be_bytes());
+    }
+}
+
+fn encode_modified_utf(output: &mut Vec<u8>, value: &str) {
     for unit in value.encode_utf16() {
         match unit {
             1..=0x7f => output.push(unit as u8),
@@ -536,15 +557,27 @@ pub fn write_utf(output: &mut Vec<u8>, value: &str) -> Result<()> {
             ]),
         }
     }
-    let length =
-        u16::try_from(output.len() - start - 2).context("modified UTF-8 exceeds 65535 bytes")?;
-    output[start..start + 2].copy_from_slice(&length.to_be_bytes());
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_strings_switch_to_long_length_at_the_modified_utf_boundary() -> Result<()> {
+        let short = "\0".repeat(32767) + "a";
+        let long = short.clone() + "🦀";
+        let mut encoded = Vec::new();
+        write_string(&mut encoded, &short);
+        assert_eq!(&encoded[..3], &[0x74, 0xff, 0xff]);
+        assert_eq!(decode_utf(&encoded[3..])?, short);
+        encoded.clear();
+        write_string(&mut encoded, &long);
+        assert_eq!(encoded[0], 0x7c);
+        assert_eq!(u64::from_be_bytes(encoded[1..9].try_into()?), 65541);
+        assert_eq!(decode_utf(&encoded[9..])?, long);
+        Ok(())
+    }
 
     #[test]
     fn modified_utf_round_trips_null_and_supplementary_characters() {

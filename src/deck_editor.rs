@@ -1,11 +1,10 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use eframe::egui::{self, RichText};
 
 use crate::catalogue::{DeckSummary, Face, Printing, Store};
-use crate::deck::{Deck, Entry, Zone};
+use crate::deck::{Deck, Entry, Zone, local_path};
 
 enum Switch {
     New,
@@ -455,26 +454,4 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
         }
     }
     Ok(missing)
-}
-
-fn local_path(input: &str) -> Result<PathBuf> {
-    let path = input.trim().trim_matches('"');
-    ensure!(!path.is_empty(), "enter a file path");
-    let bytes = path.as_bytes();
-    if cfg!(target_os = "linux")
-        && std::env::var_os("WSL_DISTRO_NAME").is_some()
-        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(1) == Some(&b':')
-    {
-        let converted = std::process::Command::new("wslpath")
-            .args(["-u", path])
-            .output()
-            .context("converting the Windows path")?;
-        ensure!(
-            converted.status.success(),
-            "cannot find that Windows path from WSL"
-        );
-        return Ok(PathBuf::from(String::from_utf8(converted.stdout)?.trim()));
-    }
-    Ok(PathBuf::from(path))
 }

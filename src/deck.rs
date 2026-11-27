@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -376,6 +376,28 @@ pub fn xmage_card_name<'a>(name: &'a str, faces: &'a [Face]) -> &'a str {
 
 fn single_line(text: &str) -> String {
     text.trim().replace(['\r', '\n'], " ")
+}
+
+pub fn local_path(input: &str) -> Result<PathBuf> {
+    let path = input.trim().trim_matches('"');
+    ensure!(!path.is_empty(), "enter a file path");
+    let bytes = path.as_bytes();
+    if cfg!(target_os = "linux")
+        && std::env::var_os("WSL_DISTRO_NAME").is_some()
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+    {
+        let converted = std::process::Command::new("wslpath")
+            .args(["-u", path])
+            .output()
+            .context("converting the Windows path")?;
+        ensure!(
+            converted.status.success(),
+            "cannot find that Windows path from WSL"
+        );
+        return Ok(PathBuf::from(String::from_utf8(converted.stdout)?.trim()));
+    }
+    Ok(PathBuf::from(path))
 }
 
 #[cfg(test)]
