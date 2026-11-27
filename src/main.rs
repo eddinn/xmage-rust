@@ -11,6 +11,8 @@ mod jwrite;
 mod lobby;
 mod lobby_session;
 mod lobby_ui;
+mod motion;
+mod theme;
 mod tournament;
 mod tournament_ui;
 mod viewer;

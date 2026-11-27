@@ -10,14 +10,17 @@ use crate::card_images::CardImages;
 use crate::catalogue::{self, Face, KindFilter, Printing, Store};
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
+use crate::theme;
 
 pub const USAGE: &str = "xmage-rust catalogue [--data-dir DIRECTORY] [--sync | --import FILE]";
 pub const DESKTOP_USAGE: &str = "xmage-rust desktop [--data-dir DIRECTORY]";
-const ACCENT: Color32 = Color32::from_rgb(139, 219, 179);
-const MUTED: Color32 = Color32::from_rgb(171, 189, 180);
-const PANEL: Color32 = Color32::from_rgb(22, 33, 29);
-const GROUND: Color32 = Color32::from_rgb(16, 24, 21);
-const ISSUE: Color32 = Color32::from_rgb(248, 162, 145);
+const ACCENT: Color32 = theme::ACCENT;
+const MUTED: Color32 = theme::MUTED;
+const PANEL: Color32 = theme::SURFACE;
+const GROUND: Color32 = theme::BACKGROUND;
+const ISSUE: Color32 = theme::DANGER;
+/// How long a screen takes to fade in when it changes.
+const SCREEN_FADE_SECONDS: f64 = 0.22;
 
 enum Launch {
     Viewer,
@@ -75,14 +78,7 @@ fn run(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<()> {
         "XMage Rust",
         options,
         Box::new(|creation| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = GROUND;
-            visuals.window_fill = PANEL;
-            visuals.extreme_bg_color = GROUND;
-            visuals.selection.bg_fill = Color32::from_rgb(42, 82, 65);
-            visuals.selection.stroke.color = ACCENT;
-            visuals.hyperlink_color = ACCENT;
-            creation.egui_ctx.set_visuals(visuals);
+            theme::apply(&creation.egui_ctx);
             Ok(Box::new(app))
         }),
     )
@@ -110,7 +106,7 @@ struct Job {
     receiver: Receiver<Result<Completed>>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Lobby,
     Catalogue,
@@ -134,6 +130,9 @@ struct Viewer {
     image_url: String,
     notice: Option<(String, Color32)>,
     job: Option<Job>,
+    /// The page on screen and when it appeared, so a new page fades in.
+    shown: Option<(Screen, bool, bool, bool)>,
+    shown_at: f64,
 }
 
 impl Viewer {
@@ -150,6 +149,8 @@ impl Viewer {
             Screen::Catalogue
         };
         Ok(Self {
+            shown: None,
+            shown_at: 0.0,
             images: CardImages::new(directory.clone()),
             directory,
             store,
@@ -298,25 +299,76 @@ impl Viewer {
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(20, 13)),
+                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
             )
             .show(context, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("XMage Rust").strong().color(ACCENT));
-                    ui.separator();
-                    ui.selectable_value(
-                        &mut self.screen,
-                        Screen::Lobby,
-                        if self.lobby.in_game() {
-                            "Match"
-                        } else if self.lobby.in_tournament() {
-                            "Tournament"
-                        } else {
-                            "Lobby"
-                        },
+                    // A small brand mark: an accent tile with the X of XMage.
+                    let (mark, _) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                    ui.painter().rect_filled(mark, 7.0_f32, ACCENT);
+                    ui.painter().text(
+                        mark.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "X",
+                        egui::FontId::proportional(16.0),
+                        GROUND,
                     );
-                    ui.selectable_value(&mut self.screen, Screen::Catalogue, "Card catalogue");
-                    ui.selectable_value(&mut self.screen, Screen::Decks, "Decks");
+                    ui.label(
+                        RichText::new("XMage Rust")
+                            .strong()
+                            .size(16.0)
+                            .color(theme::TEXT),
+                    );
+                    ui.add_space(14.0);
+                    let lobby = if self.lobby.in_game() {
+                        "Match"
+                    } else if self.lobby.in_tournament() {
+                        "Tournament"
+                    } else {
+                        "Lobby"
+                    };
+                    // Tabs share an underline that slides to the open one.
+                    let mut open = None;
+                    for (screen, label) in [
+                        (Screen::Lobby, lobby),
+                        (Screen::Catalogue, "Card catalogue"),
+                        (Screen::Decks, "Decks"),
+                    ] {
+                        let selected = self.screen == screen;
+                        let tab = ui.add(
+                            egui::Button::new(RichText::new(label).color(if selected {
+                                theme::TEXT
+                            } else {
+                                MUTED
+                            }))
+                            .frame(false),
+                        );
+                        if tab.clicked() {
+                            self.screen = screen;
+                        }
+                        if selected {
+                            open = Some(tab.rect);
+                        }
+                    }
+                    if let Some(tab) = open {
+                        let id = egui::Id::new("navigation-underline");
+                        let x = ui
+                            .ctx()
+                            .animate_value_with_time(id.with("x"), tab.left(), 0.22);
+                        let width =
+                            ui.ctx()
+                                .animate_value_with_time(id.with("width"), tab.width(), 0.22);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(x + 8.0, tab.bottom() + 3.0),
+                                egui::vec2((width - 16.0).max(0.0), 2.5),
+                            ),
+                            2.0_f32,
+                            ACCENT,
+                        );
+                    }
                     if self.screen == Screen::Lobby {
                         return;
                     }
@@ -589,6 +641,21 @@ impl eframe::App for Viewer {
         if !self.deck_editor.intercept_close(context) {
             self.lobby.intercept_close(context);
         }
+        let now = context.input(|input| input.time);
+        let page = Some((
+            self.screen,
+            self.lobby.in_game(),
+            self.lobby.waiting(),
+            self.lobby.in_tournament(),
+        ));
+        if page != self.shown {
+            self.shown = page;
+            self.shown_at = now;
+        }
+        let fade = theme::ease_in(now - self.shown_at, SCREEN_FADE_SECONDS);
+        if fade < 1.0 {
+            context.request_repaint();
+        }
         self.header(context);
         if self.screen != Screen::Lobby {
             self.catalogue_panel(context);
@@ -600,6 +667,7 @@ impl eframe::App for Viewer {
                     .inner_margin(egui::Margin::same(22)),
             )
             .show(context, |ui| {
+                ui.multiply_opacity(fade);
                 if self.screen == Screen::Lobby && self.lobby.in_game() {
                     self.lobby.show(ui, &self.store, &mut self.images);
                     return;

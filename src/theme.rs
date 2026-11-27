@@ -1,0 +1,186 @@
+//! The desktop client's look: a layered dark theme with an emerald accent, a type scale, and
+//! small building blocks shared by every screen (pills, raised cards, the battlefield felt).
+use std::collections::BTreeMap;
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontFamily, FontId, Margin, Mesh, RichText, Shadow, Stroke,
+    TextStyle, Vec2, pos2, style::WidgetVisuals,
+};
+
+pub const BACKGROUND: Color32 = Color32::from_rgb(10, 14, 19);
+pub const SURFACE: Color32 = Color32::from_rgb(17, 23, 31);
+pub const RAISED: Color32 = Color32::from_rgb(24, 31, 41);
+pub const HOVER: Color32 = Color32::from_rgb(32, 42, 55);
+pub const INPUT: Color32 = Color32::from_rgb(13, 18, 25);
+pub const BORDER: Color32 = Color32::from_rgb(40, 50, 64);
+pub const TEXT: Color32 = Color32::from_rgb(230, 236, 242);
+pub const MUTED: Color32 = Color32::from_rgb(140, 153, 170);
+pub const ACCENT: Color32 = Color32::from_rgb(52, 211, 153);
+pub const ACCENT_DEEP: Color32 = Color32::from_rgb(14, 110, 80);
+pub const INFO: Color32 = Color32::from_rgb(96, 165, 250);
+pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
+pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
+const FELT_CENTER: Color32 = Color32::from_rgb(19, 42, 37);
+const FELT_EDGE: Color32 = Color32::from_rgb(8, 14, 15);
+
+fn widget(fill: Color32, stroke: Stroke, text: Color32, expansion: f32) -> WidgetVisuals {
+    WidgetVisuals {
+        bg_fill: fill,
+        weak_bg_fill: fill,
+        bg_stroke: stroke,
+        corner_radius: CornerRadius::same(8),
+        fg_stroke: Stroke::new(1.0_f32, text),
+        expansion,
+    }
+}
+
+/// Installs the theme, spacing, type scale and animation speed.
+pub fn apply(context: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BACKGROUND;
+    visuals.window_fill = SURFACE;
+    visuals.extreme_bg_color = INPUT;
+    visuals.faint_bg_color = Color32::from_rgb(14, 19, 26);
+    visuals.code_bg_color = RAISED;
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.window_corner_radius = CornerRadius::same(14);
+    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_shadow = Shadow {
+        offset: [0, 14],
+        blur: 40,
+        spread: 0,
+        color: Color32::from_black_alpha(150),
+    };
+    visuals.popup_shadow = Shadow {
+        offset: [0, 8],
+        blur: 26,
+        spread: 0,
+        color: Color32::from_black_alpha(130),
+    };
+    visuals.selection.bg_fill = ACCENT_DEEP;
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.hyperlink_color = ACCENT;
+    visuals.widgets.noninteractive = widget(SURFACE, Stroke::new(1.0_f32, BORDER), TEXT, 0.0);
+    visuals.widgets.inactive = widget(RAISED, Stroke::new(1.0_f32, BORDER), TEXT, 0.0);
+    visuals.widgets.hovered = widget(
+        HOVER,
+        Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.55)),
+        Color32::WHITE,
+        1.0,
+    );
+    visuals.widgets.active = widget(
+        ACCENT_DEEP,
+        Stroke::new(1.0_f32, ACCENT),
+        Color32::WHITE,
+        1.0,
+    );
+    visuals.widgets.open = widget(HOVER, Stroke::new(1.0_f32, BORDER), TEXT, 0.0);
+
+    let mut style = (*context.style()).clone();
+    style.visuals = visuals;
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(12.0, 6.0);
+    style.spacing.interact_size.y = 28.0;
+    style.spacing.menu_margin = Margin::same(8);
+    style.spacing.window_margin = Margin::same(18);
+    style.spacing.scroll = egui::style::ScrollStyle::floating();
+    style.animation_time = 0.18;
+    style.text_styles = BTreeMap::from([
+        (
+            TextStyle::Heading,
+            FontId::new(24.0, FontFamily::Proportional),
+        ),
+        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
+        (
+            TextStyle::Button,
+            FontId::new(14.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(12.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(13.0, FontFamily::Monospace),
+        ),
+    ]);
+    context.set_style(style);
+}
+
+/// A small rounded label, such as a status or a count.
+pub fn pill(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.5)))
+        .corner_radius(99)
+        .inner_margin(Margin::symmetric(9, 2))
+        .show(ui, |ui| ui.label(RichText::new(text).small().color(color)))
+        .response
+}
+
+/// The emphasised button for the main action on a row or form.
+pub fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).strong().color(BACKGROUND)).fill(ACCENT)
+}
+
+pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let channel =
+        |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        channel(from.r(), to.r()),
+        channel(from.g(), to.g()),
+        channel(from.b(), to.b()),
+        channel(from.a(), to.a()),
+    )
+}
+
+/// The table surface: a soft radial glow that darkens toward the edges, like baize under light.
+pub fn paint_felt(painter: &egui::Painter, rect: egui::Rect) {
+    const COLUMNS: usize = 16;
+    const ROWS: usize = 10;
+    let mut mesh = Mesh::default();
+    for row in 0..=ROWS {
+        for column in 0..=COLUMNS {
+            let (u, v) = (column as f32 / COLUMNS as f32, row as f32 / ROWS as f32);
+            let distance = ((u - 0.5) * 2.0).hypot((v - 0.42) * 2.2).min(1.0);
+            let shade = distance * distance * (3.0 - 2.0 * distance);
+            mesh.colored_vertex(
+                pos2(
+                    rect.left() + u * rect.width(),
+                    rect.top() + v * rect.height(),
+                ),
+                mix(FELT_CENTER, FELT_EDGE, shade),
+            );
+        }
+    }
+    let width = (COLUMNS + 1) as u32;
+    for row in 0..ROWS as u32 {
+        for column in 0..COLUMNS as u32 {
+            let corner = row * width + column;
+            mesh.add_triangle(corner, corner + 1, corner + width);
+            mesh.add_triangle(corner + 1, corner + width + 1, corner + width);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Opacity for something that started appearing `elapsed` seconds ago.
+pub fn ease_in(elapsed: f64, seconds: f64) -> f32 {
+    egui::emath::easing::cubic_out((elapsed / seconds).clamp(0.0, 1.0) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_mix_linearly_and_clamp() {
+        let black = Color32::from_rgb(0, 0, 0);
+        let white = Color32::from_rgb(255, 255, 255);
+        assert_eq!(mix(black, white, 0.5), Color32::from_rgb(128, 128, 128));
+        assert_eq!(mix(black, white, 2.0), white);
+        assert_eq!(ease_in(0.0, 0.2), 0.0);
+        assert_eq!(ease_in(1.0, 0.2), 1.0);
+    }
+}

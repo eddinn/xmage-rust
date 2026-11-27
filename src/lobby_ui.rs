@@ -15,6 +15,7 @@ use crate::lobby::{
     MULLIGANS, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS, Table, WaitingTable,
 };
 use crate::lobby_session::{Event, Request, Session};
+use crate::theme;
 use crate::tournament::{
     CUSTOM_CUBE, DraftTiming, JumpstartPacks, TournamentComputer, TournamentOptions,
     validate_cube_deck,
@@ -23,7 +24,7 @@ use crate::tournament_ui::{DraftScreen, LimitedEditor, TournamentScreen};
 use crate::wire::{ChatEvent, JoinedTable};
 
 const BETA: &str = "beta.xmage.today:17171";
-const INPUT: egui::Color32 = egui::Color32::from_rgb(33, 49, 42);
+const INPUT: egui::Color32 = theme::INPUT;
 
 pub struct Lobby {
     server: String,
@@ -1542,52 +1543,19 @@ impl Lobby {
         } else {
             let width = ui.available_width();
             let format_width = (width * 0.22).clamp(125.0, 245.0);
-            let mode_width = (width * 0.24).clamp(140.0, 270.0);
-            let name_width = (width - format_width - mode_width - 267.0).max(100.0);
-            egui::Grid::new("lobby-tables")
-                .striped(true)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    for label in ["Table", "Format", "Game mode", "Seats", "Status", ""] {
-                        ui.label(RichText::new(label).strong());
+            let mode_width = (width * 0.22).clamp(140.0, 260.0);
+            let name_width = (width - format_width - mode_width - 330.0).max(120.0);
+            for table in tables {
+                if let Some(chosen) =
+                    table_row(ui, table, [name_width, format_width, mode_width], self.busy)
+                {
+                    if chosen {
+                        join = Some(table.clone());
+                    } else {
+                        watch = Some(table.id);
                     }
-                    ui.end_row();
-                    for table in tables {
-                        let name = format!(
-                            "{}{}",
-                            table.display_name(),
-                            if table.passworded { " · Private" } else { "" }
-                        );
-                        grid_label(ui, &name, name_width)
-                            .on_hover_text(format!("{name}\nHost · {}", table.controller));
-                        grid_label(ui, &table.deck_format, format_width)
-                            .on_hover_text(&table.deck_format);
-                        grid_label(ui, &table.game_mode, mode_width)
-                            .on_hover_text(&table.game_mode);
-                        ui.label(format!("{}/{}", table.occupied_seats, table.total_seats));
-                        grid_label(ui, table.status_label(), 118.0);
-                        let selected = ui
-                            .push_id(table.id, |ui| {
-                                if table.can_join() || table.can_watch() {
-                                    let label = if table.can_join() { "Join" } else { "Watch" };
-                                    ui.add_enabled(!self.busy, egui::Button::new(label))
-                                        .clicked()
-                                } else {
-                                    ui.label("");
-                                    false
-                                }
-                            })
-                            .inner;
-                        if selected {
-                            if table.can_join() {
-                                join = Some(table.clone());
-                            } else {
-                                watch = Some(table.id);
-                            }
-                        }
-                        ui.end_row();
-                    }
-                });
+                }
+            }
         }
 
         if let Some(table) = watch {
@@ -2575,3 +2543,124 @@ fn password_field(ui: &mut egui::Ui, label: &str, password: &mut String) {
     );
 }
 use std::collections::VecDeque;
+
+/// One lobby table as a rounded row that lights up under the pointer: name and host, format,
+/// game mode, seats with a fill bar, a status pill and the action. Returns `Some(true)` to
+/// join and `Some(false)` to watch.
+fn table_row(
+    ui: &mut egui::Ui,
+    table: &Table,
+    [name_width, format_width, mode_width]: [f32; 3],
+    busy: bool,
+) -> Option<bool> {
+    let background = ui.painter().add(egui::Shape::Noop);
+    let mut chosen = None;
+    let row = ui
+        .push_id(table.id, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(14, 9))
+                .show(ui, |ui| {
+                    // Every row spans the list, so their edges and actions line up.
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(name_width);
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let name = if table.passworded {
+                                format!("🔒 {}", table.display_name())
+                            } else {
+                                table.display_name().to_owned()
+                            };
+                            ui.add(
+                                egui::Label::new(RichText::new(name).strong().color(theme::TEXT))
+                                    .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Host · {}", table.controller))
+                                        .small()
+                                        .color(theme::MUTED),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        grid_label(ui, &table.deck_format, format_width)
+                            .on_hover_text(&table.deck_format);
+                        grid_label(ui, &table.game_mode, mode_width)
+                            .on_hover_text(&table.game_mode);
+                        seats(ui, table.occupied_seats, table.total_seats);
+                        let status = if table.can_join() {
+                            theme::ACCENT
+                        } else if table.can_watch() {
+                            theme::INFO
+                        } else {
+                            theme::WARNING
+                        };
+                        ui.allocate_ui(egui::vec2(132.0, 24.0), |ui| {
+                            theme::pill(ui, table.status_label(), status);
+                        });
+                        if table.can_join() {
+                            if ui.add_enabled(!busy, theme::primary("Join")).clicked() {
+                                chosen = Some(true);
+                            }
+                        } else if table.can_watch()
+                            && ui.add_enabled(!busy, egui::Button::new("Watch")).clicked()
+                        {
+                            chosen = Some(false);
+                        }
+                    });
+                })
+                .response
+        })
+        .inner;
+    let hovered = ui.rect_contains_pointer(row.rect);
+    let glow = ui
+        .ctx()
+        .animate_bool_with_time(row.id.with("hover"), hovered, 0.12);
+    ui.painter().set(
+        background,
+        egui::epaint::RectShape::new(
+            row.rect,
+            10.0_f32,
+            theme::mix(theme::SURFACE, theme::HOVER, glow),
+            egui::Stroke::new(
+                1.0_f32,
+                theme::mix(theme::BORDER, theme::ACCENT.gamma_multiply(0.5), glow),
+            ),
+            egui::StrokeKind::Inside,
+        ),
+    );
+    ui.add_space(2.0);
+    chosen
+}
+
+/// Seats taken out of the total, with a small fill bar.
+fn seats(ui: &mut egui::Ui, occupied: u32, total: u32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 24.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.text(
+        rect.left_center() + egui::vec2(0.0, -3.0),
+        egui::Align2::LEFT_CENTER,
+        format!("{occupied}/{total}"),
+        egui::FontId::proportional(13.5),
+        theme::TEXT,
+    );
+    let bar = egui::Rect::from_min_size(
+        rect.left_bottom() + egui::vec2(0.0, -4.0),
+        egui::vec2(54.0, 3.0),
+    );
+    painter.rect_filled(bar, 2.0_f32, theme::RAISED);
+    let filled = if total == 0 {
+        0.0
+    } else {
+        occupied as f32 / total as f32
+    };
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            bar.min,
+            egui::vec2(bar.width() * filled.clamp(0.0, 1.0), bar.height()),
+        ),
+        2.0_f32,
+        theme::ACCENT,
+    );
+}

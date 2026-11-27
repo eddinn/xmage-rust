@@ -4,16 +4,18 @@
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 
-use eframe::egui::epaint::QuadraticBezierShape;
+use eframe::egui::emath::Rot2;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle,
-    Vec2,
+    self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shadow, Shape, Stroke, StrokeKind,
+    TextureHandle, Vec2, pos2, vec2,
 };
 use uuid::Uuid;
 
 use crate::card_images::CardImages;
 use crate::game::{GameCard, GamePlayer, GameView};
+use crate::motion::Motion;
+use crate::theme;
 
 /// Scryfall's card images are 488 × 680, and cards keep that shape so pictures never stretch.
 pub const CARD_ASPECT: f32 = 680.0 / 488.0;
@@ -58,20 +60,78 @@ pub fn slot_size(width: f32, tapped: bool) -> Vec2 {
     }
 }
 
-/// Maps a point in the card's own upright coordinates (0 to 1) onto the screen. A tapped card
-/// is turned a quarter clockwise, so its top edge faces right and its P/T box ends bottom-left.
-pub fn card_point(rect: Rect, tapped: bool, u: f32, v: f32) -> Pos2 {
-    if !tapped {
-        return rect.min + Vec2::new(u * rect.width(), v * rect.height());
+/// Where a card is drawn: its upright rectangle, turned about a pivot. XMage turns a tapped card
+/// a quarter clockwise about the centre of the square the upright and tapped card share at the
+/// bottom left, so the footprint keeps its bottom-left corner, the top edge ends on the right
+/// and the P/T box at the bottom left.
+#[derive(Clone, Copy, Debug)]
+pub struct Pose {
+    pub upright: Rect,
+    pub pivot: Pos2,
+    pub angle: f32,
+}
+
+impl Pose {
+    /// `slot` is the card's footprint, landscape when it is tapped; `turn` runs from 0
+    /// (upright) to 1 (tapped).
+    pub fn new(slot: Rect, tapped: bool, turn: f32) -> Self {
+        let (width, height) = if tapped {
+            (slot.height(), slot.width())
+        } else {
+            (slot.width(), slot.height())
+        };
+        let upright = Rect::from_min_size(
+            pos2(slot.left(), slot.bottom() - height),
+            vec2(width, height),
+        );
+        Self {
+            upright,
+            pivot: pos2(upright.left() + width / 2.0, upright.bottom() - width / 2.0),
+            angle: turn.clamp(0.0, 1.0) * FRAC_PI_2,
+        }
     }
-    let (width, height) = (rect.height(), rect.width());
-    let offset = Vec2::new(u * width - width / 2.0, v * height - height / 2.0);
-    rect.center() + Vec2::new(-offset.y, offset.x)
+
+    /// Maps a point in the card's own upright coordinates (0 to 1) onto the screen.
+    pub fn point(&self, u: f32, v: f32) -> Pos2 {
+        let point = self.upright.min + vec2(u * self.upright.width(), v * self.upright.height());
+        self.pivot + Rot2::from_angle(self.angle) * (point - self.pivot)
+    }
+
+    pub fn corners(&self, margin: f32) -> Vec<Pos2> {
+        let (du, dv) = (
+            margin / self.upright.width(),
+            margin / self.upright.height(),
+        );
+        vec![
+            self.point(-du, -dv),
+            self.point(1.0 + du, -dv),
+            self.point(1.0 + du, 1.0 + dv),
+            self.point(-du, 1.0 + dv),
+        ]
+    }
+
+    pub fn bounds(&self) -> Rect {
+        Rect::from_points(&self.corners(0.0))
+    }
+
+    fn square(&self) -> bool {
+        let turn = self.angle / FRAC_PI_2;
+        (turn - turn.round()).abs() < 0.001
+    }
+
+    fn translate(self, offset: Vec2) -> Self {
+        Self {
+            upright: self.upright.translate(offset),
+            pivot: self.pivot + offset,
+            ..self
+        }
+    }
 }
 
 pub struct CardDraw<'a> {
     pub images: &'a mut CardImages,
     pub positions: &'a mut Positions,
+    pub motion: &'a mut Motion,
 }
 
 impl CardDraw<'_> {
@@ -81,15 +141,24 @@ impl CardDraw<'_> {
         self.card_at(ui, rect, card, look)
     }
 
-    /// Draws a card in a rectangle chosen by the caller, for piles and attachments.
-    pub fn card_at(&mut self, ui: &mut egui::Ui, rect: Rect, card: &GameCard, look: Look) -> bool {
+    /// Draws a card whose layout puts it at `target`, gliding there from where it was.
+    pub fn card_at(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: Rect,
+        card: &GameCard,
+        look: Look,
+    ) -> bool {
+        let placed = self.motion.place(card.id, target);
+        let rect = placed.rect;
         let tapped = look.battlefield && card.tapped;
         let sense = if look.selectable {
             Sense::click()
         } else {
             Sense::hover()
         };
-        let response = ui.interact(rect, ui.id().with(("card", card.id)), sense);
+        let id = ui.id().with(("card", card.id));
+        let response = ui.interact(rect, id, sense);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, look.selectable, &card.name)
         });
@@ -100,19 +169,24 @@ impl CardDraw<'_> {
         } else {
             None
         };
-        if response.hovered() {
+        let hovered = response.hovered();
+        if hovered {
             self.positions.hovered = Some(card.id);
         }
         if visible {
-            paint_card(
-                ui,
-                rect,
-                card,
-                look,
-                tapped,
-                texture.as_ref(),
-                response.hovered(),
-            );
+            let context = ui.ctx().clone();
+            // Pictures turn smoothly; text tiles snap, since egui can't turn text.
+            let turn = if texture.is_some() && !card.face_down {
+                context.animate_bool_with_time(id.with("tap"), tapped, 0.22)
+            } else {
+                f32::from(u8::from(tapped))
+            };
+            let lift = context.animate_bool_with_time(id.with("lift"), hovered, 0.12);
+            let pose = Pose::new(rect, tapped, turn).translate(vec2(0.0, -6.0 * lift));
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(placed.opacity);
+            let time = context.input(|input| input.time);
+            paint_card(&painter, &pose, card, look, texture.as_ref(), lift, time);
         }
         let clicked = look.selectable && response.clicked();
         response.on_hover_ui(|ui| details(ui, card, texture.as_ref()));
@@ -139,84 +213,108 @@ impl CardDraw<'_> {
     }
 }
 
-/// The range auto-fit chooses card widths from, in points.
-pub const FIT_WIDTHS: std::ops::RangeInclusive<f32> = 64.0..=240.0;
-const SEAT_CHROME: f32 = 18.0 + 24.0 + 22.0 + 9.0;
-const ROW_GAP: Vec2 = Vec2::new(10.0, 10.0);
+/// The range card sizes are fitted from, in points. The small end keeps crowded boards fully
+/// visible; the board never scrolls.
+pub const FIT_WIDTHS: std::ops::RangeInclusive<f32> = 24.0..=240.0;
+/// Space inside a seat's region around its content.
+pub const SEAT_MARGIN: f32 = 12.0;
+/// A seat's name line with the avatar, its zone line, and the spacing around them.
+const SEAT_CHROME: f32 = 48.0 + 32.0 + 12.0;
+/// Spacing after each row of permanents.
+const ROW_CHROME: f32 = 12.0;
+/// The title over an opened zone and the spacing after it.
+const ZONE_CHROME: f32 = 26.0;
+/// Opened zones show their cards at this share of the battlefield size.
+pub const ZONE_SCALE: f32 = 0.7;
+pub const ROW_GAP: Vec2 = Vec2::new(10.0, 10.0);
 
-/// What the battlefield holds, for sizing cards to fit it.
-pub struct BoardShape<'a> {
-    pub seats: &'a [&'a GamePlayer],
-    /// The seat drawn at the bottom; the others are mirrored.
-    pub bottom: usize,
-    /// More than two seats sit two to a line.
-    pub two_columns: bool,
-    pub stack: usize,
-    pub zones: usize,
+/// Fixed regions for the seats: two players split the table into halves, more players sit two
+/// to a line, and an odd last seat (the local player) spans its line. Seats keep their regions
+/// whatever happens on the stack, so boards never shift.
+pub fn seat_regions(area: Rect, seats: usize, gap: f32) -> Vec<Rect> {
+    if seats <= 2 {
+        let count = seats.max(1) as f32;
+        let height = (area.height() - gap * (count - 1.0)) / count;
+        return (0..seats)
+            .map(|index| {
+                Rect::from_min_size(
+                    pos2(area.left(), area.top() + index as f32 * (height + gap)),
+                    vec2(area.width(), height),
+                )
+            })
+            .collect();
+    }
+    let lines = seats.div_ceil(2);
+    let height = (area.height() - gap * (lines as f32 - 1.0)) / lines as f32;
+    let half = (area.width() - gap) / 2.0;
+    (0..seats)
+        .map(|index| {
+            let (line, column) = (index / 2, index % 2);
+            let top = area.top() + line as f32 * (height + gap);
+            if index == seats - 1 && column == 0 {
+                Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), height))
+            } else {
+                Rect::from_min_size(
+                    pos2(area.left() + column as f32 * (half + gap), top),
+                    vec2(half, height),
+                )
+            }
+        })
+        .collect()
 }
 
-/// The battlefield's height for a card width, following the match screen's layout: the
-/// stack, each seat's frame, name and zone lines and permanent rows, and revealed zones.
-pub fn board_height(
+/// The height one seat's content needs at a card width: name and zone lines, permanent rows,
+/// and the cards of any opened zone.
+pub fn seat_height(
     width: f32,
     area_width: f32,
-    shape: &BoardShape<'_>,
+    seat: &GamePlayer,
+    top: bool,
+    open_zones: &[usize],
     role: &impl Fn(Uuid) -> u8,
 ) -> f32 {
-    let BoardShape {
-        seats,
-        bottom,
-        two_columns,
-        stack,
-        zones,
-    } = *shape;
-    let seat_width = if two_columns {
-        (area_width - 12.0) / 2.0
-    } else {
-        area_width
-    } - 18.0;
-    let seat_height = |index: usize, seat: &GamePlayer| {
-        let rows = rows(seat, index != bottom, role);
-        let permanents: f32 = rows
-            .iter()
-            .map(|row| {
-                let sizes: Vec<_> = row.iter().map(|slot| slot_rects(slot, width).0).collect();
-                flow_rects(seat_width, &sizes, ROW_GAP).1 + 4.0 + 4.0
-            })
-            .sum();
-        SEAT_CHROME + permanents.max(18.0)
-    };
-    let mut height = zones as f32 * 22.0;
-    if stack > 0 {
-        let sizes = vec![slot_size(width * 0.9, false); stack];
-        height += 40.0 + flow_rects(area_width - 12.0, &sizes, Vec2::new(8.0, 10.0)).1;
-    }
-    if two_columns {
-        for (pair_index, pair) in seats.chunks(2).enumerate() {
-            height += pair
-                .iter()
-                .enumerate()
-                .map(|(index, seat)| seat_height(pair_index * 2 + index, seat))
-                .fold(0.0, f32::max);
-        }
-    } else {
-        height += seats
-            .iter()
-            .enumerate()
-            .map(|(index, seat)| seat_height(index, seat))
-            .sum::<f32>();
-    }
-    height
+    let inner = area_width - 2.0 * SEAT_MARGIN;
+    let permanents: f32 = rows(seat, top, role)
+        .iter()
+        .map(|row| {
+            let sizes: Vec<_> = row.iter().map(|slot| slot_rects(slot, width).0).collect();
+            flow_rects(inner, &sizes, ROW_GAP).1 + ROW_CHROME
+        })
+        .sum();
+    let zones: f32 = open_zones
+        .iter()
+        .map(|count| {
+            let sizes = vec![slot_size(width * ZONE_SCALE, false); *count];
+            ZONE_CHROME + flow_rects(inner, &sizes, Vec2::new(8.0, 10.0)).1
+        })
+        .sum();
+    2.0 * SEAT_MARGIN + SEAT_CHROME + permanents.max(18.0) + zones
 }
 
-/// The largest card width whose battlefield fits the visible area, as the stock client's
-/// auto-fit does, in steps of four points.
+/// The largest card width, in steps of two points, whose content fits `available`.
 pub fn fit_width(available: Vec2, measure: impl Fn(f32, f32) -> f32) -> f32 {
     let mut width = *FIT_WIDTHS.end();
     while width > *FIT_WIDTHS.start() && measure(width, available.x) > available.y {
-        width -= 4.0;
+        width -= 2.0;
     }
     width
+}
+
+/// The largest upright card width, up to `largest`, at which titled sections holding these
+/// numbers of cards all fit `area`, each section taking `title` points above its cards.
+pub fn fit_sections(area: Vec2, counts: &[usize], title: f32, largest: f32) -> f32 {
+    fit_width(area, |width, area_width| {
+        if width > largest {
+            return f32::INFINITY;
+        }
+        counts
+            .iter()
+            .map(|count| {
+                let sizes = vec![slot_size(width, false); *count];
+                title + flow_rects(area_width, &sizes, Vec2::new(8.0, 10.0)).1
+            })
+            .sum()
+    })
 }
 
 /// Places boxes left to right in lines that wrap at `width`, each aligned to the bottom of
@@ -260,55 +358,54 @@ pub fn flow(ui: &mut egui::Ui, sizes: &[Vec2], gap: Vec2) -> Vec<Rect> {
 }
 
 fn paint_card(
-    ui: &egui::Ui,
-    rect: Rect,
+    painter: &egui::Painter,
+    pose: &Pose,
     card: &GameCard,
     look: Look,
-    tapped: bool,
     texture: Option<&TextureHandle>,
-    hovered: bool,
+    lift: f32,
+    time: f64,
 ) {
-    let painter = ui.painter();
-    let upright = Rect::from_center_size(
-        rect.center(),
-        if tapped {
-            Vec2::new(rect.height(), rect.width())
-        } else {
-            rect.size()
-        },
-    );
-    let width = upright.width();
-    painter.rect_filled(rect.expand(1.5), 5.0, Color32::BLACK);
-    if card.face_down {
-        paint_back(painter, rect);
-    } else if let Some(texture) = texture {
-        let image = egui::Image::new((texture.id(), upright.size()));
-        // egui cannot round the corners of a rotated image, so only upright cards are rounded.
-        if tapped {
-            image
-                .rotate(FRAC_PI_2, Vec2::splat(0.5))
-                .paint_at(ui, upright);
-        } else {
-            image.corner_radius(4).paint_at(ui, upright);
+    let bounds = pose.bounds();
+    let width = pose.upright.width();
+    painter.add(
+        Shadow {
+            offset: [0, (3.0 + 7.0 * lift) as i8],
+            blur: (10.0 + 16.0 * lift) as u8,
+            spread: 0,
+            color: Color32::from_black_alpha((95.0 + 60.0 * lift) as u8),
         }
+        .as_shape(bounds, 7),
+    );
+    if card.face_down {
+        paint_back(painter, bounds);
+    } else if let Some(texture) = texture {
+        let mut mesh = Mesh::with_texture(texture.id());
+        mesh.add_rect_with_uv(
+            pose.upright,
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
+        painter.add(Shape::mesh(mesh));
     } else {
-        paint_text_card(painter, rect, card);
+        paint_text_card(painter, bounds, card);
     }
 
     // Overlays stay above the bottom strip, which carries the artist and copyright lines
     // that Scryfall's image guidelines say must not be covered.
-    let point = |u, v| card_point(rect, tapped, u, v);
+    let point = |u, v| pose.point(u, v);
     let font = (width * 0.115).clamp(9.0, 15.0);
     if look.battlefield && card.summoning_sickness && card.is_creature() {
         for (start, end) in [((0.16, 0.14), (0.84, 0.54)), ((0.84, 0.14), (0.16, 0.54))] {
             let line = [point(start.0, start.1), point(end.0, end.1)];
             painter.line_segment(
                 line,
-                Stroke::new(width * 0.07, Color32::from_black_alpha(150)),
+                Stroke::new(width * 0.07, Color32::from_black_alpha(140)),
             );
             painter.line_segment(
                 line,
-                Stroke::new(width * 0.03, Color32::from_white_alpha(210)),
+                Stroke::new(width * 0.03, Color32::from_white_alpha(200)),
             );
         }
     }
@@ -325,7 +422,7 @@ fn paint_card(
             point(0.08, 0.2 + 0.1 * index as f32),
             Align2::LEFT_CENTER,
             &format!("{name} ×{count}"),
-            Color32::from_rgb(36, 38, 48),
+            Color32::from_rgba_unmultiplied(20, 26, 36, 235),
             font,
         );
     }
@@ -335,7 +432,7 @@ fn paint_card(
             point(0.6, 0.885),
             Align2::CENTER_CENTER,
             &format!("{} dmg", card.damage),
-            Color32::from_rgb(170, 30, 30),
+            Color32::from_rgb(185, 38, 38),
             font,
         );
     }
@@ -350,6 +447,7 @@ fn paint_card(
         );
     }
 
+    // Attackers glow red and blockers blue; legal choices breathe in the accent colour.
     let role = if look.attacking {
         Some(ATTACK)
     } else if look.blocking {
@@ -357,26 +455,37 @@ fn paint_card(
     } else {
         None
     };
+    let ring = |margin: f32, thickness: f32, color: Color32| {
+        if pose.square() {
+            painter.rect_stroke(
+                bounds.expand(margin),
+                6.0_f32 + margin,
+                Stroke::new(thickness, color),
+                StrokeKind::Outside,
+            );
+        } else {
+            painter.add(Shape::closed_line(
+                pose.corners(margin),
+                Stroke::new(thickness, color),
+            ));
+        }
+    };
     if let Some(color) = role {
-        painter.rect_stroke(
-            rect.expand(2.5),
-            5.0,
-            Stroke::new(3.0_f32, color),
-            StrokeKind::Outside,
-        );
+        ring(5.0, 7.0, color.gamma_multiply(0.25));
+        ring(2.0, 2.5, color);
     }
     if look.selectable {
-        let (color, thickness) = if hovered {
-            (Color32::from_rgb(160, 255, 180), 3.5_f32)
-        } else {
-            (Color32::from_rgb(70, 210, 110), 2.5_f32)
-        };
-        let spacing = if role.is_some() { 6.0 } else { 2.5 };
-        painter.rect_stroke(
-            rect.expand(spacing),
+        let breath = 0.55 + 0.45 * (0.5 + 0.5 * (time * 4.0).sin() as f32);
+        let margin = if role.is_some() { 7.0 } else { 3.0 };
+        ring(
+            margin + 3.0,
             6.0,
-            Stroke::new(thickness, color),
-            StrokeKind::Outside,
+            theme::ACCENT.gamma_multiply(0.22 * breath),
+        );
+        ring(
+            margin,
+            2.0 + lift,
+            theme::mix(theme::ACCENT, Color32::WHITE, 0.35 * lift).gamma_multiply(breath),
         );
     }
 }
@@ -416,10 +525,10 @@ fn badge(
 }
 
 fn paint_back(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, 4.0, Color32::from_rgb(74, 50, 32));
+    painter.rect_filled(rect, 4.0_f32, Color32::from_rgb(74, 50, 32));
     painter.rect_stroke(
         rect.shrink(rect.width().min(rect.height()) * 0.08),
-        6.0,
+        6.0_f32,
         Stroke::new(2.0_f32, Color32::from_rgb(150, 110, 60)),
         StrokeKind::Inside,
     );
@@ -434,7 +543,13 @@ fn paint_back(painter: &egui::Painter, rect: Rect) {
 
 /// A readable stand-in while a picture loads or when the catalogue has none.
 fn paint_text_card(painter: &egui::Painter, rect: Rect, card: &GameCard) {
-    painter.rect_filled(rect, 4.0, Color32::from_rgb(32, 51, 44));
+    painter.rect_filled(rect, 7.0_f32, theme::RAISED);
+    painter.rect_stroke(
+        rect,
+        7.0_f32,
+        Stroke::new(1.0_f32, theme::BORDER),
+        StrokeKind::Inside,
+    );
     let inner = rect.shrink(6.0);
     let color = Color32::from_gray(232);
     let size = (rect.width().min(rect.height()) * 0.13).clamp(9.0, 14.0);
@@ -649,9 +764,19 @@ pub fn slot_rects(slot: &Slot<'_>, width: f32) -> (Vec2, Vec<Rect>) {
     (size, rects)
 }
 
+/// One arrow, from the acting object to the object or player it affects.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arrow {
+    pub from_id: Uuid,
+    pub to_id: Uuid,
+    pub from: Pos2,
+    pub to: Pos2,
+    pub color: Color32,
+}
+
 /// Arrows to draw this frame: combat always, and the hovered card's targets, source,
 /// pairing, banding and enchanted player, each from the acting card.
-pub fn arrows(view: &GameView, positions: &Positions) -> Vec<(Pos2, Pos2, Color32)> {
+pub fn arrows(view: &GameView, positions: &Positions) -> Vec<Arrow> {
     let point = |id: &Uuid| {
         positions
             .cards
@@ -660,56 +785,67 @@ pub fn arrows(view: &GameView, positions: &Positions) -> Vec<(Pos2, Pos2, Color3
             .map(Rect::center)
     };
     let mut arrows = Vec::new();
+    let mut add = |from_id: Uuid, to_id: Uuid, color: Color32| {
+        if let (Some(from), Some(to)) = (point(&from_id), point(&to_id)) {
+            arrows.push(Arrow {
+                from_id,
+                to_id,
+                from,
+                to,
+                color,
+            });
+        }
+    };
     for group in &view.combat {
-        let defender = group.defender_id.as_ref().and_then(point);
         for attacker in &group.attackers {
-            if let (Some(from), Some(to)) = (point(&attacker.id), defender) {
-                arrows.push((from, to, if group.blocked { BLOCKED } else { ATTACK }));
+            if let Some(defender) = group.defender_id {
+                add(
+                    attacker.id,
+                    defender,
+                    if group.blocked { BLOCKED } else { ATTACK },
+                );
             }
         }
         for blocker in &group.blockers {
-            let Some(from) = point(&blocker.id) else {
-                continue;
-            };
             for attacker in &group.attackers {
-                if let Some(to) = positions.cards.get(&attacker.id) {
-                    arrows.push((from, to.center(), BLOCK));
-                }
+                add(blocker.id, attacker.id, BLOCK);
             }
         }
     }
-    let hovered = positions.hovered.and_then(|id| find_card(view, id));
-    if let Some((card, here)) = hovered.and_then(|card| Some((card, point(&card.id)?))) {
+    if let Some(card) = positions.hovered.and_then(|id| find_card(view, id)) {
         for target in &card.targets {
             // A card in a graveyard that isn't on screen is shown by its owner's seat.
-            let to = point(target).or_else(|| {
+            let shown =
+                positions.cards.contains_key(target) || positions.players.contains_key(target);
+            let to = if shown {
+                Some(*target)
+            } else {
                 view.players
                     .iter()
                     .find(|seat| seat.graveyard.iter().any(|entry| entry.id == *target))
-                    .and_then(|seat| point(&seat.id))
-            });
+                    .map(|seat| seat.id)
+            };
             if let Some(to) = to {
-                arrows.push((here, to, ATTACK));
+                add(card.id, to, ATTACK);
             }
         }
-        if let Some(from) = card.source.as_ref().and_then(point) {
-            arrows.push((from, here, SOURCE));
+        if let Some(source) = card.source {
+            add(source, card.id, SOURCE);
         }
-        if let Some(to) = card.paired.as_ref().and_then(point) {
-            arrows.push((here, to, PAIRED));
+        if let Some(paired) = card.paired {
+            add(card.id, paired, PAIRED);
         }
-        for to in card.banded.iter().filter_map(point) {
-            arrows.push((here, to, BANDED));
+        for banded in &card.banded {
+            add(card.id, *banded, BANDED);
         }
-        if let Some(to) = card
+        if let Some(player) = card
             .attached_to
-            .as_ref()
-            .and_then(|id| positions.players.get(id))
+            .filter(|id| positions.players.contains_key(id))
         {
-            arrows.push((here, to.center(), ENCHANTED_PLAYER));
+            add(card.id, player, ENCHANTED_PLAYER);
         }
     }
-    arrows.retain(|(from, to, _)| from.distance(*to) > 12.0);
+    arrows.retain(|arrow| arrow.from.distance(arrow.to) > 12.0);
     arrows
 }
 
@@ -744,22 +880,83 @@ pub fn arrow_head(control: Pos2, tip: Pos2, size: f32) -> [Pos2; 3] {
     [tip, back + side, back - side]
 }
 
-pub fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32) {
-    let [start, control, end] = arrow_curve(from, to);
-    for (thickness, stroke) in [(7.0_f32, Color32::from_black_alpha(140)), (3.5, color)] {
-        painter.add(QuadraticBezierShape::from_points_stroke(
-            [start, control, end],
-            false,
-            Color32::TRANSPARENT,
-            Stroke::new(thickness, stroke),
+fn bezier(curve: &[Pos2; 3], t: f32) -> Pos2 {
+    let [start, control, end] = *curve;
+    let u = 1.0 - t;
+    pos2(
+        u * u * start.x + 2.0 * u * t * control.x + t * t * end.x,
+        u * u * start.y + 2.0 * u * t * control.y + t * t * end.y,
+    )
+}
+
+/// How far along its curve an arrow has drawn itself `age` seconds after appearing.
+pub fn arrow_reach(age: f64) -> f32 {
+    egui::emath::easing::cubic_out((age / 0.38).clamp(0.0, 1.0) as f32)
+}
+
+/// Draws an arrow as light: a layered glow under a bright core that draws itself out from the
+/// acting card, pulses of light flowing toward the target, a breathing head and a ripple
+/// where it lands.
+pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) {
+    const SAMPLES: usize = 48;
+    const PULSES: usize = 5;
+    let curve = arrow_curve(arrow.from, arrow.to);
+    let reach = arrow_reach(age);
+    if reach <= 0.0 {
+        return;
+    }
+    let path: Vec<Pos2> = (0..=SAMPLES)
+        .map(|index| bezier(&curve, reach * index as f32 / SAMPLES as f32))
+        .collect();
+    let color = arrow.color;
+    let core = theme::mix(color, Color32::WHITE, 0.45);
+    for (thickness, strength) in [(24.0_f32, 0.08), (14.0, 0.16), (7.5, 0.34)] {
+        painter.add(Shape::line(
+            path.clone(),
+            Stroke::new(thickness, color.gamma_multiply(strength)),
         ));
     }
+    painter.add(Shape::line(path.clone(), Stroke::new(2.8_f32, core)));
+
+    // Pulses travel from source to target and fade in and out at the ends.
+    for index in 0..PULSES {
+        let along = (time * 0.55 + index as f64 / PULSES as f64).fract() as f32;
+        if along > reach {
+            continue;
+        }
+        let fade = (along * 6.0).min((1.0 - along) * 6.0).clamp(0.0, 1.0);
+        let at = bezier(&curve, along);
+        painter.circle_filled(at, 9.0, color.gamma_multiply(0.24 * fade));
+        painter.circle_filled(
+            at,
+            3.6,
+            theme::mix(color, Color32::WHITE, 0.75).gamma_multiply(fade),
+        );
+    }
+
+    let tip = *path.last().unwrap_or(&arrow.to);
+    let behind = bezier(&curve, (reach - 0.05).max(0.0));
+    let breath = 1.0 + 0.1 * (time * 5.0).sin() as f32;
     painter.add(Shape::convex_polygon(
-        arrow_head(control, end, 18.0).to_vec(),
-        color,
-        Stroke::new(1.5_f32, Color32::from_black_alpha(160)),
+        arrow_head(behind, tip, 26.0 * breath).to_vec(),
+        color.gamma_multiply(0.25),
+        Stroke::NONE,
     ));
-    painter.circle_filled(start, 4.0, color);
+    painter.add(Shape::convex_polygon(
+        arrow_head(behind, tip, 17.0 * breath).to_vec(),
+        core,
+        Stroke::new(1.5_f32, Color32::from_black_alpha(150)),
+    ));
+    if reach >= 1.0 {
+        let ripple = (time * 0.9).fract() as f32;
+        painter.circle_stroke(
+            arrow.to,
+            9.0 + 20.0 * ripple,
+            Stroke::new(2.0_f32, color.gamma_multiply(0.7 * (1.0 - ripple))),
+        );
+    }
+    painter.circle_filled(arrow.from, 7.0, color.gamma_multiply(0.3));
+    painter.circle_filled(arrow.from, 3.0, core);
 }
 
 #[cfg(test)]
@@ -781,14 +978,29 @@ mod tests {
         assert_eq!(slot_size(100.0, false), Vec2::new(100.0, 139.0));
         assert_eq!(slot_size(100.0, true), Vec2::new(139.0, 100.0));
         let tapped = Rect::from_min_size(Pos2::ZERO, slot_size(100.0, true));
+        let pose = Pose::new(tapped, true, 1.0);
         // The upright card's top centre moves to the right edge's centre.
-        let top = card_point(tapped, true, 0.5, 0.0);
-        assert!((top.x - 139.0).abs() < 0.01 && (top.y - 50.0).abs() < 0.01);
+        let top = pose.point(0.5, 0.0);
+        assert!(
+            (top.x - 139.0).abs() < 0.01 && (top.y - 50.0).abs() < 0.01,
+            "{top:?}"
+        );
         // Its P/T box (bottom right) ends up at the bottom left, as in the stock client.
-        let pt = card_point(tapped, true, 0.85, 0.885);
+        let pt = pose.point(0.85, 0.885);
         assert!(pt.x < 30.0 && pt.y > 75.0, "{pt:?}");
+        // Fully turned, the card fills its landscape slot exactly.
+        let bounds = pose.bounds();
+        assert!((bounds.min - tapped.min).length() < 0.01);
+        assert!((bounds.max - tapped.max).length() < 0.01);
+        // The turn pivots on the centre of the shared bottom-left square at every step.
+        let halfway = Pose::new(tapped, true, 0.5);
+        assert_eq!(halfway.pivot, pose.pivot);
+        assert_eq!(pose.pivot, Pos2::new(50.0, 50.0));
         let upright = Rect::from_min_size(Pos2::ZERO, slot_size(100.0, false));
-        assert_eq!(card_point(upright, false, 0.5, 0.5), Pos2::new(50.0, 69.5));
+        assert_eq!(
+            Pose::new(upright, false, 0.0).point(0.5, 0.5),
+            Pos2::new(50.0, 69.5)
+        );
     }
 
     #[test]
@@ -895,16 +1107,26 @@ mod tests {
         positions.cards.insert(blocker.id, rect(200.0));
         positions.cards.insert(spell.id, rect(400.0));
         positions.players.insert(defender, rect(600.0));
+        let ends = |arrows: &[Arrow]| -> Vec<(Pos2, Pos2, Color32)> {
+            arrows
+                .iter()
+                .map(|arrow| (arrow.from, arrow.to, arrow.color))
+                .collect()
+        };
         let combat = arrows(&view, &positions);
         assert_eq!(
-            combat,
+            ends(&combat),
             vec![
                 (rect(0.0).center(), rect(600.0).center(), BLOCKED),
                 (rect(200.0).center(), rect(0.0).center(), BLOCK),
             ]
         );
+        assert_eq!(
+            (combat[0].from_id, combat[0].to_id),
+            (attacker.id, defender)
+        );
         positions.hovered = Some(spell.id);
-        let all = arrows(&view, &positions);
+        let all = ends(&arrows(&view, &positions));
         assert_eq!(all.len(), 4);
         assert!(
             all[2..]
@@ -928,31 +1150,73 @@ mod tests {
     }
 
     #[test]
-    fn auto_fit_picks_the_largest_cards_that_fit_the_board() {
+    fn seats_fit_their_fixed_region_including_opened_zones() {
         let seat = GamePlayer {
             battlefield: (0..12)
                 .map(|id| card(id, &format!("Card {id}"), "CREATURE"))
                 .collect(),
             ..GamePlayer::default()
         };
-        let seats = [&seat, &seat];
-        let shape = BoardShape {
-            seats: &seats,
-            bottom: 1,
-            two_columns: false,
-            stack: 0,
-            zones: 0,
+        let measure = |zones: &'static [usize]| {
+            let seat = &seat;
+            move |width, area| seat_height(width, area, seat, true, zones, &|_| 0)
         };
-        let measure = |width, area| board_height(width, area, &shape, &|_| 0);
-        let roomy = fit_width(Vec2::new(2400.0, 1200.0), measure);
-        let tight = fit_width(Vec2::new(1200.0, 700.0), measure);
+        let roomy = fit_width(Vec2::new(2400.0, 500.0), measure(&[]));
+        let tight = fit_width(Vec2::new(1200.0, 350.0), measure(&[]));
         assert!(roomy > tight, "{roomy} > {tight}");
-        assert!(measure(roomy, 2400.0) <= 1200.0);
-        assert!(roomy == *FIT_WIDTHS.end() || measure(roomy + 4.0, 2400.0) > 1200.0);
+        assert!(measure(&[])(roomy, 2400.0) <= 500.0);
+        assert!(roomy == *FIT_WIDTHS.end() || measure(&[])(roomy + 2.0, 2400.0) > 500.0);
+        // Opening a graveyard of ten cards shrinks the board's cards to keep it all visible.
+        let with_graveyard = fit_width(Vec2::new(2400.0, 500.0), measure(&[10]));
+        assert!(measure(&[10])(with_graveyard, 2400.0) <= 500.0);
+        assert!(with_graveyard < roomy, "{with_graveyard} < {roomy}");
         assert_eq!(
-            fit_width(Vec2::new(300.0, 50.0), measure),
+            fit_width(Vec2::new(300.0, 50.0), measure(&[])),
             *FIT_WIDTHS.start()
         );
+    }
+
+    #[test]
+    fn two_players_split_the_table_and_more_sit_two_to_a_line() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 810.0));
+        let two = seat_regions(area, 2, 10.0);
+        assert_eq!(
+            two[0],
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 400.0))
+        );
+        assert_eq!(two[1].min, Pos2::new(0.0, 410.0));
+        let three = seat_regions(area, 3, 10.0);
+        assert_eq!(three[0].width(), 495.0);
+        assert_eq!(three[1].min.x, 505.0);
+        // The odd last seat, the local player, spans the bottom line.
+        assert_eq!((three[2].width(), three[2].min.y), (1000.0, 410.0));
+        let four = seat_regions(area, 4, 10.0);
+        assert_eq!(four[3].min, Pos2::new(505.0, 410.0));
+        // The stack column's cards shrink until every section fits its box.
+        let stack = fit_sections(Vec2::new(260.0, 400.0), &[9, 2], 30.0, 150.0);
+        let height = |count| {
+            30.0 + flow_rects(
+                260.0,
+                &vec![slot_size(stack, false); count],
+                Vec2::new(8.0, 10.0),
+            )
+            .1
+        };
+        assert!(height(9) + height(2) <= 400.0);
+        assert_eq!(
+            fit_sections(Vec2::new(260.0, 4000.0), &[1], 30.0, 150.0),
+            150.0
+        );
+    }
+
+    #[test]
+    fn arrows_draw_in_from_the_source_then_hold() {
+        assert_eq!(arrow_reach(0.0), 0.0);
+        assert!(arrow_reach(0.1) > 0.0 && arrow_reach(0.1) < 1.0);
+        assert_eq!(arrow_reach(1.0), 1.0);
+        let curve = arrow_curve(Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0));
+        assert_eq!(bezier(&curve, 0.0), Pos2::new(0.0, 0.0));
+        assert_eq!(bezier(&curve, 1.0), Pos2::new(100.0, 0.0));
     }
 
     #[test]
