@@ -62,6 +62,8 @@ pub struct Lobby {
     leave_match: Option<LeaveMatch>,
     /// What the match form's settings menu last said.
     form_notice: Option<String>,
+    /// A quick match against the computer waits to start once its table is ready.
+    quick_start: bool,
     dialog: Option<Dialog>,
     submitted: Option<Dialog>,
     notice: Option<(String, bool)>,
@@ -508,6 +510,7 @@ impl Lobby {
             sideboard: None,
             leave_match: None,
             form_notice: None,
+            quick_start: false,
             dialog: None,
             submitted: None,
             notice: None,
@@ -786,7 +789,12 @@ impl Lobby {
                         ) {
                             crate::sounds::play(sound);
                         }
+                        let ready = details.table.state == "READY TO START";
                         waiting.details = Some(details);
+                        if self.quick_start && waiting.owner && ready {
+                            self.quick_start = false;
+                            self.run_action(Request::StartMatch);
+                        }
                     }
                 }
                 Ok(Some(Event::OpenTournament {
@@ -1909,7 +1917,21 @@ impl Lobby {
         let mut create = false;
         let mut create_tournament = false;
         let mut refresh = false;
+        let mut quick = false;
         ui.horizontal_wrapped(|ui| {
+            // MTG Arena's Play: straight into a game against the computer.
+            quick = ui
+                .add_enabled(
+                    !self.busy
+                        && self.waiting.is_none()
+                        && !snapshot.game_modes.is_empty()
+                        && !snapshot.computer_kinds.is_empty(),
+                    theme::primary("Play vs computer"),
+                )
+                .on_hover_text(
+                    "Your last match's settings and deck against the computer, started at once.",
+                )
+                .clicked();
             create = ui
                 .add_enabled(
                     !self.busy
@@ -2033,6 +2055,17 @@ impl Lobby {
 
         if let Some(table) = watch {
             self.run_action(Request::WatchMatch(table));
+            return;
+        }
+        if quick {
+            match quick_match(snapshot, store) {
+                Ok(request) => {
+                    if self.run_action(request) {
+                        self.quick_start = true;
+                    }
+                }
+                Err(error) => self.report(error),
+            }
             return;
         }
         let dialog = if create_tournament {
@@ -2506,25 +2539,14 @@ impl Lobby {
                     options,
                     decks,
                     computers,
-                } => (|| {
+                } => {
                     // Remember the form for the next match; a failed save only loses that.
                     let draft = match_draft(options, computers, decks);
                     if let Err(error) = store.save_setting(MATCH_DRAFT, &draft) {
                         eprintln!("Could not save the match form: {error:#}");
                     }
-                    let mut options = options.clone();
-                    options.computers = computers
-                        .iter()
-                        .map(|computer| {
-                            Ok(ComputerSeat {
-                                kind: computer.kind,
-                                skill: computer.skill,
-                                deck: decks.load_index(store, computer.deck_index)?,
-                            })
-                        })
-                        .collect::<Result<_>>()?;
-                    Ok(Request::Create(options, decks.load(store)?))
-                })(),
+                    create_request(options, computers, decks, store)
+                }
                 Dialog::CreateTournament { options, decks, .. } => (|| {
                     let mut options = options.clone();
                     let deck = if options.mode.limited {
@@ -2581,6 +2603,70 @@ impl Lobby {
             self.dialog = Some(dialog);
         }
     }
+}
+
+/// MTG Arena's Play: your last match's settings, or the defaults, with every other seat a
+/// computer, started as soon as the table is ready.
+fn quick_match(snapshot: &LobbySnapshot, store: &Store) -> Result<Request> {
+    let decks = DeckPicker::new(store)?;
+    anyhow::ensure!(!decks.decks.is_empty(), "save a deck first, in Decks");
+    let first = snapshot
+        .game_modes
+        .first()
+        .context("the server offers no game modes")?;
+    let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+    let (mut options, mut computers) = store
+        .setting::<MatchDraft>(MATCH_DRAFT)
+        .ok()
+        .flatten()
+        .and_then(|draft| match_form(&draft, snapshot, &decks))
+        .unwrap_or_else(|| (default_match(first, format), Vec::new()));
+    let mode = snapshot
+        .game_modes
+        .iter()
+        .find(|mode| mode.name == options.game_mode)
+        .unwrap_or(first);
+    let kind = computers
+        .first()
+        .map(|computer| computer.kind)
+        .or_else(|| snapshot.computer_kinds.first().copied())
+        .context("the server offers no computer players")?;
+    // Every seat but yours is a computer, so the table is ready at once.
+    let seats = options.seats.clamp(mode.min_seats, mode.max_seats).max(2);
+    options.seats = seats;
+    computers.truncate(seats as usize - 1);
+    while computers.len() < seats as usize - 1 {
+        computers.push(ComputerDraft {
+            kind,
+            skill: 1,
+            deck_index: decks.selected,
+        });
+    }
+    if options.name.trim().is_empty() {
+        options.name = "Quick match".into();
+    }
+    create_request(&options, &computers, &decks, store)
+}
+
+/// The request that creates a match with its computer seats and your deck.
+fn create_request(
+    options: &MatchOptions,
+    computers: &[ComputerDraft],
+    decks: &DeckPicker,
+    store: &Store,
+) -> Result<Request> {
+    let mut options = options.clone();
+    options.computers = computers
+        .iter()
+        .map(|computer| {
+            Ok(ComputerSeat {
+                kind: computer.kind,
+                skill: computer.skill,
+                deck: decks.load_index(store, computer.deck_index)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(Request::Create(options, decks.load(store)?))
 }
 
 /// The stock match dialog's two saved configurations.

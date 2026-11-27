@@ -52,6 +52,7 @@ On a fresh install, the server field starts at XMage Beta. Enter another compati
 
 The table list refreshes automatically. Search by table, format, game mode, or host, or use **Open seats only**. **Filters** has the stock lobby's toggles: waiting or playing tables, matches or Constructed or Limited tournaments, format families, skill level, rated or unrated, and open or password tables. A table shows when it matches a toggle that is on in every group, and the filters are kept on this device. Each row lists the host, the skill level, whether the table is rated, and any quit or rating limit. **Lobby chat**, **Players**, and **Match history** open the live chat, searchable roster, and published results.
 
+- **Play vs computer** starts a game against the computer in one click, as MTG Arena's Play does: your last match's settings and deck, with every other seat a computer, started as soon as the table is ready.
 - **Create match** lets you choose a game mode and deck format advertised by the server, a seat count within the selected mode's limits, and a saved deck. The connection seats the host using that deck. A table password is optional.
 - **Join** opens the selected table's deck picker. Select a saved deck and enter the table password if it is private.
 - The waiting room opens on XMage's `JOINED_TABLE` callback and updates the seat list. Players can chat in the waiting room and the host can reorder seats. Once the table is ready, the host selects **Start match**. XMage then opens the **Match** view for each player.

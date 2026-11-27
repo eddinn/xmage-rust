@@ -297,6 +297,8 @@ His direction (2026-11-27): use what MTG Arena does well wherever it fits, witho
 - **Format per deck**: a deck has a format, cards that aren't legal in it show in red, and an invalid deck shows a red triangle ([draftsim: invalid deck](https://draftsim.com/mtg-arena-invalid-deck/)). In the Rust client a click on a format badge (2.3) makes it the deck's format and marks its cards.
 - **Filters**: clickable colour and colourless mana symbols, and an advanced pane for type, rarity, set and mana value ([mtgazone](https://mtgazone.com/?p=91267), [beginner's guide](https://sites.google.com/view/beginners-guide-to-mtga/the-deckbuilder)).
 
+- **Play**: one button into a game. The Rust lobby's **Play vs computer** creates the last match with computer seats and starts it once XMage reports the table ready (2026-11-27).
+
 ### 6.2 In game
 
 - **Full control**: holding Ctrl keeps priority for the current phase; Ctrl+Shift turns it on until turned off ([draftsim: keyboard shortcuts](https://draftsim.com/mtg-arena-keyboard-shortcuts/), [mtgazone: hot keys](https://mtgazone.com/arena-hot-keys-and-interface-guide-simplify-your-game-with-these-easy-tricks/)). XMage equivalent: `HOLD_PRIORITY` / `UNHOLD_PRIORITY`, the stock Ctrl+click.
