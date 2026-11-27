@@ -12,7 +12,8 @@ use crate::catalogue::{DeckSummary, ServerProfile, Store};
 use crate::client::{AccountAction, perform_account_action, validate_login_name};
 use crate::deck::{Deck, Zone};
 use crate::game::{GamePreferences, plain_text};
-use crate::game_ui::{MatchAction, MatchPanel};
+use crate::game_ui::{MatchAction, MatchPanel, MatchSession};
+use crate::keys::Keymap;
 use crate::lobby::{
     Attack, CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, ComputerSeat, FinishedMatch, LobbySnapshot,
     MULLIGANS, MatchDraft, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS, Table,
@@ -54,6 +55,9 @@ pub struct Lobby {
     tournament_chat: RoomChat,
     show_tournament: bool,
     preferences: GamePreferences,
+    /// MTG Arena's full control: every stop on until it's turned off, never saved.
+    full_control: bool,
+    keymap: Keymap,
     sideboard: Option<Sideboard>,
     leave_match: Option<LeaveMatch>,
     dialog: Option<Dialog>,
@@ -398,6 +402,8 @@ impl DeckPicker {
 
 /// The setting key of the last match form.
 const MATCH_DRAFT: &str = "last-match";
+/// The saved keymap for games, as `keys::Keymap`.
+pub const KEYMAP: &str = "keymap";
 
 /// A deck format list with a search field, since servers offer dozens of formats.
 fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[String]) {
@@ -466,6 +472,8 @@ impl Lobby {
             tournament_chat: RoomChat::default(),
             show_tournament: false,
             preferences: store.game_preferences()?,
+            full_control: false,
+            keymap: store.setting(KEYMAP)?.unwrap_or_default(),
             sideboard: None,
             leave_match: None,
             dialog: None,
@@ -485,6 +493,15 @@ impl Lobby {
         })
     }
 
+    /// The stops XMage gets: your saved ones, or every stop while full control is on.
+    fn sent_preferences(&self) -> GamePreferences {
+        if self.full_control {
+            self.preferences.full_control()
+        } else {
+            self.preferences
+        }
+    }
+
     fn report(&mut self, error: anyhow::Error) {
         self.notice = Some((format!("{error:#}"), true));
     }
@@ -500,6 +517,7 @@ impl Lobby {
             std::mem::take(&mut self.password),
             self.preferences,
         )?);
+        self.full_control = false;
         self.guest = self.guest.trim().to_owned();
         self.notice = None;
         Ok(())
@@ -1159,7 +1177,17 @@ impl Lobby {
             }
             let panel = &mut self.games[index];
             let watching = panel.watching();
-            let action = panel.show(ui, self.busy, self.preferences, store, images);
+            let action = panel.show(
+                ui,
+                MatchSession {
+                    busy: self.busy,
+                    preferences: self.preferences,
+                    full_control: self.full_control,
+                    keymap: &self.keymap,
+                },
+                store,
+                images,
+            );
             match action {
                 Some(MatchAction::Leave) if watching => {
                     self.run_action(Request::QuitMatch(id));
@@ -1210,10 +1238,14 @@ impl Lobby {
                     match store.save_game_preferences(preferences) {
                         Ok(()) => {
                             self.preferences = preferences;
-                            self.run_action(Request::GamePreferences(preferences));
+                            self.run_action(Request::GamePreferences(self.sent_preferences()));
                         }
                         Err(error) => self.report(error),
                     }
+                }
+                Some(MatchAction::FullControl(on)) => {
+                    self.full_control = on;
+                    self.run_action(Request::GamePreferences(self.sent_preferences()));
                 }
                 Some(MatchAction::Chat(message)) => {
                     self.run_action(Request::GameChat { game: id, message });

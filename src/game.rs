@@ -390,6 +390,26 @@ impl Default for GamePreferences {
     }
 }
 
+impl GamePreferences {
+    /// Stops at every step of every turn and whenever something joins the stack, as MTG
+    /// Arena's full control does; the other settings stay as they are.
+    pub fn full_control(self) -> Self {
+        Self {
+            own_turn: [true; 7],
+            opponent_turn: [true; 7],
+            all_end_steps: true,
+            all_main_steps: true,
+            stop_attackers: true,
+            stop_blockers: true,
+            stop_no_blockers: true,
+            stop_new_stack: true,
+            pass_after_cast: false,
+            pass_after_activation: false,
+            ..self
+        }
+    }
+}
+
 pub const STOPS: [(&str, &str); 7] = [
     ("Upkeep", "upkeep"),
     ("Draw", "draw"),

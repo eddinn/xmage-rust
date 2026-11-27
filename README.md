@@ -87,7 +87,23 @@ When prompted, choose who plays first by clicking a player's seat or the button 
 - The battlefield shows card images with rounded corners. Tapped cards turn sideways, auras and equipment tuck under the permanent they're attached to, and identical permanents stack. Badges show power and toughness, loyalty, counters, and damage. An X marks creatures with summoning sickness. Keyword abilities such as flying, lifelink, and deathtouch show as icons along the lower frame, as in MTG Arena, and abilities a permanent gained are ringed in blue. Cards glide to new places, fade in when they appear, turn when they tap, and lift under the pointer. Life totals flash and show the change.
 - The stack, newest first, and revealed cards sit in the right column under **Chat and log**. Click a section's title to fold it; the column scrolls when the open sections don't fit. Select **Graveyard**, **Exile**, or **Command** in a player's sidebar to show those cards; a zone holding a legal choice opens by itself.
 - Arrows are drawn as light from the acting card, with pulses flowing toward what they affect. During combat, red arrows run from attackers to the player or permanent they attack, and turn grey once the attacker is blocked. Blue arrows run from blockers to the attackers they block. Hover a card to see red arrows to its targets and a blue arrow from an ability's source. Paired cards, banded cards, and auras on players use green, yellow, and magenta arrows.
-- Open **Phase stops** to choose when to keep priority on your turn and your opponents' turns, how mana is paid, and whether others may ask to see your hand. These preferences are stored locally and sent to XMage. At the right end of the turn line, use **Auto-pass** for a temporary skip, including the next turn without stopping for the stack, or **Cancel auto-pass** to restore normal stops. **Game actions** includes undo, rollback where the server offers it, and conceding the current game.
+- The turn line shows each step, as MTG Arena's phase bar does: an amber mark under a step stops there on your turn, and a blue mark over it stops there on your opponents' turns. Click a step to change its stop for the turn under way, or right-click it to set both. Open **Phase stops** for the whole list, the combat and stack stops, how mana is paid, and whether others may ask to see your hand. These preferences are stored locally and sent to XMage.
+- At the right end of the turn line, use **Auto-pass** for a temporary skip, with the active one marked, or **Cancel auto-pass** to restore normal stops. **Full control** stops at every step of every turn until you turn it off, as in MTG Arena; your saved stops come back afterwards. **Hold priority** keeps priority after you cast or activate. **Game actions** includes undo, rollback where the server offers it, and conceding the current game.
+- Right-click the empty table for the stock client's game menu: pass or confirm, auto-pass, hold priority, full control, phase stops, mana payment, forgetting remembered answers, your deck and sideboard, undo, rollback, and concede.
+- Keys work as in the stock client and in MTG Arena, while no text field or menu has the keyboard:
+
+  | Key | Action |
+  | --- | --- |
+  | Space or F2 | Pass priority, or answer OK or Yes |
+  | Enter or F4 | Pass until the next turn, stopping when someone acts |
+  | Shift+Enter or F6 | Pass until the next turn, whatever happens |
+  | F5, F7, F9, F10, F11 | Pass until the next end step, the next main phase, your next turn, the stack resolves, or the end step before your turn |
+  | F3 | Cancel auto-pass |
+  | Z | Undo, when XMage offers it |
+  | Ctrl+Shift (Cmd+Shift on a Mac), pressed and released | Full control on or off |
+  | Ctrl+click (Cmd+click) | Hold priority as you play a card or answer |
+
+  After an undo, the table shows the result when XMage sends its next view.
 - Mana costs and symbols in rules text, prompts, buttons, and the log are drawn as symbols, such as {W} for white mana or {T} for tapping.
 - Open **Options** in a player's sidebar (**…** when the seat is short). On your own seat it shows your deck and sideboard, switches this game's mana payment (pay from the pool automatically, keep mana already in the pool for manual use, use a land's first mana ability), lets others ask to see your hand or stops them, hides your hand again from everyone you allowed, and forgets remembered replacement-effect, trigger-order, and yes/no choices. On a computer's seat it shows that deck and sideboard; XMage doesn't show other human players' decks.
 - Choose **Ask to see their hand** in another player's **Options**. A person sees your request and can accept it; a computer agrees at once. Hands you may see appear in the right column. When someone asks to see your hand, accept or reject in the dialog.

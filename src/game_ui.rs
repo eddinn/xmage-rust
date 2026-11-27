@@ -13,6 +13,7 @@ use crate::game::{
     GamePreferences, GamePrompt, GameResult, GameUpdate, GameView, ManaColor, PlayerAction, STOPS,
     StartedGame, TextAction, plain_text,
 };
+use crate::keys::{Chord, Command, Keymap};
 use crate::mana;
 use crate::motion::Motion;
 use crate::theme;
@@ -88,7 +89,37 @@ pub struct MatchPanel {
     chat: VecDeque<ChatEvent>,
     log: VecDeque<ChatEvent>,
     log_selected: bool,
+    keymap: Keymap,
+    chord: Chord,
+    /// Your saved stops and whether full control overrides them, as the lobby last sent them.
+    preferences: GamePreferences,
+    full_control: bool,
+    /// Whether a text field had the keyboard when the frame began, so the Enter that sends a
+    /// chat line doesn't also pass the turn.
+    typing: bool,
 }
+
+/// What the lobby tells a match each frame.
+pub struct MatchSession<'a> {
+    pub busy: bool,
+    pub preferences: GamePreferences,
+    pub full_control: bool,
+    pub keymap: &'a Keymap,
+}
+
+/// A player action that turns a mode on or off.
+type Toggle = fn(bool) -> PlayerAction;
+
+/// The skips in the stock client's order (F4 to F11), with the commands that run them.
+const SKIPS: [(PlayerAction, Command); 7] = [
+    (PlayerAction::NextTurn, Command::NextTurn),
+    (PlayerAction::EndStep, Command::EndStep),
+    (PlayerAction::NextTurnSkipStack, Command::NextTurnSkipStack),
+    (PlayerAction::NextMain, Command::NextMain),
+    (PlayerAction::OwnTurn, Command::OwnTurn),
+    (PlayerAction::StackResolved, Command::StackResolved),
+    (PlayerAction::BeforeOwnTurn, Command::BeforeOwnTurn),
+];
 
 struct Prompt {
     id: i64,
@@ -129,6 +160,8 @@ pub enum MatchAction {
         answer: Answer,
     },
     Player(PlayerAction),
+    /// Stop at every step of every turn (MTG Arena's full control), or go back to your stops.
+    FullControl(bool),
     /// A button on a request XMage asked you to answer.
     Request {
         message_id: i64,
@@ -186,6 +219,11 @@ impl MatchPanel {
             chat: VecDeque::new(),
             log: VecDeque::new(),
             log_selected: false,
+            keymap: Keymap::default(),
+            chord: Chord::default(),
+            preferences: GamePreferences::default(),
+            full_control: false,
+            typing: false,
         }
     }
 
@@ -396,11 +434,22 @@ impl MatchPanel {
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        busy: bool,
-        preferences: GamePreferences,
+        session: MatchSession<'_>,
         store: &Store,
         images: &mut CardImages,
     ) -> Option<MatchAction> {
+        let MatchSession {
+            busy,
+            preferences,
+            full_control,
+            keymap,
+        } = session;
+        self.preferences = preferences;
+        self.full_control = full_control;
+        if self.keymap != *keymap {
+            self.keymap = keymap.clone();
+        }
+        self.typing = ui.ctx().wants_keyboard_input();
         let mut action = None;
         self.modes
             .get_or_insert_with(|| PlayModes::from_preferences(&preferences));
@@ -550,8 +599,21 @@ impl MatchPanel {
                 if let Some(skip) = local.and_then(|entry| entry.skip) {
                     theme::pill(ui, format!("Auto-pass · {}", skip.label()), theme::INFO);
                 }
+                if local.is_some() && self.full_control {
+                    theme::pill(ui, "Full control", theme::WARNING);
+                }
+                if local.is_some() && self.holding {
+                    theme::pill(ui, "Holding priority", theme::WARNING);
+                }
                 ui.add_space(6.0);
-                phase_strip(ui, &view.step);
+                let marks = local.map(|entry| StopMarks {
+                    preferences: self.preferences,
+                    own_turn: entry.name == view.active_player,
+                    editable: !busy && !self.ended,
+                });
+                if let Some(changed) = phase_strip(ui, &view.step, marks) {
+                    *action = Some(MatchAction::Preferences(changed));
+                }
                 if player.is_none()
                     && let Some(status) = &self.status
                 {
@@ -733,6 +795,13 @@ impl MatchPanel {
             }
         }
 
+        // The empty table answers a right-click with the game menu; cards and seats drawn
+        // after it take their own clicks.
+        let felt = ui.interact(
+            seats_area,
+            egui::Id::new(("table-felt", self.start.game)),
+            egui::Sense::click(),
+        );
         let mut board = BoardInteraction {
             player,
             answer: &mut answer,
@@ -776,6 +845,7 @@ impl MatchPanel {
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
+        felt.context_menu(|ui| self.table_menu(ui, view, local, enabled, action));
         if enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
         }
@@ -814,25 +884,39 @@ impl MatchPanel {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
-        if enabled && !ui.ctx().wants_keyboard_input() {
-            if let Some(skip) = ui.input(|input| {
-                [
-                    (Key::F3, PlayerAction::CancelSkip),
-                    (Key::F4, PlayerAction::NextTurn),
-                    (Key::F5, PlayerAction::EndStep),
-                    (Key::F7, PlayerAction::NextMain),
-                    (Key::F9, PlayerAction::OwnTurn),
-                    (Key::F10, PlayerAction::StackResolved),
-                    (Key::F11, PlayerAction::BeforeOwnTurn),
-                ]
-                .into_iter()
-                .find_map(|(key, action)| input.key_pressed(key).then_some(action))
-            }) {
-                *action = Some(MatchAction::Player(skip));
-            }
-            if ui.input(|input| input.key_pressed(Key::F2)) {
+        // Keys: the stock function keys and MTG Arena's, unless you're typing or a menu or a
+        // window of choices has the keyboard.
+        let (command, chord) = ui.input(|input| {
+            (
+                self.keymap.pressed(input),
+                self.keymap.chord_released(&mut self.chord, input),
+            )
+        });
+        let free = enabled
+            && action.is_none()
+            && !self.typing
+            && !ui.ctx().wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !self.prompt.as_ref().is_some_and(Prompt::opens_window);
+        match command.or(chord).filter(|_| free) {
+            Some(Command::Confirm) => {
                 answer = self.prompt.as_ref().and_then(Prompt::confirm_key);
             }
+            Some(Command::CancelSkip) => {
+                *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
+            }
+            Some(Command::Undo) if self.can_undo(view, local) => {
+                *action = Some(MatchAction::Player(PlayerAction::Undo));
+            }
+            Some(Command::FullControl) => {
+                *action = Some(MatchAction::FullControl(!self.full_control));
+            }
+            Some(command) => {
+                if let Some((skip, _)) = SKIPS.iter().find(|(_, key)| *key == command) {
+                    *action = Some(MatchAction::Player(*skip));
+                }
+            }
+            None => {}
         }
         if action.is_none()
             && let (Some(answer), Some(prompt), Some(player_id)) = (answer, &self.prompt, player)
@@ -865,43 +949,22 @@ impl MatchPanel {
         local: Option<&GamePlayer>,
         action: &mut Option<MatchAction>,
     ) {
-        let priority = self
-            .prompt
-            .as_ref()
-            .is_some_and(|prompt| matches!(prompt.kind, GamePrompt::Select { combat: None, .. }));
+        let priority = self.has_priority_prompt();
         ui.add_enabled_ui(enabled, |ui| {
             ui.menu_button("Game actions", |ui| {
-                let undo = priority
-                    && view.stack.is_empty()
-                    && local.is_some_and(|entry| entry.undo_available);
-                if ui
-                    .add_enabled(undo, egui::Button::new(PlayerAction::Undo.label()))
-                    .clicked()
-                {
-                    *action = Some(MatchAction::Player(PlayerAction::Undo));
-                    ui.close();
-                }
-                if view.rollback_allowed && local.is_some_and(|entry| entry.priority) {
-                    for (turns, label) in [
-                        "Current turn",
-                        "Previous turn",
-                        "Two turns back",
-                        "Three turns back",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if ui.button(format!("Rollback · {label}")).clicked() {
-                            self.confirmation = Some(PlayerAction::Rollback(turns as i32));
-                            ui.close();
-                        }
-                    }
-                }
-                if ui.button(PlayerAction::Concede.label()).clicked() {
-                    self.confirmation = Some(PlayerAction::Concede);
-                    ui.close();
-                }
+                self.game_menu(ui, view, local, action);
             });
+            let mut full = self.full_control;
+            if ui
+                .toggle_value(&mut full, "Full control")
+                .on_hover_text(format!(
+                    "Stop at every step of every turn, as MTG Arena's full control does ({}).",
+                    self.keymap.hint(Command::FullControl)
+                ))
+                .changed()
+            {
+                *action = Some(MatchAction::FullControl(full));
+            }
             let hold = if self.holding {
                 PlayerAction::ReleasePriority
             } else {
@@ -909,24 +972,198 @@ impl MatchPanel {
             };
             if ui
                 .add_enabled(priority, egui::Button::new(hold.label()))
+                .on_hover_text(
+                    "Keep priority after you cast or activate, to respond to your own spell. \
+                     Ctrl+click (Cmd+click on macOS) holds it for one click.",
+                )
                 .clicked()
             {
                 *action = Some(MatchAction::Player(hold));
             }
-            if ui.button(PlayerAction::CancelSkip.label()).clicked() {
+            if ui
+                .button(PlayerAction::CancelSkip.label())
+                .on_hover_text(self.keymap.hint(Command::CancelSkip))
+                .clicked()
+            {
                 *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
             }
             ui.menu_button("Auto-pass", |ui| {
-                for skip in PlayerAction::SKIPS
-                    .into_iter()
-                    .chain([PlayerAction::NextTurnSkipStack])
-                {
-                    if ui.button(skip.label()).clicked() {
-                        *action = Some(MatchAction::Player(skip));
+                self.skip_menu(ui, local, action);
+            });
+        });
+    }
+
+    /// Whether XMage is asking you to play or pass, outside combat.
+    fn has_priority_prompt(&self) -> bool {
+        self.prompt
+            .as_ref()
+            .is_some_and(|prompt| matches!(prompt.kind, GamePrompt::Select { combat: None, .. }))
+    }
+
+    /// Undo works while you have priority and the stack is empty, as in the stock client.
+    fn can_undo(&self, view: &GameView, local: Option<&GamePlayer>) -> bool {
+        self.has_priority_prompt()
+            && view.stack.is_empty()
+            && local.is_some_and(|entry| entry.undo_available)
+    }
+
+    /// The skips with their keys, the active one marked.
+    fn skip_menu(
+        &self,
+        ui: &mut egui::Ui,
+        local: Option<&GamePlayer>,
+        action: &mut Option<MatchAction>,
+    ) {
+        let active = local.and_then(|entry| entry.skip);
+        for (skip, command) in SKIPS {
+            let button = egui::Button::selectable(active == Some(skip), skip.label())
+                .shortcut_text(self.keymap.hint(command));
+            if ui.add(button).on_hover_text(command.label()).clicked() {
+                *action = Some(MatchAction::Player(skip));
+                ui.close();
+            }
+        }
+    }
+
+    /// Undo, rollback and concede.
+    fn game_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &GameView,
+        local: Option<&GamePlayer>,
+        action: &mut Option<MatchAction>,
+    ) {
+        let undo = egui::Button::new(PlayerAction::Undo.label())
+            .shortcut_text(self.keymap.hint(Command::Undo));
+        if ui.add_enabled(self.can_undo(view, local), undo).clicked() {
+            *action = Some(MatchAction::Player(PlayerAction::Undo));
+            ui.close();
+        }
+        if view.rollback_allowed && local.is_some_and(|entry| entry.priority) {
+            for (turns, label) in [
+                "Current turn",
+                "Previous turn",
+                "Two turns back",
+                "Three turns back",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if ui.button(format!("Rollback · {label}")).clicked() {
+                    self.confirmation = Some(PlayerAction::Rollback(turns as i32));
+                    ui.close();
+                }
+            }
+        }
+        if ui.button(PlayerAction::Concede.label()).clicked() {
+            self.confirmation = Some(PlayerAction::Concede);
+            ui.close();
+        }
+    }
+
+    /// The menu of a right-click on the table, as the stock client's battlefield menu: answer
+    /// the request, auto-pass, priority, mana payment, auto-answers, decks, and the game.
+    fn table_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &GameView,
+        local: Option<&GamePlayer>,
+        enabled: bool,
+        action: &mut Option<MatchAction>,
+    ) {
+        let Some(local) = local else {
+            return;
+        };
+        ui.add_enabled_ui(enabled, |ui| {
+            let confirm = self
+                .prompt
+                .as_ref()
+                .and_then(|prompt| prompt.confirm_key().map(|answer| (prompt.id, answer)));
+            let pass = egui::Button::new("Pass priority, or confirm")
+                .shortcut_text(self.keymap.hint(Command::Confirm));
+            if ui.add_enabled(confirm.is_some(), pass).clicked()
+                && let Some((message_id, answer)) = confirm
+            {
+                *action = Some(MatchAction::Answer { message_id, answer });
+                ui.close();
+            }
+            let cancel = egui::Button::new(PlayerAction::CancelSkip.label())
+                .shortcut_text(self.keymap.hint(Command::CancelSkip));
+            if ui.add(cancel).clicked() {
+                *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
+                ui.close();
+            }
+            ui.menu_button("Auto-pass", |ui| self.skip_menu(ui, Some(local), action));
+            ui.separator();
+            let mut holding = self.holding;
+            if ui
+                .add_enabled(
+                    self.has_priority_prompt(),
+                    egui::Checkbox::new(&mut holding, "Hold priority"),
+                )
+                .changed()
+            {
+                *action = Some(MatchAction::Player(if holding {
+                    PlayerAction::HoldPriority
+                } else {
+                    PlayerAction::ReleasePriority
+                }));
+                ui.close();
+            }
+            let mut full = self.full_control;
+            if ui
+                .checkbox(&mut full, "Full control")
+                .on_hover_text(self.keymap.hint(Command::FullControl))
+                .changed()
+            {
+                *action = Some(MatchAction::FullControl(full));
+                ui.close();
+            }
+            if ui.button("Phase stops and priority…").clicked() {
+                self.settings = Some(self.preferences);
+                ui.close();
+            }
+            ui.separator();
+            let modes = self.modes.unwrap_or_default();
+            ui.menu_button("Mana payment", |ui| {
+                let toggles: [(bool, Toggle); 3] = [
+                    (modes.auto_payment, PlayerAction::AutoPayment),
+                    (modes.restricted, PlayerAction::AutoPaymentRestricted),
+                    (modes.first_ability, PlayerAction::FirstManaAbility),
+                ];
+                for (state, toggle) in toggles {
+                    let mut checked = state;
+                    if ui.checkbox(&mut checked, toggle(true).label()).changed() {
+                        *action = Some(MatchAction::Player(toggle(checked)));
                         ui.close();
                     }
                 }
             });
+            ui.menu_button("Auto-answers", |ui| {
+                for reset in [
+                    PlayerAction::ResetReplacementChoices,
+                    PlayerAction::ResetTriggerOrder,
+                    PlayerAction::ResetAutoAnswers,
+                ] {
+                    if ui.button(reset.label()).clicked() {
+                        *action = Some(MatchAction::Player(reset));
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("Your deck", |ui| {
+                for view_action in [
+                    PlayerAction::ViewDeck(local.id),
+                    PlayerAction::ViewSideboard(local.id),
+                ] {
+                    if ui.button(view_action.label()).clicked() {
+                        *action = Some(MatchAction::Player(view_action));
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+            self.game_menu(ui, view, Some(local), action);
         });
     }
 
@@ -1650,6 +1887,14 @@ impl Prompt {
             GamePrompt::Mana { confirm: true, .. } => Some(Answer::Boolean(true)),
             _ => None,
         }
+    }
+
+    /// Whether the prompt opens its own menu or window, which then takes the keys.
+    fn opens_window(&self) -> bool {
+        matches!(
+            self.kind,
+            GamePrompt::Ability { .. } | GamePrompt::Choice(_)
+        ) || self.has_card_choices()
     }
 
     /// Whether the prompt offers cards that aren't on the table, which open in a window.
@@ -2771,20 +3016,33 @@ fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) {
     });
 }
 
-/// The turn's steps as a track with the current step highlighted.
-fn phase_strip(ui: &mut egui::Ui, step: &str) {
-    const STEPS: [(&str, &str); 11] = [
-        ("UNTAP", "Untap"),
-        ("UPKEEP", "Upkeep"),
-        ("DRAW", "Draw"),
-        ("PRECOMBAT_MAIN", "Main 1"),
-        ("BEGIN_COMBAT", "Combat"),
-        ("DECLARE_ATTACKERS", "Attack"),
-        ("DECLARE_BLOCKERS", "Block"),
-        ("COMBAT_DAMAGE", "Damage"),
-        ("END_COMBAT", "End combat"),
-        ("POSTCOMBAT_MAIN", "Main 2"),
-        ("END_TURN", "End"),
+/// Your stops as the phase strip shows them.
+#[derive(Clone, Copy)]
+struct StopMarks {
+    preferences: GamePreferences,
+    /// Whether the turn under way is yours; a click on a step changes its stop for that turn.
+    own_turn: bool,
+    editable: bool,
+}
+
+/// The turn's steps as a track with the current step highlighted. With your stops, as MTG
+/// Arena's phase bar shows them, an amber mark under a step stops there on your turn and a
+/// blue mark over it stops there on opponents' turns. A click on a step changes its stop for
+/// the turn under way and a right-click offers both, which become your saved phase stops.
+fn phase_strip(ui: &mut egui::Ui, step: &str, marks: Option<StopMarks>) -> Option<GamePreferences> {
+    // Each step with its place in the stops XMage keeps for a turn, where it has one.
+    const STEPS: [(&str, &str, Option<usize>); 11] = [
+        ("UNTAP", "Untap", None),
+        ("UPKEEP", "Upkeep", Some(0)),
+        ("DRAW", "Draw", Some(1)),
+        ("PRECOMBAT_MAIN", "Main 1", Some(2)),
+        ("BEGIN_COMBAT", "Combat", Some(3)),
+        ("DECLARE_ATTACKERS", "Attack", None),
+        ("DECLARE_BLOCKERS", "Block", None),
+        ("COMBAT_DAMAGE", "Damage", None),
+        ("END_COMBAT", "End combat", Some(4)),
+        ("POSTCOMBAT_MAIN", "Main 2", Some(5)),
+        ("END_TURN", "End", Some(6)),
     ];
     let displayed = match step {
         "FIRST_COMBAT_DAMAGE" => "COMBAT_DAMAGE",
@@ -2794,13 +3052,13 @@ fn phase_strip(ui: &mut egui::Ui, step: &str) {
     let font = egui::FontId::proportional(12.5);
     let galleys: Vec<_> = STEPS
         .iter()
-        .map(|(_, label)| {
+        .map(|(_, label, _)| {
             // Laid out without a colour, so each label takes the colour it is painted with.
             ui.painter()
                 .layout_no_wrap((*label).to_owned(), font.clone(), Color32::PLACEHOLDER)
         })
         .collect();
-    let padding = egui::vec2(10.0, 4.0);
+    let padding = egui::vec2(10.0, if marks.is_some() { 6.0 } else { 4.0 });
     let size = egui::vec2(
         galleys
             .iter()
@@ -2809,8 +3067,6 @@ fn phase_strip(ui: &mut egui::Ui, step: &str) {
         galleys[0].size().y + padding.y * 2.0,
     );
     let (track, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(track, 99.0_f32, theme::RAISED);
     let mut left = track.left();
     let mut slots = Vec::with_capacity(STEPS.len());
     for galley in &galleys {
@@ -2821,7 +3077,72 @@ fn phase_strip(ui: &mut egui::Ui, step: &str) {
         ));
         left += width;
     }
-    let current = STEPS.iter().position(|(value, _)| *value == displayed);
+
+    let mut changed = None;
+    let mut hovered = None;
+    if let Some(marks) = marks.filter(|marks| marks.editable) {
+        for (index, (slot, (_, label, stop))) in slots.iter().zip(STEPS).enumerate() {
+            let Some(stop) = stop else {
+                continue;
+            };
+            let own = marks.preferences.own_turn[stop];
+            let theirs = marks.preferences.opponent_turn[stop];
+            let state = |on: bool| if on { "stops" } else { "passes" };
+            let response = ui
+                .interact(
+                    *slot,
+                    ui.id().with(("phase-stop", index)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(format!(
+                    "{label}: {} on your turn, {} on opponents' turns.\n\
+                     Click to change it for {}; right-click for both.",
+                    state(own),
+                    state(theirs),
+                    if marks.own_turn {
+                        "your turns"
+                    } else {
+                        "opponents' turns"
+                    },
+                ));
+            if response.hovered() {
+                hovered = Some(index);
+            }
+            let mut preferences = marks.preferences;
+            if response.clicked() {
+                let turn = if marks.own_turn {
+                    &mut preferences.own_turn
+                } else {
+                    &mut preferences.opponent_turn
+                };
+                turn[stop] = !turn[stop];
+                changed = Some(preferences);
+            }
+            response.context_menu(|ui| {
+                let (mut own, mut theirs) = (own, theirs);
+                if ui.checkbox(&mut own, "Stop here on your turn").changed() {
+                    preferences.own_turn[stop] = own;
+                    changed = Some(preferences);
+                    ui.close();
+                }
+                if ui
+                    .checkbox(&mut theirs, "Stop here on opponents' turns")
+                    .changed()
+                {
+                    preferences.opponent_turn[stop] = theirs;
+                    changed = Some(preferences);
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    let painter = ui.painter();
+    painter.rect_filled(track, 99.0_f32, theme::RAISED);
+    let current = STEPS.iter().position(|(value, _, _)| *value == displayed);
+    if let Some(index) = hovered.filter(|index| current != Some(*index)) {
+        painter.rect_filled(slots[index], 99.0_f32, theme::HOVER);
+    }
     // The highlight sits on the current step; the window stays still, so it doesn't slide.
     let highlight = current.map(|index| slots[index]);
     if let Some(pill) = highlight {
@@ -2841,6 +3162,38 @@ fn phase_strip(ui: &mut egui::Ui, step: &str) {
         };
         painter.galley(slot.min + padding, galley, color);
     }
+    if let Some(marks) = marks {
+        let preferences = changed.unwrap_or(marks.preferences);
+        for (slot, (_, _, stop)) in slots.iter().zip(STEPS) {
+            let Some(stop) = stop else {
+                continue;
+            };
+            let width = (slot.width() - padding.x * 2.0).clamp(8.0, 18.0);
+            for (on, y, color) in [
+                (
+                    preferences.opponent_turn[stop],
+                    slot.top() + 2.0,
+                    theme::INFO,
+                ),
+                (
+                    preferences.own_turn[stop],
+                    slot.bottom() - 4.0,
+                    theme::WARNING,
+                ),
+            ] {
+                if on {
+                    // A dark edge keeps the mark visible on the current step's highlight.
+                    let mark = egui::Rect::from_min_size(
+                        egui::pos2(slot.center().x - width / 2.0, y),
+                        egui::vec2(width, 2.0),
+                    );
+                    painter.rect_filled(mark.expand(1.0), 1.5_f32, theme::BACKGROUND);
+                    painter.rect_filled(mark, 1.0_f32, color);
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// A rounded card in the right column, matching the seats' corners.
@@ -3203,5 +3556,75 @@ mod tests {
         // Without a deck, the server's order stands apart from what was seen.
         let order = choice_order(&choice, None, &HashSet::new());
         assert_eq!(order[0], (Group::Seen, 1));
+    }
+}
+
+#[cfg(test)]
+mod phase_strip_tests {
+    use super::*;
+
+    /// Draws the strip for a few frames, clicking the Upkeep step, and returns the change.
+    fn click_upkeep(own_turn: bool) -> Option<GamePreferences> {
+        let context = egui::Context::default();
+        let marks = StopMarks {
+            preferences: GamePreferences::default(),
+            own_turn,
+            editable: true,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 200.0));
+        // Each frame reports the Upkeep step's place and any change.
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut seen = (None, None);
+            let _ = context.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let id = ui.id().with(("phase-stop", 1_usize));
+                    let changed = phase_strip(ui, "UPKEEP", Some(marks));
+                    seen = (ctx.read_response(id).map(|response| response.rect), changed);
+                });
+            });
+            seen
+        };
+        let (upkeep, _) = frame(Vec::new());
+        let point = upkeep.expect("the upkeep step answers clicks").center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, pressed) = frame(vec![egui::Event::PointerMoved(point), button(true)]);
+        let (_, released) = frame(vec![button(false)]);
+        pressed.or(released)
+    }
+
+    #[test]
+    fn a_click_on_a_step_changes_its_stop_for_the_turn_under_way() {
+        let defaults = GamePreferences::default();
+        let mine = click_upkeep(true).expect("a click changes a stop");
+        assert_eq!(mine.own_turn[0], !defaults.own_turn[0]);
+        assert_eq!(mine.opponent_turn, defaults.opponent_turn);
+        let theirs = click_upkeep(false).expect("a click changes a stop");
+        assert_eq!(theirs.opponent_turn[0], !defaults.opponent_turn[0]);
+        assert_eq!(theirs.own_turn, defaults.own_turn);
+    }
+
+    #[test]
+    fn full_control_stops_everywhere_and_keeps_the_rest() {
+        let mut preferences = GamePreferences {
+            pass_after_cast: true,
+            automatic_mana: false,
+            ..GamePreferences::default()
+        };
+        preferences.own_turn = [false; 7];
+        let full = preferences.full_control();
+        assert_eq!(full.own_turn, [true; 7]);
+        assert_eq!(full.opponent_turn, [true; 7]);
+        assert!(full.stop_new_stack && full.stop_no_blockers && !full.pass_after_cast);
+        assert!(!full.automatic_mana, "mana settings stay");
     }
 }

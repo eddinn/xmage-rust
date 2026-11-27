@@ -13,6 +13,7 @@ mod game;
 mod game_ui;
 mod java;
 mod jwrite;
+mod keys;
 mod keywords;
 mod lands;
 mod legality;
