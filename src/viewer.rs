@@ -931,7 +931,8 @@ impl eframe::App for Viewer {
                                 .selected
                                 .as_ref()
                                 .map(|card| (&card.printing, card.faces.as_slice()));
-                            self.deck_editor.show(ui, &self.store, selection);
+                            self.deck_editor
+                                .show(ui, &self.store, selection, &mut self.images);
                         }
                     });
             });

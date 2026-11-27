@@ -9,6 +9,7 @@ mod client;
 mod deck;
 mod deck_editor;
 mod deck_list;
+mod deck_stats;
 mod game;
 mod game_ui;
 mod java;

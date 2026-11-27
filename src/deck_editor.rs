@@ -6,9 +6,12 @@ use std::path::PathBuf;
 use anyhow::{Result, ensure};
 use eframe::egui::{self, RichText};
 
+use crate::card_images::CardImages;
 use crate::catalogue::{DeckSummary, Face, Printing, Store};
 use crate::deck::{Deck, Entry, Zone};
 use crate::deck_list::{self, ExportFormat, Format};
+use crate::deck_stats::{self, CURVE_STEPS, StatCard, Stats, TYPES};
+use crate::game::GameCard;
 use crate::lands::{self, LandCard};
 use crate::legality::{self, Check, FORMATS, Verdict};
 use crate::mana;
@@ -80,6 +83,25 @@ pub struct Editor {
     /// The format the deck is built for, as an MTG Arena deck has one: its badge is chosen and
     /// its problems mark the cards.
     format: Option<String>,
+    /// The deck's numbers and each main-deck entry's mana value, kept until the deck changes.
+    numbers: Option<Numbers>,
+    view: DeckView,
+}
+
+/// The deck as a list with quantities, or as card pictures in columns by mana value, as in
+/// MTG Arena's deck builder.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DeckView {
+    #[default]
+    List,
+    Cards,
+}
+
+struct Numbers {
+    fingerprint: u64,
+    stats: Stats,
+    /// Each main-deck entry's mana value, or none for a land.
+    values: Vec<Option<u32>>,
 }
 
 impl Editor {
@@ -105,6 +127,8 @@ impl Editor {
             checks: Vec::new(),
             checked: None,
             format,
+            numbers: None,
+            view: DeckView::List,
         })
     }
 
@@ -191,6 +215,7 @@ impl Editor {
         ui: &mut egui::Ui,
         store: &Store,
         selection: Option<(&Printing, &[Face])>,
+        images: &mut CardImages,
     ) {
         ui.label(RichText::new("Deck editor").size(26.0).strong());
         ui.add_space(8.0);
@@ -238,11 +263,23 @@ impl Editor {
         self.metadata(ui);
         ui.add_space(6.0);
         self.legality(ui, store);
+        ui.add_space(4.0);
+        self.statistics(ui, store);
         ui.add_space(8.0);
         ui.separator();
         self.add_printing(ui, selection);
         ui.separator();
         ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("VIEW").small().color(theme::palette().muted));
+            ui.selectable_value(&mut self.view, DeckView::List, "List");
+            ui.selectable_value(&mut self.view, DeckView::Cards, "Cards");
+        });
+        ui.add_space(4.0);
+        if self.view == DeckView::Cards {
+            self.card_view(ui, store, images);
+            return;
+        }
         if ui.available_width() >= 590.0 {
             ui.columns(2, |columns| {
                 self.section(&mut columns[0], Zone::Main);
@@ -540,6 +577,239 @@ impl Editor {
                 }
             }
         });
+    }
+
+    /// The deck's numbers for the statistics and the card view, worked out again only when the
+    /// deck changes.
+    fn numbers(&mut self, store: &Store) -> &Numbers {
+        let fingerprint = deck_fingerprint(&self.deck);
+        if self
+            .numbers
+            .as_ref()
+            .is_none_or(|numbers| numbers.fingerprint != fingerprint)
+        {
+            let mut cards = Vec::new();
+            let mut values = Vec::new();
+            for entry in &self.deck.section(Zone::Main).entries {
+                let faces = store
+                    .card_by_printing(&entry.set_code, &entry.number)
+                    .ok()
+                    .flatten()
+                    .map(|(_, faces)| faces)
+                    .or_else(|| {
+                        store
+                            .preferred_printing(&entry.name)
+                            .ok()
+                            .flatten()
+                            .map(|(_, faces)| faces)
+                    })
+                    .unwrap_or_default();
+                // A split card's mana value adds its halves; other cards use the front face.
+                let cost = if entry.name.contains(" // ") {
+                    faces
+                        .iter()
+                        .map(|face| face.mana_cost.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" // ")
+                } else {
+                    faces
+                        .first()
+                        .map(|face| face.mana_cost.clone())
+                        .unwrap_or_default()
+                };
+                let type_line = faces
+                    .first()
+                    .map(|face| face.type_line.clone())
+                    .unwrap_or_default();
+                let land = type_line.split_whitespace().any(|word| word == "Land");
+                values.push((!land).then(|| deck_stats::mana_value(&cost)));
+                cards.push(StatCard {
+                    cost,
+                    type_line,
+                    quantity: u32::from(entry.quantity),
+                });
+            }
+            self.numbers = Some(Numbers {
+                fingerprint,
+                stats: deck_stats::stats(&cards),
+                values,
+            });
+        }
+        self.numbers.as_ref().expect("numbers were just worked out")
+    }
+
+    /// The mana curve, with creatures and other spells apart as in MTG Arena, beside the card
+    /// types, the coloured mana symbols and the average mana value.
+    fn statistics(&mut self, ui: &mut egui::Ui, store: &Store) {
+        if self.deck.section(Zone::Main).entries.is_empty() {
+            return;
+        }
+        let stats = self.numbers(store).stats.clone();
+        egui::CollapsingHeader::new("Mana curve and card types")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    curve_chart(ui, &stats);
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (kind, count) in TYPES.iter().zip(stats.types) {
+                                if count > 0 {
+                                    ui.label(format!("{kind} {count}"));
+                                }
+                            }
+                            if stats.other_types > 0 {
+                                ui.label(format!("Other {}", stats.other_types));
+                            }
+                        });
+                        let pips: Vec<String> = ['W', 'U', 'B', 'R', 'G']
+                            .iter()
+                            .zip(stats.pips)
+                            .filter(|(_, count)| *count > 0)
+                            .map(|(colour, count)| format!("{{{colour}}} {count}"))
+                            .collect();
+                        if !pips.is_empty() {
+                            ui.horizontal(|ui| {
+                                mana::label(ui, &pips.join("   "), |text| RichText::new(text));
+                            })
+                            .response
+                            .on_hover_text("Coloured mana symbols in your spells' costs");
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "{} spells · {} lands · average mana value {:.2}",
+                                stats.spells, stats.lands, stats.average
+                            ))
+                            .color(theme::palette().muted),
+                        );
+                    });
+                });
+            });
+    }
+
+    /// The main deck as card pictures in columns by mana value, lands last, as MTG Arena's deck
+    /// builder shows it. Hover a card to see it whole; right-click it to add, remove or move a
+    /// copy.
+    fn card_view(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
+        const WIDTH: f32 = 118.0;
+        const STRIP: f32 = 30.0;
+        let values = self.numbers(store).values.clone();
+        let entries = self.deck.section(Zone::Main).entries.clone();
+        if entries.is_empty() {
+            ui.weak("The main deck is empty.");
+            return;
+        }
+        // Columns 0 to 6, 7 and more, then lands.
+        let mut columns: Vec<Vec<usize>> = vec![Vec::new(); CURVE_STEPS + 1];
+        for (index, value) in values.iter().enumerate() {
+            let column = value.map_or(CURVE_STEPS, |value| (value as usize).min(CURVE_STEPS - 1));
+            columns[column].push(index);
+        }
+        let height = WIDTH * crate::board::CARD_ASPECT;
+        let mut edit: Option<(usize, i32)> = None;
+        let mut moved = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("deck-cards")
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for (column, indices) in columns.iter().enumerate() {
+                        if indices.is_empty() {
+                            continue;
+                        }
+                        ui.vertical(|ui| {
+                            let count: u32 = indices
+                                .iter()
+                                .map(|index| u32::from(entries[*index].quantity))
+                                .sum();
+                            let title = match column {
+                                CURVE_STEPS => format!("Lands · {count}"),
+                                7 => format!("7+ · {count}"),
+                                value => format!("{value} · {count}"),
+                            };
+                            ui.label(RichText::new(title).small().strong());
+                            let stack =
+                                egui::vec2(WIDTH, STRIP * (indices.len() - 1) as f32 + height);
+                            let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
+                            let mut hovered = None;
+                            let mut rects = Vec::new();
+                            for (row, index) in indices.iter().enumerate() {
+                                let rect = egui::Rect::from_min_size(
+                                    area.min + egui::vec2(0.0, STRIP * row as f32),
+                                    egui::vec2(WIDTH, height),
+                                );
+                                let response = ui.interact(
+                                    rect,
+                                    ui.id().with(("deck-card", *index)),
+                                    egui::Sense::click(),
+                                );
+                                if response.hovered() {
+                                    hovered = Some(rects.len());
+                                }
+                                response.context_menu(|ui| {
+                                    let entry = &entries[*index];
+                                    ui.label(RichText::new(&entry.name).strong());
+                                    if ui.button("Add a copy").clicked() {
+                                        edit = Some((*index, 1));
+                                        ui.close();
+                                    }
+                                    if ui.button("Remove a copy").clicked() {
+                                        edit = Some((*index, -1));
+                                        ui.close();
+                                    }
+                                    if ui.button("Move a copy to the sideboard").clicked() {
+                                        moved = Some(*index);
+                                        ui.close();
+                                    }
+                                    if ui.button("Remove every copy").clicked() {
+                                        edit = Some((*index, -i32::from(entry.quantity)));
+                                        ui.close();
+                                    }
+                                });
+                                rects.push((rect, *index));
+                            }
+                            // The hovered card draws last, whole, over the cards below it.
+                            let order = (0..rects.len())
+                                .filter(|row| Some(*row) != hovered)
+                                .chain(hovered);
+                            for row in order {
+                                let (rect, index) = rects[row];
+                                deck_card(ui, rect, &entries[index], images);
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        if let Some((index, change)) = edit {
+            let quantity = i32::from(entries[index].quantity) + change;
+            self.deck
+                .section_mut(Zone::Main)
+                .set_quantity(index, quantity.clamp(0, i32::from(u16::MAX)) as u16);
+            self.dirty = true;
+            self.notice = None;
+        }
+        if let Some(index) = moved {
+            match self.deck.move_copy(Zone::Main, index) {
+                Ok(()) => {
+                    self.dirty = true;
+                    self.notice = None;
+                }
+                Err(error) => self.report(error),
+            }
+        }
+        let sideboard = self.deck.section(Zone::Sideboard);
+        if !sideboard.entries.is_empty() {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!("Sideboard · {} cards", sideboard.total()))
+                    .color(theme::palette().muted),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for entry in &sideboard.entries {
+                    ui.label(format!("{} × {}", entry.quantity, entry.name));
+                }
+            });
+        }
     }
 
     fn section(&mut self, ui: &mut egui::Ui, zone: Zone) {
@@ -1116,6 +1386,149 @@ fn deck_format(store: &Store, deck: &Deck) -> Option<String> {
 }
 
 /// A hash of the deck's cards, to tell when its legality needs checking again.
+/// The mana curve as bars: creatures in the accent at the bottom, other spells above them, the
+/// count over each bar, and mana values under them.
+fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
+    const BAR: f32 = 22.0;
+    const GAP: f32 = 10.0;
+    const HEIGHT: f32 = 92.0;
+    let palette = theme::palette();
+    let size = egui::vec2(CURVE_STEPS as f32 * (BAR + GAP) - GAP, HEIGHT + 34.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let tallest = stats
+        .curve
+        .iter()
+        .map(|(creatures, others)| creatures + others)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let painter = ui.painter();
+    let base = rect.top() + 16.0 + HEIGHT;
+    let font = egui::FontId::proportional(11.5);
+    for (step, (creatures, others)) in stats.curve.iter().enumerate() {
+        let left = rect.left() + step as f32 * (BAR + GAP);
+        let unit = HEIGHT / tallest as f32;
+        let creature_height = *creatures as f32 * unit;
+        let other_height = *others as f32 * unit;
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(left, base - creature_height),
+                egui::pos2(left + BAR, base),
+            ),
+            3.0_f32,
+            palette.accent,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(left, base - creature_height - other_height),
+                egui::pos2(left + BAR, base - creature_height),
+            ),
+            3.0_f32,
+            palette.info,
+        );
+        let total = creatures + others;
+        if total > 0 {
+            painter.text(
+                egui::pos2(
+                    left + BAR / 2.0,
+                    base - creature_height - other_height - 2.0,
+                ),
+                egui::Align2::CENTER_BOTTOM,
+                total.to_string(),
+                font.clone(),
+                palette.text,
+            );
+        }
+        painter.text(
+            egui::pos2(left + BAR / 2.0, base + 4.0),
+            egui::Align2::CENTER_TOP,
+            if step + 1 == CURVE_STEPS {
+                "7+".to_owned()
+            } else {
+                step.to_string()
+            },
+            font.clone(),
+            palette.muted,
+        );
+    }
+    painter.hline(
+        rect.left()..=rect.right(),
+        base,
+        egui::Stroke::new(1.0_f32, palette.border),
+    );
+    response.on_hover_ui(|ui| {
+        ui.label(RichText::new("Creatures").color(palette.accent));
+        ui.label(RichText::new("Other spells").color(palette.info));
+        for (step, (creatures, others)) in stats.curve.iter().enumerate() {
+            if creatures + others > 0 {
+                let value = if step + 1 == CURVE_STEPS {
+                    "7+".to_owned()
+                } else {
+                    step.to_string()
+                };
+                ui.label(format!(
+                    "Mana value {value}: {creatures} creatures, {others} other spells"
+                ));
+            }
+        }
+    });
+}
+
+/// One deck entry as its picture, with its count, or its name while the picture loads.
+fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: &mut CardImages) {
+    let palette = theme::palette();
+    let card = GameCard {
+        name: entry.name.clone(),
+        art_name: entry.name.clone(),
+        set: entry.set_code.clone(),
+        number: entry.number.clone(),
+        ..GameCard::default()
+    };
+    let painter = ui.painter();
+    let radius = rect.width() * 0.045;
+    painter.rect_filled(rect, radius, egui::Color32::from_black_alpha(90));
+    match images.texture(&card) {
+        Some(texture) => {
+            painter.add(
+                egui::epaint::RectShape::filled(rect, radius, egui::Color32::WHITE).with_texture(
+                    texture.id(),
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                ),
+            );
+        }
+        None => {
+            painter.rect(
+                rect,
+                radius,
+                palette.raised,
+                egui::Stroke::new(1.0_f32, palette.border),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect.left_top() + egui::vec2(8.0, 8.0),
+                egui::Align2::LEFT_TOP,
+                &entry.name,
+                egui::FontId::proportional(11.5),
+                palette.text,
+            );
+        }
+    }
+    if entry.quantity > 1 {
+        let badge = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 30.0, rect.top() + 5.0),
+            egui::vec2(25.0, 18.0),
+        );
+        painter.rect_filled(badge, 9.0_f32, egui::Color32::from_black_alpha(200));
+        painter.text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("×{}", entry.quantity),
+            egui::FontId::proportional(11.5),
+            egui::Color32::WHITE,
+        );
+    }
+}
+
 fn deck_fingerprint(deck: &Deck) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for zone in [Zone::Main, Zone::Sideboard] {

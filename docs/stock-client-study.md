@@ -327,7 +327,7 @@ Deck editor (the parity work in progress):
 12. ~~Clipboard export; MTGO and Arena formats.~~ Done.
 13. ~~Legality badges with problem lists.~~ Done for ten formats, with Arena's per-deck format and red cards.
 14. ~~Basic land dialog with **Suggest lands**.~~ Done, the stock algorithm.
-15. ~~Search filters (colour, type, rarity, format)~~ done, with mana value; image views, charts and the generator remain.
+15. ~~Search filters (colour, type, rarity, format)~~ done, with mana value; ~~image views, charts~~ done as MTG Arena's mana curve and a card view by mana value; the generator remains.
 
 Preferences and comfort (selected earlier): ~~interface size, theme, sounds, hotkey rebinding, plus tooltip delay, auto-target and graveyard-order settings~~ done on the Preferences screen (2026-11-27); the avatar remains.
 
