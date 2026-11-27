@@ -21,6 +21,8 @@ use crate::theme;
 
 /// Scryfall's card images are 488 × 680, and cards keep that shape so pictures never stretch.
 pub const CARD_ASPECT: f32 = 680.0 / 488.0;
+/// The width of a card's picture when the pointer rests on it.
+const ENLARGED_WIDTH: f32 = 240.0;
 /// A printed card's corner radius as a share of its width.
 pub const CORNER_RADIUS: f32 = 0.045;
 const PILE_LIMIT: usize = 5;
@@ -246,10 +248,27 @@ impl CardDraw<'_> {
         if response.secondary_clicked() || (response.clicked() && !look.selectable) {
             self.positions.inspected = Some(card.id);
         }
-        // The card's text follows after the pointer rests on it a moment.
-        let response = response.on_hover_ui(|ui| {
-            ui.set_max_width(300.0);
-            card_text(ui, card);
+        // After the pointer rests on a card a moment, its picture shows enlarged beside its
+        // text, as MTG Arena's hover does and the stock client's Alt+E and mouse wheel do.
+        let picture = texture.filter(|_| !card.face_down);
+        let response = response.on_hover_ui(|ui| match &picture {
+            Some(texture) => {
+                ui.horizontal_top(|ui| {
+                    let size = vec2(ENLARGED_WIDTH, ENLARGED_WIDTH * CARD_ASPECT);
+                    ui.add(
+                        egui::Image::new((texture.id(), size))
+                            .corner_radius(ENLARGED_WIDTH * 0.045),
+                    );
+                    ui.vertical(|ui| {
+                        ui.set_max_width(280.0);
+                        card_text(ui, card);
+                    });
+                });
+            }
+            None => {
+                ui.set_max_width(300.0);
+                card_text(ui, card);
+            }
         });
         (chosen, response)
     }
