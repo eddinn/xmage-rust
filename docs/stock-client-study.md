@@ -240,7 +240,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 
 - `dialog/NewTableDialog.java` options: name, password, deck type, time limit, buffer time, game type, rollbacks, spectators, players with their types and skill, skill level, wins, allowed quit %, EDH power level, minimum rating, rated, custom options (mulligan, range of influence, attack option). Settings save to and load from "config 1", "config 2", "last time", or defaults.
 - `dialog/TableWaitingDialog.java`: seats with **Move Up** / **Move Down**, **Start**, **Cancel**; sounds when a player joins or leaves and when the game can start.
-- Rust client: the same options, remembers the last match. Done in the Rust client: the two saved configurations, last time and defaults.
+- Rust client: the same options, remembers the last match. Done in the Rust client: the two saved configurations, last time and defaults, for matches and tournaments (`NewTournamentDialog` saves the same three).
 
 ### 3.3 Players and chat
 

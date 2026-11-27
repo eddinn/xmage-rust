@@ -24,8 +24,8 @@ use crate::lobby_session::{Event, Request, Session};
 use crate::native_file::{self, Answer, DECK_FILES, Filter, Pending, TEXT_FILES};
 use crate::theme;
 use crate::tournament::{
-    CUSTOM_CUBE, DraftTiming, JumpstartPacks, TournamentComputer, TournamentOptions,
-    validate_cube_deck,
+    CUSTOM_CUBE, DraftTiming, JumpstartPacks, TOURNAMENT_DRAFT, TournamentComputer,
+    TournamentDraft, TournamentOptions, validate_cube_deck,
 };
 use crate::tournament_ui::{DraftScreen, LimitedEditor, TournamentScreen};
 use crate::wire::{ChatEvent, JoinedTable};
@@ -2165,62 +2165,20 @@ impl Lobby {
             return;
         }
         let dialog = if create_tournament {
-            let Some(mode) = snapshot
-                .tournament_modes
-                .iter()
-                .find(|mode| mode.name == "Booster Draft Elimination")
-                .or_else(|| {
-                    snapshot
-                        .tournament_modes
-                        .iter()
-                        .find(|mode| !mode.custom_boosters)
-                })
-                .cloned()
-            else {
+            let Some(defaults) = default_tournament(snapshot) else {
                 return;
             };
             (|| {
-                let deck_format = snapshot
-                    .deck_formats
-                    .iter()
-                    .find(|format| format.as_str() == "Constructed - Modern")
-                    .or_else(|| snapshot.deck_formats.first())
-                    .cloned()
-                    .unwrap_or_default();
-                let options = Box::new(TournamentOptions {
-                    name: String::new(),
-                    seats: mode.min_seats,
-                    password: String::new(),
-                    rounds: 2,
-                    packs: vec!["DOM".into(); mode.boosters],
-                    mode,
-                    cube: snapshot
-                        .cubes
-                        .iter()
-                        .find(|cube| !cube.starts_with(CUSTOM_CUBE))
-                        .or_else(|| snapshot.cubes.first())
-                        .cloned()
-                        .unwrap_or_default(),
-                    cube_deck: None,
-                    jumpstart_packs: None,
-                    computers: Vec::new(),
-                    construction_minutes: 10,
-                    timing: DraftTiming::Regular,
-                    match_rules: MatchOptions {
-                        name: String::new(),
-                        game_mode: "Two Player Duel".into(),
-                        deck_format,
-                        seats: 2,
-                        password: String::new(),
-                        attack: Attack::Multiple,
-                        range: Range::All,
-                        wins: 2,
-                        spectators: true,
-                        rollbacks: true,
-                        rules: MatchRules::default(),
-                        computers: Vec::new(),
-                    },
-                });
+                // The form starts from the last tournament created, while the server still
+                // offers its mode, as the stock dialog keeps its settings.
+                let options = Box::new(
+                    store
+                        .setting::<TournamentDraft>(TOURNAMENT_DRAFT)
+                        .ok()
+                        .flatten()
+                        .and_then(|draft| draft.apply(snapshot, defaults.clone()))
+                        .unwrap_or(defaults),
+                );
                 Ok(Some(Dialog::CreateTournament {
                     options,
                     decks: DeckPicker::new(store)?,
@@ -2548,7 +2506,58 @@ impl Lobby {
                     set_search,
                     imports,
                 } => {
-                    ui.heading("Create tournament");
+                    ui.horizontal(|ui| {
+                        ui.heading("Create tournament");
+                        // The stock dialog's settings menu, as on the match form.
+                        ui.menu_button("Settings", |ui| {
+                            for (index, key) in TOURNAMENT_CONFIGS.iter().enumerate() {
+                                if ui.button(format!("Save to config {}", index + 1)).clicked() {
+                                    let draft = TournamentDraft::new(options);
+                                    form_notice = Some(match store.save_setting(key, &draft) {
+                                        Ok(()) => format!("Saved to config {}.", index + 1),
+                                        Err(error) => format!("{error:#}"),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            let sources = [
+                                ("Load from last time", TOURNAMENT_DRAFT),
+                                ("Load from config 1", TOURNAMENT_CONFIGS[0]),
+                                ("Load from config 2", TOURNAMENT_CONFIGS[1]),
+                            ];
+                            for (label, key) in sources {
+                                let saved =
+                                    store.setting::<TournamentDraft>(key).ok().flatten();
+                                if ui
+                                    .add_enabled(saved.is_some(), egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    let loaded = default_tournament(snapshot).and_then(|defaults| {
+                                        saved.and_then(|draft| draft.apply(snapshot, defaults))
+                                    });
+                                    match loaded {
+                                        Some(loaded) => **options = loaded,
+                                        None => {
+                                            form_notice = Some(
+                                                "This server doesn't offer that saved tournament's type.".into(),
+                                            );
+                                        }
+                                    }
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("Load default settings").clicked()
+                                && let Some(defaults) = default_tournament(snapshot)
+                            {
+                                **options = defaults;
+                                ui.close();
+                            }
+                        });
+                    });
+                    if let Some(notice) = &form_notice {
+                        ui.weak(notice);
+                    }
                     egui::ScrollArea::vertical()
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
@@ -2644,6 +2653,12 @@ impl Lobby {
                     create_request(options, computers, decks, store)
                 }
                 Dialog::CreateTournament { options, decks, .. } => (|| {
+                    // Remember the form for the next tournament; a failed save only loses that.
+                    if let Err(error) =
+                        store.save_setting(TOURNAMENT_DRAFT, &TournamentDraft::new(options))
+                    {
+                        eprintln!("Could not save the tournament form: {error:#}");
+                    }
                     let mut options = options.clone();
                     let deck = if options.mode.limited {
                         options.match_rules.game_mode = "Two Player Duel".into();
@@ -2767,6 +2782,8 @@ fn create_request(
 
 /// The stock match dialog's two saved configurations.
 const MATCH_CONFIGS: [&str; 2] = ["match-config-1", "match-config-2"];
+/// The stock tournament dialog's two saved configurations.
+const TOURNAMENT_CONFIGS: [&str; 2] = ["tournament-config-1", "tournament-config-2"];
 
 /// The form's settings to save: the options, and the computer seats by kind, skill and deck.
 fn match_draft(
@@ -2820,6 +2837,63 @@ fn match_form(
         })
         .collect();
     Some((options, computers))
+}
+
+/// The stock dialog's defaults for a tournament: Booster Draft Elimination of Dominaria, or
+/// the first mode the server offers without custom boosters.
+fn default_tournament(snapshot: &LobbySnapshot) -> Option<TournamentOptions> {
+    let mode = snapshot
+        .tournament_modes
+        .iter()
+        .find(|mode| mode.name == "Booster Draft Elimination")
+        .or_else(|| {
+            snapshot
+                .tournament_modes
+                .iter()
+                .find(|mode| !mode.custom_boosters)
+        })
+        .cloned()?;
+    let deck_format = snapshot
+        .deck_formats
+        .iter()
+        .find(|format| format.as_str() == "Constructed - Modern")
+        .or_else(|| snapshot.deck_formats.first())
+        .cloned()
+        .unwrap_or_default();
+    Some(TournamentOptions {
+        name: String::new(),
+        seats: mode.min_seats,
+        password: String::new(),
+        rounds: 2,
+        packs: vec!["DOM".into(); mode.boosters],
+        mode,
+        cube: snapshot
+            .cubes
+            .iter()
+            .find(|cube| !cube.starts_with(CUSTOM_CUBE))
+            .or_else(|| snapshot.cubes.first())
+            .cloned()
+            .unwrap_or_default(),
+        cube_deck: None,
+        jumpstart_packs: None,
+        computers: Vec::new(),
+        construction_minutes: 10,
+        timing: DraftTiming::Regular,
+        match_rules: MatchOptions {
+            name: String::new(),
+            game_mode: "Two Player Duel".into(),
+            deck_format,
+            seats: 2,
+            password: String::new(),
+            attack: Attack::Multiple,
+            range: Range::All,
+            wins: 2,
+            spectators: true,
+            rollbacks: true,
+            rules: MatchRules::default(),
+            computers: Vec::new(),
+        },
+    })
 }
 
 /// The stock dialog's defaults for a mode and format.

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::deck::{Deck, Entry, Zone};
 use crate::game::plain_text;
 use crate::java::Value;
-use crate::lobby::{ComputerKind, MatchOptions};
+use crate::lobby::{ComputerKind, LobbySnapshot, MatchDraft, MatchOptions};
 use crate::wire::read_uuid;
 
 #[derive(Clone)]
@@ -99,6 +99,111 @@ pub struct TournamentOptions {
 }
 
 pub const CUSTOM_CUBE: &str = "Cube From Deck";
+
+/// The setting key of the last tournament form.
+pub const TOURNAMENT_DRAFT: &str = "last-tournament";
+
+/// The last tournament form, saved so the next one starts from it, as the stock New
+/// Tournament dialog keeps its settings. The password and imported files aren't kept.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TournamentDraft {
+    pub name: String,
+    pub mode: String,
+    pub seats: u32,
+    pub rounds: i32,
+    pub packs: Vec<String>,
+    pub cube: String,
+    /// Computer seats as their kind's protocol name and skill.
+    pub computers: Vec<(String, i32)>,
+    pub construction_minutes: i32,
+    pub timing: String,
+    pub match_rules: MatchDraft,
+}
+
+impl TournamentDraft {
+    pub fn new(options: &TournamentOptions) -> Self {
+        Self {
+            name: options.name.clone(),
+            mode: options.mode.name.clone(),
+            seats: options.seats,
+            rounds: options.rounds,
+            packs: options.packs.clone(),
+            cube: options.cube.clone(),
+            computers: options
+                .computers
+                .iter()
+                .map(|computer| (computer.kind.protocol_name().to_owned(), computer.skill))
+                .collect(),
+            construction_minutes: options.construction_minutes,
+            timing: options.timing.protocol_name().to_owned(),
+            match_rules: MatchDraft::new(&options.match_rules, Vec::new()),
+        }
+    }
+
+    /// `defaults` with the saved form laid over it, while the server still offers the mode;
+    /// whatever the server no longer offers keeps its default.
+    pub fn apply(
+        &self,
+        snapshot: &LobbySnapshot,
+        defaults: TournamentOptions,
+    ) -> Option<TournamentOptions> {
+        let mode = snapshot
+            .tournament_modes
+            .iter()
+            .find(|mode| mode.name == self.mode)?
+            .clone();
+        let mut packs = self.packs.clone();
+        let filler = packs.last().cloned().unwrap_or_else(|| "DOM".into());
+        packs.resize(mode.boosters, filler);
+        let computers = self
+            .computers
+            .iter()
+            .filter_map(|(kind, skill)| {
+                Some(TournamentComputer {
+                    kind: snapshot
+                        .computer_kinds
+                        .iter()
+                        .copied()
+                        .find(|known| known.protocol_name() == kind)?,
+                    skill: *skill,
+                })
+            })
+            .take(mode.max_seats.saturating_sub(1) as usize)
+            .collect();
+        Some(TournamentOptions {
+            name: self.name.clone(),
+            seats: self.seats.clamp(mode.min_seats, mode.max_seats),
+            rounds: if self.rounds > 0 {
+                self.rounds
+            } else {
+                defaults.rounds
+            },
+            packs,
+            cube: if snapshot.cubes.contains(&self.cube) {
+                self.cube.clone()
+            } else {
+                defaults.cube
+            },
+            computers,
+            construction_minutes: if self.construction_minutes > 0 {
+                self.construction_minutes
+            } else {
+                defaults.construction_minutes
+            },
+            timing: DraftTiming::ALL
+                .into_iter()
+                .find(|timing| timing.protocol_name() == self.timing)
+                .unwrap_or(defaults.timing),
+            match_rules: self
+                .match_rules
+                .options(snapshot)
+                .unwrap_or(defaults.match_rules),
+            mode,
+            ..defaults
+        })
+    }
+}
 
 impl TournamentOptions {
     pub fn imports_cube(&self) -> bool {
@@ -543,6 +648,90 @@ fn display(value: &Value, field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_tournament_form_returns_while_the_server_offers_it() {
+        let mode = |name: &str, boosters| TournamentMode {
+            name: name.into(),
+            min_seats: 2,
+            max_seats: 16,
+            boosters,
+            limited: true,
+            draft: false,
+            cube: false,
+            jumpstart: false,
+            elimination: true,
+            custom_boosters: false,
+        };
+        let snapshot = LobbySnapshot {
+            tables: Vec::new(),
+            game_modes: Vec::new(),
+            tournament_modes: vec![
+                mode("Booster Draft Elimination", 3),
+                mode("Sealed Elimination", 6),
+            ],
+            cubes: vec!["MTGO Vintage Cube".into()],
+            deck_formats: Vec::new(),
+            computer_kinds: vec![ComputerKind::Mad],
+            draft_bot_available: false,
+        };
+        let defaults = || TournamentOptions {
+            name: String::new(),
+            mode: mode("Booster Draft Elimination", 3),
+            seats: 4,
+            password: String::new(),
+            rounds: 2,
+            match_rules: crate::lobby::MatchOptions {
+                name: String::new(),
+                game_mode: "Two Player Duel".into(),
+                deck_format: "Limited".into(),
+                seats: 2,
+                password: String::new(),
+                attack: crate::lobby::Attack::Multiple,
+                range: crate::lobby::Range::All,
+                wins: 2,
+                spectators: true,
+                rollbacks: true,
+                rules: crate::lobby::MatchRules::default(),
+                computers: Vec::new(),
+            },
+            packs: vec!["DOM".into(); 3],
+            cube: "MTGO Vintage Cube".into(),
+            cube_deck: None,
+            jumpstart_packs: None,
+            computers: Vec::new(),
+            construction_minutes: 10,
+            timing: DraftTiming::Regular,
+        };
+        let mut sealed = defaults();
+        sealed.mode = mode("Sealed Elimination", 6);
+        sealed.name = "seal".into();
+        sealed.seats = 2;
+        sealed.packs = vec!["M19".into(); 6];
+        sealed.computers = vec![TournamentComputer {
+            kind: ComputerKind::Mad,
+            skill: 2,
+        }];
+        sealed.timing = DraftTiming::Professional;
+        let draft = TournamentDraft::new(&sealed);
+        let saved: TournamentDraft =
+            serde_json::from_str(&serde_json::to_string(&draft).unwrap()).unwrap();
+        assert_eq!(saved, draft);
+        let restored = saved
+            .apply(&snapshot, defaults())
+            .expect("Sealed is offered");
+        assert_eq!(restored.mode.name, "Sealed Elimination");
+        assert_eq!((restored.name.as_str(), restored.seats), ("seal", 2));
+        assert_eq!(restored.packs, vec!["M19".to_owned(); 6]);
+        assert_eq!(restored.computers.len(), 1);
+        assert!(restored.timing == DraftTiming::Professional);
+        assert!(restored.password.is_empty());
+        let gone = TournamentDraft {
+            mode: "Retired Mode".into(),
+            ..draft
+        };
+        assert!(gone.apply(&snapshot, defaults()).is_none());
+    }
 
     #[test]
     fn a_rejoin_offer_is_the_pool_plus_basics_only() -> Result<()> {

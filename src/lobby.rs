@@ -271,7 +271,7 @@ pub const CLOCK_BUFFER: [(i32, &str); 10] = [
     (30, "SEC__30"),
 ];
 /// The last match form, saved so the next one starts from it. The password isn't kept.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct MatchDraft {
     pub name: String,
