@@ -1,0 +1,626 @@
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+
+use anyhow::{Context, Result, bail};
+use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
+use image::RgbaImage;
+
+use crate::catalogue::{self, Face, KindFilter, Printing, Store};
+use crate::deck_editor::Editor;
+use crate::lobby_ui::Lobby;
+
+pub const USAGE: &str = "xmage-rust catalogue [--data-dir DIRECTORY] [--sync | --import FILE]";
+pub const DESKTOP_USAGE: &str = "xmage-rust desktop [--data-dir DIRECTORY]";
+const ACCENT: Color32 = Color32::from_rgb(139, 219, 179);
+const MUTED: Color32 = Color32::from_rgb(171, 189, 180);
+const PANEL: Color32 = Color32::from_rgb(22, 33, 29);
+const GROUND: Color32 = Color32::from_rgb(16, 24, 21);
+const ISSUE: Color32 = Color32::from_rgb(248, 162, 145);
+
+enum Launch {
+    Viewer,
+    Sync,
+    Import(PathBuf),
+}
+
+pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool) -> Result<()> {
+    let usage = if start_in_lobby { DESKTOP_USAGE } else { USAGE };
+    let mut directory = None;
+    let mut launch = None;
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--help" | "-h" => {
+                println!("Usage: {usage}");
+                return Ok(());
+            }
+            "--data-dir" if directory.is_none() => {
+                directory = Some(PathBuf::from(
+                    arguments.next().context("--data-dir needs a directory")?,
+                ));
+            }
+            "--sync" if !start_in_lobby && launch.is_none() => launch = Some(Launch::Sync),
+            "--import" if !start_in_lobby && launch.is_none() => {
+                launch = Some(Launch::Import(PathBuf::from(
+                    arguments.next().context("--import needs a file")?,
+                )));
+            }
+            _ => bail!("unexpected or repeated argument {argument:?}\nUsage: {usage}"),
+        }
+    }
+    let directory = match directory {
+        Some(directory) => directory,
+        None => catalogue::default_directory()?,
+    };
+    let mut store = Store::open(&directory)?;
+    let imported = match launch.unwrap_or(Launch::Viewer) {
+        Launch::Viewer => return run(directory, store, start_in_lobby),
+        Launch::Sync => store.sync()?,
+        Launch::Import(path) => store.import_file(&path)?,
+    };
+    println!("Imported {imported} printings into {}", directory.display());
+    Ok(())
+}
+
+fn run(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<()> {
+    let app = Viewer::new(directory, store, start_in_lobby)?;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1120.0, 760.0])
+            .with_min_inner_size([760.0, 560.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "XMage Rust",
+        options,
+        Box::new(|creation| {
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = GROUND;
+            visuals.window_fill = PANEL;
+            visuals.extreme_bg_color = GROUND;
+            visuals.selection.bg_fill = Color32::from_rgb(42, 82, 65);
+            visuals.selection.stroke.color = ACCENT;
+            visuals.hyperlink_color = ACCENT;
+            creation.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!("could not open the XMage window: {error}"))
+}
+
+struct Selected {
+    printing: Printing,
+    faces: Vec<Face>,
+    face_index: usize,
+    texture: Option<TextureHandle>,
+}
+
+enum Completed {
+    Synced(usize),
+    Saved {
+        printing: String,
+        face: usize,
+        image: RgbaImage,
+    },
+}
+
+struct Job {
+    label: &'static str,
+    receiver: Receiver<Result<Completed>>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Screen {
+    Lobby,
+    Catalogue,
+    Decks,
+}
+
+struct Viewer {
+    directory: PathBuf,
+    store: Store,
+    screen: Screen,
+    deck_editor: Editor,
+    lobby: Lobby,
+    count: usize,
+    query: String,
+    filter: KindFilter,
+    page: usize,
+    has_next: bool,
+    results: Vec<Printing>,
+    selected: Option<Selected>,
+    image_url: String,
+    notice: Option<(String, Color32)>,
+    job: Option<Job>,
+}
+
+impl Viewer {
+    fn new(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<Self> {
+        let count = store.count()?;
+        let (results, has_next) = store.search("", KindFilter::All, 0)?;
+        let deck_editor = Editor::new(&store)?;
+        let lobby = Lobby::new(&store)?;
+        let screen = if start_in_lobby {
+            Screen::Lobby
+        } else if deck_editor.has_saved_deck() {
+            Screen::Decks
+        } else {
+            Screen::Catalogue
+        };
+        Ok(Self {
+            directory,
+            store,
+            screen,
+            deck_editor,
+            lobby,
+            count,
+            query: String::new(),
+            filter: KindFilter::All,
+            page: 0,
+            has_next,
+            results,
+            selected: None,
+            image_url: String::new(),
+            notice: None,
+            job: None,
+        })
+    }
+
+    fn report(&mut self, error: anyhow::Error) {
+        self.notice = Some((format!("{error:#}"), ISSUE));
+    }
+
+    fn refresh_search(&mut self) -> Result<()> {
+        (self.results, self.has_next) = self.store.search(&self.query, self.filter, self.page)?;
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|card| !self.results.contains(&card.printing))
+        {
+            self.selected = None;
+            self.image_url.clear();
+        }
+        Ok(())
+    }
+
+    fn select(&mut self, context: &egui::Context, printing: Printing) -> Result<()> {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|card| card.printing.id == printing.id)
+        {
+            return Ok(());
+        }
+        let faces = self.store.faces(&printing.id)?;
+        let image = self.store.image(&printing.id, 0);
+        self.selected = Some(Selected {
+            printing,
+            faces,
+            face_index: 0,
+            texture: None,
+        });
+        self.notice = None;
+        self.image_url.clear();
+        if let Some(image) = image? {
+            self.set_texture(context, image);
+        }
+        Ok(())
+    }
+
+    fn show_face(&mut self, context: &egui::Context, face: usize) -> Result<()> {
+        let Some(card) = self.selected.as_mut() else {
+            return Ok(());
+        };
+        card.face_index = face;
+        card.texture = None;
+        self.image_url.clear();
+        self.notice = None;
+        if let Some(image) = self.store.image(&card.printing.id, face)? {
+            self.set_texture(context, image);
+        }
+        Ok(())
+    }
+
+    fn set_texture(&mut self, context: &egui::Context, image: RgbaImage) {
+        if let Some(card) = self.selected.as_mut() {
+            let size = [image.width() as usize, image.height() as usize];
+            card.texture = Some(context.load_texture(
+                "card artwork",
+                egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+    }
+
+    fn start_job(
+        &mut self,
+        context: &egui::Context,
+        label: &'static str,
+        work: impl FnOnce(Store) -> Result<Completed> + Send + 'static,
+    ) -> Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        let context = context.clone();
+        let directory = self.directory.clone();
+        thread::Builder::new()
+            .name("catalogue-worker".into())
+            .spawn(move || {
+                let result = Store::open(&directory).and_then(work);
+                let _ = sender.send(result);
+                context.request_repaint();
+            })?;
+        self.notice = None;
+        self.job = Some(Job { label, receiver });
+        Ok(())
+    }
+
+    fn poll_job(&mut self, context: &egui::Context) -> Result<()> {
+        let Some(job) = &self.job else { return Ok(()) };
+        let result = match job.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("the catalogue operation ended early"))
+            }
+        };
+        self.job = None;
+        match result? {
+            Completed::Synced(imported) => {
+                self.count = self.store.count()?;
+                self.page = 0;
+                self.refresh_search()?;
+                self.deck_editor.refresh_catalogue_matches(&self.store)?;
+                self.notice = Some((format!("Imported {imported} printings."), ACCENT));
+            }
+            Completed::Saved {
+                printing,
+                face,
+                image,
+            } => {
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|card| card.printing.id == printing && card.face_index == face)
+                {
+                    self.set_texture(context, image);
+                    self.image_url.clear();
+                }
+                self.notice = Some(("Image saved on this device.".into(), ACCENT));
+            }
+        }
+        Ok(())
+    }
+
+    fn header(&mut self, context: &egui::Context) {
+        egui::TopBottomPanel::top("catalogue-toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(20, 13)),
+            )
+            .show(context, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("XMage Rust").strong().color(ACCENT));
+                    ui.separator();
+                    ui.selectable_value(
+                        &mut self.screen,
+                        Screen::Lobby,
+                        if self.lobby.in_game() {
+                            "Match"
+                        } else if self.lobby.in_tournament() {
+                            "Tournament"
+                        } else {
+                            "Lobby"
+                        },
+                    );
+                    ui.selectable_value(&mut self.screen, Screen::Catalogue, "Card catalogue");
+                    ui.selectable_value(&mut self.screen, Screen::Decks, "Decks");
+                    if self.screen == Screen::Lobby {
+                        return;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let button = if self.count == 0 {
+                            "Download catalogue"
+                        } else {
+                            "Refresh catalogue"
+                        };
+                        if ui
+                            .add_enabled(self.job.is_none(), egui::Button::new(button))
+                            .on_hover_text("Download card and token metadata from Scryfall")
+                            .clicked()
+                            && let Err(error) =
+                                self.start_job(context, "Downloading catalogue", |mut store| {
+                                    Ok(Completed::Synced(store.sync()?))
+                                })
+                        {
+                            self.report(error);
+                        }
+                        if let Some(job) = &self.job {
+                            ui.label(RichText::new(job.label).color(MUTED));
+                            ui.spinner();
+                        } else if self.count > 0 {
+                            ui.label(
+                                RichText::new(format!("{} local printings", self.count))
+                                    .color(MUTED),
+                            );
+                        }
+                    });
+                });
+            });
+    }
+
+    fn catalogue_panel(&mut self, context: &egui::Context) {
+        egui::SidePanel::left("catalogue-results")
+            .default_width(333.0)
+            .width_range(270.0..=450.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(context, |ui| {
+                ui.label(RichText::new("Search catalogue").strong());
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Name, set, collector number, or type")
+                        .char_limit(256)
+                        .desired_width(f32::INFINITY),
+                );
+                let previous_filter = self.filter;
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.filter, KindFilter::All, "All");
+                    ui.selectable_value(&mut self.filter, KindFilter::Cards, "Cards");
+                    ui.selectable_value(&mut self.filter, KindFilter::Tokens, "Tokens");
+                });
+                if search.changed() || self.filter != previous_filter {
+                    self.page = 0;
+                    if let Err(error) = self.refresh_search() {
+                        self.report(error);
+                    }
+                }
+                ui.add_space(7.0);
+                if self.results.is_empty() {
+                    let text = if self.count == 0 {
+                        "Your local catalogue is empty."
+                    } else {
+                        "No matching printings."
+                    };
+                    ui.label(RichText::new(text).color(MUTED));
+                    return;
+                }
+                if self.page > 0 || self.has_next {
+                    ui.horizontal(|ui| {
+                        let previous = ui
+                            .add_enabled(self.page > 0, egui::Button::new("Previous"))
+                            .clicked();
+                        ui.label(RichText::new(format!("Page {}", self.page + 1)).color(MUTED));
+                        let next = ui
+                            .add_enabled(self.has_next, egui::Button::new("Next"))
+                            .clicked();
+                        if previous || next {
+                            self.page = if previous {
+                                self.page - 1
+                            } else {
+                                self.page + 1
+                            };
+                            if let Err(error) = self.refresh_search() {
+                                self.report(error);
+                            }
+                        }
+                    });
+                    ui.add_space(5.0);
+                }
+                ui.separator();
+                let mut selection = None;
+                egui::ScrollArea::vertical()
+                    .id_salt(("printings", &self.query, self.page, self.filter as u8))
+                    .show(ui, |ui| {
+                        for printing in &self.results {
+                            let selected = self
+                                .selected
+                                .as_ref()
+                                .is_some_and(|card| card.printing.id == printing.id);
+                            let kind = if printing.token { " · Token" } else { "" };
+                            let row = format!(
+                                "{}\n{} · #{}{kind}",
+                                printing.name,
+                                printing.set_code.to_uppercase(),
+                                printing.number
+                            );
+                            let button = egui::Button::selectable(selected, row)
+                                .wrap()
+                                .min_size(Vec2::new(ui.available_width(), 43.0));
+                            if ui.add(button).clicked() {
+                                selection = Some(printing.clone());
+                            }
+                        }
+                    });
+                if let Some(printing) = selection
+                    && let Err(error) = self.select(context, printing)
+                {
+                    self.report(error);
+                }
+            });
+    }
+
+    fn card_panel(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
+        if let Some((notice, color)) = &self.notice {
+            ui.label(RichText::new(notice).color(*color));
+            ui.add_space(6.0);
+        }
+        let Some(card) = &self.selected else {
+            ui.heading("Card viewer");
+            ui.label(
+                RichText::new(if self.count > 0 {
+                    "Select a printing to see its details and save artwork."
+                } else {
+                    "Download the catalogue to start browsing cards and tokens."
+                })
+                .color(MUTED),
+            );
+            return;
+        };
+        let face = &card.faces[card.face_index];
+        ui.label(RichText::new(&face.name).size(26.0).strong());
+        ui.label(
+            RichText::new(format!(
+                "{} · {} #{}{}",
+                card.printing.set_name,
+                card.printing.set_code.to_uppercase(),
+                card.printing.number,
+                if card.printing.token { " · Token" } else { "" },
+            ))
+            .color(MUTED),
+        );
+        let mut new_face = card.face_index;
+        if card.faces.len() > 1 {
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                for (index, face) in card.faces.iter().enumerate() {
+                    ui.selectable_value(&mut new_face, index, &face.name);
+                }
+            });
+        }
+        ui.add_space(14.0);
+        let image_width = (ui.available_width() * 0.44).clamp(170.0, 275.0);
+        ui.horizontal_top(|ui| {
+            art_preview(ui, card.texture.as_ref(), image_width);
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                if !face.type_line.is_empty() {
+                    ui.label(RichText::new(&face.type_line).strong());
+                }
+                if !face.mana_cost.is_empty() {
+                    ui.label(RichText::new(&face.mana_cost).color(ACCENT));
+                }
+                if !face.rules.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(&face.rules);
+                }
+                if !face.stats.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(&face.stats).strong());
+                }
+            });
+        });
+        ui.add_space(13.0);
+        ui.separator();
+        ui.add_space(7.0);
+        ui.label(RichText::new("Image download link").strong());
+        let mut save = false;
+        ui.add_enabled_ui(self.job.is_none(), |ui| {
+            ui.horizontal(|ui| {
+                let address = ui.add(
+                    egui::TextEdit::singleline(&mut self.image_url)
+                        .hint_text("Paste a direct image URL")
+                        .char_limit(4096)
+                        .desired_width((ui.available_width() - 112.0).max(100.0)),
+                );
+                let submit = ui.add_enabled(
+                    !self.image_url.trim().is_empty(),
+                    egui::Button::new("Save image"),
+                );
+                let enter =
+                    address.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                save = submit.clicked() || (enter && submit.enabled());
+            });
+        });
+
+        if new_face != card.face_index {
+            if let Err(error) = self.show_face(context, new_face) {
+                self.report(error);
+            }
+        } else if save {
+            let printing = card.printing.id.clone();
+            let face = card.face_index;
+            let url = self.image_url.clone();
+            if let Err(error) = self.start_job(context, "Saving image", move |store| {
+                let image = store.save_image(&printing, face, &url)?;
+                Ok(Completed::Saved {
+                    printing,
+                    face,
+                    image,
+                })
+            }) {
+                self.report(error);
+            }
+        }
+    }
+}
+
+fn art_preview(ui: &mut egui::Ui, texture: Option<&TextureHandle>, width: f32) {
+    let area = Vec2::new(width, width * 1.4);
+    ui.allocate_ui_with_layout(area, egui::Layout::top_down(egui::Align::Center), |ui| {
+        if let Some(texture) = texture {
+            ui.add(
+                egui::Image::new(texture)
+                    .fit_to_exact_size(area)
+                    .corner_radius(10),
+            );
+            ui.label(RichText::new("Saved locally").small().color(MUTED));
+        } else {
+            let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
+            ui.painter().rect_filled(rect, 10, PANEL);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "No artwork saved",
+                egui::FontId::proportional(14.0),
+                MUTED,
+            );
+        }
+    });
+}
+
+impl eframe::App for Viewer {
+    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Err(error) = self.poll_job(context) {
+            self.report(error);
+        }
+        let active = self.lobby.in_game() || self.lobby.in_tournament();
+        self.lobby.poll(context, &self.store);
+        if !active && (self.lobby.in_game() || self.lobby.in_tournament()) {
+            self.screen = Screen::Lobby;
+        }
+        if !self.deck_editor.intercept_close(context) {
+            self.lobby.intercept_close(context);
+        }
+        self.header(context);
+        if self.screen != Screen::Lobby {
+            self.catalogue_panel(context);
+        }
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(GROUND)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(context, |ui| {
+                if self.screen == Screen::Lobby && self.lobby.in_game() {
+                    self.lobby.show(ui, &self.store);
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(match self.screen {
+                        Screen::Lobby if self.lobby.waiting() => "waiting-room",
+                        Screen::Lobby if self.lobby.in_tournament() => "tournament-screen",
+                        Screen::Lobby => "desktop-lobby",
+                        Screen::Catalogue => "card-preview",
+                        Screen::Decks => "deck-editor",
+                    })
+                    .show(ui, |ui| match self.screen {
+                        Screen::Lobby => self.lobby.show(ui, &self.store),
+                        Screen::Catalogue => self.card_panel(context, ui),
+                        Screen::Decks => {
+                            let selection = self
+                                .selected
+                                .as_ref()
+                                .map(|card| (&card.printing, card.faces.as_slice()));
+                            self.deck_editor.show(ui, &self.store, selection);
+                        }
+                    });
+            });
+        self.deck_editor.show_dialog(context, &self.store);
+        self.lobby.show_dialog(context, &self.store);
+    }
+}

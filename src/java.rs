@@ -1,0 +1,570 @@
+//! The Java serialization subset used by the XMage lobby protocol.
+use std::io::Read;
+use std::rc::Rc;
+
+use anyhow::{Context, Result, bail, ensure};
+
+pub const STREAM_HEADER: [u8; 4] = [0xac, 0xed, 0, 5];
+const BASE_HANDLE: u32 = 0x7e0000;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ITEMS: usize = 32_768;
+const MAX_DEPTH: usize = 48;
+
+#[derive(Debug)]
+pub enum Value {
+    Null,
+    Integer(i64),
+    Text(String),
+    Object {
+        class: Rc<Class>,
+        fields: Vec<(String, Object)>,
+        custom: Vec<Object>,
+    },
+    Array(Vec<Object>),
+    Bytes(Vec<u8>),
+    Enum(String),
+    Block,
+    Opaque,
+}
+
+pub type Object = Rc<Value>;
+
+impl Value {
+    pub fn field(&self, name: &str) -> Result<&Value> {
+        Ok(self.object_field(name)?.as_ref())
+    }
+
+    pub fn object_field(&self, name: &str) -> Result<&Object> {
+        let Self::Object { fields, .. } = self else {
+            bail!("{} has no field {name}", self.class_name());
+        };
+        fields
+            .iter()
+            .rev()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value)
+            .with_context(|| format!("{} has no field {name}", self.class_name()))
+    }
+
+    pub fn class_name(&self) -> &str {
+        match self {
+            Self::Object { class, .. } => &class.name,
+            Self::Null => "null",
+            _ => "non-object value",
+        }
+    }
+
+    pub fn text(&self) -> Result<&str> {
+        match self {
+            Self::Text(text) | Self::Enum(text) => Ok(text),
+            _ => bail!("expected a Java string or enum"),
+        }
+    }
+
+    pub fn integer(&self) -> Result<i64> {
+        match self {
+            Self::Integer(integer) => Ok(*integer),
+            _ => bail!("expected a Java integer field"),
+        }
+    }
+
+    pub fn items(&self) -> Result<&[Object]> {
+        match self {
+            Self::Array(items) => Ok(items),
+            _ => bail!("expected a Java object array"),
+        }
+    }
+
+    pub fn list_items(&self) -> Result<impl Iterator<Item = &Value>> {
+        let Self::Object { class, custom, .. } = self else {
+            bail!("expected a Java ArrayList, got {}", self.class_name());
+        };
+        ensure!(
+            matches!(
+                class.name.as_str(),
+                "java.util.ArrayList" | "java.util.LinkedList"
+            ),
+            "expected a Java ArrayList or LinkedList, got {}",
+            class.name
+        );
+        // ArrayList.writeObject puts its element count in block data before the elements.
+        let items = custom
+            .iter()
+            .map(Rc::as_ref)
+            .filter(|value| !matches!(value, Self::Block));
+        if class.name == "java.util.ArrayList" {
+            let size = usize::try_from(self.field("size")?.integer()?)?;
+            ensure!(
+                items.clone().count() == size,
+                "Java ArrayList size does not match its elements"
+            );
+        }
+        Ok(items)
+    }
+
+    pub fn map_entries(&self) -> Result<impl Iterator<Item = (&Value, &Value)>> {
+        let Self::Object { class, custom, .. } = self else {
+            bail!("expected a Java map, got {}", self.class_name());
+        };
+        let mut base = Some(class.as_ref());
+        while let Some(descriptor) = base {
+            if descriptor.name == "java.util.HashMap" {
+                let mut cells = custom
+                    .iter()
+                    .map(Rc::as_ref)
+                    .filter(|value| !matches!(value, Self::Block));
+                ensure!(
+                    cells.clone().count() % 2 == 0,
+                    "Java map has an unpaired entry"
+                );
+                return Ok(std::iter::from_fn(move || {
+                    Some((cells.next()?, cells.next()?))
+                }));
+            }
+            base = descriptor.parent.as_deref();
+        }
+        bail!("unsupported Java map {}", self.class_name());
+    }
+
+    pub fn map_value(&self, key: &str) -> Result<&Value> {
+        self.map_entries()?
+            .find(|(name, _)| name.text().ok() == Some(key))
+            .map(|(_, value)| value)
+            .with_context(|| format!("Java map has no key {key}"))
+    }
+
+    pub fn set_items(&self) -> Result<impl Iterator<Item = &Value>> {
+        let Self::Object { class, custom, .. } = self else {
+            bail!("expected a Java set");
+        };
+        ensure!(
+            matches!(
+                class.name.as_str(),
+                "java.util.HashSet" | "java.util.LinkedHashSet" | "java.util.Collections$EmptySet"
+            ),
+            "unsupported Java set {}",
+            class.name
+        );
+        Ok(custom
+            .iter()
+            .map(Rc::as_ref)
+            .filter(|value| !matches!(value, Self::Block)))
+    }
+}
+
+#[derive(Debug)]
+pub struct Class {
+    name: String,
+    flags: u8,
+    fields: Vec<(u8, String)>,
+    parent: Option<Rc<Class>>,
+}
+
+enum Handle {
+    Pending,
+    Value(Object),
+    Class(Rc<Class>),
+}
+
+pub struct Reader<R> {
+    input: R,
+    handles: Vec<Handle>,
+    block: usize,
+    remaining: usize,
+}
+
+impl<R: Read> Reader<R> {
+    pub fn new(input: R) -> Result<Self> {
+        let mut reader = Self {
+            input,
+            handles: Vec::new(),
+            block: 0,
+            remaining: MAX_BYTES,
+        };
+        ensure!(
+            reader.fixed::<4>()? == STREAM_HEADER,
+            "invalid Java stream header"
+        );
+        Ok(reader)
+    }
+
+    pub fn read_transport_byte(&mut self) -> Result<u8> {
+        self.remaining = MAX_BYTES;
+        while self.block == 0 {
+            match self.u8()? {
+                0x77 => self.block = usize::from(self.u8()?),
+                0x7a => self.block = self.length(MAX_BYTES)?,
+                0x79 => self.handles.clear(),
+                token => bail!("expected remoting block data, got Java token {token:#04x}"),
+            }
+        }
+        self.block -= 1;
+        self.u8()
+    }
+
+    pub fn read_object(&mut self) -> Result<Object> {
+        ensure!(
+            self.block == 0,
+            "unexpected bytes remaining in remoting block"
+        );
+        self.remaining = MAX_BYTES;
+        let mut token = self.u8()?;
+        while token == 0x79 {
+            self.handles.clear();
+            token = self.u8()?;
+        }
+        self.value(token, 0)
+    }
+
+    fn value(&mut self, token: u8, depth: usize) -> Result<Object> {
+        ensure!(depth <= MAX_DEPTH, "Java object nesting limit exceeded");
+        let value = match token {
+            0x70 => Value::Null,
+            0x71 => {
+                let index = self.reference()?;
+                return match &self.handles[index] {
+                    Handle::Value(value) => Ok(value.clone()),
+                    Handle::Pending => Ok(Rc::new(Value::Opaque)), // A cyclic reference.
+                    Handle::Class(_) => bail!("class descriptor used as an object reference"),
+                };
+            }
+            0x73 => {
+                let class = self.class(depth + 1)?.context("missing object class")?;
+                let index = self.reserve_handle()?;
+                let mut fields = Vec::new();
+                let mut custom = Vec::new();
+                self.read_fields(&class, &mut fields, &mut custom, depth + 1)?;
+                return Ok(self.save(
+                    index,
+                    Value::Object {
+                        class,
+                        fields,
+                        custom,
+                    },
+                ));
+            }
+            0x74 | 0x7c => {
+                let index = self.reserve_handle()?;
+                let len = if token == 0x74 {
+                    usize::from(self.u16()?)
+                } else {
+                    let len = self.u64()?;
+                    ensure!(len <= MAX_BYTES as u64, "oversize Java string");
+                    len as usize
+                };
+                let text = decode_utf(&self.bytes(len)?)?;
+                return Ok(self.save(index, Value::Text(text)));
+            }
+            0x75 => {
+                let class = self.class(depth + 1)?.context("missing array class")?;
+                let index = self.reserve_handle()?;
+                let item = class
+                    .name
+                    .as_bytes()
+                    .get(1)
+                    .copied()
+                    .context("invalid array class")?;
+                let array = match item {
+                    b'B' => {
+                        let length = self.length(MAX_BYTES)?;
+                        Value::Bytes(self.bytes(length)?)
+                    }
+                    b'L' | b'[' => {
+                        let length = self.length(MAX_ITEMS)?;
+                        let mut items = Vec::with_capacity(length);
+                        for _ in 0..length {
+                            let token = self.u8()?;
+                            items.push(self.value(token, depth + 1)?);
+                        }
+                        Value::Array(items)
+                    }
+                    b'Z' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D' => {
+                        let length = self.length(MAX_ITEMS)?;
+                        let width = match item {
+                            b'Z' => 1,
+                            b'C' | b'S' => 2,
+                            b'I' | b'F' => 4,
+                            _ => 8,
+                        };
+                        self.bytes(length * width)?;
+                        Value::Opaque
+                    }
+                    _ => bail!("unsupported Java array class {}", class.name),
+                };
+                return Ok(self.save(index, array));
+            }
+            0x76 => {
+                self.class(depth + 1)?
+                    .context("missing class value descriptor")?;
+                let index = self.reserve_handle()?;
+                return Ok(self.save(index, Value::Opaque));
+            }
+            0x77 | 0x7a => {
+                let length = if token == 0x77 {
+                    usize::from(self.u8()?)
+                } else {
+                    self.length(MAX_BYTES)?
+                };
+                self.bytes(length)?;
+                Value::Block
+            }
+            0x7e => {
+                self.class(depth + 1)?.context("missing enum class")?;
+                let index = self.reserve_handle()?;
+                let token = self.u8()?;
+                let name = self.value(token, depth + 1)?.text()?.to_owned();
+                return Ok(self.save(index, Value::Enum(name)));
+            }
+            _ => bail!("unsupported Java serialization token {token:#04x}"),
+        };
+        Ok(Rc::new(value))
+    }
+
+    fn class(&mut self, depth: usize) -> Result<Option<Rc<Class>>> {
+        ensure!(depth <= MAX_DEPTH, "Java class nesting limit exceeded");
+        let token = self.u8()?;
+        match token {
+            0x70 => Ok(None),
+            0x71 => {
+                let index = self.reference()?;
+                match &self.handles[index] {
+                    Handle::Class(class) => Ok(Some(class.clone())),
+                    _ => bail!("invalid Java class reference"),
+                }
+            }
+            0x72 => {
+                let name = self.utf()?;
+                let _serial_uid = self.u64()?;
+                let index = self.reserve_handle()?;
+                let flags = self.u8()?;
+                let length = usize::from(self.u16()?);
+                ensure!(length <= 512, "too many fields in Java class {name}");
+                let mut fields = Vec::with_capacity(length);
+                for _ in 0..length {
+                    let kind = self.u8()?;
+                    let name = self.utf()?;
+                    if matches!(kind, b'L' | b'[') {
+                        let token = self.u8()?;
+                        self.value(token, depth + 1)?.text()?;
+                    }
+                    fields.push((kind, name));
+                }
+                self.annotations(depth + 1)?;
+                let parent = self.class(depth + 1)?;
+                let class = Rc::new(Class {
+                    name,
+                    flags,
+                    fields,
+                    parent,
+                });
+                self.handles[index] = Handle::Class(class.clone());
+                Ok(Some(class))
+            }
+            _ => bail!("unsupported Java class descriptor token {token:#04x}"),
+        }
+    }
+
+    fn read_fields(
+        &mut self,
+        class: &Class,
+        fields: &mut Vec<(String, Object)>,
+        custom: &mut Vec<Object>,
+        depth: usize,
+    ) -> Result<()> {
+        ensure!(depth <= MAX_DEPTH, "Java class data nesting limit exceeded");
+        if let Some(parent) = &class.parent {
+            self.read_fields(parent, fields, custom, depth + 1)?;
+        }
+        ensure!(
+            class.flags & 0x04 == 0,
+            "unsupported Externalizable class {}",
+            class.name
+        );
+        for (kind, name) in &class.fields {
+            let value = match kind {
+                b'[' | b'L' => {
+                    let token = self.u8()?;
+                    self.value(token, depth + 1)?
+                }
+                b'B' | b'Z' => Rc::new(Value::Integer(i64::from(self.u8()?))),
+                b'C' | b'S' => Rc::new(Value::Integer(i64::from(self.u16()?))),
+                b'I' | b'F' => {
+                    Rc::new(Value::Integer(i64::from(i32::from_be_bytes(self.fixed()?))))
+                }
+                b'J' | b'D' => Rc::new(Value::Integer(i64::from_be_bytes(self.fixed()?))),
+                _ => bail!("invalid Java field type in {}", class.name),
+            };
+            fields.push((name.clone(), value));
+        }
+        if class.flags & 1 != 0 {
+            custom.extend(self.annotations(depth + 1)?);
+        }
+        Ok(())
+    }
+
+    fn annotations(&mut self, depth: usize) -> Result<Vec<Object>> {
+        let mut values = Vec::new();
+        loop {
+            let token = self.u8()?;
+            if token == 0x78 {
+                return Ok(values);
+            }
+            ensure!(
+                values.len() < MAX_ITEMS,
+                "too many Java annotation elements"
+            );
+            values.push(self.value(token, depth + 1)?);
+        }
+    }
+
+    fn reserve_handle(&mut self) -> Result<usize> {
+        let index = self.handles.len();
+        ensure!(index < MAX_ITEMS, "too many Java serialization handles");
+        self.handles.push(Handle::Pending);
+        Ok(index)
+    }
+
+    fn save(&mut self, index: usize, value: Value) -> Object {
+        let value = Rc::new(value);
+        self.handles[index] = Handle::Value(value.clone());
+        value
+    }
+
+    fn reference(&mut self) -> Result<usize> {
+        let index = u32::from_be_bytes(self.fixed()?)
+            .checked_sub(BASE_HANDLE)
+            .context("invalid Java serialization handle")? as usize;
+        ensure!(
+            index < self.handles.len(),
+            "unknown Java serialization handle"
+        );
+        Ok(index)
+    }
+
+    fn length(&mut self, bound: usize) -> Result<usize> {
+        let length = u32::from_be_bytes(self.fixed()?) as usize;
+        ensure!(length <= bound, "Java serialization length exceeds limit");
+        Ok(length)
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(buffer.len())
+            .context("Java serialization byte limit exceeded")?;
+        self.input.read_exact(buffer)?;
+        Ok(())
+    }
+
+    fn bytes(&mut self, length: usize) -> Result<Vec<u8>> {
+        ensure!(
+            length <= self.remaining,
+            "Java serialization byte limit exceeded"
+        );
+        let mut buffer = vec![0; length];
+        self.read(&mut buffer)?;
+        Ok(buffer)
+    }
+
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut buffer = [0; N];
+        self.read(&mut buffer)?;
+        Ok(buffer)
+    }
+
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.fixed::<1>()?[0])
+    }
+    fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.fixed()?))
+    }
+    fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_be_bytes(self.fixed()?))
+    }
+    fn utf(&mut self) -> Result<String> {
+        let length = usize::from(self.u16()?);
+        decode_utf(&self.bytes(length)?)
+    }
+}
+
+pub fn decode_utf(bytes: &[u8]) -> Result<String> {
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut remaining = bytes;
+    while let Some((&first, tail)) = remaining.split_first() {
+        remaining = tail;
+        let unit = match first {
+            0x01..=0x7f => u16::from(first),
+            0xc0..=0xdf => {
+                let second = continuation(&mut remaining)?;
+                let unit = (u16::from(first & 0x1f) << 6) | second;
+                ensure!(unit == 0 || unit >= 0x80, "invalid modified UTF-8");
+                unit
+            }
+            0xe0..=0xef => {
+                let second = continuation(&mut remaining)?;
+                let third = continuation(&mut remaining)?;
+                let unit = (u16::from(first & 0x0f) << 12) | (second << 6) | third;
+                ensure!(unit >= 0x800, "invalid modified UTF-8");
+                unit
+            }
+            _ => bail!("invalid modified UTF-8"),
+        };
+        units.push(unit);
+    }
+    // Java strings can contain lone surrogate code units.
+    Ok(String::from_utf16_lossy(&units))
+}
+
+fn continuation(bytes: &mut &[u8]) -> Result<u16> {
+    let (&byte, rest) = bytes.split_first().context("truncated modified UTF-8")?;
+    ensure!(byte & 0xc0 == 0x80, "invalid modified UTF-8 continuation");
+    *bytes = rest;
+    Ok(u16::from(byte & 0x3f))
+}
+
+pub fn write_utf(output: &mut Vec<u8>, value: &str) -> Result<()> {
+    let start = output.len();
+    output.extend([0, 0]);
+    for unit in value.encode_utf16() {
+        match unit {
+            1..=0x7f => output.push(unit as u8),
+            0..=0x7ff => output.extend([0xc0 | (unit >> 6) as u8, 0x80 | (unit & 63) as u8]),
+            _ => output.extend([
+                0xe0 | (unit >> 12) as u8,
+                0x80 | ((unit >> 6) & 63) as u8,
+                0x80 | (unit & 63) as u8,
+            ]),
+        }
+    }
+    let length =
+        u16::try_from(output.len() - start - 2).context("modified UTF-8 exceeds 65535 bytes")?;
+    output[start..start + 2].copy_from_slice(&length.to_be_bytes());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modified_utf_round_trips_null_and_supplementary_characters() {
+        let mut encoded = Vec::new();
+        let text = "lobby\0 — 🦀";
+        write_utf(&mut encoded, text).unwrap();
+        assert_eq!(decode_utf(&encoded[2..]).unwrap(), text);
+        assert!(encoded[2..].windows(2).any(|bytes| bytes == [0xc0, 0x80]));
+    }
+
+    #[test]
+    fn remoting_frames_reset_handles_and_read_reference_values() {
+        let wire = [
+            0xac, 0xed, 0, 5, 0x77, 1, 22, 0x79, 0x74, 0, 1, b'a', 0x77, 1, 22, 0x71, 0, 0x7e, 0,
+            0, 0x77, 1, 22, 0x79, 0x74, 0, 1, b'b', 0x77, 1, 22, 0x71, 0, 0x7e, 0, 0,
+        ];
+        let mut reader = Reader::new(wire.as_slice()).unwrap();
+        for expected in ["a", "a", "b", "b"] {
+            assert_eq!(reader.read_transport_byte().unwrap(), 22);
+            assert_eq!(reader.read_object().unwrap().text().unwrap(), expected);
+        }
+    }
+}

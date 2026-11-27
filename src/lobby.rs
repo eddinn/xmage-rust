@@ -1,0 +1,676 @@
+use std::io::Write;
+
+use anyhow::{Context, Result, ensure};
+
+use uuid::Uuid;
+
+use crate::deck::Deck;
+use crate::game::plain_text;
+use crate::java::{Object, Value};
+use crate::tournament::{TournamentMode, TournamentOptions};
+use crate::wire::read_uuid;
+
+#[derive(Clone)]
+pub struct LobbySnapshot {
+    pub tables: Vec<Table>,
+    pub game_modes: Vec<Mode>,
+    pub tournament_modes: Vec<TournamentMode>,
+    pub cubes: Vec<String>,
+    pub deck_formats: Vec<String>,
+    pub computer_kinds: Vec<ComputerKind>,
+}
+
+#[derive(Clone)]
+pub struct Table {
+    pub id: Uuid,
+    pub tournament: bool,
+    pub limited: bool,
+    pub passworded: bool,
+    pub spectators: bool,
+    pub controller: String,
+    pub name: String,
+    pub state: String,
+    pub occupied_seats: u32,
+    pub total_seats: u32,
+    pub game_mode: String,
+    pub deck_format: String,
+}
+
+#[derive(Clone)]
+pub struct Mode {
+    pub name: String,
+    pub min_seats: u32,
+    pub max_seats: u32,
+    pub use_attack: bool,
+    pub use_range: bool,
+}
+
+pub struct WaitingTable {
+    pub table: Table,
+    pub players: Vec<Option<String>>,
+}
+
+pub struct RoomRoster {
+    pub players: Vec<RoomPlayer>,
+    pub active_games: i64,
+}
+
+pub struct RoomPlayer {
+    pub name: String,
+    pub activity: String,
+    pub match_history: String,
+    pub tournament_history: String,
+    pub constructed_rating: i64,
+    pub limited_rating: i64,
+}
+
+pub struct FinishedMatch {
+    pub name: String,
+    pub mode: String,
+    pub format: String,
+    pub players: String,
+    pub result: String,
+    pub rated: bool,
+}
+
+impl RoomRoster {
+    pub fn decode(value: &Value) -> Result<Self> {
+        let Some(room) = value.list_items()?.next() else {
+            return Ok(Self {
+                players: Vec::new(),
+                active_games: 0,
+            });
+        };
+        let players = room
+            .field("usersView")?
+            .list_items()?
+            .map(|value| {
+                Ok(RoomPlayer {
+                    name: value.field("userName")?.text()?.to_owned(),
+                    activity: display_field(value, "infoGames")?,
+                    match_history: display_field(value, "matchHistory")?,
+                    tournament_history: display_field(value, "tourneyHistory")?,
+                    constructed_rating: value.field("constructedRating")?.integer()?,
+                    limited_rating: value.field("limitedRating")?.integer()?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            players,
+            active_games: room.field("numberActiveGames")?.integer()?,
+        })
+    }
+}
+
+impl FinishedMatch {
+    pub fn decode(value: &Value) -> Result<Vec<Self>> {
+        value
+            .list_items()?
+            .map(|value| {
+                Ok(Self {
+                    name: display_field(value, "matchName")?,
+                    mode: display_field(value, "gameType")?,
+                    format: display_field(value, "deckType")?,
+                    players: display_field(value, "players")?,
+                    result: display_field(value, "result")?,
+                    rated: value.field("rated")?.integer()? != 0,
+                })
+            })
+            .collect()
+    }
+}
+
+fn display_field(value: &Value, name: &str) -> Result<String> {
+    let field = value.field(name)?;
+    match field {
+        Value::Null => Ok(String::new()),
+        _ => Ok(plain_text(field.text()?)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Attack {
+    Multiple,
+    Left,
+    Right,
+}
+
+impl Attack {
+    pub const ALL: [Self; 3] = [Self::Multiple, Self::Left, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Multiple => "Any opponent",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    pub fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Multiple => "MULTIPLE",
+            Self::Left => "LEFT",
+            Self::Right => "RIGHT",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Range {
+    All,
+    One,
+    Two,
+}
+
+impl Range {
+    pub const ALL: [Self; 3] = [Self::All, Self::One, Self::Two];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All seats",
+            Self::One => "One seat",
+            Self::Two => "Two seats",
+        }
+    }
+
+    pub fn protocol_name(self) -> &'static str {
+        match self {
+            Self::All => "ALL",
+            Self::One => "ONE",
+            Self::Two => "TWO",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct MatchOptions {
+    pub name: String,
+    pub game_mode: String,
+    pub deck_format: String,
+    pub seats: u32,
+    pub password: String,
+    pub attack: Attack,
+    pub range: Range,
+    pub wins: i32,
+    pub spectators: bool,
+    pub rollbacks: bool,
+    pub rules: MatchRules,
+    pub computers: Vec<ComputerSeat>,
+}
+
+#[derive(Clone)]
+pub struct MatchRules {
+    pub clock_minutes: i32,
+    pub buffer_seconds: i32,
+    pub skill: &'static str,
+    pub mulligan: &'static str,
+    pub free_mulligans: i32,
+    pub start_life: Option<i32>,
+    pub start_hand: Option<i32>,
+    pub planechase: bool,
+    pub rated: bool,
+    pub maximum_quit_ratio: i32,
+    pub minimum_rating: i32,
+    pub commander_power: i32,
+}
+
+impl Default for MatchRules {
+    fn default() -> Self {
+        Self {
+            clock_minutes: 25,
+            buffer_seconds: 0,
+            skill: "Casual",
+            mulligan: "Game default",
+            free_mulligans: 0,
+            start_life: None,
+            start_hand: None,
+            planechase: false,
+            rated: false,
+            maximum_quit_ratio: 100,
+            minimum_rating: 0,
+            commander_power: 0,
+        }
+    }
+}
+
+pub const CLOCK_MINUTES: [(i32, &str); 15] = [
+    (0, "NONE"),
+    (5, "MIN___5"),
+    (10, "MIN__10"),
+    (15, "MIN__15"),
+    (20, "MIN__20"),
+    (25, "MIN__25"),
+    (30, "MIN__30"),
+    (35, "MIN__35"),
+    (40, "MIN__40"),
+    (45, "MIN__45"),
+    (50, "MIN__50"),
+    (55, "MIN__55"),
+    (60, "MIN__60"),
+    (90, "MIN__90"),
+    (120, "MIN_120"),
+];
+pub const CLOCK_BUFFER: [(i32, &str); 10] = [
+    (0, "NONE"),
+    (1, "SEC__01"),
+    (2, "SEC__02"),
+    (3, "SEC__03"),
+    (5, "SEC__05"),
+    (10, "SEC__10"),
+    (15, "SEC__15"),
+    (20, "SEC__20"),
+    (25, "SEC__25"),
+    (30, "SEC__30"),
+];
+pub const SKILL_LEVELS: [(&str, &str); 3] = [
+    ("Beginner", "BEGINNER"),
+    ("Casual", "CASUAL"),
+    ("Serious", "SERIOUS"),
+];
+pub const MULLIGANS: [(&str, &str); 6] = [
+    ("Game default", "GAME_DEFAULT"),
+    ("Vancouver", "VANCOUVER"),
+    ("Paris", "PARIS"),
+    ("London", "LONDON"),
+    ("Smoothed London", "SMOOTHED_LONDON"),
+    ("Canadian Highlander", "CANADIAN_HIGHLANDER"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ComputerKind {
+    Mad,
+    MonteCarlo,
+}
+
+impl ComputerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mad => "Computer - mad",
+            Self::MonteCarlo => "Computer - monte carlo",
+        }
+    }
+
+    pub fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Mad => "COMPUTER_MAD",
+            Self::MonteCarlo => "COMPUTER_MONTE_CARLO",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ComputerSeat {
+    pub kind: ComputerKind,
+    pub skill: i32,
+    pub deck: Deck,
+}
+
+impl LobbySnapshot {
+    pub fn decode(state: &Value, tables: &Value) -> Result<Self> {
+        let mut snapshot = Self::capabilities(state)?;
+        snapshot.update_tables(tables)?;
+        Ok(snapshot)
+    }
+
+    fn capabilities(state: &Value) -> Result<Self> {
+        let game_modes = Mode::decode_list(state.field("gameTypes")?, "mage.view.GameTypeView")
+            .context("reading advertised game modes")?;
+        let tournament_modes = state
+            .field("tournamentTypes")?
+            .list_items()?
+            .map(TournamentMode::decode)
+            .collect::<Result<_>>()
+            .context("reading advertised tournament modes")?;
+        let cubes = state
+            .field("draftCubes")?
+            .items()?
+            .iter()
+            .map(|cube| cube.text().map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|cube| cube != "Cube From Deck")
+            .collect();
+        let deck_formats = state
+            .field("deckTypes")?
+            .items()?
+            .iter()
+            .map(|item| item.text().map(str::to_owned))
+            .collect::<Result<_>>()?;
+        let player_types = state.field("playerTypes")?.items()?;
+        let computer_kinds = [ComputerKind::Mad, ComputerKind::MonteCarlo]
+            .into_iter()
+            .filter(|kind| {
+                player_types
+                    .iter()
+                    .any(|player| player.text().ok() == Some(kind.protocol_name()))
+            })
+            .collect();
+        Ok(Self {
+            tables: Vec::new(),
+            game_modes,
+            tournament_modes,
+            cubes,
+            deck_formats,
+            computer_kinds,
+        })
+    }
+
+    pub fn update_tables(&mut self, tables: &Value) -> Result<()> {
+        self.tables = tables
+            .list_items()
+            .context("reading the lobby table list")?
+            .map(Table::decode)
+            .collect::<Result<_>>()?;
+        Ok(())
+    }
+
+    pub fn validate_match(&self, options: &MatchOptions) -> Result<()> {
+        ensure!(!options.name.trim().is_empty(), "enter a table name");
+        let mode = self
+            .game_modes
+            .iter()
+            .find(|mode| mode.name == options.game_mode)
+            .context("choose a game mode the server advertises")?;
+        ensure!(
+            (mode.min_seats..=mode.max_seats).contains(&options.seats),
+            "{} allows {} to {} seats",
+            mode.name,
+            mode.min_seats,
+            mode.max_seats
+        );
+        ensure!(
+            self.deck_formats.contains(&options.deck_format),
+            "choose a deck format the server advertises"
+        );
+        ensure!(
+            (1..=5).contains(&options.wins),
+            "choose between one and five required wins"
+        );
+        ensure!(
+            options.computers.len() < options.seats as usize,
+            "reserve a seat for the host"
+        );
+        ensure!(
+            options
+                .computers
+                .iter()
+                .all(|seat| self.computer_kinds.contains(&seat.kind)
+                    && (1..=10).contains(&seat.skill)),
+            "choose a supported computer player and skill"
+        );
+        let rules = &options.rules;
+        ensure!(
+            CLOCK_MINUTES
+                .iter()
+                .any(|(value, _)| *value == rules.clock_minutes)
+                && CLOCK_BUFFER
+                    .iter()
+                    .any(|(value, _)| *value == rules.buffer_seconds)
+                && SKILL_LEVELS.iter().any(|(label, _)| *label == rules.skill)
+                && MULLIGANS.iter().any(|(label, _)| *label == rules.mulligan),
+            "choose an XMage clock, skill level, and mulligan rule"
+        );
+        Ok(())
+    }
+
+    pub fn validate_tournament(
+        &self,
+        options: &TournamentOptions,
+        deck: Option<&Deck>,
+    ) -> Result<()> {
+        let mode = self
+            .tournament_modes
+            .iter()
+            .find(|mode| mode.name == options.mode.name)
+            .context("choose a tournament type the server advertises")?;
+        ensure!(!options.name.trim().is_empty(), "enter a tournament name");
+        ensure!(
+            !mode.custom_boosters,
+            "choose a standard booster or server cube tournament"
+        );
+        ensure!(
+            (mode.min_seats..=mode.max_seats).contains(&options.seats),
+            "{} allows {} to {} seats",
+            mode.name,
+            mode.min_seats,
+            mode.max_seats
+        );
+        if !mode.elimination {
+            ensure!(
+                (2..=10).contains(&options.rounds),
+                "choose two to ten Swiss rounds"
+            );
+        }
+        if mode.limited {
+            ensure!(
+                (6..=30).contains(&options.construction_minutes),
+                "choose six to thirty minutes for building decks"
+            );
+            if mode.cube {
+                ensure!(
+                    self.cubes.contains(&options.cube),
+                    "choose a cube the server advertises"
+                );
+            } else {
+                ensure!(
+                    options.packs.len() == mode.boosters
+                        && options
+                            .packs
+                            .iter()
+                            .all(|pack| (1..=12).contains(&pack.len())
+                                && pack.bytes().all(|byte| byte.is_ascii_alphanumeric())),
+                    "enter {} XMage booster set codes",
+                    mode.boosters
+                );
+            }
+        } else {
+            ensure!(deck.is_some(), "choose a saved deck for constructed");
+            ensure!(
+                self.game_modes
+                    .iter()
+                    .any(|game| game.name == options.match_rules.game_mode
+                        && (game.min_seats..=game.max_seats).contains(&2)),
+                "choose a two-player game mode the server advertises"
+            );
+            ensure!(
+                self.deck_formats.contains(&options.match_rules.deck_format),
+                "choose an advertised deck format"
+            );
+        }
+        ensure!(
+            (1..=5).contains(&options.match_rules.wins),
+            "choose one to five wins per pairing"
+        );
+        Ok(())
+    }
+
+    pub fn write(&self, mut output: impl Write) -> Result<()> {
+        writeln!(output, "Live lobby tables ({})", self.tables.len())?;
+        if self.tables.is_empty() {
+            writeln!(output, "No tables in the main lobby.")?;
+        } else {
+            writeln!(output, "Seats | Status | Table | Game mode | Deck format")?;
+            for table in &self.tables {
+                let name = table.name.trim();
+                let name = if name.is_empty() { "(unnamed)" } else { name };
+                writeln!(
+                    output,
+                    "{}/{} | {} | {} | {} | {}",
+                    table.occupied_seats,
+                    table.total_seats,
+                    table.state.escape_debug(),
+                    name.escape_debug(),
+                    table.game_mode.escape_debug(),
+                    table.deck_format.escape_debug(),
+                )?;
+            }
+        }
+
+        Mode::write_list(&mut output, "Game modes", &self.game_modes)?;
+        writeln!(
+            output,
+            "\nTournament modes ({})",
+            self.tournament_modes.len()
+        )?;
+        for mode in &self.tournament_modes {
+            writeln!(
+                output,
+                "- {} | seats {}–{}",
+                mode.name.escape_debug(),
+                mode.min_seats,
+                mode.max_seats
+            )?;
+        }
+        writeln!(output, "\nDeck formats ({})", self.deck_formats.len())?;
+        for format in &self.deck_formats {
+            writeln!(output, "- {}", format.escape_debug())?;
+        }
+        output.flush().context("writing the lobby snapshot")
+    }
+}
+
+impl Table {
+    pub fn can_join(&self) -> bool {
+        self.state == "WAITING" && self.occupied_seats < self.total_seats
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.state.as_str(), "WAITING" | "READY TO START")
+    }
+
+    pub fn can_watch(&self) -> bool {
+        self.spectators
+            && if self.tournament {
+                matches!(
+                    self.state.as_str(),
+                    "DRAFTING" | "CONSTRUCTING" | "DUELING" | "SIDEBOARDING"
+                )
+            } else {
+                self.state == "DUELING"
+            }
+    }
+
+    pub fn status_label(&self) -> &str {
+        match self.state.as_str() {
+            "WAITING" => "Waiting for players",
+            "READY TO START" => "Ready to start",
+            "STARTING" => "Starting",
+            "DUELING" => "In game",
+            "DRAFTING" => "Drafting",
+            "CONSTRUCTING" => "Building decks",
+            "SIDEBOARDING" => "Sideboarding",
+            "FINISHED" => "Finished",
+            other => other,
+        }
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.name.trim().is_empty() {
+            "Unnamed table"
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn decode(value: &Value) -> Result<Self> {
+        ensure!(
+            value.class_name() == "mage.view.TableView",
+            "expected an XMage TableView"
+        );
+        let name = value.field("tableName")?.text()?.to_owned();
+        let (occupied, total) = value
+            .field("seatsInfo")?
+            .text()?
+            .split_once('/')
+            .context("expected occupied/total seats in XMage TableView")?;
+        Ok(Self {
+            id: read_uuid(value.field("tableId")?)?,
+            tournament: value.field("isTournament")?.integer()? != 0,
+            limited: value.field("limited")?.integer()? != 0,
+            passworded: value.field("passworded")?.integer()? != 0,
+            spectators: value.field("spectatorsAllowed")?.integer()? != 0,
+            controller: value.field("controllerName")?.text()?.to_owned(),
+            name,
+            state: value.field("tableState")?.text()?.replace('_', " "),
+            occupied_seats: occupied.parse().context("invalid occupied seat count")?,
+            total_seats: total.parse().context("invalid total seat count")?,
+            game_mode: value.field("gameType")?.text()?.to_owned(),
+            deck_format: value.field("deckType")?.text()?.to_owned(),
+        })
+    }
+}
+
+impl WaitingTable {
+    pub fn decode(value: Object) -> Result<Option<Self>> {
+        if matches!(value.as_ref(), Value::Null) {
+            return Ok(None);
+        }
+        let table = Table::decode(&value)?;
+        let players = value
+            .field("seats")?
+            .list_items()?
+            .map(|seat| {
+                ensure!(
+                    seat.class_name() == "mage.view.SeatView",
+                    "expected an XMage SeatView"
+                );
+                let player = seat.field("playerName")?.text()?;
+                Ok((!player.is_empty()).then(|| player.to_owned()))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Some(Self { table, players }))
+    }
+}
+
+impl Mode {
+    fn decode_list(values: &Value, class_name: &str) -> Result<Vec<Self>> {
+        values
+            .list_items()?
+            .map(|value| {
+                ensure!(
+                    value.class_name() == class_name,
+                    "expected {class_name}, got {}",
+                    value.class_name()
+                );
+                let min_seats = u32::try_from(value.field("minPlayers")?.integer()?)?;
+                let max_seats = u32::try_from(value.field("maxPlayers")?.integer()?)?;
+                ensure!(
+                    min_seats <= max_seats,
+                    "XMage returned inverted seat limits"
+                );
+                Ok(Self {
+                    name: value.field("name")?.text()?.to_owned(),
+                    min_seats,
+                    max_seats,
+                    use_attack: value
+                        .field("useAttackOption")
+                        .and_then(Value::integer)
+                        .unwrap_or(0)
+                        != 0,
+                    use_range: value
+                        .field("useRange")
+                        .and_then(Value::integer)
+                        .unwrap_or(0)
+                        != 0,
+                })
+            })
+            .collect()
+    }
+
+    fn write_list(output: &mut impl Write, heading: &str, modes: &[Self]) -> Result<()> {
+        writeln!(output, "\n{heading} ({})", modes.len())?;
+        for mode in modes {
+            let name = mode.name.escape_debug();
+            if mode.min_seats == mode.max_seats {
+                writeln!(output, "- {name} ({} seats)", mode.max_seats)?;
+            } else {
+                writeln!(
+                    output,
+                    "- {name} ({}–{} seats)",
+                    mode.min_seats, mode.max_seats
+                )?;
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,886 @@
+//! Outbound class descriptors from the XMage 1.4.63-V2 distribution.
+use anyhow::{Context, Result, ensure};
+
+use crate::deck::{Deck, Section, Zone};
+use crate::game::{GamePreferences, ManaColor, PlayerAction, STOPS};
+use crate::java::write_utf;
+use crate::lobby::{
+    CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, MULLIGANS, MatchOptions, SKILL_LEVELS,
+};
+use crate::tournament::TournamentOptions;
+
+pub struct Class {
+    name: &'static str,
+    uid: u64,
+    parent: Option<&'static Class>,
+    flags: u8,
+    fields: &'static [(&'static str, &'static str)],
+}
+
+macro_rules! class {
+    ($id:ident, $name:literal, $uid:literal, $parent:expr, $flags:literal, {$($field:literal : $kind:literal),* $(,)?}) => {
+        const $id: Class = Class { name: $name, uid: $uid, parent: $parent, flags: $flags, fields: &[$(($field, $kind)),*] };
+    };
+}
+
+class!(REQUEST, "org.jboss.remoting.InvocationRequest", 0xa2be531645d79c37, None, 2, {
+    "arg": "Ljava/lang/Object;", "locator": "Lorg/jboss/remoting/InvokerLocator;",
+    "requestPayload": "Ljava/util/Map;", "returnPayload": "Ljava/util/Map;",
+    "sessionId": "Ljava/lang/String;", "subsystem": "Ljava/lang/String;",
+});
+class!(RESPONSE, "org.jboss.remoting.InvocationResponse", 0x12619533746de295, None, 2, {
+    "isException": "Z", "payload": "Ljava/util/Map;", "result": "Ljava/lang/Object;", "sessionId": "Ljava/lang/String;",
+});
+class!(REMOTE, "org.jboss.remoting.invocation.RemoteInvocation", 0xb4c7c3284a38b7c4, None, 2, {
+    "methodName": "Ljava/lang/String;", "params": "[Ljava/lang/Object;",
+});
+class!(
+    INTERNAL,
+    "org.jboss.remoting.invocation.InternalInvocation",
+    0x247e6a9d8a5c88e0,
+    Some(&REMOTE),
+    2,
+    {}
+);
+class!(RPC, "org.jboss.remoting.invocation.NameBasedInvocation", 0xa5b1e8e135d3a1c9, Some(&REMOTE), 2, {
+    "sig": "[Ljava/lang/String;",
+});
+class!(LOCATOR, "org.jboss.remoting.InvokerLocator", 0xbaebef030b02bba7, None, 2, {
+    "port": "I", "connectHomes": "Ljava/util/ArrayList;", "homeInUse": "Lorg/jboss/remoting/Home;",
+    "homes": "Ljava/util/ArrayList;", "host": "Ljava/lang/String;", "originalURL": "Ljava/lang/String;",
+    "parameters": "Ljava/util/Map;", "path": "Ljava/lang/String;", "protocol": "Ljava/lang/String;",
+    "query": "Ljava/lang/String;", "uri": "Ljava/lang/String;",
+});
+class!(HOME, "org.jboss.remoting.Home", 0x72bd33e8b854d433, None, 2, {
+    "port": "I", "host": "Ljava/lang/String;",
+});
+class!(CLIENT, "org.jboss.remoting.ClientHolder", 0x8600bf194d3d389c, None, 2, {
+    "leasePeriod": "J", "config": "Ljava/util/Map;", "sessionId": "Ljava/lang/String;",
+});
+class!(MAP, "java.util.HashMap", 0x0507dac1c31660d1, None, 3, { "loadFactor": "F", "threshold": "I" });
+class!(LIST, "java.util.ArrayList", 0x7881d21d99c7619d, None, 3, { "size": "I" });
+class!(
+    STRINGS,
+    "[Ljava.lang.String;",
+    0xadd256e7e91d7b47,
+    None,
+    2,
+    {}
+);
+class!(
+    OBJECTS,
+    "[Ljava.lang.Object;",
+    0x90ce589f1073296c,
+    None,
+    2,
+    {}
+);
+class!(UUID, "java.util.UUID", 0xbc9903f7986d852f, None, 2, { "leastSigBits": "J", "mostSigBits": "J" });
+class!(VERSION, "mage.utils.MageVersion", 0xae80b8064eee7c19, None, 2, {
+    "major": "I", "minor": "I", "release": "I", "buildTime": "Ljava/lang/String;", "releaseInfo": "Ljava/lang/String;",
+});
+class!(PREFERENCES, "mage.players.net.UserData", 0x5018ebbcbf54a116, None, 2, {
+    "allowRequestShowHandCards": "Z", "askMoveToGraveOrder": "Z", "autoOrderTrigger": "Z",
+    "autoTargetLevel": "I", "avatarId": "I", "confirmEmptyManaPool": "Z", "constructedRating": "I",
+    "generalRating": "I", "groupId": "I", "limitedRating": "I", "manaPoolAutomatic": "Z",
+    "manaPoolAutomaticRestricted": "Z", "matchQuitRatio": "I", "passPriorityActivation": "Z",
+    "passPriorityCast": "Z", "tourneyQuitRatio": "I", "useFirstManaAbility": "Z",
+    "useSameSettingsForReplacementEffects": "Z", "flagName": "Ljava/lang/String;",
+    "matchHistory": "Ljava/lang/String;", "requestedHandPlayersList": "Ljava/util/Map;",
+    "tourneyHistory": "Ljava/lang/String;", "userIdStr": "Ljava/lang/String;",
+    "userSkipPrioritySteps": "Lmage/players/net/UserSkipPrioritySteps;",
+});
+class!(USER_STEPS, "mage.players.net.UserSkipPrioritySteps", 0xbae510f8d968af8d, None, 2, {
+    "stopOnAllEndPhases": "Z", "stopOnAllMainPhases": "Z", "stopOnDeclareAttackers": "Z",
+    "stopOnDeclareBlockersWithAnyPermanents": "Z", "stopOnDeclareBlockersWithZeroPermanents": "Z",
+    "stopOnStackNewObjects": "Z", "opponentTurn": "Lmage/players/net/SkipPrioritySteps;",
+    "yourTurn": "Lmage/players/net/SkipPrioritySteps;",
+});
+class!(STEPS, "mage.players.net.SkipPrioritySteps", 0x4c349ab0f97bfafd, None, 2, {
+    "beforeCombat": "Z", "draw": "Z", "endOfCombat": "Z", "endOfTurn": "Z", "main1": "Z", "main2": "Z", "upkeep": "Z",
+});
+
+class!(ENUM, "java.lang.Enum", 0, None, 18, {});
+class!(
+    PLAYER_ACTION,
+    "mage.constants.PlayerAction",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(MANA_TYPE, "mage.constants.ManaType", 0, Some(&ENUM), 18, {});
+class!(
+    DRAFT_TIMING,
+    "mage.game.draft.DraftOptions$TimingOption",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(TOURNAMENT_OPTIONS, "mage.game.tournament.TournamentOptions", 0xd7d69a702f319570, None, 2, {
+    "minimumRating": "I", "numberRounds": "I", "planeChase": "Z", "quitRatio": "I",
+    "watchingAllowed": "Z", "limitedOptions": "Lmage/game/tournament/LimitedOptions;",
+    "matchOptions": "Lmage/game/match/MatchOptions;", "name": "Ljava/lang/String;",
+    "password": "Ljava/lang/String;", "playerTypes": "Ljava/util/List;",
+    "tournamentType": "Ljava/lang/String;",
+});
+class!(LIMITED_OPTIONS, "mage.game.tournament.LimitedOptions", 0x21d2d168aff0ffcf, None, 2, {
+    "constructionTime": "I", "isJumpstart": "Z", "isRandom": "Z", "isReshuffled": "Z",
+    "isRichMan": "Z", "numberBoosters": "I", "cubeFromDeck": "Lmage/cards/decks/Deck;",
+    "draftCube": "Lmage/game/draft/DraftCube;", "draftCubeName": "Ljava/lang/String;",
+    "jumpstartPacks": "Ljava/lang/String;", "sets": "Ljava/util/List;",
+});
+class!(DRAFT_OPTIONS, "mage.game.draft.DraftOptions", 0x74b606f6a63fbceb, Some(&LIMITED_OPTIONS), 2, {
+    "timing": "Lmage/game/draft/DraftOptions$TimingOption;",
+});
+class!(
+    PLAYER_TYPE,
+    "mage.players.PlayerType",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(
+    ATTACK,
+    "mage.constants.MultiplayerAttackOption",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(
+    RANGE,
+    "mage.constants.RangeOfInfluence",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(
+    BUFFER_TIME,
+    "mage.constants.MatchBufferTime",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(
+    TIME_LIMIT,
+    "mage.constants.MatchTimeLimit",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(SKILL, "mage.constants.SkillLevel", 0, Some(&ENUM), 18, {});
+class!(
+    MULLIGAN,
+    "mage.game.mulligan.MulliganType",
+    0,
+    Some(&ENUM),
+    18,
+    {}
+);
+class!(BOOLEAN, "java.lang.Boolean", 0xcd207280d59cfaee, None, 2, { "value": "Z" });
+class!(NUMBER, "java.lang.Number", 0x86ac951d0b94e08b, None, 2, {});
+class!(INTEGER, "java.lang.Integer", 0x12e2a0a4f7818738, Some(&NUMBER), 2, { "value": "I" });
+class!(
+    EMPTY_SET,
+    "java.util.Collections$EmptySet",
+    0x15f5721db403cb28,
+    None,
+    2,
+    {}
+);
+
+class!(MATCH_OPTIONS, "mage.game.match.MatchOptions", 0xa52b0ce5e5f1cc4a, None, 2, {
+    "customStartHandSize": "I", "customStartHandSizeEnabled": "Z",
+    "customStartLife": "I", "customStartLifeEnabled": "Z", "edhPowerLevel": "I",
+    "freeMulligans": "I", "limited": "Z", "minimumRating": "I", "multiPlayer": "Z",
+    "planeChase": "Z", "quitRatio": "I", "rated": "Z", "rollbackTurnsAllowed": "Z",
+    "spectatorsAllowed": "Z", "winsNeeded": "I",
+    "attackOption": "Lmage/constants/MultiplayerAttackOption;", "bannedUsers": "Ljava/util/Set;",
+    "deckType": "Ljava/lang/String;", "gameType": "Ljava/lang/String;",
+    "globalEmblemCards": "Ljava/util/Collection;",
+    "matchBufferTime": "Lmage/constants/MatchBufferTime;",
+    "matchTimeLimit": "Lmage/constants/MatchTimeLimit;",
+    "mulliganType": "Lmage/game/mulligan/MulliganType;",
+    "name": "Ljava/lang/String;", "password": "Ljava/lang/String;",
+    "perPlayerEmblemCards": "Ljava/util/Collection;", "playerTypes": "Ljava/util/List;",
+    "range": "Lmage/constants/RangeOfInfluence;", "skillLevel": "Lmage/constants/SkillLevel;",
+});
+class!(DECK_LISTS, "mage.cards.decks.DeckCardLists", 0xaa8ea37a265d91bb, None, 2, {
+    "author": "Ljava/lang/String;", "cardLayout": "Lmage/cards/decks/DeckCardLayout;",
+    "cards": "Ljava/util/List;", "name": "Ljava/lang/String;",
+    "sideboard": "Ljava/util/List;", "sideboardLayout": "Lmage/cards/decks/DeckCardLayout;",
+});
+class!(DECK_CARD, "mage.cards.decks.DeckCardInfo", 0xefdb51fa76aaa5ac, None, 2, {
+    "amount": "I", "cardName": "Ljava/lang/String;", "cardNumber": "Ljava/lang/String;",
+    "setCode": "Ljava/lang/String;",
+});
+
+pub enum Out<'a> {
+    Null,
+    Text(&'a str),
+    Bool(bool),
+    Int(i32),
+    Long(i64),
+    Record(&'static Class, Vec<(&'static str, Out<'a>)>, Vec<Out<'a>>),
+    Array(&'static Class, Vec<Out<'a>>),
+    Enum(&'static Class, &'static str),
+    Block(Vec<u8>),
+}
+
+use Out::{Bool, Int, Long, Null, Text};
+
+impl Out<'_> {
+    pub fn write(&self, stream: &mut Vec<u8>) -> Result<()> {
+        match self {
+            Self::Null => stream.push(0x70),
+            Self::Text(value) => {
+                stream.push(0x74);
+                write_utf(stream, value)?;
+            }
+            Self::Bool(value) => stream.push(u8::from(*value)),
+            Self::Int(value) => stream.extend(value.to_be_bytes()),
+            Self::Long(value) => stream.extend(value.to_be_bytes()),
+            Self::Record(class, fields, custom) => {
+                stream.push(0x73);
+                class.write_descriptor(stream)?;
+                class.write_fields(stream, fields)?;
+                if class.flags & 1 != 0 {
+                    for value in custom {
+                        value.write(stream)?;
+                    }
+                    stream.push(0x78);
+                }
+            }
+            Self::Array(class, values) => {
+                stream.push(0x75);
+                class.write_descriptor(stream)?;
+                stream.extend(i32::try_from(values.len())?.to_be_bytes());
+                for value in values {
+                    value.write(stream)?;
+                }
+            }
+            Self::Enum(class, name) => {
+                stream.push(0x7e);
+                class.write_descriptor(stream)?;
+                Text(name).write(stream)?;
+            }
+            Self::Block(bytes) => {
+                stream.extend([0x77, u8::try_from(bytes.len())?]);
+                stream.extend(bytes);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Class {
+    fn write_descriptor(&self, stream: &mut Vec<u8>) -> Result<()> {
+        stream.push(0x72);
+        write_utf(stream, self.name)?;
+        stream.extend(self.uid.to_be_bytes());
+        stream.push(self.flags);
+        stream.extend(u16::try_from(self.fields.len())?.to_be_bytes());
+        for (name, kind) in self.fields {
+            stream.push(kind.as_bytes()[0]);
+            write_utf(stream, name)?;
+            if kind.len() > 1 {
+                Text(kind).write(stream)?;
+            }
+        }
+        stream.push(0x78);
+        if let Some(parent) = self.parent {
+            parent.write_descriptor(stream)?;
+        } else {
+            stream.push(0x70);
+        }
+        Ok(())
+    }
+
+    fn write_fields(&self, stream: &mut Vec<u8>, fields: &[(&str, Out<'_>)]) -> Result<()> {
+        if let Some(parent) = self.parent {
+            parent.write_fields(stream, fields)?;
+        }
+        for (name, _) in self.fields {
+            let (_, value) = fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .with_context(|| format!("missing outgoing Java field {}.{name}", self.name))?;
+            value.write(stream)?;
+        }
+        Ok(())
+    }
+}
+
+fn record<'a>(class: &'static Class, fields: Vec<(&'static str, Out<'a>)>) -> Out<'a> {
+    Out::Record(class, fields, Vec::new())
+}
+
+fn array(values: Vec<Out<'_>>) -> Out<'_> {
+    if values.is_empty() {
+        Null
+    } else {
+        Out::Array(&OBJECTS, values)
+    }
+}
+
+fn array_list(values: Vec<Out<'_>>) -> Out<'_> {
+    let size = values.len() as i32;
+    let mut custom = vec![Out::Block(size.to_be_bytes().to_vec())];
+    custom.extend(values);
+    Out::Record(&LIST, vec![("size", Int(size))], custom)
+}
+
+pub fn request<'a>(
+    arg: Out<'a>,
+    locator: Out<'a>,
+    payload: Out<'a>,
+    return_payload: Out<'a>,
+    session: Option<&'a str>,
+    subsystem: Option<&'a str>,
+) -> Out<'a> {
+    record(
+        &REQUEST,
+        vec![
+            ("arg", arg),
+            ("locator", locator),
+            ("requestPayload", payload),
+            ("returnPayload", return_payload),
+            ("sessionId", session.map_or(Null, Text)),
+            ("subsystem", subsystem.map_or(Null, Text)),
+        ],
+    )
+}
+
+pub fn response(session: Option<&str>) -> Out<'_> {
+    record(
+        &RESPONSE,
+        vec![
+            ("isException", Bool(false)),
+            ("payload", Null),
+            ("result", Null),
+            ("sessionId", session.map_or(Null, Text)),
+        ],
+    )
+}
+
+pub fn internal<'a>(method: &'a str) -> Out<'a> {
+    record(
+        &INTERNAL,
+        vec![("methodName", Text(method)), ("params", Null)],
+    )
+}
+
+pub fn call<'a>(method: &'a str, pairs: Vec<(&'a str, Out<'a>)>) -> Out<'a> {
+    let (types, values) = pairs
+        .into_iter()
+        .map(|(kind, value)| (Text(kind), value))
+        .unzip();
+    record(
+        &RPC,
+        vec![
+            ("methodName", Text(method)),
+            ("params", array(values)),
+            ("sig", Out::Array(&STRINGS, types)),
+        ],
+    )
+}
+
+pub fn hashmap<'a>(pairs: Vec<(&'a str, Out<'a>)>) -> Out<'a> {
+    let count = pairs.len() as i32;
+    let block = [16i32.to_be_bytes(), count.to_be_bytes()].concat();
+    let mut custom = vec![Out::Block(block)];
+    for (key, value) in pairs {
+        custom.extend([Text(key), value]);
+    }
+    Out::Record(
+        &MAP,
+        vec![
+            ("loadFactor", Int(0.75f32.to_bits() as i32)),
+            ("threshold", Int(if count == 0 { 0 } else { 12 })),
+        ],
+        custom,
+    )
+}
+
+pub struct CallbackLocator {
+    pub host: String,
+    pub port: u16,
+    query: String,
+    uri: String,
+}
+
+impl CallbackLocator {
+    pub fn new(addr: std::net::SocketAddr) -> Result<Self> {
+        ensure!(
+            addr.is_ipv4(),
+            "this XMage profile requires an IPv4 callback address"
+        );
+        let host = addr.ip().to_string();
+        let port = addr.port();
+        let query = format!(
+            "callbackServerHost={host}&callbackServerPort={port}&callbackServerProtocol=bisocket&isCallbackServer=true"
+        );
+        let uri = format!("bisocket://{addr}/callback?{query}");
+        Ok(Self {
+            host,
+            port,
+            query,
+            uri,
+        })
+    }
+
+    pub fn object<'a>(&'a self, port_text: &'a str) -> Out<'a> {
+        let home = || {
+            record(
+                &HOME,
+                vec![
+                    ("port", Int(i32::from(self.port))),
+                    ("host", Text(&self.host)),
+                ],
+            )
+        };
+        let homes = || array_list(vec![home()]);
+        record(
+            &LOCATOR,
+            vec![
+                ("port", Int(i32::from(self.port))),
+                ("connectHomes", homes()),
+                ("homeInUse", home()),
+                ("homes", homes()),
+                ("host", Text(&self.host)),
+                ("originalURL", Text(&self.uri)),
+                ("parameters", self.metadata(port_text, None)),
+                ("path", Text("/callback")),
+                ("protocol", Text("bisocket")),
+                ("query", Text(&self.query)),
+                ("uri", Text(&self.uri)),
+            ],
+        )
+    }
+
+    pub fn metadata<'a>(&'a self, port_text: &'a str, listener: Option<&'a str>) -> Out<'a> {
+        let mut pairs = vec![
+            ("callbackServerHost", Text(&self.host)),
+            ("callbackServerPort", Text(port_text)),
+            ("callbackServerProtocol", Text("bisocket")),
+            ("isCallbackServer", Text("true")),
+        ];
+        if let Some(listener) = listener {
+            pairs.push(("listenerId", Text(listener)));
+        }
+        hashmap(pairs)
+    }
+}
+
+pub fn client_holder(session: &str, period: i64) -> Out<'_> {
+    record(
+        &CLIENT,
+        vec![
+            ("leasePeriod", Long(period)),
+            ("config", hashmap(vec![("enableLease", Text("true"))])),
+            ("sessionId", Text(session)),
+        ],
+    )
+}
+
+pub fn uuid(value: uuid::Uuid) -> Out<'static> {
+    let (most, least) = value.as_u64_pair();
+    record(
+        &UUID,
+        vec![
+            ("leastSigBits", Long(least as i64)),
+            ("mostSigBits", Long(most as i64)),
+        ],
+    )
+}
+
+pub fn human_seat() -> Out<'static> {
+    Out::Enum(&PLAYER_TYPE, "HUMAN")
+}
+
+pub fn empty_set() -> Out<'static> {
+    record(&EMPTY_SET, Vec::new())
+}
+
+pub fn computer_seat(kind: ComputerKind) -> Out<'static> {
+    Out::Enum(&PLAYER_TYPE, kind.protocol_name())
+}
+
+pub fn player_action(action: PlayerAction) -> Out<'static> {
+    Out::Enum(&PLAYER_ACTION, action.name())
+}
+
+pub fn mana_type(color: ManaColor) -> Out<'static> {
+    Out::Enum(&MANA_TYPE, color.name())
+}
+
+pub fn boolean(value: bool) -> Out<'static> {
+    record(&BOOLEAN, vec![("value", Bool(value))])
+}
+
+pub fn integer(value: i32) -> Out<'static> {
+    record(&INTEGER, vec![("value", Int(value))])
+}
+
+pub fn match_options(options: &MatchOptions) -> Out<'_> {
+    match_options_record(options, true)
+}
+
+fn match_options_record(options: &MatchOptions, use_seats: bool) -> Out<'_> {
+    let limited = options.deck_format.starts_with("Limited")
+        || options.deck_format == "Variant Magic - Freeform Unlimited Commander";
+    let rules = &options.rules;
+    let clock = protocol_choice(&CLOCK_MINUTES, rules.clock_minutes, "MIN__25");
+    let buffer = protocol_choice(&CLOCK_BUFFER, rules.buffer_seconds, "NONE");
+    let skill = protocol_choice(&SKILL_LEVELS, rules.skill, "CASUAL");
+    let mulligan = protocol_choice(&MULLIGANS, rules.mulligan, "GAME_DEFAULT");
+    let count = if use_seats { options.seats } else { 0 };
+    let mut seats = (0..count).map(|_| human_seat()).collect::<Vec<_>>();
+    for (seat, computer) in seats.iter_mut().skip(1).zip(&options.computers) {
+        *seat = computer_seat(computer.kind);
+    }
+    record(
+        &MATCH_OPTIONS,
+        vec![
+            (
+                "customStartHandSize",
+                Int(rules.start_hand.unwrap_or_default()),
+            ),
+            (
+                "customStartHandSizeEnabled",
+                Bool(rules.start_hand.is_some()),
+            ),
+            ("customStartLife", Int(rules.start_life.unwrap_or_default())),
+            ("customStartLifeEnabled", Bool(rules.start_life.is_some())),
+            ("edhPowerLevel", Int(rules.commander_power)),
+            ("freeMulligans", Int(rules.free_mulligans)),
+            ("limited", Bool(limited)),
+            ("minimumRating", Int(rules.minimum_rating)),
+            ("multiPlayer", Bool(false)),
+            ("planeChase", Bool(rules.planechase)),
+            ("quitRatio", Int(rules.maximum_quit_ratio)),
+            ("rated", Bool(rules.rated)),
+            ("rollbackTurnsAllowed", Bool(options.rollbacks)),
+            ("spectatorsAllowed", Bool(options.spectators)),
+            ("winsNeeded", Int(options.wins)),
+            (
+                "attackOption",
+                Out::Enum(&ATTACK, options.attack.protocol_name()),
+            ),
+            ("bannedUsers", empty_set()),
+            ("deckType", Text(&options.deck_format)),
+            ("gameType", Text(&options.game_mode)),
+            ("globalEmblemCards", empty_set()),
+            ("matchBufferTime", Out::Enum(&BUFFER_TIME, buffer)),
+            ("matchTimeLimit", Out::Enum(&TIME_LIMIT, clock)),
+            ("mulliganType", Out::Enum(&MULLIGAN, mulligan)),
+            ("name", Text(options.name.trim())),
+            ("password", Text(&options.password)),
+            ("perPlayerEmblemCards", empty_set()),
+            ("playerTypes", array_list(seats)),
+            ("range", Out::Enum(&RANGE, options.range.protocol_name())),
+            ("skillLevel", Out::Enum(&SKILL, skill)),
+        ],
+    )
+}
+
+pub fn tournament_options(options: &TournamentOptions) -> Out<'_> {
+    let mut limited = vec![
+        (
+            "constructionTime",
+            Int(if options.mode.limited {
+                options.construction_minutes * 60
+            } else {
+                0
+            }),
+        ),
+        ("isJumpstart", Bool(false)),
+        ("isRandom", Bool(false)),
+        ("isReshuffled", Bool(false)),
+        ("isRichMan", Bool(false)),
+        ("numberBoosters", Int(0)),
+        ("cubeFromDeck", Null),
+        ("draftCube", Null),
+        (
+            "draftCubeName",
+            if options.mode.cube {
+                Text(&options.cube)
+            } else {
+                Text("")
+            },
+        ),
+        ("jumpstartPacks", Null),
+        (
+            "sets",
+            array_list(options.packs.iter().map(|pack| Text(pack)).collect()),
+        ),
+    ];
+    let limited_class = if options.mode.draft {
+        limited.push((
+            "timing",
+            Out::Enum(&DRAFT_TIMING, options.timing.protocol_name()),
+        ));
+        &DRAFT_OPTIONS
+    } else {
+        &LIMITED_OPTIONS
+    };
+    record(
+        &TOURNAMENT_OPTIONS,
+        vec![
+            (
+                "minimumRating",
+                Int(options.match_rules.rules.minimum_rating),
+            ),
+            (
+                "numberRounds",
+                Int(if options.mode.elimination {
+                    0
+                } else {
+                    options.rounds
+                }),
+            ),
+            ("planeChase", Bool(options.match_rules.rules.planechase)),
+            (
+                "quitRatio",
+                Int(options.match_rules.rules.maximum_quit_ratio),
+            ),
+            ("watchingAllowed", Bool(options.match_rules.spectators)),
+            ("limitedOptions", record(limited_class, limited)),
+            (
+                "matchOptions",
+                match_options_record(&options.match_rules, false),
+            ),
+            ("name", Text(options.name.trim())),
+            ("password", Text(&options.password)),
+            (
+                "playerTypes",
+                array_list((0..options.seats).map(|_| human_seat()).collect()),
+            ),
+            ("tournamentType", Text(&options.mode.name)),
+        ],
+    )
+}
+
+fn protocol_choice<T: PartialEq>(
+    choices: &[(T, &'static str)],
+    value: T,
+    default: &'static str,
+) -> &'static str {
+    choices
+        .iter()
+        .find(|(choice, _)| *choice == value)
+        .map_or(default, |(_, code)| *code)
+}
+
+fn deck_section(section: &Section) -> Out<'_> {
+    let mut entries = Vec::new();
+    for entry in &section.entries {
+        let mut remaining = entry.quantity;
+        while remaining > 0 {
+            let amount = remaining.min(99);
+            entries.push(record(
+                &DECK_CARD,
+                vec![
+                    ("amount", Int(i32::from(amount))),
+                    ("cardName", Text(&entry.name)),
+                    ("cardNumber", Text(&entry.number)),
+                    ("setCode", Text(&entry.set_code)),
+                ],
+            ));
+            remaining -= amount;
+        }
+    }
+    array_list(entries)
+}
+
+pub fn deck_lists(deck: &Deck) -> Out<'_> {
+    record(
+        &DECK_LISTS,
+        vec![
+            ("author", Text(&deck.author)),
+            ("cardLayout", Null),
+            ("cards", deck_section(deck.section(Zone::Main))),
+            ("name", Text(&deck.name)),
+            ("sideboard", deck_section(deck.section(Zone::Sideboard))),
+            ("sideboardLayout", Null),
+        ],
+    )
+}
+
+pub fn version() -> Out<'static> {
+    record(
+        &VERSION,
+        vec![
+            ("major", Int(1)),
+            ("minor", Int(4)),
+            ("release", Int(63)),
+            ("buildTime", Text("")),
+            ("releaseInfo", Text("V2")),
+        ],
+    )
+}
+
+pub fn guest_preferences(preferences: GamePreferences) -> Out<'static> {
+    let turn = |values: [bool; 7]| {
+        record(
+            &STEPS,
+            STOPS
+                .into_iter()
+                .zip(values)
+                .map(|((_, field), enabled)| (field, Bool(enabled)))
+                .collect(),
+        )
+    };
+    let steps = record(
+        &USER_STEPS,
+        vec![
+            ("stopOnAllEndPhases", Bool(preferences.all_end_steps)),
+            ("stopOnAllMainPhases", Bool(preferences.all_main_steps)),
+            ("stopOnDeclareAttackers", Bool(preferences.stop_attackers)),
+            (
+                "stopOnDeclareBlockersWithAnyPermanents",
+                Bool(preferences.stop_blockers),
+            ),
+            (
+                "stopOnDeclareBlockersWithZeroPermanents",
+                Bool(preferences.stop_no_blockers),
+            ),
+            ("stopOnStackNewObjects", Bool(preferences.stop_new_stack)),
+            ("opponentTurn", turn(preferences.opponent_turn)),
+            ("yourTurn", turn(preferences.own_turn)),
+        ],
+    );
+    record(
+        &PREFERENCES,
+        vec![
+            ("allowRequestShowHandCards", Bool(false)),
+            ("askMoveToGraveOrder", Bool(false)),
+            ("autoOrderTrigger", Bool(preferences.auto_order_triggers)),
+            ("autoTargetLevel", Int(1)),
+            ("avatarId", Int(0)),
+            ("confirmEmptyManaPool", Bool(preferences.confirm_mana_loss)),
+            ("constructedRating", Int(0)),
+            ("generalRating", Int(0)),
+            ("groupId", Int(2)),
+            ("limitedRating", Int(0)),
+            ("manaPoolAutomatic", Bool(preferences.automatic_mana)),
+            (
+                "manaPoolAutomaticRestricted",
+                Bool(preferences.restricted_mana),
+            ),
+            ("matchQuitRatio", Int(0)),
+            (
+                "passPriorityActivation",
+                Bool(preferences.pass_after_activation),
+            ),
+            ("passPriorityCast", Bool(preferences.pass_after_cast)),
+            ("tourneyQuitRatio", Int(0)),
+            ("useFirstManaAbility", Bool(preferences.first_mana_ability)),
+            (
+                "useSameSettingsForReplacementEffects",
+                Bool(preferences.remember_replacements),
+            ),
+            ("flagName", Text("world.png")),
+            ("matchHistory", Text("")),
+            ("requestedHandPlayersList", hashmap(Vec::new())),
+            ("tourneyHistory", Text("")),
+            ("userIdStr", Text("")),
+            ("userSkipPrioritySteps", steps),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::java::{Reader, STREAM_HEADER, Value};
+
+    #[test]
+    fn java_array_list_decodes_only_its_elements() {
+        for expected in [&[][..], &["one", "two"][..]] {
+            let mut bytes = STREAM_HEADER.to_vec();
+            array_list(expected.iter().copied().map(Text).collect())
+                .write(&mut bytes)
+                .unwrap();
+            let mut reader = Reader::new(bytes.as_slice()).unwrap();
+            let list = reader.read_object().unwrap();
+            let items = list
+                .list_items()
+                .unwrap()
+                .map(Value::text)
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(items, expected);
+        }
+    }
+    #[test]
+    fn match_request_keeps_seat_count_and_both_deck_sections() -> Result<()> {
+        use crate::lobby::{Attack, ComputerKind, ComputerSeat, MatchRules, Range};
+
+        let mut options = MatchOptions {
+            name: "Rust local fixture".into(),
+            game_mode: "Free For All".into(),
+            deck_format: "Constructed - Freeform".into(),
+            seats: 4,
+            password: "fixture".into(),
+            attack: Attack::Multiple,
+            range: Range::Two,
+            wins: 2,
+            spectators: false,
+            rollbacks: true,
+            rules: MatchRules {
+                clock_minutes: 5,
+                buffer_seconds: 3,
+                start_life: Some(35),
+                ..MatchRules::default()
+            },
+            computers: Vec::new(),
+        };
+        let directory = tempfile::tempdir()?;
+        let file = directory.path().join("fixture.dck");
+        std::fs::write(
+            &file,
+            "NAME:Basics\n60 [M21:263] Island\nSB: 2 [M21:59] Opt\n",
+        )?;
+        let deck = Deck::read_dck(&file)?;
+        options.computers.push(ComputerSeat {
+            kind: ComputerKind::Mad,
+            skill: 1,
+            deck: deck.clone(),
+        });
+        let mut stream = STREAM_HEADER.to_vec();
+        match_options(&options).write(&mut stream)?;
+        deck_lists(&deck).write(&mut stream)?;
+
+        let mut reader = Reader::new(stream.as_slice())?;
+        let options = reader.read_object()?;
+        assert_eq!(options.field("gameType")?.text()?, "Free For All");
+        assert_eq!(options.field("range")?.text()?, "TWO");
+        assert_eq!(options.field("matchTimeLimit")?.text()?, "MIN___5");
+        assert_eq!(options.field("matchBufferTime")?.text()?, "SEC__03");
+        assert_eq!(options.field("customStartLife")?.integer()?, 35);
+        let seats = options
+            .field("playerTypes")?
+            .list_items()?
+            .map(Value::text)
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(seats, ["HUMAN", "COMPUTER_MAD", "HUMAN", "HUMAN"]);
+
+        let deck = reader.read_object()?;
+        for (field, copies, number) in [("cards", 60, "263"), ("sideboard", 2, "59")] {
+            let mut cards = deck.field(field)?.list_items()?;
+            let card = cards.next().context("missing wire deck entry")?;
+            assert_eq!(card.field("amount")?.integer()?, copies);
+            assert_eq!(card.field("setCode")?.text()?, "M21");
+            assert_eq!(card.field("cardNumber")?.text()?, number);
+            assert!(cards.next().is_none());
+        }
+        Ok(())
+    }
+}

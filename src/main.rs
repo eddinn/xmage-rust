@@ -1,0 +1,140 @@
+mod catalogue;
+mod client;
+mod deck;
+mod deck_editor;
+mod game;
+mod game_ui;
+mod java;
+mod jwrite;
+mod lobby;
+mod lobby_session;
+mod lobby_ui;
+mod tournament;
+mod tournament_ui;
+mod viewer;
+mod wire;
+
+use std::io::{self, Write};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::client::{Client, Listen, VERSION};
+
+const USAGE: &str = "Usage: xmage-rust --server HOST:PORT --guest NAME [--lobby | --once | --listen-seconds SECONDS]";
+
+enum Command {
+    Lobby,
+    Listen(Listen),
+}
+
+struct Arguments {
+    server: String,
+    guest: String,
+    command: Command,
+}
+
+fn arguments(mut args: impl Iterator<Item = String>) -> Result<Option<Arguments>> {
+    let mut server = None;
+    let mut guest = None;
+    let mut command = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--server" if server.is_none() => {
+                server = Some(args.next().context("--server needs HOST:PORT")?)
+            }
+            "--guest" if guest.is_none() => {
+                guest = Some(args.next().context("--guest needs a username")?)
+            }
+            "--lobby" if command.is_none() => command = Some(Command::Lobby),
+            "--once" if command.is_none() => {
+                command = Some(Command::Listen(Listen::FirstMessage(Duration::from_secs(
+                    30,
+                ))))
+            }
+            "--listen-seconds" if command.is_none() => {
+                let seconds: u64 = args
+                    .next()
+                    .context("--listen-seconds needs a value")?
+                    .parse()?;
+                ensure!(
+                    (1..=86400).contains(&seconds),
+                    "--listen-seconds must be between 1 and 86400"
+                );
+                command = Some(Command::Listen(Listen::For(Duration::from_secs(seconds))));
+            }
+            _ => bail!("unexpected or repeated argument {arg:?}"),
+        }
+    }
+    let server = server.context("--server is required")?;
+    let guest = guest.context("--guest is required")?;
+    crate::client::validate_guest(&guest)?;
+    Ok(Some(Arguments {
+        server,
+        guest,
+        command: command.unwrap_or(Command::Listen(Listen::UntilDisconnected)),
+    }))
+}
+
+fn run() -> Result<()> {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if_eq("desktop").is_some() || args.peek().is_none() {
+        return viewer::command(args, true);
+    }
+    if args.next_if_eq("catalogue").is_some() {
+        return viewer::command(args, false);
+    }
+    let Some(args) = arguments(args).with_context(|| USAGE)? else {
+        println!(
+            "{USAGE}\n       {}\n       {}",
+            viewer::DESKTOP_USAGE,
+            viewer::USAGE
+        );
+        return Ok(());
+    };
+    let mut client = Client::connect(&args.server, &args.guest)?;
+    eprintln!(
+        "Guest {} connected to {} ({VERSION})",
+        args.guest, args.server
+    );
+    let mut output = io::stdout().lock();
+    let result = match args.command {
+        Command::Lobby => client
+            .lobby_snapshot()
+            .and_then(|snapshot| snapshot.write(&mut output)),
+        Command::Listen(mode) => listen(&mut client, &args.guest, mode, &mut output),
+    };
+    if let Err(error) = client.disconnect() {
+        eprintln!("XMage disconnect: {error:#}");
+    }
+    result
+}
+
+fn listen(client: &mut Client, guest: &str, mode: Listen, output: &mut impl Write) -> Result<()> {
+    let chat = client.join_lobby(guest)?;
+    eprintln!("Listening for XMage lobby callbacks in {chat}");
+    client.listen(mode, |event| {
+        write!(
+            output,
+            "CHATMESSAGE #{} [{}] ",
+            event.message_id,
+            event.kind.escape_debug()
+        )?;
+        if !event.sender.is_empty() {
+            write!(output, "{}: ", event.sender.escape_debug())?;
+        }
+        writeln!(output, "{}", event.message.escape_debug())?;
+        output.flush().context("writing lobby callback output")
+    })
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

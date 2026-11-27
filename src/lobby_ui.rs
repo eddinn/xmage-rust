@@ -1,0 +1,2395 @@
+use anyhow::{Context, Result};
+use eframe::egui::{self, RichText};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::catalogue::{DeckSummary, ServerProfile, Store};
+use crate::client::{AccountAction, perform_account_action, validate_login_name};
+use crate::deck::{Deck, Zone};
+use crate::game::{GamePreferences, plain_text};
+use crate::game_ui::{MatchAction, MatchPanel};
+use crate::lobby::{
+    Attack, CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, ComputerSeat, FinishedMatch, LobbySnapshot,
+    MULLIGANS, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS, Table, WaitingTable,
+};
+use crate::lobby_session::{Event, Request, Session};
+use crate::tournament::{DraftTiming, TournamentOptions};
+use crate::tournament_ui::{DraftScreen, LimitedEditor, TournamentScreen};
+use crate::wire::{ChatEvent, JoinedTable};
+
+const BETA: &str = "beta.xmage.today:17171";
+const INPUT: egui::Color32 = egui::Color32::from_rgb(33, 49, 42);
+
+pub struct Lobby {
+    server: String,
+    guest: String,
+    password: String,
+    profiles: Vec<ServerProfile>,
+    account: Option<AccountDialog>,
+    account_job: Option<Receiver<Result<&'static str>>>,
+    reconnect: Option<Reconnect>,
+    session: Option<Session>,
+    snapshot: Option<LobbySnapshot>,
+    waiting: Option<Waiting>,
+    game: Option<MatchPanel>,
+    tournament: Option<TournamentScreen>,
+    tournament_chat: RoomChat,
+    show_tournament: bool,
+    preferences: GamePreferences,
+    sideboard: Option<Sideboard>,
+    leave_match: Option<LeaveMatch>,
+    dialog: Option<Dialog>,
+    submitted: Option<Dialog>,
+    notice: Option<(String, bool)>,
+    busy: bool,
+    disconnecting: bool,
+    close_after_disconnect: bool,
+    only_open: bool,
+    query: String,
+    page: LobbyPage,
+    roster: Option<RoomRoster>,
+    history: Option<Vec<FinishedMatch>>,
+    player_search: String,
+    history_search: String,
+    lobby_chat: RoomChat,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LobbyPage {
+    #[default]
+    Tables,
+    Chat,
+    Players,
+    History,
+}
+
+struct AccountDialog {
+    register: bool,
+    username: String,
+    email: String,
+    code: String,
+    password: String,
+    confirmation: String,
+    message: Option<(String, bool)>,
+}
+
+struct Reconnect {
+    message: String,
+    connecting: bool,
+}
+
+struct Waiting {
+    joined: JoinedTable,
+    owner: bool,
+    details: Option<WaitingTable>,
+    chat: RoomChat,
+}
+
+#[derive(Default)]
+struct RoomChat {
+    ready: bool,
+    messages: VecDeque<ChatEvent>,
+    input: String,
+    show_status: bool,
+}
+
+impl RoomChat {
+    fn receive(&mut self, mut event: ChatEvent) {
+        if self
+            .messages
+            .iter()
+            .any(|entry| entry.room == event.room && entry.message_id == event.message_id)
+        {
+            return;
+        }
+        if self.messages.len() >= 300 {
+            self.messages.pop_front();
+        }
+        event.message = plain_text(&event.message);
+        self.messages.push_back(event);
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: &str,
+        placeholder: &str,
+        busy: bool,
+    ) -> Option<String> {
+        if !self.ready {
+            ui.weak("Chat is unavailable.");
+            return None;
+        }
+        ui.checkbox(&mut self.show_status, "Show connection notices");
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height((ui.available_height() - 70.0).clamp(160.0, 470.0))
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for entry in self
+                    .messages
+                    .iter()
+                    .filter(|entry| self.show_status || entry.kind != "STATUS")
+                {
+                    if entry.sender.is_empty() {
+                        ui.label(&entry.message);
+                    } else {
+                        ui.label(format!("{} · {}", entry.sender, entry.message));
+                    }
+                }
+            });
+        let send = ui
+            .horizontal(|ui| {
+                let input = ui.add_enabled(
+                    !busy,
+                    egui::TextEdit::singleline(&mut self.input)
+                        .char_limit(500)
+                        .hint_text(placeholder),
+                );
+                let enabled = !busy && !self.input.trim().is_empty();
+                let submit = ui.add_enabled(enabled, egui::Button::new("Send")).clicked()
+                    || (enabled
+                        && input.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                if submit {
+                    input.request_focus();
+                }
+                submit
+            })
+            .inner;
+        send.then(|| self.input.clone())
+    }
+}
+
+struct Sideboard {
+    original: Deck,
+    deck: Deck,
+    deadline: Instant,
+    submitted: bool,
+}
+
+impl Sideboard {
+    fn show(&mut self, ui: &mut egui::Ui, busy: bool) -> Result<Option<Request>> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let editing = !busy && !self.submitted && !remaining.is_zero();
+        ui.heading("Sideboard");
+        if self.submitted {
+            ui.label("Deck submitted. Waiting for the next game.");
+        } else if remaining.is_zero() {
+            ui.label("Sideboarding time has ended. Waiting for XMage.");
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+            ui.label(format!("{seconds} seconds remaining"));
+        }
+        let action = ui
+            .horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(editing, egui::Button::new("Submit deck"))
+                    .clicked()
+                {
+                    Some(Request::SubmitSideboard(self.deck.clone()))
+                } else if ui
+                    .add_enabled(!busy, egui::Button::new("Leave match"))
+                    .clicked()
+                {
+                    Some(Request::QuitMatch)
+                } else {
+                    if ui
+                        .add_enabled(
+                            editing && self.deck != self.original,
+                            egui::Button::new("Reset changes"),
+                        )
+                        .clicked()
+                    {
+                        self.deck = self.original.clone();
+                    }
+                    None
+                }
+            })
+            .inner;
+        let mut move_card = None;
+        ui.columns(2, |columns| {
+            for (column, (zone, name, action)) in columns.iter_mut().zip([
+                (Zone::Main, "Main deck", "To sideboard"),
+                (Zone::Sideboard, "Sideboard", "To main deck"),
+            ]) {
+                let section = self.deck.section(zone);
+                column.strong(format!("{name} · {}", section.total()));
+                egui::ScrollArea::vertical()
+                    .id_salt(("match-sideboard", zone))
+                    .show(column, |ui| {
+                        for (index, entry) in section.entries.iter().enumerate() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("{} × {}", entry.quantity, entry.name))
+                                    .on_hover_text(format!(
+                                        "[{}:{}]",
+                                        entry.set_code, entry.number
+                                    ));
+                                if ui.add_enabled(editing, egui::Button::new(action)).clicked() {
+                                    move_card = Some((zone, index));
+                                }
+                            });
+                        }
+                    });
+            }
+        });
+        if let Some((zone, index)) = move_card {
+            self.deck.move_copy(zone, index)?;
+        }
+        Ok(action)
+    }
+}
+
+enum LeaveMatch {
+    ToLobby,
+    CloseWindow,
+    CloseTournament,
+}
+
+enum Dialog {
+    Create {
+        options: MatchOptions,
+        decks: DeckPicker,
+        computers: Vec<ComputerDraft>,
+    },
+    CreateTournament {
+        options: Box<TournamentOptions>,
+        decks: DeckPicker,
+        sets: Vec<(String, String)>,
+        set_search: String,
+    },
+    Join {
+        table: Table,
+        password: String,
+        decks: DeckPicker,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct ComputerDraft {
+    kind: ComputerKind,
+    skill: i32,
+    deck_index: usize,
+}
+
+struct DeckPicker {
+    decks: Vec<DeckSummary>,
+    selected: usize,
+}
+
+impl DeckPicker {
+    fn new(store: &Store) -> Result<Self> {
+        let decks = store.decks()?;
+        let selected = store
+            .active_deck()?
+            .and_then(|(deck, _)| decks.iter().position(|item| item.id == deck.id))
+            .unwrap_or_default();
+        Ok(Self { decks, selected })
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        deck_choice(ui, &self.decks, &mut self.selected);
+        if self.decks.is_empty() {
+            ui.weak("Save a deck in the Decks tab first.");
+        }
+    }
+
+    fn load(&self, store: &Store) -> Result<crate::deck::Deck> {
+        self.load_index(store, self.selected)
+    }
+
+    fn load_index(&self, store: &Store, selected: usize) -> Result<Deck> {
+        let deck = self.decks.get(selected).context("choose a saved deck")?;
+        Ok(store.load_deck(&deck.id)?.0)
+    }
+}
+
+fn deck_choice(ui: &mut egui::Ui, decks: &[DeckSummary], selected: &mut usize) {
+    let name = decks
+        .get(*selected)
+        .map_or("No saved decks", |deck| &deck.name);
+    egui::ComboBox::from_id_salt("lobby-deck")
+        .selected_text(name)
+        .width(235.0)
+        .show_ui(ui, |ui| {
+            for (index, deck) in decks.iter().enumerate() {
+                ui.selectable_value(selected, index, &deck.name);
+            }
+        });
+}
+
+impl Lobby {
+    pub fn new(store: &Store) -> Result<Self> {
+        let profiles = store.server_profiles()?;
+        let last = profiles.first();
+        Ok(Self {
+            server: last.map_or_else(|| BETA.into(), |profile| profile.server.clone()),
+            guest: last.map_or_else(String::new, |profile| profile.username.clone()),
+            password: String::new(),
+            profiles,
+            account: None,
+            account_job: None,
+            reconnect: None,
+            session: None,
+            snapshot: None,
+            waiting: None,
+            game: None,
+            tournament: None,
+            tournament_chat: RoomChat::default(),
+            show_tournament: false,
+            preferences: store.game_preferences()?,
+            sideboard: None,
+            leave_match: None,
+            dialog: None,
+            submitted: None,
+            notice: None,
+            busy: false,
+            disconnecting: false,
+            close_after_disconnect: false,
+            only_open: false,
+            query: String::new(),
+            page: LobbyPage::Tables,
+            roster: None,
+            history: None,
+            player_search: String::new(),
+            history_search: String::new(),
+            lobby_chat: RoomChat::default(),
+        })
+    }
+
+    fn report(&mut self, error: anyhow::Error) {
+        self.notice = Some((format!("{error:#}"), true));
+    }
+
+    fn connect(&mut self, context: &egui::Context) -> Result<()> {
+        let server = self.server.trim().to_owned();
+        let guest = self.guest.trim().to_owned();
+        validate_login_name(&guest)?;
+        self.session = Some(Session::start(
+            context.clone(),
+            server,
+            guest,
+            std::mem::take(&mut self.password),
+            self.preferences,
+        )?);
+        self.guest = self.guest.trim().to_owned();
+        self.notice = None;
+        Ok(())
+    }
+
+    fn request(&self, request: Request) -> Result<()> {
+        self.session
+            .as_ref()
+            .context("connect to an XMage server first")?
+            .send(request)
+    }
+
+    fn end_session(&mut self, context: &egui::Context, error: Option<String>) {
+        self.session = None;
+        self.reconnect = None;
+        self.snapshot = None;
+        self.roster = None;
+        self.history = None;
+        self.lobby_chat = RoomChat::default();
+        self.page = LobbyPage::Tables;
+        self.waiting = None;
+        self.game = None;
+        self.tournament = None;
+        self.tournament_chat = RoomChat::default();
+        self.show_tournament = false;
+        self.sideboard = None;
+        self.leave_match = None;
+        self.dialog = None;
+        self.submitted = None;
+        self.busy = false;
+        self.disconnecting = false;
+        self.notice = error.map(|message| (message, true));
+        if self.close_after_disconnect {
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    pub fn intercept_close(&mut self, context: &egui::Context) {
+        if self.session.is_some() && context.input(|input| input.viewport().close_requested()) {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.reconnect.is_none()
+                && self
+                    .tournament
+                    .as_ref()
+                    .is_some_and(|event| event.start.player.is_some() && event.result.is_none())
+            {
+                self.leave_match = Some(LeaveMatch::CloseTournament);
+            } else if self.game.is_some() && self.reconnect.is_none() {
+                self.leave_match = Some(LeaveMatch::CloseWindow);
+            } else {
+                self.close_after_disconnect = true;
+                self.disconnect(context);
+            }
+        }
+    }
+
+    fn disconnect(&mut self, context: &egui::Context) {
+        if self.disconnecting {
+            return;
+        }
+        self.dialog = None;
+        self.disconnecting = true;
+        if let Err(error) = self.request(Request::Disconnect) {
+            self.end_session(context, Some(format!("{error:#}")));
+        }
+    }
+
+    pub fn poll(&mut self, context: &egui::Context, store: &Store) {
+        if let Some(job) = &self.account_job {
+            let result = match job.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => Some(Err(anyhow::anyhow!(
+                    "The account request ended unexpectedly."
+                ))),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                self.account_job = None;
+                if let Some(dialog) = &mut self.account {
+                    dialog.message = Some(match result {
+                        Ok(message) => (message.into(), false),
+                        Err(error) => (format!("{error:#}"), true),
+                    });
+                }
+            }
+        }
+        while let Some(session) = &self.session {
+            match session.next() {
+                Ok(Some(Event::Connected(snapshot))) => {
+                    self.snapshot = Some(snapshot);
+                    match store
+                        .save_server_profile(self.server.trim(), &self.guest)
+                        .and_then(|()| store.server_profiles())
+                    {
+                        Ok(profiles) => self.profiles = profiles,
+                        Err(error) => self.report(error.context("saving the server profile")),
+                    }
+                }
+                Ok(Some(Event::ConnectionLost(message))) => {
+                    self.busy = false;
+                    self.dialog = None;
+                    self.submitted = None;
+                    self.reconnect = Some(Reconnect {
+                        message,
+                        connecting: false,
+                    });
+                }
+                Ok(Some(Event::Reconnected)) => {
+                    self.reconnect = None;
+                    self.busy = false;
+                }
+                Ok(Some(Event::Tables(tables))) => {
+                    if let Some(snapshot) = &mut self.snapshot {
+                        snapshot.tables = tables;
+                    }
+                }
+                Ok(Some(Event::LobbyChatReady(ready))) => self.lobby_chat.ready = ready,
+                Ok(Some(Event::LobbyChat(event))) => self.lobby_chat.receive(event),
+                Ok(Some(Event::LobbyChatSent)) => {
+                    self.busy = false;
+                    self.lobby_chat.input.clear();
+                }
+                Ok(Some(Event::TableChat(event))) => {
+                    if let Some(waiting) = &mut self.waiting {
+                        waiting.chat.receive(event);
+                    }
+                }
+                Ok(Some(Event::TableChatSent)) => {
+                    self.busy = false;
+                    if let Some(waiting) = &mut self.waiting {
+                        waiting.chat.input.clear();
+                    }
+                }
+                Ok(Some(Event::SeatsReordered)) => self.busy = false,
+                Ok(Some(Event::Players(roster))) => {
+                    self.roster = Some(roster);
+                    self.busy = false;
+                }
+                Ok(Some(Event::History(history))) => {
+                    self.history = Some(history);
+                    self.busy = false;
+                }
+                Ok(Some(Event::Joined {
+                    seat,
+                    owner,
+                    chat_enabled,
+                })) => {
+                    self.busy = false;
+                    self.dialog = None;
+                    self.submitted = None;
+                    self.notice = None;
+                    self.waiting = Some(Waiting {
+                        joined: seat,
+                        owner,
+                        details: None,
+                        chat: RoomChat {
+                            ready: chat_enabled,
+                            ..RoomChat::default()
+                        },
+                    });
+                }
+                Ok(Some(Event::Seats(details))) => {
+                    if let Some(waiting) = &mut self.waiting
+                        && waiting.joined.table == details.table.id
+                    {
+                        waiting.details = Some(details);
+                    }
+                }
+                Ok(Some(Event::OpenTournament {
+                    start,
+                    chat_enabled,
+                })) => {
+                    self.waiting = None;
+                    if self
+                        .tournament
+                        .as_ref()
+                        .is_none_or(|event| event.start.id != start.id)
+                    {
+                        self.tournament = Some(TournamentScreen::new(start));
+                        self.tournament_chat = RoomChat::default();
+                    }
+                    self.tournament_chat.ready = chat_enabled;
+                    self.show_tournament = self.game.is_none();
+                    self.busy = false;
+                    self.notice = None;
+                }
+                Ok(Some(Event::TournamentView(view))) => {
+                    if let Some(event) = self
+                        .tournament
+                        .as_mut()
+                        .filter(|event| event.start.id == view.id)
+                    {
+                        event.view = Some(view);
+                    }
+                }
+                Ok(Some(Event::TournamentChat(event))) => self.tournament_chat.receive(event),
+                Ok(Some(Event::TournamentChatSent)) => {
+                    self.busy = false;
+                    self.tournament_chat.input.clear();
+                }
+                Ok(Some(Event::TournamentOver(result))) => {
+                    if let Some(event) = &mut self.tournament {
+                        event.result = Some(result);
+                        event.draft = None;
+                        event.limited = None;
+                        self.show_tournament = true;
+                        self.busy = false;
+                    }
+                }
+                Ok(Some(Event::ReturnToTournament)) => {
+                    self.game = None;
+                    self.sideboard = None;
+                    self.leave_match = None;
+                    self.show_tournament = true;
+                    self.busy = false;
+                    if self.close_after_disconnect {
+                        self.disconnect(context);
+                    }
+                }
+                Ok(Some(Event::OpenDraft(start))) => {
+                    if let Some(event) = &mut self.tournament {
+                        event.draft = Some(DraftScreen::new(start));
+                        self.show_tournament = true;
+                        self.busy = false;
+                    }
+                }
+                Ok(Some(Event::DraftProgress { view, deadline })) => {
+                    if let Some(draft) = self
+                        .tournament
+                        .as_mut()
+                        .and_then(|event| event.draft.as_mut())
+                    {
+                        draft.update(view, deadline);
+                    }
+                }
+                Ok(Some(Event::DraftPicked { position, picks })) => {
+                    if let Some(draft) = self
+                        .tournament
+                        .as_mut()
+                        .and_then(|event| event.draft.as_mut())
+                    {
+                        draft.picked(position, picks);
+                    }
+                    self.busy = false;
+                }
+                Ok(Some(Event::DraftOver)) => {
+                    if let Some(event) = &mut self.tournament {
+                        event.draft = None;
+                    }
+                    self.busy = false;
+                }
+                Ok(Some(Event::LimitedBuild {
+                    table,
+                    deadline,
+                    deck,
+                    sideboarding,
+                })) => {
+                    if let Some(event) = &mut self.tournament {
+                        event.draft = None;
+                        event.limited = Some(LimitedEditor::new(
+                            table,
+                            deadline,
+                            deck,
+                            sideboarding,
+                            store,
+                        ));
+                        self.show_tournament = true;
+                        self.busy = false;
+                    }
+                }
+                Ok(Some(Event::LimitedSubmitted(table))) => {
+                    if let Some(editor) = self
+                        .tournament
+                        .as_mut()
+                        .and_then(|event| event.limited.as_mut())
+                        .filter(|editor| editor.table == table)
+                    {
+                        editor.submitted = true;
+                    }
+                    self.busy = false;
+                }
+                Ok(Some(Event::OpenGame {
+                    start,
+                    chat_enabled,
+                    title,
+                })) => {
+                    let title = self
+                        .waiting
+                        .take()
+                        .and_then(|waiting| waiting.details)
+                        .map_or_else(
+                            || {
+                                title.unwrap_or_else(|| {
+                                    self.game
+                                        .as_ref()
+                                        .map_or_else(
+                                            || {
+                                                self.tournament
+                                                    .as_ref()
+                                                    .map_or("Match", TournamentScreen::title)
+                                            },
+                                            MatchPanel::title,
+                                        )
+                                        .to_owned()
+                                })
+                            },
+                            |details| details.table.display_name().to_owned(),
+                        );
+                    self.game = Some(MatchPanel::new(start, title, chat_enabled));
+                    if let Some(event) = &mut self.tournament {
+                        event.limited = None;
+                        event.draft = None;
+                    }
+                    self.show_tournament = false;
+                    self.sideboard = None;
+                    self.busy = false;
+                    self.notice = None;
+                }
+                Ok(Some(Event::Game(event))) => {
+                    if let Some(game) = &mut self.game {
+                        game.update(event);
+                    }
+                }
+                Ok(Some(Event::Answered(id))) => {
+                    self.busy = false;
+                    if let Some(game) = &mut self.game {
+                        game.answered(id);
+                    }
+                }
+                Ok(Some(Event::ActionSent(action))) => {
+                    self.busy = false;
+                    if let Some(game) = &mut self.game {
+                        game.action_sent(action);
+                    }
+                }
+                Ok(Some(Event::Rollback(request))) => {
+                    if let Some(game) = &mut self.game {
+                        game.receive_rollback(request);
+                    }
+                }
+                Ok(Some(Event::RollbackReplied(message_id))) => {
+                    self.busy = false;
+                    if let Some(game) = &mut self.game {
+                        game.rollback_replied(message_id);
+                    }
+                }
+                Ok(Some(Event::PreferencesSent)) => {
+                    self.busy = false;
+                }
+                Ok(Some(Event::ChatSent)) => {
+                    self.busy = false;
+                    if let Some(game) = &mut self.game {
+                        game.chat_sent();
+                    }
+                }
+                Ok(Some(Event::GameChat(event))) => {
+                    if let Some(game) = &mut self.game {
+                        game.receive_chat(event);
+                    }
+                }
+                Ok(Some(Event::Sideboard { deadline, deck })) => {
+                    self.sideboard = Some(Sideboard {
+                        original: deck.clone(),
+                        deck,
+                        deadline,
+                        submitted: false,
+                    });
+                }
+                Ok(Some(Event::SideboardSubmitted)) => {
+                    self.busy = false;
+                    if let Some(sideboard) = &mut self.sideboard {
+                        sideboard.submitted = true;
+                    }
+                }
+                Ok(Some(Event::Returned(message))) => {
+                    self.waiting = None;
+                    self.game = None;
+                    self.tournament = None;
+                    self.tournament_chat = RoomChat::default();
+                    self.show_tournament = false;
+                    self.sideboard = None;
+                    self.leave_match = None;
+                    self.busy = false;
+                    self.notice = message.map(|message| (message, false));
+                    if self.close_after_disconnect {
+                        self.disconnect(context);
+                    }
+                }
+                Ok(Some(Event::Rejected(message))) => {
+                    self.busy = false;
+                    self.close_after_disconnect = false;
+                    if !self.disconnecting {
+                        self.dialog = self.submitted.take();
+                    }
+                    self.notice = Some((message, true));
+                }
+                Ok(Some(Event::Notice(message))) => {
+                    if !self.notice.as_ref().is_some_and(|(_, error)| *error) {
+                        self.notice = Some((message, false));
+                    }
+                }
+                Ok(Some(Event::Ended(error))) => self.end_session(context, error),
+                Ok(None) => break,
+                Err(error) => self.end_session(context, Some(format!("{error:#}"))),
+            }
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    pub fn in_game(&self) -> bool {
+        self.game.is_some() && !self.show_tournament
+    }
+
+    pub fn in_tournament(&self) -> bool {
+        self.tournament.is_some()
+    }
+
+    fn run_action(&mut self, request: Request) -> bool {
+        match self.request(request) {
+            Ok(()) => {
+                self.busy = true;
+                self.notice = None;
+                true
+            }
+            Err(error) => {
+                self.report(error);
+                false
+            }
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, store: &Store) {
+        if let Some(reconnect) = &mut self.reconnect {
+            ui.heading("Connection lost");
+            ui.label(&reconnect.message);
+            let (retry, disconnect) = ui
+                .horizontal(|ui| {
+                    let retry = ui
+                        .add_enabled(
+                            !reconnect.connecting && !self.disconnecting,
+                            egui::Button::new("Reconnect"),
+                        )
+                        .clicked();
+                    if reconnect.connecting || self.disconnecting {
+                        ui.spinner();
+                    }
+                    let disconnect = ui
+                        .add_enabled(!self.disconnecting, egui::Button::new("Disconnect"))
+                        .clicked();
+                    (retry, disconnect)
+                })
+                .inner;
+            if retry {
+                match self.request(Request::Reconnect) {
+                    Ok(()) => {
+                        if let Some(reconnect) = &mut self.reconnect {
+                            reconnect.connecting = true;
+                        }
+                    }
+                    Err(error) => self.end_session(ui.ctx(), Some(format!("{error:#}"))),
+                }
+            } else if disconnect {
+                self.disconnect(ui.ctx());
+            }
+            return;
+        }
+        if self.tournament.is_some()
+            && (self.show_tournament || self.game.is_none())
+            && self.sideboard.is_none()
+        {
+            self.show_tournament_panel(ui, store);
+            return;
+        }
+        if let Some(sideboard) = &mut self.sideboard {
+            if let Some((message, error)) = &self.notice {
+                let color = if *error {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.colored_label(color, message);
+            }
+            let action = sideboard.show(ui, self.busy);
+            match action {
+                Ok(Some(Request::QuitMatch)) => self.leave_match = Some(LeaveMatch::ToLobby),
+                Ok(Some(request)) => {
+                    self.run_action(request);
+                }
+                Ok(None) => {}
+                Err(error) => self.report(error),
+            }
+            return;
+        }
+        if let Some(game) = &mut self.game {
+            if self.tournament.is_some() && ui.button("Tournament standings").clicked() {
+                self.show_tournament = true;
+                ui.ctx().request_repaint();
+            }
+            if let Some((message, error)) = &self.notice {
+                ui.colored_label(
+                    if *error {
+                        ui.visuals().error_fg_color
+                    } else {
+                        ui.visuals().text_color()
+                    },
+                    message,
+                );
+            }
+            let watching = game.watching();
+            match game.show(ui, self.busy, self.preferences, store) {
+                Some(MatchAction::Leave) if watching => {
+                    self.run_action(Request::QuitMatch);
+                }
+                Some(MatchAction::Leave) => self.leave_match = Some(LeaveMatch::ToLobby),
+                Some(MatchAction::Answer { message_id, answer }) => {
+                    self.run_action(Request::Answer { message_id, answer });
+                }
+                Some(MatchAction::Player(action)) => {
+                    self.run_action(Request::GameAction(action));
+                }
+                Some(MatchAction::Rollback {
+                    message_id,
+                    approved,
+                }) => {
+                    self.run_action(Request::ReplyRollback {
+                        message_id,
+                        approved,
+                    });
+                }
+                Some(MatchAction::Preferences(preferences)) => {
+                    match store.save_game_preferences(preferences) {
+                        Ok(()) => {
+                            self.preferences = preferences;
+                            self.run_action(Request::GamePreferences(preferences));
+                        }
+                        Err(error) => self.report(error),
+                    }
+                }
+                Some(MatchAction::Chat(message)) => {
+                    self.run_action(Request::GameChat(message));
+                }
+                None => {}
+            }
+            return;
+        }
+
+        let title = if self.waiting() {
+            "Waiting room"
+        } else {
+            "Lobby"
+        };
+        ui.label(RichText::new(title).size(29.0).strong());
+        ui.add_space(9.0);
+        if let Some((notice, error)) = &self.notice
+            && self.dialog.is_none()
+        {
+            let color = if *error {
+                ui.visuals().error_fg_color
+            } else {
+                ui.visuals().text_color()
+            };
+            ui.label(RichText::new(notice).color(color));
+            ui.add_space(7.0);
+        }
+        if self.disconnecting {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Disconnecting…");
+            });
+            return;
+        }
+        if self.snapshot.is_none() {
+            self.show_connection(ui);
+            return;
+        }
+        let mut disconnect = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&self.guest).strong());
+            ui.weak(format!("connected to {}", self.server.trim()));
+            disconnect = ui
+                .add_enabled(!self.busy, egui::Button::new("Disconnect"))
+                .clicked();
+            if self.busy {
+                ui.spinner();
+                ui.weak("Waiting for XMage…");
+            }
+        });
+        if disconnect {
+            self.disconnect(ui.ctx());
+            return;
+        }
+        ui.add_space(15.0);
+        if self.waiting.is_some() {
+            self.show_waiting(ui);
+        } else {
+            let previous = self.page;
+            ui.horizontal_wrapped(|ui| {
+                for (page, label) in [
+                    (LobbyPage::Tables, "Tables"),
+                    (LobbyPage::Chat, "Lobby chat"),
+                    (LobbyPage::Players, "Players"),
+                    (LobbyPage::History, "Match history"),
+                ] {
+                    ui.selectable_value(&mut self.page, page, label);
+                }
+            });
+            ui.add_space(6.0);
+            match self.page {
+                LobbyPage::Tables => self.show_tables(ui, store),
+                LobbyPage::Chat => self.show_lobby_chat(ui),
+                LobbyPage::Players => self.show_players(ui, previous != self.page),
+                LobbyPage::History => self.show_history(ui, previous != self.page),
+            }
+        }
+    }
+
+    fn show_tournament_panel(&mut self, ui: &mut egui::Ui, store: &Store) {
+        let event = self
+            .tournament
+            .as_mut()
+            .expect("tournament screen has a session");
+        if self.game.is_some() && !event.in_activity() && ui.button("Back to match").clicked() {
+            self.show_tournament = false;
+            ui.ctx().request_repaint();
+        }
+        if let Some((message, error)) = &self.notice {
+            ui.colored_label(
+                if *error {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().text_color()
+                },
+                message,
+            );
+        }
+        let activity = event.in_activity();
+        let request = event.show(ui, self.busy, store, self.game.is_none());
+        let chat = if !activity && self.tournament_chat.ready {
+            ui.separator();
+            ui.strong("Tournament chat");
+            self.tournament_chat
+                .show(
+                    ui,
+                    "tournament-chat",
+                    "Message to this tournament",
+                    self.busy,
+                )
+                .map(Request::TournamentChat)
+        } else {
+            None
+        };
+        match request.map(|request| request.or(chat)) {
+            Ok(Some(request @ (Request::SaveLimitedDeck { .. } | Request::RefreshTournament))) => {
+                if let Err(error) = self.request(request) {
+                    self.report(error);
+                }
+            }
+            Ok(Some(request)) => {
+                self.run_action(request);
+            }
+            Ok(None) => {}
+            Err(error) => self.report(error),
+        }
+    }
+
+    fn show_lobby_chat(&mut self, ui: &mut egui::Ui) {
+        if let Some(message) = self
+            .lobby_chat
+            .show(ui, "lobby-chat", "Lobby message", self.busy)
+        {
+            self.run_action(Request::LobbyChat(message));
+        }
+    }
+
+    fn show_players(&mut self, ui: &mut egui::Ui, opened: bool) {
+        let refresh = ui
+            .horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.player_search)
+                        .hint_text("Find a player")
+                        .char_limit(100),
+                );
+                ui.add_enabled(!self.busy, egui::Button::new("Refresh players"))
+                    .clicked()
+            })
+            .inner;
+        if (refresh || (opened && self.roster.is_none())) && !self.busy {
+            self.run_action(Request::RefreshPlayers);
+        }
+        let Some(roster) = &self.roster else { return };
+        ui.weak(format!(
+            "{} players · {} active games",
+            roster.players.len(),
+            roster.active_games
+        ));
+        let query = self.player_search.trim().to_lowercase();
+        egui::Grid::new("room-players")
+            .striped(true)
+            .show(ui, |ui| {
+                for heading in ["Player", "Activity", "Constructed", "Limited"] {
+                    ui.strong(heading);
+                }
+                ui.end_row();
+                for player in roster
+                    .players
+                    .iter()
+                    .filter(|player| player.name.to_lowercase().contains(&query))
+                {
+                    ui.label(&player.name).on_hover_text(format!(
+                        "Matches · {}\nTournaments · {}",
+                        player.match_history, player.tournament_history
+                    ));
+                    ui.label(&player.activity);
+                    ui.label(if player.constructed_rating > 0 {
+                        player.constructed_rating.to_string()
+                    } else {
+                        "—".into()
+                    });
+                    ui.label(if player.limited_rating > 0 {
+                        player.limited_rating.to_string()
+                    } else {
+                        "—".into()
+                    });
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn show_history(&mut self, ui: &mut egui::Ui, opened: bool) {
+        let refresh = ui
+            .horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.history_search)
+                        .hint_text("Find a match or player")
+                        .char_limit(100),
+                );
+                ui.add_enabled(!self.busy, egui::Button::new("Refresh history"))
+                    .clicked()
+            })
+            .inner;
+        if (refresh || (opened && self.history.is_none())) && !self.busy {
+            self.run_action(Request::RefreshHistory);
+        }
+        let Some(history) = &self.history else { return };
+        let query = self.history_search.trim().to_lowercase();
+        let matches = history.iter().filter(|entry| {
+            [&entry.name, &entry.players, &entry.format, &entry.mode]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&query))
+        });
+        if matches.clone().next().is_none() {
+            ui.weak("No finished matches found.");
+        }
+        let width = ui.available_width();
+        egui::Grid::new("match-history")
+            .striped(true)
+            .show(ui, |ui| {
+                for heading in ["Match", "Format and mode", "Result"] {
+                    ui.strong(heading);
+                }
+                ui.end_row();
+                for entry in matches {
+                    grid_label(
+                        ui,
+                        if entry.name.is_empty() {
+                            "Unnamed match"
+                        } else {
+                            &entry.name
+                        },
+                        (width * 0.24).max(100.0),
+                    )
+                    .on_hover_text(&entry.players);
+                    grid_label(
+                        ui,
+                        &format!(
+                            "{} · {}{}",
+                            entry.format,
+                            entry.mode,
+                            if entry.rated { " · Rated" } else { "" }
+                        ),
+                        (width * 0.33).max(125.0),
+                    )
+                    .on_hover_text(format!("{} · {}", entry.format, entry.mode));
+                    grid_label(ui, &entry.result, (width * 0.37).max(130.0))
+                        .on_hover_text(&entry.result);
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn show_connection(&mut self, ui: &mut egui::Ui) {
+        ui.weak("Connect to an XMage 1.4.63-V2 server.");
+        ui.add_space(12.0);
+        let mut connect = false;
+        const INPUT_WIDTH: f32 = 320.0;
+        ui.add_enabled_ui(self.session.is_none(), |ui| {
+            if !self.profiles.is_empty() {
+                egui::ComboBox::from_id_salt("recent-servers")
+                    .selected_text("Recent servers")
+                    .width(INPUT_WIDTH)
+                    .show_ui(ui, |ui| {
+                        for profile in &self.profiles {
+                            if ui
+                                .selectable_label(
+                                    profile.server.eq_ignore_ascii_case(&self.server),
+                                    &profile.server,
+                                )
+                                .clicked()
+                            {
+                                self.server.clone_from(&profile.server);
+                                self.guest.clone_from(&profile.username);
+                                self.password.clear();
+                            }
+                        }
+                    });
+            }
+            ui.label("Server");
+            let address = ui.add(
+                egui::TextEdit::singleline(&mut self.server)
+                    .background_color(INPUT)
+                    .hint_text("Host and port")
+                    .desired_width(INPUT_WIDTH)
+                    .char_limit(256),
+            );
+            if address.changed() {
+                self.password.clear();
+            }
+            ui.add_space(7.0);
+            ui.label("Username");
+            let name = ui.add(
+                egui::TextEdit::singleline(&mut self.guest)
+                    .background_color(INPUT)
+                    .hint_text("Account or guest name")
+                    .desired_width(INPUT_WIDTH)
+                    .char_limit(249),
+            );
+            ui.add_space(7.0);
+            ui.label("Password");
+            let password = ui.add(
+                egui::TextEdit::singleline(&mut self.password)
+                    .background_color(INPUT)
+                    .password(true)
+                    .hint_text("Leave empty for guest sign-in")
+                    .desired_width(INPUT_WIDTH)
+                    .char_limit(250),
+            );
+            ui.add_space(10.0);
+            let button = ui.add_enabled(
+                !self.server.trim().is_empty() && !self.guest.trim().is_empty(),
+                egui::Button::new(if self.password.is_empty() {
+                    "Connect as guest"
+                } else {
+                    "Sign in"
+                }),
+            );
+            connect = button.clicked()
+                || (button.enabled()
+                    && (name.lost_focus() || password.lost_focus())
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+            ui.horizontal(|ui| {
+                for (label, register) in [("Create account", true), ("Reset password", false)] {
+                    if ui
+                        .add_enabled(!self.server.trim().is_empty(), egui::Button::new(label))
+                        .clicked()
+                    {
+                        self.account = Some(AccountDialog {
+                            register,
+                            username: self.guest.clone(),
+                            email: String::new(),
+                            code: String::new(),
+                            password: String::new(),
+                            confirmation: String::new(),
+                            message: None,
+                        });
+                    }
+                }
+            });
+        });
+        if self.session.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Connecting…");
+                if ui.button("Cancel").clicked() {
+                    self.disconnect(ui.ctx());
+                }
+            });
+        }
+        if connect && let Err(error) = self.connect(ui.ctx()) {
+            self.report(error);
+        }
+        self.show_account(ui.ctx());
+    }
+
+    fn show_account(&mut self, context: &egui::Context) {
+        let Some(dialog) = &mut self.account else {
+            return;
+        };
+        let pending = self.account_job.is_some();
+        let mut action = None;
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("xmage-account")).show(context, |ui| {
+            ui.heading(if dialog.register {
+                "Create XMage account"
+            } else {
+                "Reset XMage password"
+            });
+            ui.weak(self.server.trim());
+            ui.add_enabled_ui(!pending, |ui| {
+                if dialog.register {
+                    ui.label("Username");
+                    ui.add(egui::TextEdit::singleline(&mut dialog.username).char_limit(249));
+                }
+                ui.label("Email address");
+                ui.add(egui::TextEdit::singleline(&mut dialog.email).char_limit(250));
+                let email = dialog.email.trim();
+                let email_ready = email
+                    .split_once('@')
+                    .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty())
+                    && !email.contains(char::is_whitespace);
+                if dialog.register {
+                    if ui
+                        .add_enabled(
+                            email_ready && validate_login_name(dialog.username.trim()).is_ok(),
+                            egui::Button::new("Register and email initial password"),
+                        )
+                        .clicked()
+                    {
+                        action = Some((
+                            AccountAction::Register {
+                                username: dialog.username.trim().to_owned(),
+                                email: email.to_owned(),
+                            },
+                            "Account created. Check your email for the initial password.",
+                        ));
+                    }
+                } else {
+                    if ui
+                        .add_enabled(email_ready, egui::Button::new("Email reset code"))
+                        .clicked()
+                    {
+                        action = Some((
+                            AccountAction::SendResetCode {
+                                email: email.to_owned(),
+                            },
+                            "Reset code requested. Check your email.",
+                        ));
+                    }
+                    ui.label("Reset code");
+                    ui.add(egui::TextEdit::singleline(&mut dialog.code).char_limit(6));
+                    ui.label("New password");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dialog.password)
+                            .password(true)
+                            .char_limit(100),
+                    );
+                    ui.label("Confirm password");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dialog.confirmation)
+                            .password(true)
+                            .char_limit(100),
+                    );
+                    let code = dialog.code.trim();
+                    let same =
+                        !dialog.password.is_empty() && dialog.password == dialog.confirmation;
+                    if !dialog.confirmation.is_empty() && !same {
+                        ui.weak("The passwords must match.");
+                    }
+                    if ui
+                        .add_enabled(
+                            email_ready
+                                && same
+                                && code.len() == 6
+                                && code.bytes().all(|byte| byte.is_ascii_digit()),
+                            egui::Button::new("Reset password"),
+                        )
+                        .clicked()
+                    {
+                        action = Some((
+                            AccountAction::ResetPassword {
+                                email: email.to_owned(),
+                                code: code.to_owned(),
+                                password: std::mem::take(&mut dialog.password),
+                            },
+                            "Password reset. Sign in with the new password.",
+                        ));
+                        dialog.confirmation.clear();
+                        dialog.code.clear();
+                    }
+                }
+            });
+            if let Some((message, error)) = &dialog.message {
+                ui.colored_label(
+                    if *error {
+                        ui.visuals().error_fg_color
+                    } else {
+                        ui.visuals().text_color()
+                    },
+                    message,
+                );
+            }
+            if pending {
+                ui.spinner();
+            } else {
+                close = ui.button("Close").clicked();
+            }
+        });
+        if close || (!pending && response.should_close()) {
+            self.account = None;
+        } else if let Some((action, success)) = action {
+            dialog.message = None;
+            let server = self.server.trim().to_owned();
+            let repaint = context.clone();
+            let (send, receive) = mpsc::channel();
+            match thread::Builder::new()
+                .name("xmage-account".into())
+                .spawn(move || {
+                    let _ = send.send(perform_account_action(&server, action).map(|()| success));
+                    repaint.request_repaint();
+                }) {
+                Ok(_) => self.account_job = Some(receive),
+                Err(error) => dialog.message = Some((error.to_string(), true)),
+            }
+        }
+    }
+
+    fn show_tables(&mut self, ui: &mut egui::Ui, store: &Store) {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .expect("connected lobby has a snapshot");
+        let mut create = false;
+        let mut create_tournament = false;
+        let mut refresh = false;
+        ui.horizontal_wrapped(|ui| {
+            create = ui
+                .add_enabled(
+                    !self.busy
+                        && !snapshot.game_modes.is_empty()
+                        && !snapshot.deck_formats.is_empty(),
+                    egui::Button::new("Create match"),
+                )
+                .clicked();
+            create_tournament = ui
+                .add_enabled(
+                    !self.busy
+                        && snapshot
+                            .tournament_modes
+                            .iter()
+                            .any(|mode| !mode.custom_boosters),
+                    egui::Button::new("Create tournament"),
+                )
+                .clicked();
+            refresh = ui
+                .add_enabled(!self.busy, egui::Button::new("Refresh"))
+                .clicked();
+            ui.checkbox(&mut self.only_open, "Open seats only");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .background_color(INPUT)
+                    .hint_text("Find a table or format")
+                    .desired_width(210.0)
+                    .char_limit(100),
+            );
+        });
+        ui.add_space(10.0);
+        let mut join = None;
+        let mut watch = None;
+        let query = self.query.trim().to_lowercase();
+        let tables = snapshot.tables.iter().filter(|table| {
+            (!self.only_open || table.can_join())
+                && (query.is_empty()
+                    || [
+                        table.display_name(),
+                        &table.controller,
+                        &table.deck_format,
+                        &table.game_mode,
+                    ]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&query)))
+        });
+        if tables.clone().next().is_none() {
+            let message = if !query.is_empty() {
+                "No tables match your search."
+            } else if self.only_open {
+                "No tables with open seats."
+            } else {
+                "No tables in the main lobby."
+            };
+            ui.label(message);
+        } else {
+            let width = ui.available_width();
+            let format_width = (width * 0.22).clamp(125.0, 245.0);
+            let mode_width = (width * 0.24).clamp(140.0, 270.0);
+            let name_width = (width - format_width - mode_width - 267.0).max(100.0);
+            egui::Grid::new("lobby-tables")
+                .striped(true)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    for label in ["Table", "Format", "Game mode", "Seats", "Status", ""] {
+                        ui.label(RichText::new(label).strong());
+                    }
+                    ui.end_row();
+                    for table in tables {
+                        let name = format!(
+                            "{}{}",
+                            table.display_name(),
+                            if table.passworded { " · Private" } else { "" }
+                        );
+                        grid_label(ui, &name, name_width)
+                            .on_hover_text(format!("{name}\nHost · {}", table.controller));
+                        grid_label(ui, &table.deck_format, format_width)
+                            .on_hover_text(&table.deck_format);
+                        grid_label(ui, &table.game_mode, mode_width)
+                            .on_hover_text(&table.game_mode);
+                        ui.label(format!("{}/{}", table.occupied_seats, table.total_seats));
+                        grid_label(ui, table.status_label(), 118.0);
+                        let selected = ui
+                            .push_id(table.id, |ui| {
+                                if table.can_join() || table.can_watch() {
+                                    let label = if table.can_join() { "Join" } else { "Watch" };
+                                    ui.add_enabled(!self.busy, egui::Button::new(label))
+                                        .clicked()
+                                } else {
+                                    ui.label("");
+                                    false
+                                }
+                            })
+                            .inner;
+                        if selected {
+                            if table.can_join() {
+                                join = Some(table.clone());
+                            } else {
+                                watch = Some(table.id);
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+
+        if let Some(table) = watch {
+            self.run_action(Request::WatchMatch(table));
+            return;
+        }
+        let dialog = if create_tournament {
+            let Some(mode) = snapshot
+                .tournament_modes
+                .iter()
+                .find(|mode| mode.name == "Booster Draft Elimination")
+                .or_else(|| {
+                    snapshot
+                        .tournament_modes
+                        .iter()
+                        .find(|mode| !mode.custom_boosters)
+                })
+                .cloned()
+            else {
+                return;
+            };
+            (|| {
+                let deck_format = snapshot
+                    .deck_formats
+                    .iter()
+                    .find(|format| format.as_str() == "Constructed - Modern")
+                    .or_else(|| snapshot.deck_formats.first())
+                    .cloned()
+                    .unwrap_or_default();
+                let options = Box::new(TournamentOptions {
+                    name: String::new(),
+                    seats: mode.min_seats,
+                    password: String::new(),
+                    rounds: 2,
+                    packs: vec!["DOM".into(); mode.boosters],
+                    mode,
+                    cube: snapshot.cubes.first().cloned().unwrap_or_default(),
+                    construction_minutes: 10,
+                    timing: DraftTiming::Regular,
+                    match_rules: MatchOptions {
+                        name: String::new(),
+                        game_mode: "Two Player Duel".into(),
+                        deck_format,
+                        seats: 2,
+                        password: String::new(),
+                        attack: Attack::Multiple,
+                        range: Range::All,
+                        wins: 2,
+                        spectators: true,
+                        rollbacks: true,
+                        rules: MatchRules::default(),
+                        computers: Vec::new(),
+                    },
+                });
+                Ok(Some(Dialog::CreateTournament {
+                    options,
+                    decks: DeckPicker::new(store)?,
+                    sets: store.catalogue_sets()?,
+                    set_search: String::new(),
+                }))
+            })()
+        } else if create {
+            let Some(mode) = snapshot.game_modes.first() else {
+                return;
+            };
+            let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+            DeckPicker::new(store).map(|decks| {
+                Some(Dialog::Create {
+                    decks,
+                    computers: Vec::new(),
+                    options: MatchOptions {
+                        name: String::new(),
+                        game_mode: mode.name.clone(),
+                        deck_format: format,
+                        seats: mode.min_seats,
+                        password: String::new(),
+                        attack: Attack::Multiple,
+                        range: Range::All,
+                        wins: 2,
+                        spectators: true,
+                        rollbacks: true,
+                        rules: MatchRules::default(),
+                        computers: Vec::new(),
+                    },
+                })
+            })
+        } else if let Some(table) = join {
+            DeckPicker::new(store).map(|decks| {
+                Some(Dialog::Join {
+                    table,
+                    decks,
+                    password: String::new(),
+                })
+            })
+        } else if refresh {
+            self.request(Request::Refresh).map(|()| None)
+        } else {
+            return;
+        };
+        match dialog {
+            Ok(dialog) => self.dialog = dialog,
+            Err(error) => self.report(error),
+        }
+    }
+
+    fn show_waiting(&mut self, ui: &mut egui::Ui) {
+        let mut swap = None;
+        let waiting = self
+            .waiting
+            .as_mut()
+            .expect("waiting screen has a confirmed table");
+        if let Some(details) = &waiting.details {
+            let table = &details.table;
+            ui.label(RichText::new(table.display_name()).size(22.0).strong());
+            ui.weak(format!("{} · {}", table.game_mode, table.deck_format));
+            ui.add_space(9.0);
+            ui.label(format!(
+                "{} of {} seats filled · {}",
+                table.occupied_seats,
+                table.total_seats,
+                table.status_label()
+            ));
+            ui.add_space(8.0);
+            for (index, player) in details.players.iter().enumerate() {
+                let player = player.as_deref().unwrap_or("Open seat");
+                let you = if player.eq_ignore_ascii_case(&self.guest) {
+                    " (you)"
+                } else {
+                    ""
+                };
+                ui.push_id(index, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Seat {}    {player}{you}", index + 1));
+                        if waiting.owner && table.is_waiting() {
+                            for (label, neighbor) in [
+                                ("↑", index.checked_sub(1)),
+                                (
+                                    "↓",
+                                    (index + 1 < details.players.len()).then_some(index + 1),
+                                ),
+                            ] {
+                                if ui
+                                    .add_enabled(
+                                        !self.busy && neighbor.is_some(),
+                                        egui::Button::new(label),
+                                    )
+                                    .on_hover_text("Move seat")
+                                    .clicked()
+                                    && let Some(neighbor) = neighbor
+                                {
+                                    swap = Some(Request::SwapSeats {
+                                        first: index as i32,
+                                        second: neighbor as i32,
+                                    });
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+            ui.add_space(8.0);
+            if !table.is_waiting() {
+                ui.weak(if waiting.joined.tournament {
+                    "Waiting for the tournament to open…"
+                } else {
+                    "Waiting for the game to open…"
+                });
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading seats…");
+            });
+        }
+        ui.weak("Seat confirmed by XMage").on_hover_text(format!(
+            "JOINED_TABLE #{}\n{}",
+            waiting.joined.message_id, waiting.joined.table,
+        ));
+        ui.add_space(10.0);
+        let can_leave = waiting
+            .details
+            .as_ref()
+            .is_none_or(|details| details.table.is_waiting());
+        let can_start = waiting
+            .details
+            .as_ref()
+            .is_some_and(|details| details.table.state == "READY TO START");
+        let request = ui
+            .horizontal(|ui| {
+                if waiting.owner
+                    && ui
+                        .add_enabled(
+                            !self.busy && can_start,
+                            egui::Button::new(if waiting.joined.tournament {
+                                "Start tournament"
+                            } else {
+                                "Start match"
+                            }),
+                        )
+                        .clicked()
+                {
+                    Some(Request::StartMatch)
+                } else if ui
+                    .add_enabled(!self.busy && can_leave, egui::Button::new("Leave table"))
+                    .clicked()
+                {
+                    Some(Request::Leave)
+                } else {
+                    None
+                }
+            })
+            .inner;
+        let chat = if waiting.chat.ready {
+            ui.separator();
+            ui.strong("Waiting room chat");
+            waiting
+                .chat
+                .show(ui, "waiting-chat", "Message to this table", self.busy)
+                .map(Request::TableChat)
+        } else {
+            None
+        };
+        if let Some(request) = request.or(swap).or(chat) {
+            self.run_action(request);
+        }
+    }
+
+    pub fn show_dialog(&mut self, context: &egui::Context, store: &Store) {
+        if let Some(intent) = self.leave_match.take() {
+            let watching = self.game.as_ref().is_some_and(MatchPanel::watching);
+            let tournament = matches!(intent, LeaveMatch::CloseTournament);
+            let dialog = egui::Modal::new(egui::Id::new("leave-live-match")).show(context, |ui| {
+                ui.heading(if tournament {
+                    "Withdraw and close?"
+                } else if watching {
+                    "Stop watching?"
+                } else {
+                    "Leave this match?"
+                });
+                if tournament {
+                    ui.label("XMage will remove you from the tournament and any current pairing.");
+                } else if !watching {
+                    ui.label("XMage can record leaving an active match as a loss.");
+                }
+                ui.horizontal(|ui| {
+                    (
+                        ui.button("Cancel").clicked(),
+                        ui.button(if tournament {
+                            "Withdraw and close"
+                        } else if watching {
+                            "Stop watching"
+                        } else {
+                            "Leave match"
+                        })
+                        .clicked(),
+                    )
+                })
+                .inner
+            });
+            if dialog.inner.1 {
+                let close = matches!(
+                    intent,
+                    LeaveMatch::CloseWindow | LeaveMatch::CloseTournament
+                );
+                let request = if tournament {
+                    Request::QuitTournament
+                } else {
+                    Request::QuitMatch
+                };
+                if self.run_action(request) {
+                    self.close_after_disconnect = close;
+                }
+            } else if !dialog.inner.0 && !dialog.should_close() {
+                self.leave_match = Some(intent);
+            }
+            return;
+        }
+        let (Some(mut dialog), Some(snapshot)) = (self.dialog.take(), &self.snapshot) else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::new("match-form")).show(context, |ui| {
+            ui.set_width(510.0);
+            let (ready, submit_label) = match &mut dialog {
+                Dialog::Create {
+                    options,
+                    decks,
+                    computers,
+                } => {
+                    ui.heading("Create match");
+                    egui::ScrollArea::vertical()
+                        .max_height((context.content_rect().height() - 130.0).max(200.0))
+                        .show(ui, |ui| {
+                            create_fields(ui, snapshot, options);
+                            ui.label("Saved deck");
+                            decks.show(ui);
+                            computer_fields(ui, snapshot, options.seats, decks, computers);
+                        });
+                    (
+                        !options.name.trim().is_empty() && !decks.decks.is_empty(),
+                        "Create and join",
+                    )
+                }
+                Dialog::CreateTournament {
+                    options,
+                    decks,
+                    sets,
+                    set_search,
+                } => {
+                    ui.heading("Create tournament");
+                    egui::ScrollArea::vertical()
+                        .max_height((context.content_rect().height() - 130.0).max(200.0))
+                        .show(ui, |ui| {
+                            tournament_fields(ui, snapshot, options, decks, sets, set_search);
+                        });
+                    let limited_ready = if options.mode.cube {
+                        !options.cube.is_empty()
+                    } else {
+                        options.packs.len() == options.mode.boosters
+                            && options.packs.iter().all(|code| !code.trim().is_empty())
+                    };
+                    (
+                        !options.name.trim().is_empty()
+                            && if options.mode.limited {
+                                limited_ready
+                            } else {
+                                !decks.decks.is_empty()
+                            },
+                        "Create and join",
+                    )
+                }
+                Dialog::Join {
+                    table,
+                    password,
+                    decks,
+                } => {
+                    ui.heading(format!("Join {}", table.display_name()));
+                    ui.weak(format!("{} · {}", table.game_mode, table.deck_format));
+                    ui.add_space(6.0);
+                    let supplies_pool = table.tournament && table.limited;
+                    if supplies_pool {
+                        ui.label(
+                            "XMage supplies the cards. Build your deck after the event starts.",
+                        );
+                    } else {
+                        ui.label("Saved deck");
+                        decks.show(ui);
+                    }
+                    if table.passworded {
+                        password_field(ui, "Table password", password);
+                    }
+                    (
+                        (supplies_pool || !decks.decks.is_empty())
+                            && (!table.passworded || !password.is_empty()),
+                        if table.tournament {
+                            "Join tournament"
+                        } else {
+                            "Join with deck"
+                        },
+                    )
+                }
+            };
+            if let Some((error, true)) = &self.notice {
+                egui::ScrollArea::vertical()
+                    .id_salt("match-rejection")
+                    .max_height(140.0)
+                    .show(ui, |ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    });
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                (
+                    ui.add_enabled(ready, egui::Button::new(submit_label))
+                        .clicked(),
+                    ui.button("Cancel").clicked(),
+                )
+            })
+            .inner
+        });
+        if modal.inner.1 || modal.should_close() {
+            self.notice = None;
+            return;
+        }
+        if modal.inner.0 {
+            let request = match &dialog {
+                Dialog::Create {
+                    options,
+                    decks,
+                    computers,
+                } => (|| {
+                    let mut options = options.clone();
+                    options.computers = computers
+                        .iter()
+                        .map(|computer| {
+                            Ok(ComputerSeat {
+                                kind: computer.kind,
+                                skill: computer.skill,
+                                deck: decks.load_index(store, computer.deck_index)?,
+                            })
+                        })
+                        .collect::<Result<_>>()?;
+                    Ok(Request::Create(options, decks.load(store)?))
+                })(),
+                Dialog::CreateTournament { options, decks, .. } => (|| {
+                    let mut options = options.clone();
+                    let deck = if options.mode.limited {
+                        options.match_rules.game_mode = "Two Player Duel".into();
+                        options.match_rules.deck_format = "Limited".into();
+                        for code in &mut options.packs {
+                            *code = code.trim().to_ascii_uppercase();
+                        }
+                        None
+                    } else {
+                        options.packs.clear();
+                        Some(decks.load(store)?)
+                    };
+                    Ok(Request::CreateTournament(options, deck))
+                })(),
+                Dialog::Join {
+                    table,
+                    password,
+                    decks,
+                } => {
+                    if table.tournament {
+                        let deck = if table.limited {
+                            Ok(None)
+                        } else {
+                            decks.load(store).map(Some)
+                        };
+                        deck.map(|deck| Request::JoinTournament {
+                            table: table.id,
+                            password: password.clone(),
+                            deck,
+                        })
+                    } else {
+                        decks.load(store).map(|deck| Request::Join {
+                            table: table.id,
+                            password: password.clone(),
+                            deck,
+                        })
+                    }
+                }
+            };
+            match request.and_then(|request| self.request(request)) {
+                Ok(()) => {
+                    self.notice = None;
+                    self.busy = true;
+                    self.submitted = Some(dialog);
+                }
+                Err(error) => {
+                    self.report(error);
+                    self.dialog = Some(dialog);
+                }
+            }
+        } else {
+            self.dialog = Some(dialog);
+        }
+    }
+}
+
+fn grid_label(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 25.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(text).truncate())
+        },
+    )
+    .inner
+}
+
+fn tournament_fields(
+    ui: &mut egui::Ui,
+    snapshot: &LobbySnapshot,
+    options: &mut TournamentOptions,
+    decks: &mut DeckPicker,
+    sets: &[(String, String)],
+    set_search: &mut String,
+) {
+    ui.label("Tournament name");
+    ui.add(
+        egui::TextEdit::singleline(&mut options.name)
+            .background_color(INPUT)
+            .char_limit(80),
+    );
+    ui.label("Tournament type");
+    egui::ComboBox::from_id_salt("tournament-type")
+        .width(300.0)
+        .selected_text(&options.mode.name)
+        .show_ui(ui, |ui| {
+            for mode in snapshot
+                .tournament_modes
+                .iter()
+                .filter(|mode| !mode.custom_boosters)
+            {
+                if ui
+                    .selectable_label(mode.name == options.mode.name, &mode.name)
+                    .clicked()
+                {
+                    options.mode = mode.clone();
+                }
+            }
+        });
+    options.seats = options
+        .seats
+        .clamp(options.mode.min_seats, options.mode.max_seats);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Seats");
+        ui.add(
+            egui::DragValue::new(&mut options.seats)
+                .range(options.mode.min_seats..=options.mode.max_seats),
+        );
+        ui.weak(format!(
+            "{}–{}",
+            options.mode.min_seats, options.mode.max_seats
+        ));
+        if !options.mode.elimination {
+            ui.label("Swiss rounds");
+            ui.add(egui::DragValue::new(&mut options.rounds).range(2..=10));
+        }
+    });
+    if options.mode.limited {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Deck-building time");
+            ui.add(
+                egui::DragValue::new(&mut options.construction_minutes)
+                    .range(6..=30)
+                    .suffix(" min"),
+            );
+            if options.mode.draft {
+                ui.label("Pick timer");
+                egui::ComboBox::from_id_salt("draft-timing")
+                    .selected_text(options.timing.label())
+                    .show_ui(ui, |ui| {
+                        for option in DraftTiming::ALL {
+                            ui.selectable_value(&mut options.timing, option, option.label());
+                        }
+                    });
+            }
+        });
+        if options.mode.cube {
+            options.packs.clear();
+            ui.label("Cube");
+            egui::ComboBox::from_id_salt("tournament-cube")
+                .selected_text(&options.cube)
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    for cube in &snapshot.cubes {
+                        ui.selectable_value(&mut options.cube, cube.clone(), cube);
+                    }
+                });
+        } else {
+            options.packs.resize(options.mode.boosters, "DOM".into());
+            if !sets.is_empty() {
+                ui.add(
+                    egui::TextEdit::singleline(set_search)
+                        .hint_text("Find a set to fill all packs"),
+                );
+                let query = set_search.trim().to_lowercase();
+                if !query.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .max_height(120.0)
+                        .id_salt("booster-set-results")
+                        .show(ui, |ui| {
+                            for (code, name) in sets
+                                .iter()
+                                .filter(|(code, name)| {
+                                    code.to_lowercase().contains(&query)
+                                        || name.to_lowercase().contains(&query)
+                                })
+                                .take(12)
+                            {
+                                if ui.button(format!("{name} ({code})")).clicked() {
+                                    options.packs.fill(code.clone());
+                                    set_search.clear();
+                                }
+                            }
+                        });
+                }
+            }
+            ui.label("Booster set codes");
+            ui.horizontal_wrapped(|ui| {
+                for (index, pack) in options.packs.iter_mut().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(pack)
+                                .desired_width(46.0)
+                                .char_limit(12),
+                        )
+                        .on_hover_text(format!("Pack {}", index + 1));
+                    });
+                }
+            });
+        }
+    } else {
+        ui.label("Game mode");
+        egui::ComboBox::from_id_salt("tournament-mode")
+            .selected_text(&options.match_rules.game_mode)
+            .show_ui(ui, |ui| {
+                for mode in snapshot
+                    .game_modes
+                    .iter()
+                    .filter(|mode| (mode.min_seats..=mode.max_seats).contains(&2))
+                {
+                    ui.selectable_value(
+                        &mut options.match_rules.game_mode,
+                        mode.name.clone(),
+                        &mode.name,
+                    );
+                }
+            });
+        ui.label("Deck format");
+        egui::ComboBox::from_id_salt("tournament-format")
+            .selected_text(&options.match_rules.deck_format)
+            .height(310.0)
+            .show_ui(ui, |ui| {
+                for format in &snapshot.deck_formats {
+                    ui.selectable_value(
+                        &mut options.match_rules.deck_format,
+                        format.clone(),
+                        format,
+                    );
+                }
+            });
+        ui.label("Saved deck");
+        decks.show(ui);
+    }
+    password_field(ui, "Table password (optional)", &mut options.password);
+    egui::CollapsingHeader::new("Pairing options").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Wins required");
+            ui.add(egui::DragValue::new(&mut options.match_rules.wins).range(1..=5));
+        });
+        ui.checkbox(&mut options.match_rules.spectators, "Allow spectators");
+        ui.checkbox(
+            &mut options.match_rules.rollbacks,
+            "Allow rollbacks by agreement",
+        );
+        match_rule_fields(ui, &mut options.match_rules.rules, false);
+    });
+}
+
+fn create_fields(ui: &mut egui::Ui, snapshot: &LobbySnapshot, options: &mut MatchOptions) {
+    ui.label("Table name");
+    ui.add(
+        egui::TextEdit::singleline(&mut options.name)
+            .background_color(INPUT)
+            .char_limit(80)
+            .desired_width(330.0),
+    );
+    ui.label("Game mode");
+    egui::ComboBox::from_id_salt("match-mode")
+        .selected_text(&options.game_mode)
+        .width(300.0)
+        .show_ui(ui, |ui| {
+            for mode in &snapshot.game_modes {
+                ui.selectable_value(&mut options.game_mode, mode.name.clone(), &mode.name);
+            }
+        });
+    ui.label("Deck format");
+    egui::ComboBox::from_id_salt("match-format")
+        .selected_text(&options.deck_format)
+        .width(300.0)
+        .height(340.0)
+        .show_ui(ui, |ui| {
+            for format in &snapshot.deck_formats {
+                ui.selectable_value(&mut options.deck_format, format.clone(), format);
+            }
+        });
+    if let Some(mode) = snapshot
+        .game_modes
+        .iter()
+        .find(|mode| mode.name == options.game_mode)
+    {
+        options.seats = options.seats.clamp(mode.min_seats, mode.max_seats);
+        ui.horizontal(|ui| {
+            ui.label("Seats");
+            if mode.min_seats == mode.max_seats {
+                ui.strong(mode.min_seats.to_string());
+            } else {
+                ui.add(
+                    egui::DragValue::new(&mut options.seats).range(mode.min_seats..=mode.max_seats),
+                );
+                ui.weak(format!("{}–{}", mode.min_seats, mode.max_seats));
+            }
+        });
+        if mode.use_attack {
+            ui.horizontal(|ui| {
+                ui.label("Attack");
+                egui::ComboBox::from_id_salt("match-attack")
+                    .selected_text(options.attack.label())
+                    .show_ui(ui, |ui| {
+                        for attack in Attack::ALL {
+                            ui.selectable_value(&mut options.attack, attack, attack.label());
+                        }
+                    });
+            });
+        } else {
+            options.attack = Attack::Multiple;
+        }
+        if mode.use_range {
+            ui.horizontal(|ui| {
+                ui.label("Range of influence");
+                egui::ComboBox::from_id_salt("match-range")
+                    .selected_text(options.range.label())
+                    .show_ui(ui, |ui| {
+                        for range in Range::ALL {
+                            ui.selectable_value(&mut options.range, range, range.label());
+                        }
+                    });
+            });
+        } else {
+            options.range = Range::All;
+        }
+    }
+    password_field(ui, "Table password (optional)", &mut options.password);
+    egui::CollapsingHeader::new("Match options").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Wins required");
+            ui.add(egui::DragValue::new(&mut options.wins).range(1..=5));
+        });
+        ui.checkbox(&mut options.spectators, "Allow spectators");
+        ui.checkbox(&mut options.rollbacks, "Allow rollbacks by agreement");
+        match_rule_fields(
+            ui,
+            &mut options.rules,
+            options.game_mode.contains("Commander"),
+        );
+    });
+}
+
+fn computer_fields(
+    ui: &mut egui::Ui,
+    snapshot: &LobbySnapshot,
+    seats: u32,
+    decks: &DeckPicker,
+    computers: &mut Vec<ComputerDraft>,
+) {
+    let Some(default) = snapshot.computer_kinds.first().copied() else {
+        return;
+    };
+    let maximum = seats.saturating_sub(1) as usize;
+    computers.truncate(maximum);
+    egui::CollapsingHeader::new("Computer opponents").show(ui, |ui| {
+        let mut count = computers.len();
+        ui.horizontal(|ui| {
+            ui.label("Computer seats");
+            ui.add(egui::DragValue::new(&mut count).range(0..=maximum));
+        });
+        computers.resize(
+            count,
+            ComputerDraft {
+                kind: default,
+                skill: 1,
+                deck_index: decks.selected,
+            },
+        );
+        for (index, computer) in computers.iter_mut().enumerate() {
+            ui.push_id(("computer-seat", index), |ui| {
+                ui.strong(format!("Computer {}", index + 1));
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("kind")
+                        .selected_text(computer.kind.label())
+                        .show_ui(ui, |ui| {
+                            for kind in &snapshot.computer_kinds {
+                                ui.selectable_value(&mut computer.kind, *kind, kind.label());
+                            }
+                        });
+                    ui.label("Skill");
+                    ui.add(egui::DragValue::new(&mut computer.skill).range(1..=10));
+                });
+                deck_choice(ui, &decks.decks, &mut computer.deck_index);
+            });
+        }
+    });
+}
+
+fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool) {
+    let clock_label = |value| {
+        if value == 0 {
+            "None".to_owned()
+        } else {
+            format!("{value} min")
+        }
+    };
+    let buffer_label = |value| {
+        if value == 0 {
+            "None".to_owned()
+        } else {
+            format!("{value} s")
+        }
+    };
+    egui::Grid::new("match-rule-options").show(ui, |ui| {
+        ui.label("Clock per player");
+        egui::ComboBox::from_id_salt("clock")
+            .selected_text(clock_label(rules.clock_minutes))
+            .show_ui(ui, |ui| {
+                for (value, _) in CLOCK_MINUTES {
+                    ui.selectable_value(&mut rules.clock_minutes, value, clock_label(value));
+                }
+            });
+        ui.end_row();
+        ui.label("Priority buffer");
+        egui::ComboBox::from_id_salt("clock-buffer")
+            .selected_text(buffer_label(rules.buffer_seconds))
+            .show_ui(ui, |ui| {
+                for (value, _) in CLOCK_BUFFER {
+                    ui.selectable_value(&mut rules.buffer_seconds, value, buffer_label(value));
+                }
+            });
+        ui.end_row();
+        for (label, selection, choices) in [
+            ("Skill level", &mut rules.skill, SKILL_LEVELS.as_slice()),
+            ("Mulligan", &mut rules.mulligan, MULLIGANS.as_slice()),
+        ] {
+            ui.label(label);
+            egui::ComboBox::from_id_salt(label)
+                .selected_text(*selection)
+                .show_ui(ui, |ui| {
+                    for (value, _) in choices {
+                        ui.selectable_value(selection, *value, *value);
+                    }
+                });
+            ui.end_row();
+        }
+        for (label, value, range) in [
+            ("Free mulligans", &mut rules.free_mulligans, 0..=20),
+            (
+                "Maximum quit ratio (%)",
+                &mut rules.maximum_quit_ratio,
+                0..=100,
+            ),
+            ("Minimum rating", &mut rules.minimum_rating, 0..=3000),
+        ] {
+            ui.label(label);
+            ui.add(egui::DragValue::new(value).range(range));
+            ui.end_row();
+        }
+        if commander {
+            ui.label("Maximum Commander power");
+            ui.add(egui::DragValue::new(&mut rules.commander_power).range(0..=100));
+            ui.end_row();
+        }
+    });
+    if !commander {
+        rules.commander_power = 0;
+    }
+    for (label, selection, default, range) in [
+        ("Custom starting life", &mut rules.start_life, 20, 1..=1000),
+        ("Custom starting hand", &mut rules.start_hand, 7, 0..=40),
+    ] {
+        ui.horizontal(|ui| {
+            let mut enabled = selection.is_some();
+            if ui.checkbox(&mut enabled, label).changed() {
+                *selection = enabled.then_some(default);
+            }
+            if let Some(value) = selection {
+                ui.add(egui::DragValue::new(value).range(range));
+            }
+        });
+    }
+    ui.checkbox(&mut rules.rated, "Rated match");
+    ui.checkbox(&mut rules.planechase, "Planechase");
+}
+
+fn password_field(ui: &mut egui::Ui, label: &str, password: &mut String) {
+    ui.label(label);
+    ui.add(
+        egui::TextEdit::singleline(password)
+            .background_color(INPUT)
+            .password(true)
+            .desired_width(260.0)
+            .char_limit(80),
+    );
+}
+use std::collections::VecDeque;
