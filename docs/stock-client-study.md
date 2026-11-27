@@ -1,0 +1,313 @@
+# Stock client study
+
+This study describes how the stock XMage client behaves, read from its source at the `xmage_1.4.63V2` tag (commit [c5a5215](https://github.com/magefree/mage/tree/c5a5215fa086f487c793627446d5d27e81dfbc97)). Each part lists what the stock client does, with the file that does it, and how the Rust client compares. Parts marked **Gap** are behaviour the Rust client still lacks or does differently. Parts marked **Question** need the project owner's answer because the code alone doesn't settle them.
+
+Paths are relative to `Mage.Client/src/main/java/mage/client/` unless they start with another module.
+
+## 1. Game screen
+
+### 1.1 Server prompts
+
+`remote/CallbackClientImpl.java` hands every game callback to one `GamePanel` method. Each method first redraws the game with the prompt's options, then asks in one of three places: on the table, in the feedback panel (the prompt area with its buttons), or in a dialog.
+
+| Callback | Stock client (`game/GamePanel.java`) | Answer sent | Rust client |
+|---|---|---|---|
+| `GAME_ASK` | Feedback panel, **Yes**/**No**, or the texts in `UI.left.btn.text`/`UI.right.btn.text` (`ask`, line 1769) | boolean | Same. **Always** menu matches the helper's auto-answer menu. |
+| `GAME_TARGET` | Marks the targets on the table. Only when `cardsView1` holds cards (targets off the table) a `ShowCardsDialog` opens. Feedback panel shows no buttons if required, **Cancel** if optional, and **Special** when offered (`pickTarget`, line 2060). | UUID, or `false` | Table targets glow and answer a click, players by their seat (since 28bc0bf). Off-table cards open the choice window. |
+| `GAME_SELECT` | Priority and combat. Playable objects glow; feedback panel shows **Done** (pass) and **Special** (e.g. **All attack**), plus undo when the player has saved states and the stack is empty. Extra line: "Your turn / step / priority X" (`select`, line 2109). | UUID, `false`, `"special"` | Same, as **Pass priority** / **Confirm combat choices**. |
+| `GAME_PLAY_MANA` | Playable mana sources glow; **Cancel** (`playMana`, line 2156). | UUID, mana type, `false` | Same; pool colours click to pay. |
+| `GAME_PLAY_XMANA` | **OK** / **Cancel** (`playXMana`, line 2164). | `true`/`false` | Same. |
+| `GAME_CHOOSE_ABILITY` | `AbilityPicker` at the mouse position (`pickAbility`, line 2176). | UUID or cancel | Menu at the pointer, number keys, Escape (28bc0bf). |
+| `GAME_CHOOSE_CHOICE` | `PickChoiceDialog` (`getChoice`, line 2231). See 1.6. | string, `#`-prefixed when the special box is ticked | Choice list with search over 8 items. **Gap:** sub-message, special box, server sort order, per-item card hints. |
+| `GAME_CHOOSE_PILE` | `PickPileDialog`, two card piles (`pickPile`, line 2257). | boolean | Pile window. |
+| `GAME_GET_AMOUNT` | `PickNumberDialog` (`getAmount`, line 2201). | integer, or `false` | Number field. |
+| `GAME_GET_MULTI_AMOUNT` | `PickMultiNumberDialog` (`getMultiAmount`, line 2215). | space-separated string, or `false` | Amount fields. |
+| `GAME_UPDATE_AND_INFORM` | Feedback panel text, no buttons (`inform`). | — | Status line. |
+| `GAME_OVER` | Feedback panel **Close game**, clicked by itself after a timeout (`endMessage`, `FeedbackPanel.endWithTimeout`). | — | Game result window; no auto-close. |
+
+What is selectable (`prepareSelectableView`, line 1786): for each prompt the client marks objects in the hand (also other players' hands it may see), stack, battlefield, graveyards, sideboards, exile, command zone, companion, revealed and looked-at windows. Three marks exist on a card: **choosable** (in the prompt's `targets`), **selected** (in the `chosenTargets` option, i.e. already picked in a multi-target choice), and **playable** (in `canPlayObjects`, with a count of playable abilities). The `targetZone` option limits marking to one zone.
+
+- **Gap:** the Rust client doesn't read `chosenTargets`, so targets already picked in a multi-target spell don't show as picked.
+
+### 1.2 Feedback panel
+
+`game/FeedbackPanel.java` and `game/HelperPanel.java`.
+
+- Modes: `QUESTION` (Yes/No), `CONFIRM` (OK/Cancel), `CANCEL` (Cancel), `SELECT` (Done), `INFORM` (no buttons), `END` (Close game).
+- A second line comes from the client (turn and step on `SELECT`) and from the server's `SECOND_MESSAGE` option. The Rust client shows `secondMessage`.
+- **Special** shows with the text from `SPECIAL_BUTTON` (e.g. **All attack**), else "Special" when the view says a special action exists.
+- **Undo** sends `PlayerAction.UNDO`; it's enabled on `SELECT` when the player has saved states and the stack is empty.
+- The panel's background tints while the game waits for you: blue in main phases, red in combat, green otherwise (`HelperPanel.setGameNeedFeedback`, line 303). **Gap:** the Rust dock doesn't tint by phase.
+- Focus moves to the panel's button unless the chat input has focus, so Enter or Space answers.
+- Right-click on **Yes**/**No** opens auto-answer items: for the same text, or the same text and ability, plus reset. XMage 1.4.63-V2 no longer sends `originalId`, so only the text variant works (see the workflow notes).
+
+### 1.3 Cards on the table
+
+`plugins/adapters/MageActionCallback.java`, `util/DefaultActionCallback.java`.
+
+- **Click** sends the card's ID, or the ability's ID for an ability card on the stack (`DefaultActionCallback.mouseClicked`). The server decides: cast, activate, or ask with the ability picker (`HumanPlayer.priority`, server module `Mage.Server.Plugins/Mage.Player.Human`).
+- **Hover** shows the card in the big card preview and, after the tooltip delay (preference, 300 ms default), an info popup next to the card. Hover also draws arrows to targets, from the source, to paired and banded cards and to enchanted players (`handleMouseMoveOverNewCard`, line 493). The Rust client matches this with the tooltip and hover arrows.
+- **Mouse wheel** over a card opens an enlarged view; one direction shows the normal card, the other the alternate (back face or rotated). Turning the wheel back closes it (`mouseWheelMoved`, line 597). **Gap:** no wheel enlargement in the Rust client; its inspector opens by right-click.
+- **Drag** works in the hand only: cards drag sideways to reorder the hand; a press without movement is a click (`mouseDragged`, line 342). **Gap:** the Rust hand can't be reordered.
+- **Right-click** on a card raises a context menu event; in a game it's used by the trigger-order cards (`GamePanel.getShowCardsEventListener`, line 3053). Right-click on the battlefield opens the player menu (1.5).
+- **Ctrl+click** (Cmd on macOS) or Ctrl+Enter/Space on any action holds priority: the client sends `HOLD_PRIORITY` and shows a hold notice until the next priority (`GamePanel.handleEvent`, line 3160). **Gap:** the Rust client offers **Hold priority** as a button only.
+
+### 1.4 Player panel
+
+`game/PlayerPanelExt.java`.
+
+- The avatar is the player's chosen picture with the country flag, life on the avatar (green or red flash on change), and the name. A click on the avatar or the name button answers the player's ID (line 582, 591).
+- Borders: yellow while the player can be chosen, green when chosen or active, red when the player left. The panel background turns green for the active player and grey-red for a player who left.
+- Counters: life, poison, energy, experience, rad, ticket; hand and library counts; graveyard count with "Card Types: N" in its tooltip (for delirium-style counts); exile and command zone counts. Graveyard and exile counts turn the active colour when they hold a playable or choosable card.
+- Clicks: graveyard opens a graveyard window, exile an exile dialog, command zone an emblems dialog, library the top-of-library window (for cards that let you look at or play from the top), and a hints button the card hints helper.
+- The match timer shows on the avatar and beside it, green while in buffer time, red under five minutes. The tooltip has name, flag, match wins, and match time left.
+- Rust client: seat sidebar with the same counts, designations and zone buttons, a click on the seat for a choice. **Gap:** avatar pictures and flags, the top-of-library window, card-type count in the graveyard tooltip, buffer-time and under-five-minutes timer colours, the card hints helper.
+
+### 1.5 Battlefield right-click menu
+
+`game/PlayAreaPanel.java`, lines 115–480. On your own battlefield:
+
+- **F2** Confirm current request, **F3** Cancel active skip, **Ctrl+click** Hold priority (checkbox).
+- **Skip**: F4 next turn, F5 next end step, F6 everything until next turn, F7 next main phase, F9 your next turn, F11 end step before your next turn.
+- **Mana payment**: automatic, no automatic use of mana already in the pool, use first mana ability when tapping lands.
+- **Auto-answers**: reset replacement effects, trigger order, yes/no.
+- **Rollback**: current turn, previous turn, two or three turns back.
+- **Concede**: game or match, each with a confirmation.
+- **Cards on hand**: request to see, allow requests, revoke.
+- **View deck**, **View sideboard**.
+- Spectators get **Stop watching** and **Request permission to see hand cards**.
+
+The Rust client has the same actions in **Game actions**, **Auto-pass** and each seat's **Options**. **Gap:** no right-click menu on the battlefield. Right-click on an empty part of the battlefield can open it without taking right-click on a card away from the inspector.
+
+### 1.6 Choice dialog
+
+`dialog/PickChoiceDialog.java`, `Mage/src/main/java/mage/choices/Choice.java`.
+
+- A message and a sub-message.
+- A search field when the choice enables it (e.g. naming a card); Up and Down move through the list from the search field; Escape cancels.
+- Items in the server's sort order when it sends one, otherwise by value.
+- Per-item hints: hovering an item shows a card, a dungeon card, a game object or a text hint.
+- A **special** checkbox when the choice enables it (text and tooltip from the server), e.g. to answer the same way next time. Its answer gets a `#` prefix (`GamePanel.getChoice`, line 2240).
+- The window keeps its position between choices.
+
+### 1.7 Hotkeys
+
+`dialog/PreferencesDialog.java` lines 315–326 and 3870–3925, bound in `GamePanel.initComponents` (line 2430 onward). Every key is rebindable with a modifier in Preferences.
+
+| Default | Action |
+|---|---|
+| F2 | Confirm: presses OK, Yes or Done |
+| F3 | Cancel active skip |
+| F4 | Skip to next turn |
+| F5 | Skip to end step |
+| F6 | Skip everything until next turn |
+| F7 | Skip to next main phase |
+| F8 | Toggle macro recording |
+| F9 | Skip until your next turn |
+| F10 | Skip until the stack resolves |
+| F11 | Skip to the end step before your next turn |
+| F12 | Switch in and out of the chat input |
+
+The Rust client has F2–F5, F7, F9–F12 fixed. **Gap:** F6, F8 (macros), and rebinding.
+
+### 1.8 Ability picker
+
+`components/ability/AbilityPicker.java`, server side `HumanPlayer` (module `Mage.Server.Plugins/Mage.Player.Human`).
+
+- The server uses `GAME_CHOOSE_ABILITY` for three things: choosing among a card's usable spells and abilities after a click ("Choose spell or ability to play"), choosing a special action, and choosing the modes of a modal spell (`HumanPlayer`, line 2620).
+- For modes, the server adds its own **Done** (ID `33e72ad6-17ae-4bfb-a097-6e7aa06b49e9`, only when the selection is already valid) and **Cancel** (ID `0125bd0c-5610-4eba-bc80-fc6d0a7b9de6`) entries, and asks again after each mode until **Done** (`Mage/src/main/java/mage/abilities/Modes.java`, line 34). Its **Cancel** clears the chosen modes.
+- The picker adds its own **Cancel** only when the server sent none. Number keys pick the entry whose label starts with that number, Space or Enter picks **Done**, Escape picks the server's **Cancel** or closes the picker (`tryChoiceOption`, `tryChoiceDone`, `tryChoiceCancel`, line 400 onward).
+- The picker opens **centred** on the screen. `GamePanel.pickAbility` passes the mouse position, but `show` ignores it and calls `MageDialog.makeWindowCentered`.
+- Rust client (28bc0bf): menu at the pointer with number keys and Escape. **Gap:** it always adds its own Cancel (a second one for modes), has no Enter/Space for **Done**, and Escape sends a plain cancel instead of the server's **Cancel**. **Question:** keep the menu at the clicked card or centre it as the stock client does?
+
+### 1.9 Skip buttons and phase bar
+
+`GamePanel.java`, lines 1320–1500 and 2846–2960.
+
+- Six skip buttons with icons: next turn (F4), end of turn (F5), next main (F7), your turn (F9), until stack resolved (F10), end step before your turn (F11), plus cancel (F3) and the macro toggle (F8). The F6 handler only logs "Skip action don't used".
+- A button stays pressed while its skip is active, from the player's `isPassedTurn`, `isPassedUntilEndOfTurn`, `isPassedUntilNextMain`, `isPassedAllTurns`, `isPassedUntilStackResolved` and `isPassedUntilEndStepBeforeMyTurn`. Tooltips add the player's stop settings (stop on every end step or main phase, stop on new stack objects).
+- Each skip plays the skip sound; cancel plays the cancel sound.
+- A left click on the phase bar opens Preferences on the phase-stops tab.
+- **Switch hand** picks which hand fills the hand area when the player may see other hands.
+- Concede asks for confirmation first.
+- **Gap:** the Rust **Auto-pass** menu doesn't show which skip is active, and has no macro recording.
+
+### 1.10 Other game dialogs
+
+- `ShowCardsDialog`: cards outside the table (library searches, revealed choices), not modal; trigger-order cards get a right-click menu.
+- `CardInfoWindowDialog`: windows for revealed cards, looked-at cards, graveyards, exile, sideboards and the companion. They stay open, update their marks with each prompt, and keep their title with the card count.
+- `PickPileDialog`: two piles with **Choose pile 1** / **Choose pile 2**.
+- `PickNumberDialog`: spinner with min and max, Enter confirms.
+- `PickMultiNumberDialog`: title and header from options; one spinner per row with mana symbols; a "N out of M" counter; **Choose** button. **Gap:** the Rust amount fields don't show the header, title or running total.
+- `GameEndDialog`: game and match result, game and match duration, life at end, match score, player info; plays won or lost sound.
+- `UserRequestDialog`: up to three buttons, each sending a player action (rollback, hand requests, concede confirmations).
+
+### 1.11 Sounds
+
+`util/audio/AudioManager.java`. Files come from a `sounds` folder beside the client (`Constants.BASE_SOUND_PATH`); match music from a `music` folder. Preferences turn four groups on or off: game, draft, skip buttons, other; plus match music with its folder.
+
+| Sound | Plays when |
+|---|---|
+| FeedbackNeeded | the game starts waiting for your answer (`HelperPanel`) |
+| OnGameStart | your game starts |
+| OnAttack, OnBlock | attackers or blockers are declared (`CombatManager`) |
+| OnSummon, OnAddPermanent, OnAddArtifact, OnSummon- | a creature, other permanent or artifact enters; a creature dies (`BattlefieldPanel`) |
+| OnTapPermanent | a permanent taps (`CardPanel`) |
+| OnButtonOk, OnButtonCancel | feedback buttons |
+| OnSkipButton, OnSkipButtonCancel | skip buttons |
+| OnPlayerWon, OnPlayerLost | game end dialog |
+| OnDraftSelect, OnCountdown1 | draft pick, draft timer |
+| OnPlayerJoined, GameCanStart, OnPlayerLeft | waiting room |
+| OnTournamentStart, OnPlayerSubmittedDeck, OnPlayerQuitTournament, OnPlayerWhispered | tournament and chat events |
+
+**Question:** the stock sound files ship with XMage's install, not its source. Reuse them (with credit), or make the client's own?
+
+### 1.12 Chat
+
+`chat/ChatPanelBasic.java`, `chat/LocalCommands.java`.
+
+- Local commands `/ignore` and `/unignore` keep an ignore list per server; other commands go to the server.
+- Message colours by type: status, personal info, whisper to and from, game messages; a profanity filter preference (off, filter, hide).
+- F12 moves focus into and out of the chat input.
+- **Gap:** the Rust client has no ignore list or profanity filter.
+
+## 2. Deck editor
+
+`deckeditor/DeckEditorPanel.java`, `deckeditor/CardSelector.java`, `cards/DragCardGrid.java`, `dialog/AddLandDialog.java`, `deckeditor/DeckLegalityPanel.java`, and the importers and exporters in `Mage/src/main/java/mage/cards/decks/`.
+
+### 2.1 Decks are files
+
+The stock editor keeps no deck library. **NEW**, **LOAD** and **SAVE** work on `.dck` files (also `.dck_info`, with extra data) through file choosers that remember the last folder (`lastImportFolder`, `lastExportFolder`). The Rust client keeps decks in its local database and exchanges `.dck` files through the system dialogs; that's a deliberate difference.
+
+### 2.2 Import and export
+
+- **Import** asks: **From file**, **From clipboard (new deck)**, **From clipboard (append cards)** (`importChoose`, line 779). Files and plain text dropped on the editor import too (line 596).
+- File importers by extension (`DeckImporter.getDeckImporter`): `.dec` (Decked Builder, Apprentice, old Magic Online), `.mwdeck` (Magic Workstation), `.txt` (plain or MTGO text; a `//sideboard` or `SB: ` line marks a sideboard section), `.dck` (XMage), `.dek` (MTGO XML), `.cod` (Cockatrice), `.o8d` (OCTGN), `.json` (MTGJSON deck), `.draft` (draft logs), `.mtga` (Arena).
+- The clipboard dialog prefills its text box with format examples followed by the clipboard; Escape closes it. On **Import** it strips the examples, uses the Arena importer when `MtgaImporter.isMTGA` recognises the text (Arena, Moxfield, Archidekt: `Deck`/`Sideboard`/`Commander` headers and `4 Name (SET) 123` lines), otherwise the plain-text importer (`DeckImportClipboardDialog.onOK`).
+- Problems found during import show in one warning ("Found problems with deck"), and the deck is validated right after.
+- **Export** asks **To file** or **To clipboard**. Formats: XMage `.dck`, XMage with info, MTGO, MTG Arena (`DeckFormats`). The clipboard dialog picks a format, shows the text, and copies it.
+- Rust client: `.dck` import and export through the system dialogs. **Gap:** clipboard import (new or append), the other file formats, drag and drop, clipboard export, MTGO and Arena export.
+
+### 2.3 Legality
+
+`DeckLegalityPanel` runs XMage's real validators on the deck and shows one badge per format at once: Standard, Pioneer, Modern, Legacy, Vintage, Pauper, Historic, Commander, Oathbreaker, Brawl, Frontier, Historical Type 2, Penny Dreadful Commander, European Highlander, Canadian Highlander. Each badge is green (legal), yellow (partly valid, e.g. only too few cards), red (not legal) or grey (unknown), and its tooltip lists up to 20 sorted problems (`LegalityLabel`). Extra badges show an EDH power level (`EdhPowerLevelLegalityLabel`, scores from `util/comparators/CardViewEDHPowerLevelComparator.java`) and Commander brackets 1–5 (`BracketLegalityLabel`: game changers, two-card infinite combos, mass land destruction, extra turns, tutors). **Validate** shows the panel; loading or importing a deck validates automatically.
+
+The validators' rules, read from the server's `mage-deck-constructed` and `mage-deck-limited` jars:
+
+| Format | Rules |
+|---|---|
+| Constructed (Standard, Pioneer, Modern, Legacy, Vintage, Pauper, Historic, Premodern, Old School, Frontier, Extended, Eternal, blocks…) | main deck at least 60, sideboard at most 15, at most 4 copies (basic lands and "any number" cards excepted), banned list, Vintage-style restricted list, Pauper rarity, legal sets |
+| Commander and its variants | 100 cards (101 with a companion), commanders and at most one companion in the sideboard, singleton, colour identity, commander must be able to lead |
+| Brawl | brawler and at most one companion in the sideboard, singleton, colour identity, legal sets |
+| Oathbreaker | 60 cards, sideboard of 2 or 4 (oathbreaker and signature spell, two of each with partners), singleton, colour identity |
+| Tiny Leaders | 49 cards plus the leader named in the deck name, sideboard at most 10, mana values 3 or less |
+| Australian, Canadian, European Highlander | singleton; Canadian and European 100 or more with no sideboard; Australian and Canadian also a points list |
+| Freeform | main deck at least 40, nothing else |
+| Freeform Unlimited | nothing |
+| Momir Basic | 60 basic lands only |
+| Limited | main deck at least 40 |
+
+The Rust client can't run the Java validators. It can check sizes, copies and singleton exactly, and banned, restricted, legal-set and colour-identity rules from the catalogue's Scryfall data, which follows current rules rather than XMage 1.4.63's own lists. **Gap:** no legality display at all yet. **Question:** badges for many formats at once as in the stock client, or a chosen format? Is Scryfall's data acceptable for the banned and set checks, with XMage's server check still deciding at the table?
+
+### 2.4 Basic lands
+
+`dialog/AddLandDialog.java`, `Mage/src/main/java/mage/util/DeckBuildUtils.java`.
+
+- Counts for Plains, Island, Swamp, Mountain, Forest; **Deck size** (40 by default); **From set** with search, the default taken from the deck's own sets when building Limited, and **<Random lands>**; **Only full art lands**; snow basics only in free building.
+- **Suggest lands** fills the counts up to the deck size: it finds the deck's colours from single-colour mana symbols, counts coloured symbols (hybrid symbols split between deck colours), subtracts what non-basic lands already produce, and splits the remaining lands by those weights (`landCountSuggestion`).
+- **Gap:** the Rust Limited editor adds basics by hand; the free editor has no land helper.
+
+### 2.5 Card search and deck view
+
+- `CardSelector`: toggles for colour (Alt-click selects only that colour, Ctrl-click all others), card type, and rarity; a set or format list (all sets, formats, blocks, single sets); a Penny Dreadful filter; text search over names, types and rules with an "unique" option; list or image view; sort with piles.
+- `DragCardGrid`: the deck shown as card images in columns sorted by mana value, type, colour, rarity or name (creatures optionally in their own row), with a count per column and land and creature counts. Cards drag between main deck and sideboard; double-click moves them. Menus hide and show cards, select by criteria, analyse mana (coloured symbols and land types), "bling" (swap to special printings) and switch to the oldest non-promo printing.
+- `ManaBarChart`, `ManaPieChart`: mana curve and colour charts.
+- **Deck generator** (`deck/generator/`): random deck by colours, format and size, with ratio sliders for creatures, non-creatures and lands.
+- Rust client: text search with All/Cards/Tokens, a text deck list with quantities. **Gap:** colour, type, rarity and format filters; image views; drag and drop; charts; the generator. **Question:** should the deck editor become a card-image editor like the stock one, or stay a list with these filters and checks added?
+
+## 3. Lobby, tables, tournaments, draft
+
+### 3.1 Tables
+
+`table/TablesPanel.java`, `table/TablesTableModel.java`.
+
+- Columns: M/T, Deck Type, Name, Seats, Owner / Players, Game Type, Info, Status, Password, Created / Started, Skill Level, Rated, Quit %, Min Rating, Action. Column widths and order are saved. Sorting puts open seats first, newest first.
+- Toggle filters: state (waiting, active, finished); type (match, constructed tournament, limited tournament); format groups (block, Standard, Modern, Pioneer, Legacy, Vintage, Premodern, Commander family, Tiny Leaders, Oathbreaker, Limited, other); skill (beginner, casual, serious); rated or unrated; with or without password. Tables of ignored users are hidden.
+- A second list shows finished matches with duration, start and end.
+- Rust client: tables with **Open seats only** and a search field, plus **Match history**. **Gap:** the state, type, format, skill, rated and password toggles, and column sorting.
+
+### 3.2 Creating and waiting
+
+- `dialog/NewTableDialog.java` options: name, password, deck type, time limit, buffer time, game type, rollbacks, spectators, players with their types and skill, skill level, wins, allowed quit %, EDH power level, minimum rating, rated, custom options (mulligan, range of influence, attack option). Settings save to and load from "config 1", "config 2", "last time", or defaults.
+- `dialog/TableWaitingDialog.java`: seats with **Move Up** / **Move Down**, **Start**, **Cancel**; sounds when a player joins or leaves and when the game can start.
+- Rust client: the same options, remembers the last match. **Gap:** the two saved configurations.
+
+### 3.3 Players and chat
+
+`table/PlayersChatPanel.java`: online players with flag, name, constructed rating, limited rating, matches, match quit % (MQP), tournaments, tournament quit % (TQP), and current games. Chat colours whispers. Rust client: players list with ratings. **Gap:** flags, quit percentages, ignore list.
+
+### 3.4 Draft
+
+`draft/DraftPanel.java`, `draft/DraftGrid.java`.
+
+- A single click **marks** a card (`sendCardMark`): if the timer runs out, the server picks the marked card. A double-click picks it, guarded by a short protection timer so a fast double-click from the previous pack can't pick by accident. The pick sound plays.
+- Cards from the pack show pick suggestions (`pickSuggests`).
+- Picked cards: right-click **Hide this card**, F9 or the area menu **Show all hidden cards**; hidden cards are sent with the pick.
+- The pick timer plays a countdown sound at one minute; a tray message and taskbar blink when the window isn't active.
+- Each draft writes a `.draft` log to `gamelogs` (importable later in the deck editor).
+- Rust client: pick by selection and **Pick selected card** or double-click, confirms each loaded booster. **Gap:** marking for the server's timeout pick, pick suggestions, hiding picks, countdown sound and notification, draft logs.
+
+### 3.5 Tournament panel
+
+`tournament/TournamentPanel.java`: name, type, state, start and end time, players with points and state, rounds with pairings and results; **Quit Tournament**; watching a running match. Rust client: tournament screen with standings and pairings.
+
+## 4. Preferences
+
+`dialog/PreferencesDialog.java` (4,311 lines), tabs: Main, My Avatar, GUI Size, GUI Theme, GUI Images, Game – Phases & Priority, Game – Hotkeys, Sounds, Network.
+
+- **Main**: card names written on card panels, tooltip delay (0 turns tooltips off), path of a missing image, non-land permanents in the creature row, player names always on avatars, life on the avatar, allow hand requests, confirm passing with mana in the pool, ask for the order of cards going to the graveyard (`askMoveToGraveOrder`), auto-choose targets **Off** / **Most** / **All** (`autoTargetLevel` 0–2, default 1).
+- **My Avatar**: pick the avatar picture other players see (`avatarId`).
+- **GUI Size**: sizes for fonts, cards in hand, on the battlefield, in the stack, in dialogs, and more.
+- **GUI Theme**: colour themes (`themes/ThemeType.java`), app and battlefield backgrounds (theme default, a chosen picture, or random from a folder).
+- **GUI Images**: image folder, zip storage, card language, ability icons on cards, reminder text, hidden set symbols, ability text over the big card, render mode (scanned image or drawn frame).
+- **Game – Phases & Priority**: stop steps for your and opponents' turns, stop on declare attackers and blockers, the F5 and F7 extra modes, stop on new stack objects, pass priority after casting or activating.
+- **Game – Hotkeys**: the table in 1.7, each with **Reset to default**.
+- **Sounds**: the four groups and match music (1.11).
+- **Network**: server, port, user name, remembered password (stored unencrypted).
+
+Rust client: **Phase stops** covers the phases-and-priority tab and the mana and hand settings; `askMoveToGraveOrder` is always off, `autoTargetLevel` always 1, `avatarId` always 0. **Gap:** interface size, themes and backgrounds, image options, sounds, hotkey rebinding, avatar choice, tooltip delay, the auto-target and graveyard-order settings.
+
+## 5. Main window
+
+`MageFrame.java`: toolbar with **Preferences**, **Connect**, **Deck Editor**, **Card Viewer**, **Feedback**, **Download** (card images and mana symbols), **About**; several games, tournaments and editors open as internal windows that **Switch panels** moves between; a tray icon with messages and blinking; F2–F12 are kept for the game screen.
+
+- **Card Viewer** (`deckeditor/collection/viewer/MageBook.java`): browses one set as pages of card images, with page sounds.
+- **Feedback** sends a message to the server's developers.
+- Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. **Gap:** a page-by-page set viewer, feedback, system notifications when the window is in the background.
+
+## 6. Gaps by priority
+
+Game play first, since every game depends on it:
+
+1. Ability picker: honour the server's **Done** and **Cancel** entries (modal spells), Enter/Space for **Done**, Escape for the server's **Cancel**.
+2. Show targets already chosen in a multi-target choice (`chosenTargets`).
+3. Choice dialog: sub-message, the special checkbox with its `#` answer, the server's sort order, card hints on items.
+4. Hold priority with Ctrl+click (Cmd+click on macOS).
+5. Show which skip is active on **Auto-pass** (the `isPassed…` flags).
+6. Prompt area tinted by phase while the game waits for you, and the "feedback needed" sound.
+7. Right-click menu on the empty battlefield.
+8. Mouse-wheel enlarged card; reordering the hand by dragging.
+9. Multi-amount header, title and running total.
+10. Player sidebar: graveyard card-type count, timer colours, top-of-library window, avatars and flags.
+
+Deck editor (the parity work in progress):
+
+11. Clipboard import as a new deck or appended, with Arena and plain-text detection; the other file formats; drag and drop.
+12. Clipboard export; MTGO and Arena formats.
+13. Legality badges with problem lists.
+14. Basic land dialog with **Suggest lands**.
+15. Search filters (colour, type, rarity, format), image views, charts, generator.
+
+Preferences and comfort (selected earlier): interface size, theme, sounds, hotkey rebinding, plus avatar, tooltip delay, auto-target and graveyard-order settings.
+
+Lobby and draft: table filters, saved table configurations, flags and quit percentages, ignore list; draft marking, pick suggestions, hiding picks, countdown sound, draft logs.
