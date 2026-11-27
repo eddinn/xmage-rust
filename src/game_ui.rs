@@ -46,6 +46,24 @@ struct LifeMark {
     at: f64,
 }
 
+/// Whether Arena's mute hides a chat line: talk from another player. Your own lines, server
+/// notices and whispers stay.
+fn muted_line(entry: &ChatEvent, me: Option<&str>) -> bool {
+    entry.kind == "TALK" && !entry.sender.is_empty() && Some(entry.sender.as_str()) != me
+}
+
+/// MTG Arena's emotes, as plain chat lines.
+const EMOTES: [&str; 8] = [
+    "Hello!",
+    "Good luck, have fun!",
+    "Nice!",
+    "Thanks!",
+    "Oops!",
+    "Thinking…",
+    "Your turn.",
+    "Good game!",
+];
+
 pub struct MatchPanel {
     start: StartedGame,
     title: String,
@@ -92,6 +110,8 @@ pub struct MatchPanel {
     chat: VecDeque<ChatEvent>,
     log: VecDeque<ChatEvent>,
     log_selected: bool,
+    /// MTG Arena's mute: other players' talk in this match is hidden.
+    muted: bool,
     keymap: Keymap,
     chord: Chord,
     /// Your saved stops and whether full control overrides them, as the lobby last sent them.
@@ -231,6 +251,7 @@ impl MatchPanel {
             chat: VecDeque::new(),
             log: VecDeque::new(),
             log_selected: false,
+            muted: false,
             keymap: Keymap::default(),
             chord: Chord::default(),
             preferences: GamePreferences::default(),
@@ -1654,9 +1675,29 @@ impl MatchPanel {
     }
 
     fn show_chat(&mut self, ui: &mut egui::Ui, busy: bool, action: &mut Option<MatchAction>) {
+        let chat = self.chat_enabled;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.log_selected, false, "Chat");
             ui.selectable_value(&mut self.log_selected, true, "Game log");
+            // MTG Arena's emotes, sent as ordinary chat so every client shows them, and its
+            // mute for this match.
+            if chat {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.menu_button("Emotes", |ui| {
+                            for phrase in EMOTES {
+                                if ui.button(phrase).clicked() {
+                                    *action = Some(MatchAction::Chat(phrase.to_owned()));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            ui.checkbox(&mut self.muted, "Mute opponents")
+                                .on_hover_text("Hide what the other players say in this match.");
+                        });
+                    });
+                });
+            }
         });
         if !self.chat_enabled {
             ui.weak("Match chat unavailable.");
@@ -1689,12 +1730,25 @@ impl MatchPanel {
         } else {
             &self.chat
         };
+        let me = self.view.as_ref().and_then(|view| {
+            view.players
+                .iter()
+                .find(|player| Some(player.id) == view.player)
+                .map(|player| player.name.clone())
+        });
+        let muted = self.muted && !self.log_selected;
+        if muted {
+            ui.weak("Opponents are muted.");
+        }
         egui::ScrollArea::vertical()
             .id_salt(("match-activity-scroll", self.log_selected))
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 for entry in entries {
+                    if muted && muted_line(entry, me.as_deref()) {
+                        continue;
+                    }
                     if entry.sender.is_empty() || self.log_selected {
                         mana::label(ui, &entry.message, |text| RichText::new(text));
                     } else {
@@ -4047,6 +4101,28 @@ mod tests {
 #[cfg(test)]
 mod phase_strip_tests {
     use super::*;
+
+    #[test]
+    fn mute_hides_only_other_players_talk() {
+        let line = |kind: &str, sender: &str| ChatEvent {
+            room: Uuid::nil(),
+            message_id: 0,
+            kind: kind.into(),
+            sender: sender.into(),
+            message: "Good game!".into(),
+            sound: None,
+        };
+        assert!(muted_line(&line("TALK", "Computer 1"), Some("Me")));
+        assert!(
+            !muted_line(&line("TALK", "Me"), Some("Me")),
+            "your own lines stay"
+        );
+        assert!(!muted_line(&line("STATUS", ""), Some("Me")), "notices stay");
+        assert!(
+            !muted_line(&line("WHISPER_FROM", "Friend"), Some("Me")),
+            "whispers stay"
+        );
+    }
 
     /// Draws the strip for a few frames, clicking the Upkeep step, and returns the change.
     fn click_upkeep(own_turn: bool) -> Option<GamePreferences> {
