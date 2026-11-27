@@ -1676,10 +1676,9 @@ fn deck_format(store: &Store, deck: &Deck) -> Option<String> {
         .and_then(|formats| formats.get(&deck.id).cloned())
 }
 
-/// A hash of the deck's cards, to tell when its legality needs checking again.
 /// The mana curve as bars: creatures in the accent at the bottom, other spells above them, the
 /// count over each bar, and mana values under them.
-fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
+pub(crate) fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
     const BAR: f32 = 22.0;
     const GAP: f32 = 10.0;
     const HEIGHT: f32 = 92.0;
@@ -1766,7 +1765,7 @@ fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
 }
 
 /// One deck entry as its picture, with its count.
-fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: &mut CardImages) {
+pub(crate) fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: &mut CardImages) {
     crate::board::printing_picture(
         ui,
         rect,
@@ -1826,6 +1825,7 @@ pub fn land_cards(deck: &Deck, store: &Store) -> Result<Vec<LandCard>> {
     Ok(cards)
 }
 
+/// A hash of the deck's cards, to tell when its numbers or legality need working out again.
 fn deck_fingerprint(deck: &Deck) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for zone in [Zone::Main, Zone::Sideboard] {

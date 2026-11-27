@@ -115,7 +115,7 @@ impl TournamentScreen {
         }
         let blocked = busy || self.confirm_quit;
         if let Some(editor) = &mut self.limited {
-            let request = editor.show(ui, blocked, store, &mut self.cards)?;
+            let request = editor.show(ui, blocked, store, &mut self.cards, images)?;
             return Ok(show_result.or(request));
         }
         if let Some(draft) = &mut self.draft {
@@ -695,8 +695,26 @@ fn suggestion_badge(ui: &egui::Ui, rect: egui::Rect, rank: i64) {
     );
 }
 
+/// How the Limited editor shows the deck and the pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PoolView {
+    /// Card pictures in columns by mana value, as MTG Arena's Limited deck builder shows them.
+    Pictures,
+    /// The stock editor's lists.
+    List,
+}
+
+/// What a click on a card in the picture columns does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PoolMove {
+    ToPool,
+    ToMain,
+    RemoveAdded,
+}
+
 pub struct LimitedEditor {
     pub table: Uuid,
+    view: PoolView,
     deadline: Instant,
     deck: Deck,
     original: Deck,
@@ -732,6 +750,7 @@ impl LimitedEditor {
         }
         Self {
             table,
+            view: PoolView::Pictures,
             deadline,
             original: deck.clone(),
             deck,
@@ -750,6 +769,7 @@ impl LimitedEditor {
         busy: bool,
         store: &Store,
         details: &mut CardDetails,
+        images: &mut CardImages,
     ) -> Result<Option<Request>> {
         ui.strong(if self.sideboarding {
             "Limited sideboard"
@@ -832,67 +852,53 @@ impl LimitedEditor {
         let query = self.query.trim().to_lowercase();
         let mut moved = None;
         let mut removed = None;
-        ui.columns(2, |columns| {
-            for (column, (zone, title, action)) in columns.iter_mut().zip([
-                (Zone::Main, "Main deck", "To pool"),
-                (Zone::Sideboard, "Pool / sideboard", "To main"),
-            ]) {
-                let section = self.deck.section(zone);
-                column.strong(format!("{title} · {}", section.total()));
-                egui::ScrollArea::vertical()
-                    .id_salt(("limited-editor", zone))
-                    .max_height(360.0)
-                    .show(column, |ui| {
-                        for (index, entry) in section.entries.iter().enumerate() {
-                            let printing = PrintingRef {
-                                set: entry.set_code.clone(),
-                                number: entry.number.clone(),
-                            };
-                            if !entry.name.to_lowercase().contains(&query)
-                                && !printing.label().to_lowercase().contains(&query)
-                            {
-                                continue;
-                            }
-                            let supplied = self.original.count_printing(
-                                Zone::Main,
-                                &printing.set,
-                                &printing.number,
-                            ) + self.original.count_printing(
-                                Zone::Sideboard,
-                                &printing.set,
-                                &printing.number,
-                            );
-                            let sideboard = self.deck.count_printing(
-                                Zone::Sideboard,
-                                &printing.set,
-                                &printing.number,
-                            );
-                            let extra = zone == Zone::Main
-                                && u64::from(entry.quantity) + sideboard > supplied;
-                            let can_move = zone == Zone::Sideboard || sideboard < supplied;
-                            ui.push_id(index, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(format!("{} × {}", entry.quantity, entry.name))
-                                        .on_hover_ui(|ui| details.show(ui, &printing, store));
-                                    if ui
-                                        .add_enabled(editing && can_move, egui::Button::new(action))
-                                        .clicked()
-                                    {
-                                        moved = Some((zone, index));
-                                    }
-                                    if extra
-                                        && ui
-                                            .add_enabled(editing, egui::Button::new("Remove added"))
-                                            .clicked()
-                                    {
-                                        removed = Some(index);
-                                    }
-                                });
-                            });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.view, PoolView::Pictures, "Pictures");
+            ui.selectable_value(&mut self.view, PoolView::List, "List");
+        });
+        if self.view == PoolView::Pictures {
+            // As MTG Arena lays it out: the pool on top and the deck below, each in its own
+            // area of fixed height, so nothing moves under the pointer while you build.
+            self.curve(ui, store, details);
+            let mut chosen = None;
+            let room = (ui.available_height() - 96.0).max(360.0);
+            for (zone, title, share) in [
+                (Zone::Sideboard, "Pool", 0.55_f32),
+                (Zone::Main, "Deck", 0.45_f32),
+            ] {
+                ui.strong(format!("{title} · {}", self.deck.section(zone).total()));
+                egui::ScrollArea::both()
+                    .id_salt(("limited-pictures", zone))
+                    .auto_shrink([false, false])
+                    .max_height(room * share - 24.0)
+                    .show(ui, |ui| {
+                        if let Some(choice) =
+                            self.picture_columns(ui, zone, &query, editing, store, details, images)
+                        {
+                            chosen = Some(choice);
                         }
                     });
+                ui.add_space(4.0);
             }
-        });
+            match chosen {
+                Some((zone, index, PoolMove::ToPool | PoolMove::ToMain)) => {
+                    moved = Some((zone, index));
+                }
+                Some((_, index, PoolMove::RemoveAdded)) => removed = Some(index),
+                None => {}
+            }
+        } else {
+            self.curve(ui, store, details);
+            self.lists(
+                ui,
+                &query,
+                editing,
+                store,
+                details,
+                &mut moved,
+                &mut removed,
+            );
+        }
         if let Some((zone, index)) = moved {
             self.deck.move_copy(zone, index)?;
             self.last_edit = Some(Instant::now());
@@ -935,6 +941,299 @@ impl LimitedEditor {
         }
         Ok(None)
     }
+
+    /// How many copies of a printing the pool supplied, how many are in the sideboard now,
+    /// and so whether a copy may leave the main deck and whether some were added (basics).
+    fn copies(&self, set: &str, number: &str, in_main: u16) -> (bool, bool) {
+        let supplied = self.original.count_printing(Zone::Main, set, number)
+            + self.original.count_printing(Zone::Sideboard, set, number);
+        let sideboard = self.deck.count_printing(Zone::Sideboard, set, number);
+        let can_leave = sideboard < supplied;
+        let extra = u64::from(in_main) + sideboard > supplied;
+        (can_leave, extra)
+    }
+
+    /// The main deck's curve, types and colours, as the deck editor and MTG Arena show them.
+    fn curve(&self, ui: &mut egui::Ui, store: &Store, details: &mut CardDetails) {
+        let cards: Vec<crate::deck_stats::StatCard> = self
+            .deck
+            .section(Zone::Main)
+            .entries
+            .iter()
+            .map(|entry| {
+                let (cost, type_line) = cost_and_type(details, store, entry);
+                crate::deck_stats::StatCard {
+                    cost,
+                    type_line,
+                    quantity: u32::from(entry.quantity),
+                }
+            })
+            .collect();
+        // Shown while the deck is empty too, so the pool below keeps its place.
+        let stats = crate::deck_stats::stats(&cards);
+        egui::CollapsingHeader::new("Mana curve")
+            .id_salt("limited-curve")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    crate::deck_editor::curve_chart(ui, &stats);
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        let pips: Vec<String> = ['W', 'U', 'B', 'R', 'G']
+                            .iter()
+                            .zip(stats.pips)
+                            .filter(|(_, count)| *count > 0)
+                            .map(|(colour, count)| format!("{{{colour}}} {count}"))
+                            .collect();
+                        if !pips.is_empty() {
+                            crate::mana::label(ui, &pips.join("   "), |text| {
+                                egui::RichText::new(text)
+                            });
+                        }
+                        ui.weak(format!(
+                            "{} creatures · {} spells · {} lands · average {:.2}",
+                            stats.types[0], stats.spells, stats.lands, stats.average
+                        ));
+                    });
+                });
+            });
+    }
+
+    /// One section as card pictures in columns by mana value, lands last. A click moves a copy
+    /// to the other section, as in MTG Arena, or takes back an added basic land.
+    #[allow(clippy::too_many_arguments)]
+    fn picture_columns(
+        &self,
+        ui: &mut egui::Ui,
+        zone: Zone,
+        query: &str,
+        editing: bool,
+        store: &Store,
+        details: &mut CardDetails,
+        images: &mut CardImages,
+    ) -> Option<(Zone, usize, PoolMove)> {
+        const WIDTH: f32 = 112.0;
+        const STRIP: f32 = 28.0;
+        let section = self.deck.section(zone);
+        let steps = crate::deck_stats::CURVE_STEPS;
+        let mut columns: Vec<Vec<usize>> = vec![Vec::new(); steps + 1];
+        for (index, entry) in section.entries.iter().enumerate() {
+            let printing = PrintingRef {
+                set: entry.set_code.clone(),
+                number: entry.number.clone(),
+            };
+            if !entry.name.to_lowercase().contains(query)
+                && !printing.label().to_lowercase().contains(query)
+            {
+                continue;
+            }
+            let (cost, type_line) = cost_and_type(details, store, entry);
+            let column = if type_line.split_whitespace().any(|word| word == "Land") {
+                steps
+            } else {
+                (crate::deck_stats::mana_value(&cost) as usize).min(steps - 1)
+            };
+            columns[column].push(index);
+        }
+        if columns.iter().all(Vec::is_empty) {
+            ui.weak(if section.entries.is_empty() {
+                "Empty."
+            } else {
+                "No cards match the search."
+            });
+            return None;
+        }
+        let height = WIDTH * board::CARD_ASPECT;
+        let mut chosen = None;
+        ui.horizontal_top(|ui| {
+            for (column, indices) in columns.iter().enumerate() {
+                if indices.is_empty() {
+                    continue;
+                }
+                ui.vertical(|ui| {
+                    let count: u32 = indices
+                        .iter()
+                        .map(|index| u32::from(section.entries[*index].quantity))
+                        .sum();
+                    let title = match column {
+                        column if column == steps => format!("Lands · {count}"),
+                        column if column == steps - 1 => format!("{column}+ · {count}"),
+                        value => format!("{value} · {count}"),
+                    };
+                    ui.label(egui::RichText::new(title).small().strong());
+                    let stack = egui::vec2(WIDTH, STRIP * (indices.len() - 1) as f32 + height);
+                    let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
+                    let mut hovered = None;
+                    let mut rects = Vec::new();
+                    for (row, index) in indices.iter().enumerate() {
+                        let entry = &section.entries[*index];
+                        let rect = egui::Rect::from_min_size(
+                            area.min + egui::vec2(0.0, STRIP * row as f32),
+                            egui::vec2(WIDTH, height),
+                        );
+                        let (can_leave, extra) =
+                            self.copies(&entry.set_code, &entry.number, entry.quantity);
+                        let action = match zone {
+                            Zone::Sideboard => Some(PoolMove::ToMain),
+                            _ if can_leave => Some(PoolMove::ToPool),
+                            _ if extra => Some(PoolMove::RemoveAdded),
+                            _ => None,
+                        };
+                        let response = ui.interact(
+                            rect,
+                            ui.id().with(("limited-card", zone, *index)),
+                            if editing && action.is_some() {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        if response.hovered() {
+                            hovered = Some(rects.len());
+                        }
+                        let printing = PrintingRef {
+                            set: entry.set_code.clone(),
+                            number: entry.number.clone(),
+                        };
+                        let hint = match action {
+                            Some(PoolMove::ToMain) => "Click to put a copy in your deck.",
+                            Some(PoolMove::ToPool) => "Click to put a copy back in the pool.",
+                            Some(PoolMove::RemoveAdded) => "Click to take out an added copy.",
+                            None => "",
+                        };
+                        let response = response.on_hover_ui(|ui| {
+                            if !hint.is_empty() {
+                                ui.colored_label(theme::palette().accent, hint);
+                            }
+                            details.show(ui, &printing, store);
+                        });
+                        if response.clicked()
+                            && let Some(action) = action
+                        {
+                            chosen = Some((zone, *index, action));
+                        }
+                        rects.push((rect, *index));
+                    }
+                    // The hovered card draws last, whole, over the cards below it.
+                    let order = (0..rects.len())
+                        .filter(|row| Some(*row) != hovered)
+                        .chain(hovered);
+                    for row in order {
+                        let (rect, index) = rects[row];
+                        crate::deck_editor::deck_card(ui, rect, &section.entries[index], images);
+                    }
+                });
+                ui.add_space(6.0);
+            }
+        });
+        chosen
+    }
+
+    /// The stock editor's two lists, with a button on each row.
+    #[allow(clippy::too_many_arguments)]
+    fn lists(
+        &self,
+        ui: &mut egui::Ui,
+        query: &str,
+        editing: bool,
+        store: &Store,
+        details: &mut CardDetails,
+        moved: &mut Option<(Zone, usize)>,
+        removed: &mut Option<usize>,
+    ) {
+        let height = (ui.available_height() - 96.0).max(240.0);
+        ui.columns(2, |columns| {
+            for (column, (zone, title, action)) in columns.iter_mut().zip([
+                (Zone::Main, "Main deck", "To pool"),
+                (Zone::Sideboard, "Pool / sideboard", "To main"),
+            ]) {
+                let section = self.deck.section(zone);
+                column.strong(format!("{title} · {}", section.total()));
+                egui::ScrollArea::vertical()
+                    .id_salt(("limited-editor", zone))
+                    .auto_shrink([false, false])
+                    .max_height(height)
+                    .show(column, |ui| {
+                        for (index, entry) in section.entries.iter().enumerate() {
+                            let printing = PrintingRef {
+                                set: entry.set_code.clone(),
+                                number: entry.number.clone(),
+                            };
+                            if !entry.name.to_lowercase().contains(query)
+                                && !printing.label().to_lowercase().contains(query)
+                            {
+                                continue;
+                            }
+                            let supplied = self.original.count_printing(
+                                Zone::Main,
+                                &printing.set,
+                                &printing.number,
+                            ) + self.original.count_printing(
+                                Zone::Sideboard,
+                                &printing.set,
+                                &printing.number,
+                            );
+                            let sideboard = self.deck.count_printing(
+                                Zone::Sideboard,
+                                &printing.set,
+                                &printing.number,
+                            );
+                            let extra = zone == Zone::Main
+                                && u64::from(entry.quantity) + sideboard > supplied;
+                            let can_move = zone == Zone::Sideboard || sideboard < supplied;
+                            ui.push_id(index, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(format!("{} × {}", entry.quantity, entry.name))
+                                        .on_hover_ui(|ui| details.show(ui, &printing, store));
+                                    if ui
+                                        .add_enabled(editing && can_move, egui::Button::new(action))
+                                        .clicked()
+                                    {
+                                        *moved = Some((zone, index));
+                                    }
+                                    if extra
+                                        && ui
+                                            .add_enabled(editing, egui::Button::new("Remove added"))
+                                            .clicked()
+                                    {
+                                        *removed = Some(index);
+                                    }
+                                });
+                            });
+                        }
+                    });
+            }
+        });
+    }
+}
+
+/// An entry's cost (both halves of a split card) and front type line, from the catalogue.
+fn cost_and_type(details: &mut CardDetails, store: &Store, entry: &Entry) -> (String, String) {
+    let printing = PrintingRef {
+        set: entry.set_code.clone(),
+        number: entry.number.clone(),
+    };
+    let detail = details.get(&printing, store);
+    let cost = if entry.name.contains(" // ") {
+        detail
+            .faces
+            .iter()
+            .map(|face| face.mana_cost.as_str())
+            .collect::<Vec<_>>()
+            .join(" // ")
+    } else {
+        detail
+            .faces
+            .first()
+            .map(|face| face.mana_cost.clone())
+            .unwrap_or_default()
+    };
+    let type_line = detail
+        .faces
+        .first()
+        .map(|face| face.type_line.clone())
+        .unwrap_or_default();
+    (cost, type_line)
 }
 
 /// The time left, with the stock countdown sound once `warn_at` seconds remain.

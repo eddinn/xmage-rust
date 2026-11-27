@@ -215,7 +215,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 
 - Counts for Plains, Island, Swamp, Mountain, Forest; **Deck size** (40 by default); **From set** with search, the default taken from the deck's own sets when building Limited, and **<Random lands>**; **Only full art lands**; snow basics only in free building.
 - **Suggest lands** fills the counts up to the deck size: it finds the deck's colours from single-colour mana symbols, counts coloured symbols (hybrid symbols split between deck colours), subtracts what non-basic lands already produce, and splits the remaining lands by those weights (`landCountSuggestion`).
-- Done in the Rust client: **Lands…** in the free editor and **Suggest lands** in the Limited editor.
+- Done in the Rust client: **Lands…** in the free editor and **Suggest lands** in the Limited editor. The Limited editor builds as MTG Arena does: the pool and the deck as pictures in mana-value columns, a click moving a copy across, and the curve above; the stock lists remain as **List**.
 
 ### 2.5 Card search and deck view
 
