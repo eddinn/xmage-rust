@@ -52,6 +52,9 @@ fn muted_line(entry: &ChatEvent, me: Option<&str>) -> bool {
     entry.kind == "TALK" && !entry.sender.is_empty() && Some(entry.sender.as_str()) != me
 }
 
+/// How long another player's spell shows large after they cast it.
+const REVEAL_SECONDS: f32 = 2.2;
+
 /// MTG Arena's emotes, as plain chat lines.
 const EMOTES: [&str; 8] = [
     "Hello!",
@@ -126,6 +129,9 @@ pub struct MatchPanel {
     attention: bool,
     /// When the result's banner first showed.
     banner_since: Option<f64>,
+    /// Another player's spell to show large for a moment, as MTG Arena shows what an opponent
+    /// casts: the object the log names, its name, and when the line arrived.
+    reveal: Option<(Option<Uuid>, String, Option<String>, std::time::Instant)>,
     /// Your hand's order as you arranged it.
     hand_order: Vec<Uuid>,
     /// The view last drawn and when it arrived, so clocks count down between views.
@@ -262,6 +268,7 @@ impl MatchPanel {
             typing: false,
             attention: false,
             banner_since: None,
+            reveal: None,
             hand_order: Vec::new(),
             drawn_view: None,
             view_at: 0.0,
@@ -489,34 +496,68 @@ impl MatchPanel {
         });
     }
 
-    pub fn receive_chat(&mut self, mut event: ChatEvent) {
-        let entries = if event.kind == "GAME" {
-            &mut self.log
-        } else {
-            &mut self.chat
+    /// The spell a log line says another player cast ("Name casts Card ..."): its object, name
+    /// and alternative name, as XMage's `GameLog` names it.
+    fn cast_by_another(
+        &self,
+        pieces: &[LogPiece],
+    ) -> Option<(Option<Uuid>, String, Option<String>, std::time::Instant)> {
+        let view = self.view.as_ref()?;
+        let LogPiece::Text(lead) = pieces.first()? else {
+            return None;
         };
-        if entries
+        let by_another = view
+            .players
+            .iter()
+            .filter(|player| Some(player.id) != self.start.player)
+            .any(|player| lead.starts_with(&format!("{} casts ", player.name)));
+        if !by_another {
+            return None;
+        }
+        pieces.iter().find_map(|piece| match piece {
+            LogPiece::Object {
+                name,
+                id,
+                alternative,
+            } => Some((
+                *id,
+                name.clone(),
+                alternative.clone(),
+                std::time::Instant::now(),
+            )),
+            LogPiece::Text(_) => None,
+        })
+    }
+
+    pub fn receive_chat(&mut self, mut event: ChatEvent) {
+        let game = event.kind == "GAME";
+        let known = if game { &self.log } else { &self.chat };
+        if known
             .iter()
             .any(|entry| entry.message_id == event.message_id)
         {
             return;
         }
-        if entries.len() >= 300
-            && let Some(old) = entries.pop_front()
-        {
-            self.log_links.remove(&old.message_id);
-        }
         if let Some(sound) = event.sound.as_deref().and_then(Sound::of_chat) {
             sounds::play(sound);
         }
-        if event.kind == "GAME" {
+        if game {
             let pieces = log_pieces(&event.message);
+            if let Some(reveal) = self.cast_by_another(&pieces) {
+                self.reveal = Some(reveal);
+            }
             if pieces
                 .iter()
                 .any(|piece| matches!(piece, LogPiece::Object { .. }))
             {
                 self.log_links.insert(event.message_id, pieces);
             }
+        }
+        let entries = if game { &mut self.log } else { &mut self.chat };
+        if entries.len() >= 300
+            && let Some(old) = entries.pop_front()
+        {
+            self.log_links.remove(&old.message_id);
         }
         event.message = plain_text(&event.message);
         entries.push_back(event);
@@ -1035,6 +1076,56 @@ impl MatchPanel {
                 };
                 // Fully drawn at once: it follows the pointer rather than growing.
                 board::paint_arrow(painter, &aim, now, 10.0);
+            }
+        }
+        // Another player's spell, large over the left of the table for a moment.
+        if let Some((id, name, alternative, since)) = &self.reveal {
+            let age = since.elapsed().as_secs_f32();
+            if age > REVEAL_SECONDS {
+                self.reveal = None;
+            } else {
+                let card = id
+                    .and_then(|id| find_card(view, self.prompt.as_ref(), &self.hands, id))
+                    .cloned()
+                    .or_else(|| {
+                        store
+                            .preferred_printing(alternative.as_deref().unwrap_or(name))
+                            .ok()
+                            .flatten()
+                            .map(|(printing, faces)| catalogue_card(&printing, &faces))
+                    });
+                if let Some(card) = card {
+                    // In over a fifth of a second, out over the last half second.
+                    let opacity = (age / 0.2).min(1.0) * ((REVEAL_SECONDS - age) / 0.5).min(1.0);
+                    let width = (seats_area.height() * 0.5).clamp(150.0, 260.0);
+                    let size = egui::vec2(width, width * board::CARD_ASPECT);
+                    let at = egui::pos2(
+                        seats_area.left() + seats_area.width() * 0.18,
+                        seats_area.center().y - size.y / 2.0,
+                    );
+                    egui::Area::new(egui::Id::new(("cast-reveal", self.start.game)))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(at)
+                        .interactable(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.set_opacity(opacity);
+                            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            ui.painter().rect_filled(
+                                rect.expand(6.0),
+                                width * 0.06,
+                                Color32::from_black_alpha(150),
+                            );
+                            board::printing_picture(
+                                ui,
+                                rect,
+                                &card.name,
+                                (&card.set, &card.number, card.token),
+                                images,
+                            );
+                        });
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(33));
+                }
             }
         }
         // The result's banner holds for a few seconds and fades, leaving the final board.
