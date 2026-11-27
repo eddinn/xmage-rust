@@ -95,6 +95,30 @@ pub struct Editor {
     /// The deck's numbers and each main-deck entry's mana value, kept until the deck changes.
     numbers: Option<Numbers>,
     view: DeckView,
+    list_sort: ListSort,
+}
+
+/// The list's order: as the cards were added, or as MTG Arena and the stock list sort them.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ListSort {
+    #[default]
+    Added,
+    ManaValue,
+    Name,
+    Colour,
+}
+
+impl ListSort {
+    const ALL: [Self; 4] = [Self::Added, Self::ManaValue, Self::Name, Self::Colour];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Added => "As added",
+            Self::ManaValue => "Mana value",
+            Self::Name => "Name",
+            Self::Colour => "Colour",
+        }
+    }
 }
 
 /// The deck as a list with quantities, or as card pictures in columns by mana value, as in
@@ -140,6 +164,7 @@ impl Editor {
             format,
             numbers: None,
             view: DeckView::List,
+            list_sort: ListSort::Added,
         })
     }
 
@@ -285,6 +310,16 @@ impl Editor {
             ui.label(RichText::new("VIEW").small().color(theme::palette().muted));
             ui.selectable_value(&mut self.view, DeckView::List, "List");
             ui.selectable_value(&mut self.view, DeckView::Cards, "Cards");
+            if self.view == DeckView::List {
+                ui.add_space(10.0);
+                egui::ComboBox::from_id_salt("deck-list-sort")
+                    .selected_text(format!("Sort: {}", self.list_sort.label()))
+                    .show_ui(ui, |ui| {
+                        for sort in ListSort::ALL {
+                            ui.selectable_value(&mut self.list_sort, sort, sort.label());
+                        }
+                    });
+            }
         });
         ui.add_space(4.0);
         if self.view == DeckView::Cards {
@@ -904,7 +939,50 @@ impl Editor {
                 return;
             }
             let mut edit = None;
-            for (index, entry) in section.entries.iter().enumerate() {
+            // The entries in the chosen order; edits still address each entry by its place.
+            let mut order: Vec<usize> = (0..section.entries.len()).collect();
+            let cost = |index: usize| {
+                let entry = &section.entries[index];
+                costs
+                    .get(&(entry.set_code.clone(), entry.number.clone()))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            match self.list_sort {
+                ListSort::Added => {}
+                ListSort::ManaValue => order.sort_by_key(|index| {
+                    let cost = cost(*index);
+                    // Lands, without a cost, go last as in MTG Arena.
+                    (
+                        cost.is_empty(),
+                        deck_stats::mana_value(&cost),
+                        section.entries[*index].name.to_lowercase(),
+                    )
+                }),
+                ListSort::Name => {
+                    order.sort_by_key(|index| section.entries[*index].name.to_lowercase())
+                }
+                ListSort::Colour => order.sort_by_key(|index| {
+                    let cost = cost(*index);
+                    let colours: String = lands::COLOURS
+                        .iter()
+                        .filter(|colour| {
+                            cost.contains(&format!("{{{colour}}}"))
+                                || cost.contains(&format!("{colour}/"))
+                                || cost.contains(&format!("/{colour}"))
+                        })
+                        .collect();
+                    (
+                        colours.is_empty(),
+                        colours.len(),
+                        colours,
+                        deck_stats::mana_value(&cost),
+                        section.entries[*index].name.to_lowercase(),
+                    )
+                }),
+            }
+            for index in order {
+                let entry = &section.entries[index];
                 ui.push_id(index, |ui| {
                     ui.add_space(5.0);
                     let problem = card_problem(&entry.name);

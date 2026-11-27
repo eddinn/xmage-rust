@@ -141,7 +141,7 @@ The SQLite database is stored under `%LOCALAPPDATA%\xmage-rust` on Windows, `~/L
 
 Open the catalogue window and select **Decks**. Search for a card on the left, select its printing, then set **Copies** and choose **Add to main** or **Add to sideboard**. Each section shows its card count and lets you change quantities or remove a printing.
 
-Each entry in the list shows its mana cost beside its name, as MTG Arena's deck list does. As in MTG Arena's collection, double-click a printing in the catalogue list to add a copy to the main deck, or right-click it to add a copy to the main deck or the sideboard.
+Each entry in the list shows its mana cost beside its name, as MTG Arena's deck list does. **Sort** keeps the order you added cards in, or sorts by mana value with lands last as MTG Arena does, by name, or by colour. As in MTG Arena's collection, double-click a printing in the catalogue list to add a copy to the main deck, or right-click it to add a copy to the main deck or the sideboard.
 
 Enter a deck name and select **Save deck**. Use **Saved decks** to switch decks. The client reopens the last saved or opened deck on launch.
 
