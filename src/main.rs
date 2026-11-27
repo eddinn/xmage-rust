@@ -16,6 +16,7 @@ mod keywords;
 mod lobby;
 mod lobby_session;
 mod lobby_ui;
+mod mana;
 mod motion;
 mod theme;
 mod tournament;

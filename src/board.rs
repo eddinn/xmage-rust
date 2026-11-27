@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::card_images::CardImages;
 use crate::game::{GameCard, GamePlayer, GameView};
 use crate::keywords;
+use crate::mana;
 use crate::motion::Motion;
 use crate::theme;
 
@@ -674,7 +675,31 @@ fn paint_text_card(painter: &egui::Painter, rect: Rect, card: &GameCard) {
     } else {
         &card.type_line
     };
-    for line in [types.as_str(), card.mana.as_str()] {
+    // The cost as symbols under the name, as far as they fit.
+    let cost: Vec<&str> = mana::pieces(&card.mana)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            mana::Piece::Symbol(content) => Some(content),
+            mana::Piece::Text(_) => None,
+        })
+        .collect();
+    if !cost.is_empty() && y + size <= inner.max.y - size * 1.6 {
+        let diameter = size;
+        for (index, content) in cost.iter().enumerate() {
+            let x = inner.min.x + diameter / 2.0 + index as f32 * (diameter + 1.0);
+            if x + diameter / 2.0 > inner.max.x {
+                break;
+            }
+            mana::paint(
+                painter,
+                egui::pos2(x, y + diameter / 2.0),
+                diameter,
+                content,
+            );
+        }
+        y += diameter + 3.0;
+    }
+    for line in [types.as_str()] {
         if line.is_empty() || y + size > inner.max.y - size * 1.6 {
             continue;
         }
@@ -701,9 +726,14 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     } else {
         &card.type_line
     };
-    for line in [types, &card.mana, &card.rules] {
+    if !types.is_empty() {
+        ui.label(types);
+    }
+    // Costs and rules show their mana and tap symbols drawn.
+    let cost: String = card.mana.split_whitespace().collect();
+    for line in [&cost, &card.rules] {
         if !line.is_empty() {
-            ui.label(line);
+            mana::label(ui, line, |text| egui::RichText::new(text));
         }
     }
     let found = keywords::of_card(card);

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use flate2::read::GzDecoder;
 use uuid::Uuid;
 
-use crate::game::{GameEvent, GameResult, StartedGame};
+use crate::game::{GameEvent, GameResult, PlayerAction, StartedGame};
 use crate::java::{Object, Reader, STREAM_HEADER, Value, write_utf};
 use crate::jwrite::{self, Out};
 use crate::tournament::{
@@ -105,12 +105,16 @@ pub struct JoinedTable {
     pub tournament: bool,
 }
 
+/// A question XMage asks one player for another user, such as a rollback or a request to see
+/// their hand. Each button sends its player action, or nothing for a plain refusal.
 #[derive(Debug)]
-pub struct RollbackRequest {
+pub struct UserRequest {
     pub game: Uuid,
     pub message_id: i64,
+    pub title: String,
     pub requester: String,
     pub message: String,
+    pub buttons: Vec<(String, Option<PlayerAction>)>,
 }
 
 #[derive(Debug)]
@@ -129,7 +133,7 @@ pub enum Callback {
     DraftOver(Uuid),
     Construct(PoolOffer),
     Sideboard(PoolOffer),
-    Rollback(RollbackRequest),
+    Request(UserRequest),
     Game(GameEvent),
     GameIssue {
         game: Uuid,
@@ -439,23 +443,50 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
         }));
     }
     if method == "USER_REQUEST_DIALOG" {
-        if payload.class_name() != "mage.view.UserRequestMessage"
-            || payload.field("button1Action")?.text().ok()
-                != Some("ADD_PERMISSION_TO_ROLLBACK_TURN")
-            || payload.field("button2Action")?.text().ok()
-                != Some("DENY_PERMISSION_TO_ROLLBACK_TURN")
-        {
+        if payload.class_name() != "mage.view.UserRequestMessage" {
             return Ok(None);
         }
         let game = read_uuid(callback.field("objectId")?)?;
         if game != read_uuid(payload.field("gameId")?)? {
             return Ok(None);
         }
-        return Ok(Some(Callback::Rollback(RollbackRequest {
+        let related_user = payload
+            .field("relatedUserId")
+            .ok()
+            .filter(|value| !matches!(value, Value::Null))
+            .map(read_uuid)
+            .transpose()?;
+        let mut buttons = Vec::new();
+        for index in 1..=3 {
+            let label = text_or_empty(payload, &format!("button{index}Text"));
+            if label.is_empty() {
+                continue;
+            }
+            // XMage names a button's action as a `PlayerAction` constant, or none for a refusal.
+            let action = match payload.field(&format!("button{index}Action")) {
+                Ok(Value::Null) | Err(_) => None,
+                Ok(value) => match (value.text()?, related_user) {
+                    ("ADD_PERMISSION_TO_ROLLBACK_TURN", _) => Some(PlayerAction::ApproveRollback),
+                    ("DENY_PERMISSION_TO_ROLLBACK_TURN", _) => Some(PlayerAction::DenyRollback),
+                    ("ADD_PERMISSION_TO_SEE_HAND_CARDS", Some(user)) => {
+                        Some(PlayerAction::AllowHand(user))
+                    }
+                    // A request this client can't answer faithfully is left unanswered.
+                    _ => return Ok(None),
+                },
+            };
+            buttons.push((label.to_owned(), action));
+        }
+        if buttons.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(Callback::Request(UserRequest {
             game,
             message_id: callback.field("messageId")?.integer()?,
-            requester: payload.field("relatedUserName")?.text()?.to_owned(),
+            title: text_or_empty(payload, "title").to_owned(),
+            requester: text_or_empty(payload, "relatedUserName").to_owned(),
             message: payload.field("message")?.text()?.to_owned(),
+            buttons,
         })));
     }
     if matches!(method, "START_GAME" | "WATCHGAME") {
@@ -582,6 +613,15 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
         },
         message: payload.field("message")?.text()?.to_owned(),
     })))
+}
+
+/// A string field, or empty when it is missing or null.
+fn text_or_empty<'a>(value: &'a Value, field: &str) -> &'a str {
+    value
+        .field(field)
+        .ok()
+        .and_then(|value| value.text().ok())
+        .unwrap_or("")
 }
 
 #[cfg(test)]

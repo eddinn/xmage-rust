@@ -8,13 +8,15 @@ use crate::board::{self, CardDraw, Look, Positions};
 use crate::card_images::CardImages;
 use crate::catalogue::Store;
 use crate::game::{
-    Amount, Answer, CardList, GameCard, GameEvent, GamePlayer, GamePreferences, GamePrompt,
-    GameResult, GameUpdate, GameView, ManaColor, PlayerAction, STOPS, StartedGame, plain_text,
+    Amount, Answer, CardList, CardZone, GameCard, GameEvent, GamePlayer, GamePreferences,
+    GamePrompt, GameResult, GameUpdate, GameView, ManaColor, PlayerAction, STOPS, StartedGame,
+    TextAction, plain_text,
 };
+use crate::mana;
 use crate::motion::Motion;
 use crate::theme;
 
-use crate::wire::{ChatEvent, RollbackRequest};
+use crate::wire::{ChatEvent, UserRequest};
 
 const ERROR_REPORT_LOG_LINES: usize = 20;
 const DEFAULT_CARD_WIDTH: f32 = 140.0;
@@ -47,7 +49,14 @@ pub struct MatchPanel {
     holding: bool,
     settings: Option<GamePreferences>,
     confirmation: Option<PlayerAction>,
-    rollback: Option<RollbackRequest>,
+    /// A request XMage asks you to answer, such as a rollback or a request to see your hand.
+    request: Option<UserRequest>,
+    /// This game's mana payment and hand request settings, from the preferences at first.
+    modes: Option<PlayModes>,
+    /// Other players' hands you may see, completed from the catalogue.
+    hands: Vec<CardZone>,
+    /// Catalogue lookups for shown hands, by set and collector number.
+    printings: HashMap<(String, String), Option<GameCard>>,
     messages: VecDeque<String>,
     error: Option<String>,
     result: Option<GameResult>,
@@ -74,9 +83,27 @@ struct Prompt {
 }
 
 pub enum MatchAction {
-    Answer { message_id: i64, answer: Answer },
+    Answer {
+        message_id: i64,
+        answer: Answer,
+    },
     Player(PlayerAction),
-    Rollback { message_id: i64, approved: bool },
+    /// A button on a request XMage asked you to answer.
+    Request {
+        message_id: i64,
+        button: usize,
+    },
+    /// A player action with text, optionally followed by an answer to the current prompt.
+    Text {
+        action: TextAction,
+        text: String,
+        answer: Option<(i64, Answer)>,
+    },
+    ActionThenAnswer {
+        action: PlayerAction,
+        message_id: i64,
+        answer: Answer,
+    },
     Preferences(GamePreferences),
     Chat(String),
     Leave,
@@ -96,7 +123,10 @@ impl MatchPanel {
             holding: false,
             settings: None,
             confirmation: None,
-            rollback: None,
+            request: None,
+            modes: None,
+            hands: Vec::new(),
+            printings: HashMap::new(),
             messages: VecDeque::new(),
             error: None,
             result: None,
@@ -148,7 +178,7 @@ impl MatchPanel {
                 self.ended = true;
                 self.status = Some(message);
                 self.prompt = None;
-                self.rollback = None;
+                self.request = None;
             }
             _ => {}
         }
@@ -162,25 +192,88 @@ impl MatchPanel {
     }
 
     pub fn action_sent(&mut self, action: PlayerAction) {
+        let modes = self.modes.get_or_insert_with(PlayModes::default);
         match action {
             PlayerAction::HoldPriority => self.holding = true,
             PlayerAction::ReleasePriority => self.holding = false,
+            PlayerAction::AutoPayment(on) => modes.auto_payment = on,
+            PlayerAction::AutoPaymentRestricted(on) => modes.restricted = on,
+            PlayerAction::FirstManaAbility(on) => modes.first_ability = on,
+            PlayerAction::HandRequests(on) => modes.hand_requests = on,
             _ => {}
         }
     }
 
-    pub fn receive_rollback(&mut self, request: RollbackRequest) {
-        self.rollback = Some(request);
+    pub fn receive_request(&mut self, request: UserRequest) {
+        self.request = Some(request);
     }
 
-    pub fn rollback_replied(&mut self, message_id: i64) {
+    pub fn request_replied(&mut self, message_id: i64) {
         if self
-            .rollback
+            .request
             .as_ref()
             .is_some_and(|request| request.message_id == message_id)
         {
-            self.rollback = None;
+            self.request = None;
         }
+    }
+
+    /// Fills in shown hands from the catalogue: XMage sends only each card's printing.
+    fn resolve_hands(&mut self, view: &GameView, store: &Store) {
+        let printings = &mut self.printings;
+        self.hands = view
+            .shown_hands
+            .iter()
+            .map(|hand| CardZone {
+                label: hand.label.clone(),
+                cards: hand
+                    .cards
+                    .iter()
+                    .map(|card| {
+                        let printing = printings
+                            .entry((card.set.clone(), card.number.clone()))
+                            .or_insert_with(|| {
+                                store
+                                    .card_by_printing(&card.set, &card.number)
+                                    .ok()
+                                    .flatten()
+                                    .map(|(name, faces)| {
+                                        let face = faces.first();
+                                        GameCard {
+                                            art_name: name.clone(),
+                                            name,
+                                            type_line: face
+                                                .map(|face| face.type_line.clone())
+                                                .unwrap_or_default(),
+                                            mana: face
+                                                .map(|face| face.mana_cost.clone())
+                                                .unwrap_or_default(),
+                                            rules: face
+                                                .map(|face| face.rules.clone())
+                                                .unwrap_or_default(),
+                                            stats: face
+                                                .map(|face| face.stats.replace(' ', ""))
+                                                .unwrap_or_default(),
+                                            ..GameCard::default()
+                                        }
+                                    })
+                            });
+                        match printing {
+                            Some(known) => GameCard {
+                                id: card.id,
+                                set: card.set.clone(),
+                                number: card.number.clone(),
+                                ..known.clone()
+                            },
+                            None => GameCard {
+                                name: format!("{} #{}", card.set, card.number),
+                                ..card.clone()
+                            },
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
     }
 
     pub fn receive_error(&mut self, message: String) {
@@ -244,6 +337,11 @@ impl MatchPanel {
         images: &mut CardImages,
     ) -> Option<MatchAction> {
         let mut action = None;
+        self.modes
+            .get_or_insert_with(|| PlayModes::from_preferences(&preferences));
+        if let Some(view) = self.view.clone() {
+            self.resolve_hands(&view, store);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.heading(&self.title)
                 .on_hover_text(format!("Game {}", self.start.game));
@@ -290,17 +388,24 @@ impl MatchPanel {
             });
         }
         self.show_card_list(ui.ctx());
-        if let Some(request) = &self.rollback {
-            egui::Modal::new(egui::Id::new("rollback-request")).show(ui.ctx(), |ui| {
-                ui.heading("Rollback requested");
-                ui.strong(&request.requester);
+        if let Some(request) = &self.request {
+            egui::Modal::new(egui::Id::new("user-request")).show(ui.ctx(), |ui| {
+                ui.set_max_width(420.0);
+                ui.heading(if request.title.is_empty() {
+                    "Request"
+                } else {
+                    &request.title
+                });
+                if !request.requester.is_empty() {
+                    ui.strong(&request.requester);
+                }
                 ui.label(plain_text(&request.message));
                 ui.horizontal(|ui| {
-                    for (label, approved) in [("Deny", false), ("Accept", true)] {
+                    for (button, (label, _)) in request.buttons.iter().enumerate() {
                         if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-                            action = Some(MatchAction::Rollback {
+                            action = Some(MatchAction::Request {
                                 message_id: request.message_id,
-                                approved,
+                                button,
                             });
                         }
                     }
@@ -356,7 +461,7 @@ impl MatchPanel {
             && !self.ended
             && self.settings.is_none()
             && self.confirmation.is_none()
-            && self.rollback.is_none();
+            && self.request.is_none();
         // One fixed line: whose turn it is, the steps, and your priority actions on the right.
         ui.horizontal(|ui| {
             theme::pill(ui, format!("Turn {}", view.turn), theme::ACCENT);
@@ -459,10 +564,10 @@ impl MatchPanel {
                 blockers: &blockers,
                 now,
                 life: &self.life,
-                deck_views: false,
-                deck_request: None,
+                menus: SeatMenus::default(),
+                request: None,
             };
-            stack.stack_column(&mut stack_ui, view);
+            stack.stack_column(&mut stack_ui, view, &self.hands);
         }
 
         // Your dock: what XMage asks on the left, your hand on the right.
@@ -494,8 +599,8 @@ impl MatchPanel {
                 .auto_shrink([false, false])
                 .show(&mut prompt_ui, |ui| {
                     if let Some(prompt) = &mut self.prompt {
-                        ui.label(RichText::new(prompt.message()).strong());
-                        prompt.controls(ui, player_id, enabled, &mut answer);
+                        mana::label(ui, prompt.message(), |text| RichText::new(text).strong());
+                        prompt.controls(ui, player_id, enabled, &mut answer, action);
                         if prompt.has_card_choices() {
                             ui.weak("Choose from the cards shown over the table.");
                         }
@@ -529,7 +634,7 @@ impl MatchPanel {
                     .show(ui.ctx(), |ui| {
                         ui.label(RichText::new(message).strong());
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                            prompt.card_choices(ui, enabled, &mut answer, &mut draw, 130.0);
+                            prompt.card_choices(ui, enabled, &mut answer, action, &mut draw, 130.0);
                         });
                     });
             }
@@ -549,8 +654,17 @@ impl MatchPanel {
             blockers: &blockers,
             now,
             life: &self.life,
-            deck_views: enabled,
-            deck_request: None,
+            menus: SeatMenus {
+                player_actions: enabled,
+                hand_requests: !busy && !self.ended,
+                modes: self.modes.unwrap_or_default(),
+                shown: view
+                    .shown_hands
+                    .iter()
+                    .map(|hand| hand.label.clone())
+                    .collect(),
+            },
+            request: None,
         };
         if let Some(rect) = hand_rect {
             let mut hand_ui =
@@ -566,7 +680,7 @@ impl MatchPanel {
         }
         board.seats(ui, view, local, seats_area);
         ui.allocate_rect(area, egui::Sense::hover());
-        if let Some(request) = board.deck_request {
+        if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
         // A right-click, or a click on a card that isn't a choice, opens the inspector, which
@@ -575,7 +689,7 @@ impl MatchPanel {
             .inspected
             .or(self.inspected.as_ref().map(|card| card.id));
         if let Some(id) = inspected
-            && let Some(card) = find_card(view, self.prompt.as_ref(), id)
+            && let Some(card) = find_card(view, self.prompt.as_ref(), &self.hands, id)
         {
             self.inspected = Some(card.clone());
         }
@@ -695,7 +809,10 @@ impl MatchPanel {
                 *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
             }
             ui.menu_button("Auto-pass", |ui| {
-                for skip in PlayerAction::SKIPS {
+                for skip in PlayerAction::SKIPS
+                    .into_iter()
+                    .chain([PlayerAction::NextTurnSkipStack])
+                {
                     if ui.button(skip.label()).clicked() {
                         *action = Some(MatchAction::Player(skip));
                         ui.close();
@@ -789,9 +906,13 @@ impl MatchPanel {
             .show(ui, |ui| {
                 for entry in entries {
                     if entry.sender.is_empty() || self.log_selected {
-                        ui.label(&entry.message);
+                        mana::label(ui, &entry.message, |text| RichText::new(text));
                     } else {
-                        ui.label(format!("{} · {}", entry.sender, entry.message));
+                        mana::label(
+                            ui,
+                            &format!("{} · {}", entry.sender, entry.message),
+                            |text| RichText::new(text),
+                        );
                     }
                 }
             });
@@ -866,6 +987,10 @@ impl MatchPanel {
                         ui.checkbox(
                             &mut settings.remember_replacements,
                             "Reuse replacement choices for the same card",
+                        );
+                        ui.checkbox(
+                            &mut settings.allow_hand_requests,
+                            "Let players and spectators ask to see your hand",
                         );
                     });
                 ui.horizontal(|ui| (ui.button("Apply").clicked(), ui.button("Cancel").clicked()))
@@ -1109,6 +1234,7 @@ impl Prompt {
         ui: &mut egui::Ui,
         enabled: bool,
         answer: &mut Option<Answer>,
+        orders: &mut Option<MatchAction>,
         draw: &mut CardDraw<'_>,
         width: f32,
     ) {
@@ -1116,13 +1242,21 @@ impl Prompt {
             GamePrompt::Target { targets, cards, .. } => {
                 ui.horizontal_wrapped(|ui| {
                     for card in cards {
-                        let look = Look {
-                            selectable: targets.contains(&card.id),
-                            ..Look::default()
-                        };
-                        if draw.card(ui, card, width, look) {
-                            *answer = Some(Answer::Choose(card.id));
-                        }
+                        let selectable = targets.contains(&card.id);
+                        ui.vertical(|ui| {
+                            let look = Look {
+                                selectable,
+                                ..Look::default()
+                            };
+                            if draw.card(ui, card, width, look) {
+                                *answer = Some(Answer::Choose(card.id));
+                            }
+                            // Triggers waiting to be ordered can be ordered the same way from
+                            // now on, as in the stock client.
+                            if card.ability && selectable {
+                                self.trigger_order(ui, card, orders);
+                            }
+                        });
                     }
                 });
             }
@@ -1147,13 +1281,66 @@ impl Prompt {
         });
     }
 
+    /// "Always first" and "always last" for a trigger, by this ability or by its rules text.
+    fn trigger_order(&self, ui: &mut egui::Ui, card: &GameCard, orders: &mut Option<MatchAction>) {
+        ui.menu_button("Order", |ui| {
+            let mut choose = |ui: &mut egui::Ui, label: &str, order: MatchAction| {
+                if ui.button(label).clicked() {
+                    *orders = Some(order);
+                    ui.close();
+                }
+            };
+            choose(
+                ui,
+                PlayerAction::TriggerFirst(card.id).label(),
+                MatchAction::ActionThenAnswer {
+                    action: PlayerAction::TriggerFirst(card.id),
+                    message_id: self.id,
+                    answer: Answer::Choose(card.id),
+                },
+            );
+            choose(
+                ui,
+                PlayerAction::TriggerLast(card.id).label(),
+                MatchAction::Player(PlayerAction::TriggerLast(card.id)),
+            );
+            if !card.first_rule.is_empty() {
+                choose(
+                    ui,
+                    "Always put abilities with this text first",
+                    MatchAction::Text {
+                        action: TextAction::TriggerName { first: true },
+                        text: card.first_rule.clone(),
+                        answer: Some((self.id, Answer::Choose(card.id))),
+                    },
+                );
+                choose(
+                    ui,
+                    "Always put abilities with this text last",
+                    MatchAction::Text {
+                        action: TextAction::TriggerName { first: false },
+                        text: card.first_rule.clone(),
+                        answer: None,
+                    },
+                );
+            }
+            choose(
+                ui,
+                PlayerAction::ResetTriggerOrder.label(),
+                MatchAction::Player(PlayerAction::ResetTriggerOrder),
+            );
+        });
+    }
+
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
         player: Uuid,
         enabled: bool,
         answer: &mut Option<Answer>,
+        orders: &mut Option<MatchAction>,
     ) {
+        let id = self.id;
         ui.add_enabled_ui(enabled, |ui| match &self.kind {
             GamePrompt::StartingPlayer(targets) => {
                 ui.horizontal_wrapped(|ui| {
@@ -1177,10 +1364,34 @@ impl Prompt {
                     respond(ui, "Mulligan", Answer::Boolean(true), answer);
                 });
             }
-            GamePrompt::Question { yes, no, .. } => {
+            GamePrompt::Question {
+                yes,
+                no,
+                auto_answer,
+                ..
+            } => {
                 ui.horizontal_wrapped(|ui| {
                     respond(ui, yes, Answer::Boolean(true), answer);
                     respond(ui, no, Answer::Boolean(false), answer);
+                    // XMage can answer the same question by itself for the rest of the game.
+                    if let Some(text) = auto_answer {
+                        ui.menu_button("Always", |ui| {
+                            for (label, value) in [(yes, true), (no, false)] {
+                                if ui.button(format!("Always {label}")).clicked() {
+                                    *orders = Some(MatchAction::Text {
+                                        action: TextAction::AutoAnswer { yes: value },
+                                        text: text.clone(),
+                                        answer: Some((id, Answer::Boolean(value))),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                            if ui.button(PlayerAction::ResetAutoAnswers.label()).clicked() {
+                                *orders = Some(MatchAction::Player(PlayerAction::ResetAutoAnswers));
+                                ui.close();
+                            }
+                        });
+                    }
                 });
             }
             GamePrompt::Target {
@@ -1303,8 +1514,47 @@ struct BoardInteraction<'a> {
     blockers: &'a HashSet<Uuid>,
     now: f64,
     life: &'a HashMap<Uuid, LifeMark>,
-    deck_views: bool,
-    deck_request: Option<PlayerAction>,
+    menus: SeatMenus,
+    /// A player action chosen from a seat's menu this frame.
+    request: Option<PlayerAction>,
+}
+
+/// What the seat menus offer.
+#[derive(Default)]
+struct SeatMenus {
+    /// The local player may act: deck views and their own settings.
+    player_actions: bool,
+    /// Players and spectators may ask another player to show their hand.
+    hand_requests: bool,
+    modes: PlayModes,
+    /// Players whose hands you already see.
+    shown: Vec<String>,
+}
+
+/// One game's mana payment and hand request settings, which XMage keeps per game.
+#[derive(Clone, Copy)]
+struct PlayModes {
+    auto_payment: bool,
+    restricted: bool,
+    first_ability: bool,
+    hand_requests: bool,
+}
+
+impl Default for PlayModes {
+    fn default() -> Self {
+        Self::from_preferences(&GamePreferences::default())
+    }
+}
+
+impl PlayModes {
+    fn from_preferences(preferences: &GamePreferences) -> Self {
+        Self {
+            auto_payment: preferences.automatic_mana,
+            restricted: preferences.restricted_mana,
+            first_ability: preferences.first_mana_ability,
+            hand_requests: preferences.allow_hand_requests,
+        }
+    }
 }
 
 impl BoardInteraction<'_> {
@@ -1387,11 +1637,22 @@ impl BoardInteraction<'_> {
     /// The right column under the chat: the stack, newest first, then revealed and looked-at
     /// cards. Each section folds; cards shrink to fit the open sections down to a readable
     /// size, and the column scrolls past that.
-    fn stack_column(&mut self, ui: &mut egui::Ui, view: &GameView) {
+    fn stack_column(&mut self, ui: &mut egui::Ui, view: &GameView, hands: &[CardZone]) {
         let mut sections: Vec<(String, Vec<&GameCard>)> = vec![(
             format!("STACK · {}", view.stack.len()),
             view.stack.iter().rev().collect(),
         )];
+        // Hands other players let you see.
+        for hand in hands {
+            sections.push((
+                format!(
+                    "{}'S HAND · {}",
+                    hand.label.to_uppercase(),
+                    hand.cards.len()
+                ),
+                hand.cards.iter().collect(),
+            ));
+        }
         for zone in &view.zones {
             let label = if zone.label.is_empty() {
                 "Visible cards"
@@ -1709,19 +1970,85 @@ impl BoardInteraction<'_> {
                 }
             });
         }
-        // XMage answers deck requests for the player's own seat and computers only.
-        if self.deck_views && (local || !seat.human) {
-            ui.menu_button("Deck", |ui| {
-                for request in [
-                    PlayerAction::ViewDeck(seat.id),
-                    PlayerAction::ViewSideboard(seat.id),
-                ] {
-                    if ui.button(request.label()).clicked() {
-                        self.deck_request = Some(request);
+        self.seat_menu(ui, seat, local);
+    }
+
+    /// A seat's options: deck views for your own seat and computers (the only ones XMage
+    /// shows), asking another player to show their hand, and your own game settings.
+    fn seat_menu(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
+        let decks = self.menus.player_actions && (local || !seat.human);
+        // Computers always agree; people answer a request XMage shows them.
+        let ask = !local
+            && !seat.left
+            && self.menus.hand_requests
+            && !self.menus.shown.contains(&seat.name);
+        let own = local && self.menus.player_actions;
+        if !(decks || ask || own) {
+            return;
+        }
+        let modes = self.menus.modes;
+        let mut chosen = None;
+        ui.menu_button("Options", |ui| {
+            let mut button = |ui: &mut egui::Ui, action: PlayerAction| {
+                if ui.button(action.label()).clicked() {
+                    chosen = Some(action);
+                    ui.close();
+                }
+            };
+            if decks {
+                button(ui, PlayerAction::ViewDeck(seat.id));
+                button(ui, PlayerAction::ViewSideboard(seat.id));
+            }
+            if ask {
+                button(ui, PlayerAction::RequestHand(seat.id));
+            }
+            if own {
+                ui.separator();
+                let toggles = [
+                    (
+                        "Let others ask to see your hand",
+                        modes.hand_requests,
+                        PlayerAction::HandRequests(!modes.hand_requests),
+                    ),
+                    (
+                        PlayerAction::AutoPayment(true).label(),
+                        modes.auto_payment,
+                        PlayerAction::AutoPayment(!modes.auto_payment),
+                    ),
+                    (
+                        PlayerAction::AutoPaymentRestricted(true).label(),
+                        modes.restricted,
+                        PlayerAction::AutoPaymentRestricted(!modes.restricted),
+                    ),
+                    (
+                        PlayerAction::FirstManaAbility(true).label(),
+                        modes.first_ability,
+                        PlayerAction::FirstManaAbility(!modes.first_ability),
+                    ),
+                ];
+                for (label, state, action) in toggles {
+                    let mut checked = state;
+                    if ui.checkbox(&mut checked, label).changed() {
+                        chosen = Some(action);
                         ui.close();
                     }
                 }
-            });
+                ui.separator();
+                for action in [
+                    PlayerAction::RevokeHand,
+                    PlayerAction::ResetReplacementChoices,
+                    PlayerAction::ResetTriggerOrder,
+                    PlayerAction::ResetAutoAnswers,
+                ] {
+                    if ui.button(action.label()).clicked() {
+                        chosen = Some(action);
+                        ui.close();
+                    }
+                }
+            }
+        });
+        if chosen.is_some() {
+            self.request = chosen;
         }
     }
 
@@ -1902,14 +2229,15 @@ fn respond(
     answer: &mut Option<Answer>,
 ) {
     let label = label.into();
-    if !label.text().is_empty() && ui.button(label).clicked() {
+    let text = label.text();
+    if !text.is_empty() && mana::button(ui, text).clicked() {
         *answer = Some(value);
     }
 }
 
 fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) {
     ui.horizontal(|ui| {
-        ui.label(&amount.label);
+        mana::label(ui, &amount.label, |text| RichText::new(text));
         ui.add(egui::DragValue::new(value).range(amount.min..=amount.max));
     });
 }
@@ -2069,7 +2397,12 @@ fn title_word(word: &str) -> String {
 }
 
 /// A card anywhere in the game view or the current prompt, by id.
-fn find_card<'a>(view: &'a GameView, prompt: Option<&'a Prompt>, id: Uuid) -> Option<&'a GameCard> {
+fn find_card<'a>(
+    view: &'a GameView,
+    prompt: Option<&'a Prompt>,
+    hands: &'a [CardZone],
+    id: Uuid,
+) -> Option<&'a GameCard> {
     let seats = view.players.iter().flat_map(|seat| {
         seat.battlefield
             .iter()
@@ -2084,5 +2417,6 @@ fn find_card<'a>(view: &'a GameView, prompt: Option<&'a Prompt>, id: Uuid) -> Op
         .chain(seats)
         .chain(view.zones.iter().flat_map(|zone| &zone.cards))
         .chain(prompt.into_iter().flat_map(Prompt::cards))
+        .chain(hands.iter().flat_map(|hand| &hand.cards))
         .find(|card| card.id == id)
 }

@@ -12,14 +12,14 @@ use crate::client::Client;
 use crate::deck::Deck;
 use crate::game::{
     Answer, CardList, CardSection, GameEvent, GamePreferences, GamePrompt, GameResult, GameUpdate,
-    GameView, PlayerAction, StartedGame,
+    GameView, PlayerAction, StartedGame, TextAction,
 };
 use crate::lobby::{FinishedMatch, LobbySnapshot, MatchOptions, RoomRoster, Table, WaitingTable};
 use crate::tournament::{
     DraftCard, DraftProgress, DraftStart, PoolOffer, TournamentOptions, TournamentStart,
     TournamentView, validate_limited_pool,
 };
-use crate::wire::{Callback, ChatEvent, JoinedTable, RollbackRequest};
+use crate::wire::{Callback, ChatEvent, JoinedTable, UserRequest};
 
 const LOBBY_REFRESH: Duration = Duration::from_secs(4);
 const SEAT_REFRESH: Duration = Duration::from_millis(1400);
@@ -73,9 +73,22 @@ pub enum Request {
         answer: Answer,
     },
     GameAction(PlayerAction),
-    ReplyRollback {
+    /// A player action with text, then optionally an answer to the current prompt, as the
+    /// stock client sends a remembered answer together with the answer itself.
+    GameTextAction {
+        action: TextAction,
+        text: String,
+        answer: Option<(i64, Answer)>,
+    },
+    /// A player action followed by an answer, such as "always put this trigger first".
+    GameActionThenAnswer {
+        action: PlayerAction,
         message_id: i64,
-        approved: bool,
+        answer: Answer,
+    },
+    AnswerDialog {
+        message_id: i64,
+        button: usize,
     },
     GamePreferences(GamePreferences),
     GameChat(String),
@@ -141,8 +154,9 @@ pub enum Event {
     CardList(CardList),
     Answered(i64),
     ActionSent(PlayerAction),
-    Rollback(RollbackRequest),
-    RollbackReplied(i64),
+    Request(UserRequest),
+    RequestReplied(i64),
+    TextActionSent,
     PreferencesSent,
     ChatSent,
     GameChat(ChatEvent),
@@ -326,8 +340,9 @@ impl RunningTournament {
 struct ActiveGame {
     start: StartedGame,
     last_prompt: Option<i64>,
-    last_rollback_request: Option<i64>,
-    pending_rollback: Option<i64>,
+    last_request: Option<i64>,
+    /// The open user request and the action behind each of its buttons.
+    pending_request: Option<(i64, Vec<Option<PlayerAction>>)>,
     prompt: Option<(i64, GamePrompt, Arc<GameView>)>,
     view: Option<Arc<GameView>>,
     view_id: Option<i64>,
@@ -342,8 +357,8 @@ impl ActiveGame {
         Self {
             start,
             last_prompt: None,
-            last_rollback_request: None,
-            pending_rollback: None,
+            last_request: None,
+            pending_request: None,
             prompt: None,
             view: None,
             view_id: None,
@@ -382,7 +397,7 @@ impl ActiveGame {
             GameUpdate::End(_) => {
                 self.ended = true;
                 self.prompt = None;
-                self.pending_rollback = None;
+                self.pending_request = None;
             }
             _ => {}
         }
@@ -409,6 +424,24 @@ impl ActiveGame {
 
     fn action(&mut self, client: &mut Client, action: PlayerAction) -> Result<()> {
         ensure!(!self.ended, "the game has ended");
+        // Players and spectators alike may ask another player to show their hand; XMage asks
+        // people and lets computers agree at once.
+        if let PlayerAction::RequestHand(target) = action {
+            let view = self
+                .view
+                .as_ref()
+                .context("XMage has not initialized the game")?;
+            ensure!(
+                Some(target) != self.start.player
+                    && view
+                        .players
+                        .iter()
+                        .any(|entry| entry.id == target && !entry.left),
+                "only another player still in the game can be asked to show their hand"
+            );
+            client.game_action(self.start.game, action)?;
+            return Ok(());
+        }
         let player = self
             .start
             .player
@@ -435,8 +468,10 @@ impl ActiveGame {
                     && (0..=3).contains(&turns),
                 "the requested rollback is unavailable"
             ),
-            PlayerAction::ApproveRollback | PlayerAction::DenyRollback => {
-                anyhow::bail!("respond to the active rollback request")
+            PlayerAction::ApproveRollback
+            | PlayerAction::DenyRollback
+            | PlayerAction::AllowHand(_) => {
+                anyhow::bail!("respond to the open request instead")
             }
             // XMage shows a deck or sideboard only for the requester's own seat or a computer.
             PlayerAction::ViewDeck(target) | PlayerAction::ViewSideboard(target) => ensure!(
@@ -901,18 +936,21 @@ fn run_connected(
                 Callback::Chat(message) if tournament.as_ref().is_some_and(|event| event.chat == Some(message.room)) => {
                     emit(Event::TournamentChat(message));
                 }
-                Callback::Rollback(request) => {
+                Callback::Request(request) => {
                     if let Place::Game(game) = place
                         && !game.ended
                         && game.start.game == request.game
                         && game.start.player.is_some()
                         && game
-                            .last_rollback_request
+                            .last_request
                             .is_none_or(|id| request.message_id > id)
                     {
-                        game.last_rollback_request = Some(request.message_id);
-                        game.pending_rollback = Some(request.message_id);
-                        emit(Event::Rollback(request));
+                        game.last_request = Some(request.message_id);
+                        game.pending_request = Some((
+                            request.message_id,
+                            request.buttons.iter().map(|(_, action)| *action).collect(),
+                        ));
+                        emit(Event::Request(request));
                     }
                 }
                 Callback::Sideboard(offer) => {
@@ -1278,25 +1316,52 @@ fn handle_request(
             game.action(client, action)?;
             emit(Event::ActionSent(action));
         }
-        Request::ReplyRollback {
-            message_id,
-            approved,
+        Request::AnswerDialog { message_id, button } => {
+            let Place::Game(game) = place else {
+                anyhow::bail!("there is no active game");
+            };
+            let Some((current, actions)) = &game.pending_request else {
+                anyhow::bail!("the request is no longer open");
+            };
+            ensure!(*current == message_id, "the request is no longer open");
+            let action = *actions.get(button).context("that answer is not offered")?;
+            if let Some(action) = action {
+                client.game_action(game.start.game, action)?;
+            }
+            game.pending_request = None;
+            emit(Event::RequestReplied(message_id));
+        }
+        Request::GameTextAction {
+            action,
+            text,
+            answer,
         } => {
             let Place::Game(game) = place else {
                 anyhow::bail!("there is no active game");
             };
             ensure!(
-                game.pending_rollback == Some(message_id),
-                "the rollback request is no longer current"
+                game.start.player.is_some() && !game.ended,
+                "only a player in a running game can do that"
             );
-            let action = if approved {
-                PlayerAction::ApproveRollback
-            } else {
-                PlayerAction::DenyRollback
+            client.game_text_action(game.start.game, action, &text)?;
+            emit(Event::TextActionSent);
+            if let Some((message_id, answer)) = answer {
+                game.answer(client, message_id, answer)?;
+                emit(Event::Answered(message_id));
+            }
+        }
+        Request::GameActionThenAnswer {
+            action,
+            message_id,
+            answer,
+        } => {
+            let Place::Game(game) = place else {
+                anyhow::bail!("there is no active game");
             };
-            client.game_action(game.start.game, action)?;
-            game.pending_rollback = None;
-            emit(Event::RollbackReplied(message_id));
+            game.action(client, action)?;
+            emit(Event::ActionSent(action));
+            game.answer(client, message_id, answer)?;
+            emit(Event::Answered(message_id));
         }
         Request::GamePreferences(preferences) => {
             client.set_game_preferences(preferences)?;

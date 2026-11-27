@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use uuid::Uuid;
 
 use crate::deck::{Deck, Zone};
-use crate::game::{Answer, GamePreferences, PlayerAction};
+use crate::game::{Answer, GamePreferences, PlayerAction, TextAction};
 use crate::java::{Object, Value};
 use crate::jwrite::{self, CallbackLocator, Out};
 use crate::lobby::{FinishedMatch, LobbySnapshot, MatchOptions, RoomRoster, Table, WaitingTable};
@@ -618,9 +618,12 @@ impl Client {
         let session = self.rpc.session_id.clone();
         let data = match action {
             PlayerAction::Rollback(turns) => jwrite::integer(turns),
-            PlayerAction::ViewDeck(player) | PlayerAction::ViewSideboard(player) => {
-                jwrite::uuid(player)
-            }
+            PlayerAction::ViewDeck(player)
+            | PlayerAction::ViewSideboard(player)
+            | PlayerAction::RequestHand(player)
+            | PlayerAction::AllowHand(player)
+            | PlayerAction::TriggerFirst(player)
+            | PlayerAction::TriggerLast(player) => jwrite::uuid(player),
             _ => Out::Null,
         };
         self.rpc.call(
@@ -630,6 +633,21 @@ impl Client {
                 (UUID, jwrite::uuid(game)),
                 (STRING, Out::Text(&session)),
                 ("java.lang.Object", data),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A player action whose data is text, such as a remembered answer.
+    pub fn game_text_action(&mut self, game: Uuid, action: TextAction, text: &str) -> Result<()> {
+        let session = self.rpc.session_id.clone();
+        self.rpc.call(
+            "sendPlayerAction",
+            vec![
+                ("mage.constants.PlayerAction", jwrite::text_action(action)),
+                (UUID, jwrite::uuid(game)),
+                (STRING, Out::Text(&session)),
+                ("java.lang.Object", Out::Text(text)),
             ],
         )?;
         Ok(())

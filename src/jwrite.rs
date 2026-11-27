@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 
 use crate::deck::{Deck, Section, Zone};
-use crate::game::{GamePreferences, ManaColor, PlayerAction, STOPS};
+use crate::game::{GamePreferences, ManaColor, PlayerAction, STOPS, TextAction};
 use crate::java::{write_string, write_utf};
 use crate::lobby::{
     Attack, CLOCK_BUFFER, CLOCK_MINUTES, ComputerKind, MULLIGANS, MatchOptions, Range, SKILL_LEVELS,
@@ -616,9 +616,28 @@ fn sent_constants(class: &Class) -> Vec<&'static str> {
             PlayerAction::Concede,
             PlayerAction::ViewDeck(uuid::Uuid::nil()),
             PlayerAction::ViewSideboard(uuid::Uuid::nil()),
+            PlayerAction::NextTurnSkipStack,
+            PlayerAction::RequestHand(uuid::Uuid::nil()),
+            PlayerAction::AllowHand(uuid::Uuid::nil()),
+            PlayerAction::RevokeHand,
+            PlayerAction::HandRequests(true),
+            PlayerAction::HandRequests(false),
+            PlayerAction::AutoPayment(true),
+            PlayerAction::AutoPayment(false),
+            PlayerAction::AutoPaymentRestricted(true),
+            PlayerAction::AutoPaymentRestricted(false),
+            PlayerAction::FirstManaAbility(true),
+            PlayerAction::FirstManaAbility(false),
+            PlayerAction::ResetReplacementChoices,
+            PlayerAction::ResetTriggerOrder,
+            PlayerAction::ResetAutoAnswers,
+            PlayerAction::TriggerFirst(uuid::Uuid::nil()),
+            PlayerAction::TriggerLast(uuid::Uuid::nil()),
         ]
         .map(PlayerAction::name)
-        .to_vec(),
+        .into_iter()
+        .chain(TextAction::ALL.map(TextAction::name))
+        .collect(),
         name if name == MANA_TYPE.name => ManaColor::ALL.map(ManaColor::name).to_vec(),
         name if name == DRAFT_TIMING.name => {
             DraftTiming::ALL.map(DraftTiming::protocol_name).to_vec()
@@ -676,6 +695,10 @@ pub fn computer_seat(kind: ComputerKind) -> Out<'static> {
 }
 
 pub fn player_action(action: PlayerAction) -> Out<'static> {
+    Out::Enum(&PLAYER_ACTION, action.name())
+}
+
+pub fn text_action(action: TextAction) -> Out<'static> {
     Out::Enum(&PLAYER_ACTION, action.name())
 }
 
@@ -999,7 +1022,10 @@ pub fn guest_preferences(preferences: GamePreferences) -> Out<'static> {
     record(
         &PREFERENCES,
         vec![
-            ("allowRequestShowHandCards", Bool(false)),
+            (
+                "allowRequestShowHandCards",
+                Bool(preferences.allow_hand_requests),
+            ),
             ("askMoveToGraveOrder", Bool(false)),
             ("autoOrderTrigger", Bool(preferences.auto_order_triggers)),
             ("autoTargetLevel", Int(1)),
@@ -1158,6 +1184,13 @@ mod tests {
         "matchInfo": "Ljava/lang/String;", "players": "Ljava/util/List;",
         "startTime": "Ljava/util/Date;",
     });
+    class!(TEST_USER_REQUEST, "mage.view.UserRequestMessage", 1, None, 2, {
+        "button1Action": "Lmage/constants/PlayerAction;", "button1Text": "Ljava/lang/String;",
+        "button2Action": "Lmage/constants/PlayerAction;", "button2Text": "Ljava/lang/String;",
+        "gameId": "Ljava/util/UUID;", "message": "Ljava/lang/String;",
+        "relatedUserId": "Ljava/util/UUID;", "relatedUserName": "Ljava/lang/String;",
+        "title": "Ljava/lang/String;",
+    });
     class!(TEST_TABLE_MESSAGE, "mage.view.TableClientMessage", 1, None, 2, {
         "gameId": "Ljava/util/UUID;", "playerId": "Ljava/util/UUID;",
     });
@@ -1216,6 +1249,51 @@ mod tests {
             crate::client::VERSION.replace('-', "")
         );
         assert!(known.contains(&tag), "{known} lacks {tag}");
+    }
+
+    #[test]
+    fn a_request_to_see_your_hand_offers_accept_and_reject() -> Result<()> {
+        use crate::wire::Callback;
+
+        let game = uuid::Uuid::from_u64_pair(7, 8);
+        let watcher = uuid::Uuid::from_u64_pair(9, 10);
+        let request = record(
+            &TEST_USER_REQUEST,
+            vec![
+                (
+                    "button1Action",
+                    Out::Enum(&PLAYER_ACTION, "ADD_PERMISSION_TO_SEE_HAND_CARDS"),
+                ),
+                ("button1Text", Text("Accept")),
+                ("button2Action", Out::Null),
+                ("button2Text", Text("Reject")),
+                ("gameId", uuid(game)),
+                (
+                    "message",
+                    Text("Allow user <b>Ann</b> to see your hand cards?"),
+                ),
+                ("relatedUserId", uuid(watcher)),
+                ("relatedUserName", Text("Ann")),
+                ("title", Text("User request")),
+            ],
+        );
+        let Callback::Request(request) =
+            decode_test_callback("USER_REQUEST_DIALOG", game, request)?
+        else {
+            anyhow::bail!("expected a user request");
+        };
+        assert_eq!(
+            (request.title.as_str(), request.requester.as_str()),
+            ("User request", "Ann")
+        );
+        assert_eq!(
+            request.buttons,
+            vec![
+                ("Accept".to_owned(), Some(PlayerAction::AllowHand(watcher))),
+                ("Reject".to_owned(), None),
+            ]
+        );
+        Ok(())
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub enum GamePrompt {
         message: String,
         yes: String,
         no: String,
+        /// The question as XMage remembers it for "always yes" or "always no".
+        auto_answer: Option<String>,
     },
     Target {
         message: String,
@@ -161,6 +163,22 @@ pub enum PlayerAction {
     Concede,
     ViewDeck(Uuid),
     ViewSideboard(Uuid),
+    NextTurnSkipStack,
+    /// Ask a player to show you their hand.
+    RequestHand(Uuid),
+    /// Let the user who asked see your hand; XMage names them by user ID.
+    AllowHand(Uuid),
+    RevokeHand,
+    HandRequests(bool),
+    AutoPayment(bool),
+    AutoPaymentRestricted(bool),
+    FirstManaAbility(bool),
+    ResetReplacementChoices,
+    ResetTriggerOrder,
+    ResetAutoAnswers,
+    /// Always put this triggered ability first or last when ordering triggers.
+    TriggerFirst(Uuid),
+    TriggerLast(Uuid),
 }
 
 impl PlayerAction {
@@ -191,6 +209,23 @@ impl PlayerAction {
             Self::Concede => "CONCEDE",
             Self::ViewDeck(_) => "VIEW_LIMITED_DECK",
             Self::ViewSideboard(_) => "VIEW_SIDEBOARD",
+            Self::NextTurnSkipStack => "PASS_PRIORITY_UNTIL_NEXT_TURN_SKIP_STACK",
+            Self::RequestHand(_) => "REQUEST_PERMISSION_TO_SEE_HAND_CARDS",
+            Self::AllowHand(_) => "ADD_PERMISSION_TO_SEE_HAND_CARDS",
+            Self::RevokeHand => "REVOKE_PERMISSIONS_TO_SEE_HAND_CARDS",
+            Self::HandRequests(true) => "PERMISSION_REQUESTS_ALLOWED_ON",
+            Self::HandRequests(false) => "PERMISSION_REQUESTS_ALLOWED_OFF",
+            Self::AutoPayment(true) => "MANA_AUTO_PAYMENT_ON",
+            Self::AutoPayment(false) => "MANA_AUTO_PAYMENT_OFF",
+            Self::AutoPaymentRestricted(true) => "MANA_AUTO_PAYMENT_RESTRICTED_ON",
+            Self::AutoPaymentRestricted(false) => "MANA_AUTO_PAYMENT_RESTRICTED_OFF",
+            Self::FirstManaAbility(true) => "USE_FIRST_MANA_ABILITY_ON",
+            Self::FirstManaAbility(false) => "USE_FIRST_MANA_ABILITY_OFF",
+            Self::ResetReplacementChoices => "RESET_AUTO_SELECT_REPLACEMENT_EFFECTS",
+            Self::ResetTriggerOrder => "TRIGGER_AUTO_ORDER_RESET_ALL",
+            Self::ResetAutoAnswers => "REQUEST_AUTO_ANSWER_RESET_ALL",
+            Self::TriggerFirst(_) => "TRIGGER_AUTO_ORDER_ABILITY_FIRST",
+            Self::TriggerLast(_) => "TRIGGER_AUTO_ORDER_ABILITY_LAST",
         }
     }
 
@@ -212,6 +247,20 @@ impl PlayerAction {
             Self::Concede => "Concede game",
             Self::ViewDeck(_) => "View deck",
             Self::ViewSideboard(_) => "View sideboard",
+            Self::NextTurnSkipStack => "Next turn, skipping the stack",
+            Self::RequestHand(_) => "Ask to see their hand",
+            Self::AllowHand(_) => "Show your hand",
+            Self::RevokeHand => "Hide your hand from everyone you allowed",
+            Self::HandRequests(true) => "Let others ask to see your hand",
+            Self::HandRequests(false) => "Stop others asking to see your hand",
+            Self::AutoPayment(_) => "Pay with mana from the pool automatically",
+            Self::AutoPaymentRestricted(_) => "Keep mana already in the pool for manual use",
+            Self::FirstManaAbility(_) => "Use a land's first mana ability when tapping it",
+            Self::ResetReplacementChoices => "Forget replacement effect choices",
+            Self::ResetTriggerOrder => "Forget trigger order choices",
+            Self::ResetAutoAnswers => "Forget yes/no auto-answers",
+            Self::TriggerFirst(_) => "Always put this ability first",
+            Self::TriggerLast(_) => "Always put this ability last",
         }
     }
 
@@ -224,6 +273,32 @@ impl PlayerAction {
             Self::StackResolved => "passedUntilStackResolved",
             Self::BeforeOwnTurn => "passedUntilEndStepBeforeMyTurn",
             _ => "",
+        }
+    }
+}
+
+/// Player actions that carry text: a remembered yes/no answer to a question, or a trigger
+/// order for every ability with the same rules text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAction {
+    AutoAnswer { yes: bool },
+    TriggerName { first: bool },
+}
+
+impl TextAction {
+    pub const ALL: [Self; 4] = [
+        Self::AutoAnswer { yes: true },
+        Self::AutoAnswer { yes: false },
+        Self::TriggerName { first: true },
+        Self::TriggerName { first: false },
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AutoAnswer { yes: true } => "REQUEST_AUTO_ANSWER_TEXT_YES",
+            Self::AutoAnswer { yes: false } => "REQUEST_AUTO_ANSWER_TEXT_NO",
+            Self::TriggerName { first: true } => "TRIGGER_AUTO_ORDER_NAME_FIRST",
+            Self::TriggerName { first: false } => "TRIGGER_AUTO_ORDER_NAME_LAST",
         }
     }
 }
@@ -247,6 +322,8 @@ pub struct GamePreferences {
     pub first_mana_ability: bool,
     pub auto_order_triggers: bool,
     pub remember_replacements: bool,
+    /// Whether players and spectators may ask to see your hand, as in the stock client.
+    pub allow_hand_requests: bool,
 }
 
 impl Default for GamePreferences {
@@ -269,6 +346,7 @@ impl Default for GamePreferences {
             first_mana_ability: false,
             auto_order_triggers: true,
             remember_replacements: true,
+            allow_hand_requests: true,
         }
     }
 }
@@ -376,6 +454,9 @@ pub struct GameView {
     pub zones: Vec<CardZone>,
     pub special: bool,
     pub rollback_allowed: bool,
+    /// Other players' hands you may see, by player name. XMage sends only each card's
+    /// printing; the match screen looks the rest up in the catalogue.
+    pub shown_hands: Vec<CardZone>,
 }
 
 #[derive(Debug, Default)]
@@ -437,6 +518,11 @@ pub struct GameCard {
     pub targets: Vec<Uuid>,
     /// For an ability on the stack, the object it comes from.
     pub source: Option<Uuid>,
+    /// An ability rather than a card, such as a trigger waiting to be ordered.
+    pub ability: bool,
+    /// An ability's first rule as XMage writes it, with its source's name for {this}. XMage
+    /// remembers trigger order by this exact text.
+    pub first_rule: String,
     pub paired: Option<Uuid>,
     pub banded: Vec<Uuid>,
 }
@@ -564,6 +650,7 @@ impl GameView {
             zones,
             special: field_bool(value, "special"),
             rollback_allowed: field_bool(value, "rollbackTurnsAllowed"),
+            shown_hands: shown_hands(value)?,
         })
     }
 }
@@ -818,7 +905,12 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         (false, "", name) => name,
         (_, display, _) => display,
     };
-    let ability = card.class_name() == "mage.view.StackAbilityView";
+    // An ability on the stack, or one waiting to be put there such as a trigger to order,
+    // shows its source's picture and name.
+    let ability = matches!(
+        card.class_name(),
+        "mage.view.StackAbilityView" | "mage.view.AbilityView"
+    );
     // An ability shows its source's picture, so artwork comes from the visible source card.
     let source = ability
         .then(|| card.field("sourceCard").ok())
@@ -916,6 +1008,17 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
             .and_then(uuid_list)
             .unwrap_or_default(),
         source: source.and_then(|source| field_uuid(source, "id")),
+        ability,
+        // XMage compares this with the ability's rule for its source's name.
+        first_rule: if card.class_name() == "mage.view.AbilityView" {
+            text_list(card, "rules", "\n")
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .replace("{this}", field_text(card, "sourceName"))
+        } else {
+            String::new()
+        },
         paired: field_uuid(card, "pairedCard"),
         banded: card
             .field("bandedCards")
@@ -987,6 +1090,9 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
                     message,
                     yes: plain_text(yes),
                     no: plain_text(no),
+                    auto_answer: option_text("autoAnswerMessage")
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned),
                 }
             }
         }
@@ -1137,6 +1243,42 @@ fn field_bool(value: &Value, field: &str) -> bool {
 
 fn field_uuid(value: &Value, field: &str) -> Option<Uuid> {
     value.field(field).and_then(read_uuid).ok()
+}
+
+/// Hands shown to a player who was allowed to see them (`opponentHands`) or to a spectator
+/// (`watchedHands`), as XMage's `SimpleCardView` printings.
+fn shown_hands(view: &Value) -> Result<Vec<CardZone>> {
+    let mut hands = Vec::new();
+    for field in ["opponentHands", "watchedHands"] {
+        let Ok(shown) = view.field(field) else {
+            continue;
+        };
+        if matches!(shown, Value::Null) {
+            continue;
+        }
+        for (name, cards) in shown.map_entries()? {
+            let cards = if matches!(cards, Value::Null) {
+                Vec::new()
+            } else {
+                cards
+                    .map_entries()?
+                    .map(|(id, card)| {
+                        Ok(GameCard {
+                            id: read_uuid(id)?,
+                            set: field_text(card, "expansionSetCode").to_owned(),
+                            number: field_text(card, "cardNumber").to_owned(),
+                            ..GameCard::default()
+                        })
+                    })
+                    .collect::<Result<_>>()?
+            };
+            hands.push(CardZone {
+                label: name.text()?.to_owned(),
+                cards,
+            });
+        }
+    }
+    Ok(hands)
 }
 
 /// XMage's `CounterView` list on a card or player, as names and counts.

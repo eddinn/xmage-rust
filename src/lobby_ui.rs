@@ -783,17 +783,18 @@ impl Lobby {
                         game.action_sent(action);
                     }
                 }
-                Ok(Some(Event::Rollback(request))) => {
+                Ok(Some(Event::Request(request))) => {
                     if let Some(game) = &mut self.game {
-                        game.receive_rollback(request);
+                        game.receive_request(request);
                     }
                 }
-                Ok(Some(Event::RollbackReplied(message_id))) => {
+                Ok(Some(Event::RequestReplied(message_id))) => {
                     self.busy = false;
                     if let Some(game) = &mut self.game {
-                        game.rollback_replied(message_id);
+                        game.request_replied(message_id);
                     }
                 }
+                Ok(Some(Event::TextActionSent)) => self.busy = false,
                 Ok(Some(Event::PreferencesSent)) => {
                     self.busy = false;
                 }
@@ -971,13 +972,29 @@ impl Lobby {
                 Some(MatchAction::Player(action)) => {
                     self.run_action(Request::GameAction(action));
                 }
-                Some(MatchAction::Rollback {
-                    message_id,
-                    approved,
+                Some(MatchAction::Request { message_id, button }) => {
+                    self.run_action(Request::AnswerDialog { message_id, button });
+                }
+                Some(MatchAction::Text {
+                    action,
+                    text,
+                    answer,
                 }) => {
-                    self.run_action(Request::ReplyRollback {
+                    self.run_action(Request::GameTextAction {
+                        action,
+                        text,
+                        answer,
+                    });
+                }
+                Some(MatchAction::ActionThenAnswer {
+                    action,
+                    message_id,
+                    answer,
+                }) => {
+                    self.run_action(Request::GameActionThenAnswer {
+                        action,
                         message_id,
-                        approved,
+                        answer,
                     });
                 }
                 Some(MatchAction::Preferences(preferences)) => {
