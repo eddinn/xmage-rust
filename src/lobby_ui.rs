@@ -267,10 +267,20 @@ struct Sideboard {
     deck: Deck,
     deadline: Instant,
     submitted: bool,
+    /// Whether the deck and sideboard show as card pictures, as MTG Arena shows them, or as
+    /// the stock lists.
+    pictures: bool,
+    details: crate::tournament_ui::CardDetails,
 }
 
 impl Sideboard {
-    fn show(&mut self, ui: &mut egui::Ui, busy: bool) -> Result<Option<Request>> {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        store: &Store,
+        images: &mut CardImages,
+    ) -> Result<Option<Request>> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         let editing = !busy && !self.submitted && !remaining.is_zero();
         ui.heading("Sideboard");
@@ -313,6 +323,63 @@ impl Sideboard {
             })
             .inner;
         let mut move_card = None;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.pictures, true, "Pictures");
+            ui.selectable_value(&mut self.pictures, false, "List");
+        });
+        crate::tournament_ui::deck_curve(
+            ui,
+            "sideboard-curve",
+            &self.deck,
+            store,
+            &mut self.details,
+        );
+        if self.pictures {
+            // As MTG Arena lays it out: the deck on top and the sideboard below, each in its
+            // own area of fixed height; a click moves a copy across.
+            let room = (ui.available_height() - 12.0).max(360.0);
+            for (zone, title, share, hint) in [
+                (
+                    Zone::Main,
+                    "Main deck",
+                    0.6_f32,
+                    "Click to move a copy to the sideboard.",
+                ),
+                (
+                    Zone::Sideboard,
+                    "Sideboard",
+                    0.4_f32,
+                    "Click to move a copy to the main deck.",
+                ),
+            ] {
+                ui.strong(format!("{title} · {}", self.deck.section(zone).total()));
+                egui::ScrollArea::both()
+                    .id_salt(("match-sideboard-pictures", zone))
+                    .auto_shrink([false, false])
+                    .max_height(room * share - 24.0)
+                    .show(ui, |ui| {
+                        let chosen = crate::tournament_ui::picture_columns(
+                            ui,
+                            ("match-sideboard-card", zone),
+                            &self.deck.section(zone).entries,
+                            "",
+                            editing,
+                            |_| Some(((), hint)),
+                            store,
+                            &mut self.details,
+                            images,
+                        );
+                        if let Some((index, ())) = chosen {
+                            move_card = Some((zone, index));
+                        }
+                    });
+                ui.add_space(4.0);
+            }
+            if let Some((zone, index)) = move_card {
+                self.deck.move_copy(zone, index)?;
+            }
+            return Ok(action);
+        }
         ui.columns(2, |columns| {
             for (column, (zone, name, action)) in columns.iter_mut().zip([
                 (Zone::Main, "Main deck", "To sideboard"),
@@ -1131,6 +1198,8 @@ impl Lobby {
                         deck,
                         deadline,
                         submitted: false,
+                        pictures: true,
+                        details: Default::default(),
                     });
                 }
                 Ok(Some(Event::SideboardSubmitted(game))) => {
@@ -1364,7 +1433,7 @@ impl Lobby {
                 };
                 ui.colored_label(color, message);
             }
-            let action = sideboard.show(ui, self.busy);
+            let action = sideboard.show(ui, self.busy, store, images);
             match action {
                 Ok(Some(Request::QuitMatch(game))) => {
                     self.leave_match = Some(LeaveMatch::Game(game));
