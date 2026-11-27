@@ -29,6 +29,20 @@ const EXPORTS: [Filter; 3] = [
 const IMPORTED: &str = "Imported Deck";
 /// Each deck's chosen format, by deck ID, in the settings table.
 const DECK_FORMATS: &str = "deck-formats";
+/// The setting key of each deck's deck box: the printing it shows on the deck wall.
+const DECK_COVERS: &str = "deck-covers";
+
+/// A deck box's printing: set code, collector number and name.
+type Cover = (String, String, String);
+
+/// One deck on the deck wall, as MTG Arena's Decks page shows it.
+struct WallTile {
+    id: String,
+    name: String,
+    cover: Option<Cover>,
+    cards: u32,
+    format: Option<&'static str>,
+}
 
 enum Switch {
     New,
@@ -96,6 +110,10 @@ pub struct Editor {
     numbers: Option<Numbers>,
     view: DeckView,
     list_sort: ListSort,
+    /// Whether the deck wall shows instead of the open deck.
+    wall: bool,
+    /// The deck wall's tiles, read again when the saved decks or their boxes change.
+    wall_tiles: Option<Vec<WallTile>>,
 }
 
 /// The list's order: as the cards were added, or as MTG Arena and the stock list sort them.
@@ -165,6 +183,8 @@ impl Editor {
             numbers: None,
             view: DeckView::List,
             list_sort: ListSort::Added,
+            wall: false,
+            wall_tiles: None,
         })
     }
 
@@ -181,6 +201,7 @@ impl Editor {
         self.revision = Some(store.save_deck(&self.deck, self.revision)?);
         self.dirty = false;
         self.saved_decks = store.decks()?;
+        self.wall_tiles = None;
         self.notice = Some(("Deck saved locally.".into(), false));
         Ok(())
     }
@@ -203,6 +224,10 @@ impl Editor {
         store: &Store,
         context: &egui::Context,
     ) -> Result<()> {
+        // A deck opened, started or imported shows in the editor.
+        if !matches!(action, Switch::Close) {
+            self.wall = false;
+        }
         let (deck, revision, dirty) = match action {
             Switch::New => (new_deck(), None, false),
             Switch::Open(id) => {
@@ -253,8 +278,24 @@ impl Editor {
         selection: Option<(&Printing, &[Face])>,
         images: &mut CardImages,
     ) {
-        ui.label(RichText::new("Deck editor").size(26.0).strong());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(if self.wall { "My decks" } else { "Deck editor" })
+                    .size(26.0)
+                    .strong(),
+            );
+            ui.add_space(12.0);
+            ui.selectable_value(&mut self.wall, true, "My decks")
+                .on_hover_text(
+                    "Every saved deck as a deck box, as MTG Arena's Decks page shows them.",
+                );
+            ui.selectable_value(&mut self.wall, false, "Edit deck");
+        });
         ui.add_space(8.0);
+        if self.wall {
+            self.deck_wall(ui, store, images);
+            return;
+        }
         // A deck file dropped on the window imports, as in the stock editor.
         let dropped = ui.ctx().input(|input| {
             input
@@ -335,6 +376,148 @@ impl Editor {
             self.section(ui, Zone::Main, store);
             ui.add_space(10.0);
             self.section(ui, Zone::Sideboard, store);
+        }
+    }
+
+    /// Makes a printing the open deck's deck box. A deck not yet saved has no place on the wall,
+    /// so it is saved first.
+    fn set_cover(&mut self, store: &Store, cover: Cover) -> Result<()> {
+        if self.revision.is_none() {
+            self.save(store)?;
+        }
+        let mut covers: HashMap<String, Cover> = store.setting(DECK_COVERS)?.unwrap_or_default();
+        covers.insert(self.deck.id.clone(), cover);
+        store.save_setting(DECK_COVERS, &covers)?;
+        self.wall_tiles = None;
+        Ok(())
+    }
+
+    /// The saved decks as deck boxes, as MTG Arena's Decks page shows them: each deck's chosen
+    /// card, or its most expensive spell, with its name, size and format. A click opens the
+    /// deck; the first box starts a new one.
+    fn deck_wall(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
+        if self.wall_tiles.is_none() {
+            match wall_tiles(store, &self.saved_decks) {
+                Ok(tiles) => self.wall_tiles = Some(tiles),
+                Err(error) => {
+                    self.report(error);
+                    self.wall_tiles = Some(Vec::new());
+                }
+            }
+        }
+        if let Some((notice, error)) = &self.notice {
+            let color = if *error {
+                ui.visuals().error_fg_color
+            } else {
+                ui.visuals().selection.stroke.color
+            };
+            ui.colored_label(color, notice);
+        }
+        const WIDTH: f32 = 168.0;
+        let height = WIDTH * crate::board::CARD_ASPECT;
+        let palette = theme::palette();
+        let mut action = None;
+        let tiles = self.wall_tiles.as_deref().unwrap_or_default();
+        egui::ScrollArea::vertical()
+            .id_salt("deck-wall")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
+                    // A new deck, as Arena's first box.
+                    ui.vertical(|ui| {
+                        ui.set_width(WIDTH);
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(WIDTH, height), egui::Sense::click());
+                        let hovered = response.hovered();
+                        ui.painter().rect(
+                            rect,
+                            rect.width() * 0.05,
+                            palette.raised,
+                            egui::Stroke::new(
+                                if hovered { 2.0_f32 } else { 1.0_f32 },
+                                if hovered {
+                                    palette.accent
+                                } else {
+                                    palette.border
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "+",
+                            egui::FontId::proportional(54.0),
+                            palette.muted,
+                        );
+                        if response.clicked() {
+                            action = Some(Switch::New);
+                        }
+                        ui.label(RichText::new("New deck").strong());
+                        ui.label(RichText::new(" ").small());
+                    });
+                    for tile in tiles {
+                        ui.vertical(|ui| {
+                            ui.set_width(WIDTH);
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(WIDTH, height),
+                                egui::Sense::click(),
+                            );
+                            match &tile.cover {
+                                Some((set, number, name)) => crate::board::printing_picture(
+                                    ui,
+                                    rect,
+                                    name,
+                                    (set, number, false),
+                                    images,
+                                ),
+                                None => {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        rect.width() * 0.05,
+                                        palette.raised,
+                                    );
+                                }
+                            }
+                            let open = tile.id == self.deck.id;
+                            if open || response.hovered() {
+                                ui.painter().rect_stroke(
+                                    rect.expand(2.0),
+                                    rect.width() * 0.05,
+                                    egui::Stroke::new(
+                                        if open { 3.0_f32 } else { 1.5_f32 },
+                                        palette.accent,
+                                    ),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
+                            if response
+                                .on_hover_text(if open {
+                                    "The deck you have open. Click to edit it."
+                                } else {
+                                    "Click to open this deck."
+                                })
+                                .clicked()
+                            {
+                                action = Some(Switch::Open(tile.id.clone()));
+                            }
+                            ui.add(egui::Label::new(RichText::new(&tile.name).strong()).truncate());
+                            let mut details = format!("{} cards", tile.cards);
+                            if let Some(format) = tile.format {
+                                details.push_str(&format!(" · {format}"));
+                            }
+                            ui.label(RichText::new(details).small().color(palette.muted));
+                        });
+                    }
+                });
+            });
+        if let Some(action) = action {
+            // The open deck shows again without reloading it, keeping unsaved changes.
+            match action {
+                Switch::Open(id) if id == self.deck.id => self.wall = false,
+                action => self.switch(action, store, ui.ctx()),
+            }
         }
     }
 
@@ -791,6 +974,7 @@ impl Editor {
         let height = WIDTH * crate::board::CARD_ASPECT;
         let mut edit: Option<(usize, i32)> = None;
         let mut moved = None;
+        let mut cover = None;
         egui::ScrollArea::horizontal()
             .id_salt("deck-cards")
             .show(ui, |ui| {
@@ -847,6 +1031,15 @@ impl Editor {
                                         edit = Some((*index, -i32::from(entry.quantity)));
                                         ui.close();
                                     }
+                                    ui.separator();
+                                    if ui
+                                        .button("Use as deck box")
+                                        .on_hover_text("Show this card for the deck on My decks.")
+                                        .clicked()
+                                    {
+                                        cover = Some(*index);
+                                        ui.close();
+                                    }
                                 });
                                 rects.push((rect, *index));
                             }
@@ -863,6 +1056,20 @@ impl Editor {
                     }
                 });
             });
+        if let Some(index) = cover {
+            let entry = &entries[index];
+            let chosen = (
+                entry.set_code.clone(),
+                entry.number.clone(),
+                entry.name.clone(),
+            );
+            match self.set_cover(store, chosen) {
+                Ok(()) => {
+                    self.notice = Some((format!("{} is now the deck box.", entry.name), false));
+                }
+                Err(error) => self.report(error),
+            }
+        }
         if let Some((index, change)) = edit {
             let quantity = i32::from(entries[index].quantity) + change;
             self.deck
@@ -1665,6 +1872,61 @@ impl Editor {
             self.dialog = Some(Dialog::Unsaved(action));
         }
     }
+}
+
+/// The deck wall's tiles: each saved deck with its deck box, size and format. A deck without a
+/// chosen box shows its most expensive spell, or its first card.
+fn wall_tiles(store: &Store, saved: &[DeckSummary]) -> Result<Vec<WallTile>> {
+    let covers: HashMap<String, Cover> = store.setting(DECK_COVERS)?.unwrap_or_default();
+    let formats: HashMap<String, String> = store.setting(DECK_FORMATS)?.unwrap_or_default();
+    let mut tiles = Vec::new();
+    for summary in saved {
+        let (deck, _) = store.load_deck(&summary.id)?;
+        let main = &deck.section(Zone::Main).entries;
+        let cover = covers.get(&summary.id).cloned().or_else(|| {
+            let mut best: Option<(u32, &Entry)> = None;
+            for entry in main {
+                let Ok(Some((_, faces))) = store.card_by_printing(&entry.set_code, &entry.number)
+                else {
+                    continue;
+                };
+                let Some(front) = faces.first() else {
+                    continue;
+                };
+                if front.type_line.contains("Land") {
+                    continue;
+                }
+                let value = deck_stats::mana_value(&front.mana_cost);
+                if best.is_none_or(|(highest, _)| value > highest) {
+                    best = Some((value, entry));
+                }
+            }
+            best.map(|(_, entry)| entry)
+                .or_else(|| main.first())
+                .map(|entry| {
+                    (
+                        entry.set_code.clone(),
+                        entry.number.clone(),
+                        entry.name.clone(),
+                    )
+                })
+        });
+        // The deck's format is kept by its badge name.
+        let format = formats.get(&summary.id).and_then(|chosen| {
+            crate::legality::FORMATS
+                .iter()
+                .find(|format| format.name == chosen)
+                .map(|format| format.name)
+        });
+        tiles.push(WallTile {
+            id: summary.id.clone(),
+            name: summary.name.clone(),
+            cover,
+            cards: deck.section(Zone::Main).total() as u32,
+            format,
+        });
+    }
+    Ok(tiles)
 }
 
 /// The format chosen for a deck, from the settings table.
