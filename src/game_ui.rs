@@ -104,6 +104,8 @@ pub struct MatchPanel {
     attention: bool,
     /// When the result's banner first showed.
     banner_since: Option<f64>,
+    /// Your hand's order as you arranged it.
+    hand_order: Vec<Uuid>,
 }
 
 /// What the lobby tells a match each frame.
@@ -233,6 +235,7 @@ impl MatchPanel {
             typing: false,
             attention: false,
             banner_since: None,
+            hand_order: Vec::new(),
         }
     }
 
@@ -911,7 +914,7 @@ impl MatchPanel {
                 .strong()
                 .color(theme::MUTED),
             );
-            board.hand(&mut hand_ui, &view.hand);
+            board.hand(&mut hand_ui, &view.hand, &mut self.hand_order);
         }
         ui.allocate_rect(area, egui::Sense::hover());
         if let Some(request) = board.request {
@@ -2516,18 +2519,31 @@ impl BoardInteraction<'_> {
 
     /// Your hand as a fan, sized to the dock's height: cards sit side by side while they fit and
     /// overlap evenly as the hand grows. The card under the pointer lifts above its neighbours.
-    fn hand(&mut self, ui: &mut egui::Ui, cards: &[GameCard]) {
+    /// Your hand, in the order you arranged it. Click a card to play it, or drag it onto the
+    /// table as in MTG Arena; drop it elsewhere in the hand to move it there, as the stock
+    /// client allows. New cards join at the right.
+    fn hand(&mut self, ui: &mut egui::Ui, cards: &[GameCard], order: &mut Vec<Uuid>) {
         if cards.is_empty() {
             ui.weak("No cards in hand");
             return;
         }
+        order.retain(|id| cards.iter().any(|card| card.id == *id));
+        for card in cards {
+            if !order.contains(&card.id) {
+                order.push(card.id);
+            }
+        }
+        let shown: Vec<&GameCard> = order
+            .iter()
+            .filter_map(|id| cards.iter().find(|card| card.id == *id))
+            .collect();
         let room = ui.available_size();
         let width = ((room.y - 10.0).max(40.0) / board::CARD_ASPECT)
             .floor()
             .min(200.0);
         let size = board::slot_size(width, false);
         let (_, area) = ui.allocate_space(room);
-        let rects: Vec<egui::Rect> = board::fan_offsets(room.x, cards.len(), size.x, 8.0)
+        let rects: Vec<egui::Rect> = board::fan_offsets(room.x, shown.len(), size.x, 8.0)
             .into_iter()
             .map(|offset| {
                 egui::Rect::from_min_size(
@@ -2536,16 +2552,51 @@ impl BoardInteraction<'_> {
                 )
             })
             .collect();
-        let pointer = ui.input(|input| input.pointer.hover_pos());
-        let raised =
-            pointer.and_then(|pointer| rects.iter().rposition(|rect| rect.contains(pointer)));
-        let order = (0..cards.len())
+        let pointer = ui.input(|input| input.pointer.latest_pos());
+        let raised = ui
+            .input(|input| input.pointer.hover_pos())
+            .and_then(|pointer| rects.iter().rposition(|rect| rect.contains(pointer)));
+        let draw_order = (0..shown.len())
             .filter(|index| Some(*index) != raised)
             .chain(raised);
-        for index in order {
-            let look = self.look(&cards[index], false);
-            if self.draw.card_at(ui, rects[index], &cards[index], look) {
-                *self.answer = Some(Answer::Choose(cards[index].id));
+        let mut dropped = None;
+        for index in draw_order {
+            let card = shown[index];
+            let look = self.look(card, false);
+            let (chosen, response) = self.draw.draggable_card_at(ui, rects[index], card, look);
+            if chosen {
+                *self.answer = Some(Answer::Choose(card.id));
+            }
+            if response.dragged()
+                && let Some(pointer) = pointer
+            {
+                let lifted = egui::Rect::from_center_size(pointer, rects[index].size() * 1.06);
+                self.draw.floating(ui.ctx(), card, lifted, look);
+            }
+            if response.drag_stopped()
+                && let Some(pointer) = pointer
+            {
+                dropped = Some((index, pointer, look.selectable));
+            }
+        }
+        if let Some((index, pointer, playable)) = dropped {
+            if pointer.y < area.top() - 12.0 {
+                // Dropped on the table: play it, when XMage lets you.
+                if playable {
+                    *self.answer = Some(Answer::Choose(shown[index].id));
+                }
+            } else if area.expand(12.0).contains(pointer) {
+                let target = rects
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        (a.center().x - pointer.x)
+                            .abs()
+                            .total_cmp(&(b.center().x - pointer.x).abs())
+                    })
+                    .map_or(index, |(target, _)| target);
+                let moved = order.remove(index);
+                order.insert(target.min(order.len()), moved);
             }
         }
     }

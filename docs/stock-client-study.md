@@ -317,7 +317,7 @@ Game play first, since every game depends on it:
 5. ~~Show which skip is active on **Auto-pass** (the `isPassed…` flags).~~ Done: a pill on the turn line and a mark in the menu, with each skip's keys.
 6. ~~Prompt area tinted by phase while the game waits for you, and the "feedback needed" sound.~~ Done: the dock's tint, and the sound when sounds are on.
 7. ~~Right-click menu on the empty battlefield.~~ Done, with the stock items and MTG Arena's full control.
-8. Mouse-wheel enlarged card; reordering the hand by dragging.
+8. Mouse-wheel enlarged card; ~~reordering the hand by dragging~~ done, with MTG Arena's drag onto the table to play.
 9. Multi-amount header, title and running total.
 10. Player sidebar: graveyard card-type count, timer colours, top-of-library window, avatars and flags.
 

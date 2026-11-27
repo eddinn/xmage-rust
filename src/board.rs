@@ -158,13 +158,61 @@ impl CardDraw<'_> {
         card: &GameCard,
         look: Look,
     ) -> bool {
+        self.sensed_card_at(ui, target, card, look, Sense::click())
+            .0
+    }
+
+    /// A card that can also be dragged, as hand cards are; returns whether it was chosen and
+    /// its response.
+    pub fn draggable_card_at(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: Rect,
+        card: &GameCard,
+        look: Look,
+    ) -> (bool, egui::Response) {
+        self.sensed_card_at(ui, target, card, look, Sense::click_and_drag())
+    }
+
+    /// Paints a card under the pointer above everything else, as one being dragged.
+    pub fn floating(&mut self, context: &egui::Context, card: &GameCard, rect: Rect, look: Look) {
+        let texture = self.images.texture(card);
+        let painter = context.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("dragged-card"),
+        ));
+        let time = context.input(|input| input.time);
+        painter.rect_filled(
+            rect.translate(vec2(0.0, 8.0)).expand(2.0),
+            rect.width() * 0.05,
+            egui::Color32::from_black_alpha(110),
+        );
+        paint_card(
+            &painter,
+            &Pose::new(rect, false, 0.0),
+            card,
+            look,
+            texture.as_ref(),
+            1.0,
+            time,
+        );
+    }
+
+    fn sensed_card_at(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: Rect,
+        card: &GameCard,
+        look: Look,
+        sense: Sense,
+    ) -> (bool, egui::Response) {
         let placed = self.motion.place(card.id, target);
         let rect = placed.rect;
         let tapped = look.battlefield && card.tapped;
         // Every card takes clicks: a legal choice is chosen, any other card opens the
         // inspector, and a right-click always does.
         let id = ui.id().with(("card", card.id));
-        let response = ui.interact(rect, id, Sense::click());
+        let response = ui.interact(rect, id, sense);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, look.selectable, &card.name)
         });
@@ -199,11 +247,11 @@ impl CardDraw<'_> {
             self.positions.inspected = Some(card.id);
         }
         // The card's text follows after the pointer rests on it a moment.
-        response.on_hover_ui(|ui| {
+        let response = response.on_hover_ui(|ui| {
             ui.set_max_width(300.0);
             card_text(ui, card);
         });
-        chosen
+        (chosen, response)
     }
 
     /// Draws a pile or a host with its attachments in the area `flow` gave the slot.
