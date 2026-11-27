@@ -972,4 +972,148 @@ mod tests {
         }
         Ok(())
     }
+
+    class!(
+        CALLBACK_METHOD,
+        "mage.interfaces.callback.ClientCallbackMethod",
+        0,
+        Some(&ENUM),
+        18,
+        {}
+    );
+    class!(TEST_CALLBACK, "mage.interfaces.callback.ClientCallback", 1, None, 2, {
+        "messageId": "I", "data": "Ljava/lang/Object;",
+        "method": "Lmage/interfaces/callback/ClientCallbackMethod;", "objectId": "Ljava/util/UUID;",
+    });
+    class!(DATE, "java.util.Date", 0x686a81014b597419, None, 3, {});
+    class!(TEST_PLAYER, "mage.view.PlayerView", 1, None, 2, {
+        "controlled": "Z", "hasLeft": "Z", "life": "I", "wins": "I", "name": "Ljava/lang/String;",
+    });
+    class!(TEST_GAME_END, "mage.view.GameEndView", 1, None, 2, {
+        "won": "Z", "wins": "I", "winsNeeded": "I", "additionalInfo": "Ljava/lang/String;",
+        "endTime": "Ljava/util/Date;", "gameInfo": "Ljava/lang/String;",
+        "matchInfo": "Ljava/lang/String;", "players": "Ljava/util/List;",
+        "startTime": "Ljava/util/Date;",
+    });
+    class!(TEST_TABLE_MESSAGE, "mage.view.TableClientMessage", 1, None, 2, {
+        "gameId": "Ljava/util/UUID;", "playerId": "Ljava/util/UUID;",
+    });
+
+    fn decode_test_callback(
+        method: &'static str,
+        object: uuid::Uuid,
+        data: Out<'_>,
+    ) -> Result<crate::wire::Callback> {
+        let callback = record(
+            &TEST_CALLBACK,
+            vec![
+                ("messageId", Int(7)),
+                ("data", data),
+                ("method", Out::Enum(&CALLBACK_METHOD, method)),
+                ("objectId", uuid(object)),
+            ],
+        );
+        let mut bytes = STREAM_HEADER.to_vec();
+        callback.write(&mut bytes)?;
+        let value = Reader::new(bytes.as_slice())?.read_object()?;
+        crate::wire::decode_callback(&value)?.context("callback was ignored")
+    }
+
+    #[test]
+    fn end_game_info_decodes_the_result_summary_and_game_length() -> Result<()> {
+        use crate::wire::Callback;
+
+        let game = uuid::Uuid::from_u64_pair(3, 4);
+        let date = |millis: i64| {
+            Out::Record(
+                &DATE,
+                Vec::new(),
+                vec![Out::Block(millis.to_be_bytes().to_vec())],
+            )
+        };
+        let player = |name, life, wins, left, local| {
+            record(
+                &TEST_PLAYER,
+                vec![
+                    ("controlled", Bool(local)),
+                    ("hasLeft", Bool(left)),
+                    ("life", Int(life)),
+                    ("wins", Int(wins)),
+                    ("name", Text(name)),
+                ],
+            )
+        };
+        let summary = record(
+            &TEST_GAME_END,
+            vec![
+                ("won", Bool(true)),
+                ("wins", Int(1)),
+                ("winsNeeded", Int(2)),
+                ("additionalInfo", Text("Opponent has quit the match. ")),
+                ("endTime", date(1_700_000_754_000)),
+                ("gameInfo", Text("You won the game on turn 7.")),
+                ("matchInfo", Text("You need one more win to win the match.")),
+                (
+                    "players",
+                    array_list(vec![
+                        player("Host", 14, 1, false, true),
+                        player("Guest", 0, 0, true, false),
+                    ]),
+                ),
+                ("startTime", date(1_700_000_000_000)),
+            ],
+        );
+        let Callback::GameResult(result) = decode_test_callback("END_GAME_INFO", game, summary)?
+        else {
+            anyhow::bail!("END_GAME_INFO did not decode to a game result");
+        };
+        assert_eq!(result.game, game);
+        assert!(result.won);
+        assert_eq!(result.game_info, "You won the game on turn 7.");
+        assert_eq!(result.additional_info, "Opponent has quit the match.");
+        assert_eq!((result.wins, result.wins_needed), (1, 2));
+        assert_eq!(result.duration, Some(std::time::Duration::from_secs(754)));
+        let players: Vec<_> = result
+            .players
+            .iter()
+            .map(|player| {
+                (
+                    player.name.as_str(),
+                    player.life,
+                    player.wins,
+                    player.left,
+                    player.local,
+                )
+            })
+            .collect();
+        assert_eq!(
+            players,
+            [("Host", 14, 1, false, true), ("Guest", 0, 0, true, false)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn game_error_and_sideboard_view_callbacks_keep_their_identifiers() -> Result<()> {
+        use crate::wire::Callback;
+
+        let game = uuid::Uuid::from_u64_pair(5, 6);
+        let table = uuid::Uuid::from_u64_pair(7, 8);
+        let player = uuid::Uuid::from_u64_pair(9, 10);
+        let error = decode_test_callback("GAME_ERROR", game, Text("Server error\n```trace```"))?;
+        assert!(matches!(
+            error,
+            Callback::GameError { game: id, ref message } if id == game && message == "Server error\n```trace```"
+        ));
+        let message = record(
+            &TEST_TABLE_MESSAGE,
+            vec![("gameId", uuid(game)), ("playerId", uuid(player))],
+        );
+        let view = decode_test_callback("VIEW_SIDEBOARD", table, message)?;
+        assert!(matches!(
+            view,
+            Callback::SideboardView { table: t, game: g, player: p } if (t, g, p) == (table, game, player)
+        ));
+        Ok(())
+    }
 }

@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ pub enum GameUpdate {
     Init,
     View,
     Status(String),
+    Personal(String),
     Prompt(GamePrompt),
     End(String),
 }
@@ -157,6 +159,8 @@ pub enum PlayerAction {
     ApproveRollback,
     DenyRollback,
     Concede,
+    ViewDeck(Uuid),
+    ViewSideboard(Uuid),
 }
 
 impl PlayerAction {
@@ -185,6 +189,8 @@ impl PlayerAction {
             Self::ApproveRollback => "ADD_PERMISSION_TO_ROLLBACK_TURN",
             Self::DenyRollback => "DENY_PERMISSION_TO_ROLLBACK_TURN",
             Self::Concede => "CONCEDE",
+            Self::ViewDeck(_) => "VIEW_LIMITED_DECK",
+            Self::ViewSideboard(_) => "VIEW_SIDEBOARD",
         }
     }
 
@@ -204,6 +210,8 @@ impl PlayerAction {
             Self::ApproveRollback => "Accept rollback",
             Self::DenyRollback => "Deny rollback",
             Self::Concede => "Concede game",
+            Self::ViewDeck(_) => "View deck",
+            Self::ViewSideboard(_) => "View sideboard",
         }
     }
 
@@ -353,7 +361,7 @@ impl Amount {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct GameView {
     pub player: Option<Uuid>,
     pub turn: i64,
@@ -370,10 +378,11 @@ pub struct GameView {
     pub rollback_allowed: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct GamePlayer {
     pub id: Uuid,
     pub name: String,
+    pub human: bool,
     pub life: i64,
     pub library_count: i64,
     pub hand_count: i64,
@@ -381,6 +390,7 @@ pub struct GamePlayer {
     pub graveyard: Vec<GameCard>,
     pub exile: Vec<GameCard>,
     pub command: Vec<GameCard>,
+    pub sideboard: Vec<GameCard>,
     pub mana: [i64; 6],
     pub clock: i64,
     pub active: bool,
@@ -389,15 +399,22 @@ pub struct GamePlayer {
     pub skip: Option<PlayerAction>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GameCard {
     pub id: Uuid,
     pub name: String,
+    /// The printed name to find artwork by: the card itself, or an ability's source.
+    pub art_name: String,
     pub set: String,
     pub number: String,
     pub token: bool,
+    /// XMage's 1-based art variant, used for tokens sent without a collector number.
+    pub image_number: usize,
+    pub face_down: bool,
     pub mana: String,
     pub types: String,
+    /// Supertypes, card types and subtypes, such as "Legendary Creature — Human Soldier".
+    pub type_line: String,
     pub rules: String,
     pub tapped: bool,
     pub summoning_sickness: bool,
@@ -406,6 +423,20 @@ pub struct GameCard {
     pub damage: i64,
     pub counters: Vec<(String, i64)>,
     pub targets: Vec<Uuid>,
+    /// For an ability on the stack, the object it comes from.
+    pub source: Option<Uuid>,
+    pub paired: Option<Uuid>,
+    pub banded: Vec<Uuid>,
+}
+
+impl GameCard {
+    pub fn is_land(&self) -> bool {
+        self.types.split_whitespace().any(|kind| kind == "LAND")
+    }
+
+    pub fn is_creature(&self) -> bool {
+        self.types.split_whitespace().any(|kind| kind == "CREATURE")
+    }
 }
 
 #[derive(Debug)]
@@ -414,9 +445,10 @@ pub struct CardZone {
     pub cards: Vec<GameCard>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CombatGroup {
-    pub defender: String,
+    /// The attacked player, planeswalker or battle.
+    pub defender_id: Option<Uuid>,
     pub attackers: Vec<GameCard>,
     pub blockers: Vec<GameCard>,
     pub blocked: bool,
@@ -441,6 +473,7 @@ impl GameEvent {
                 }
                 let kind = match method {
                     "GAME_UPDATE_AND_INFORM" => GameUpdate::Status(message),
+                    "GAME_INFORM_PERSONAL" => GameUpdate::Personal(message),
                     "GAME_OVER" => GameUpdate::End(message),
                     _ => GameUpdate::Prompt(decode_prompt(method, payload, message, view)?),
                 };
@@ -484,7 +517,7 @@ impl GameView {
             .list_items()?
             .map(|group| {
                 Ok(CombatGroup {
-                    defender: field_text(group, "defenderName").to_owned(),
+                    defender_id: field_uuid(group, "defenderId"),
                     attackers: decode_cards(group.field("attackers")?)?,
                     blockers: decode_cards(group.field("blockers")?)?,
                     blocked: field_bool(group, "isBlocked"),
@@ -540,6 +573,7 @@ impl GamePlayer {
         Ok(Self {
             id: read_uuid(value.field("playerId")?)?,
             name: value.field("name")?.text()?.to_owned(),
+            human: field_bool(value, "isHuman"),
             life: value.field("life")?.integer()?,
             library_count: value.field("libraryCount")?.integer()?,
             hand_count: value.field("handCount")?.integer()?,
@@ -547,6 +581,8 @@ impl GamePlayer {
             graveyard: decode_cards(value.field("graveyard")?)?,
             exile: decode_cards(value.field("exile")?)?,
             command,
+            // XMage fills a sideboard only for the viewer's own seat and for computer players.
+            sideboard: decode_cards(value.field("sideboard")?)?,
             mana,
             clock: field_number(value, "priorityTimeLeftSecs"),
             active: field_bool(value, "isActive"),
@@ -556,6 +592,175 @@ impl GamePlayer {
                 .into_iter()
                 .find(|action| field_bool(value, action.passed_field())),
         })
+    }
+}
+
+/// XMage's end-of-game summary (`GameEndView`) for one player.
+#[derive(Debug, Clone)]
+pub struct GameResult {
+    pub game: Uuid,
+    pub won: bool,
+    pub game_info: String,
+    pub match_info: String,
+    pub additional_info: String,
+    pub wins: i64,
+    pub wins_needed: i64,
+    pub duration: Option<Duration>,
+    pub players: Vec<ResultPlayer>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResultPlayer {
+    pub name: String,
+    pub life: i64,
+    pub wins: i64,
+    pub left: bool,
+    pub local: bool,
+}
+
+impl GameResult {
+    pub fn decode(game: Uuid, value: &Value) -> Result<Self> {
+        ensure!(
+            value.class_name() == "mage.view.GameEndView",
+            "expected an XMage GameEndView"
+        );
+        let players = value
+            .field("players")?
+            .list_items()?
+            .map(|player| {
+                ensure!(
+                    player.class_name() == "mage.view.PlayerView",
+                    "expected an XMage PlayerView"
+                );
+                Ok(ResultPlayer {
+                    name: player.field("name")?.text()?.to_owned(),
+                    life: player.field("life")?.integer()?,
+                    wins: field_number(player, "wins"),
+                    left: field_bool(player, "hasLeft"),
+                    local: field_bool(player, "controlled"),
+                })
+            })
+            .collect::<Result<_>>()?;
+        let time = |field| value.field(field).and_then(Value::date_millis).ok();
+        let duration = match (time("startTime"), time("endTime")) {
+            (Some(start), Some(end)) => u64::try_from(end - start).ok().map(Duration::from_millis),
+            _ => None,
+        };
+        let text = |field| plain_text(field_text(value, field)).trim().to_owned();
+        Ok(Self {
+            game,
+            won: field_bool(value, "won"),
+            game_info: text("gameInfo"),
+            match_info: text("matchInfo"),
+            additional_info: text("additionalInfo"),
+            wins: field_number(value, "wins"),
+            wins_needed: field_number(value, "winsNeeded"),
+            duration,
+            players,
+        })
+    }
+}
+
+/// A read-only card list, such as a deck or sideboard XMage lets the player inspect.
+#[derive(Debug, Clone)]
+pub struct CardList {
+    pub title: String,
+    pub sections: Vec<CardSection>,
+    resolved: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CardSection {
+    pub label: &'static str,
+    pub cards: Vec<ListedCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedCard {
+    pub name: String,
+    pub set: String,
+    pub number: String,
+    pub copies: u32,
+}
+
+impl CardList {
+    pub fn new(title: String, sections: Vec<CardSection>) -> Self {
+        Self {
+            title,
+            sections,
+            resolved: false,
+        }
+    }
+
+    pub fn sideboard(seat: &GamePlayer, local: bool) -> Self {
+        let owner = if local { "Your" } else { seat.name.as_str() };
+        let cards = seat
+            .sideboard
+            .iter()
+            .map(|card| (card.name.clone(), card.set.clone(), card.number.clone()));
+        Self::new(
+            if local {
+                format!("{owner} sideboard")
+            } else {
+                format!("{owner} · sideboard")
+            },
+            vec![CardSection::new("Sideboard", cards)],
+        )
+    }
+
+    /// Fills names the server left out from the local catalogue, once, then sorts by name.
+    pub fn resolve(&mut self, lookup: impl Fn(&str, &str) -> Option<String>) {
+        if self.resolved {
+            return;
+        }
+        self.resolved = true;
+        for section in &mut self.sections {
+            for card in &mut section.cards {
+                if card.name.is_empty() {
+                    card.name = lookup(&card.set, &card.number)
+                        .unwrap_or_else(|| format!("[{}:{}]", card.set, card.number));
+                }
+            }
+            // Printings missing from the catalogue keep their `[SET:NUMBER]` label and sort last.
+            section.cards.sort_by_cached_key(|card| {
+                (
+                    card.name.starts_with('['),
+                    card.name.to_lowercase(),
+                    card.set.clone(),
+                    card.number.clone(),
+                )
+            });
+        }
+    }
+}
+
+impl CardSection {
+    /// Groups individual cards, given as name, set and collector number, into printing counts.
+    pub fn new(
+        label: &'static str,
+        cards: impl IntoIterator<Item = (String, String, String)>,
+    ) -> Self {
+        let mut printings: BTreeMap<(String, String), (String, u32)> = BTreeMap::new();
+        for (name, set, number) in cards {
+            let entry = printings.entry((set, number)).or_insert((name, 0));
+            entry.1 += 1;
+        }
+        Self {
+            label,
+            cards: printings
+                .into_iter()
+                .map(|((set, number), (name, copies))| ListedCard {
+                    name,
+                    set,
+                    number,
+                    copies,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn total(&self) -> u32 {
+        self.cards.iter().map(|card| card.copies).sum()
     }
 }
 
@@ -585,8 +790,25 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         (false, "", name) => name,
         (_, display, _) => display,
     };
-    let name = if card.class_name() == "mage.view.StackAbilityView" {
-        let source = card.field("sourceCard").ok();
+    let ability = card.class_name() == "mage.view.StackAbilityView";
+    // An ability shows its source's picture, so artwork comes from the visible source card.
+    let source = ability
+        .then(|| card.field("sourceCard").ok())
+        .flatten()
+        .filter(|source| !matches!(source, Value::Null));
+    let art = source
+        .filter(|source| !field_bool(source, "faceDown"))
+        .unwrap_or(card);
+    let art_name = match (
+        hidden,
+        field_text(art, "name"),
+        field_text(art, "displayName"),
+    ) {
+        (true, _, _) => "",
+        (false, "", display) => display,
+        (false, printed, _) => printed,
+    };
+    let name = if ability {
         let source_name = source
             .filter(|source| !field_bool(source, "faceDown"))
             .map(|source| field_text(source, "displayName"))
@@ -595,6 +817,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
     } else {
         name.to_owned()
     };
+    let art_visible = |key| if hidden { "" } else { field_text(art, key) };
     let types = listed("cardTypes", " ");
     let stats = match (
         field_text(card, "power"),
@@ -629,15 +852,36 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
                 .collect()
         })
         .unwrap_or_default();
+    let name = plain_text(&name);
+    let art_name = plain_text(art_name);
+    let this = if art_name.is_empty() {
+        &name
+    } else {
+        &art_name
+    };
+    let rules = rules_text(&listed("rules", "\n"), this);
     GameCard {
         id,
-        name: plain_text(&name),
-        set: visible("expansionSetCode").to_owned(),
-        number: visible("cardNumber").to_owned(),
-        token: !hidden && (field_bool(card, "isToken") || visible("mageObjectType") == "TOKEN"),
+        name,
+        art_name,
+        set: art_visible("expansionSetCode").to_owned(),
+        number: art_visible("cardNumber").to_owned(),
+        token: !hidden
+            && (field_bool(art, "isToken")
+                || matches!(
+                    art_visible("mageObjectType"),
+                    "TOKEN" | "ABILITY_STACK_FROM_TOKEN"
+                )),
+        image_number: usize::try_from(field_number(art, "imageNumber")).unwrap_or(0),
+        face_down: hidden,
         mana: listed("manaCostLeftStr", " "),
+        type_line: if hidden {
+            String::new()
+        } else {
+            type_line(card)
+        },
         types,
-        rules: plain_text(&listed("rules", "\n")),
+        rules,
         tapped: field_bool(card, "tapped"),
         summoning_sickness: field_bool(card, "summoningSickness"),
         stats,
@@ -648,7 +892,58 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
             .field("targets")
             .and_then(uuid_list)
             .unwrap_or_default(),
+        source: source.and_then(|source| field_uuid(source, "id")),
+        paired: field_uuid(card, "pairedCard"),
+        banded: card
+            .field("bandedCards")
+            .and_then(uuid_list)
+            .unwrap_or_default(),
     }
+}
+
+/// Plain rules text. XMage writes {this} where a card refers to itself, and the stock client
+/// shows the card's name there.
+fn rules_text(html: &str, name: &str) -> String {
+    plain_text(html).replace("{this}", name)
+}
+
+/// Formats XMage's type enums as a printed type line, such as "Legendary Creature — Elf Druid".
+fn type_line(card: &Value) -> String {
+    let words = |field| -> Vec<String> {
+        card.field(field)
+            .and_then(Value::list_items)
+            .map(|items| {
+                items
+                    .filter_map(|item| item.text().ok())
+                    .map(title_case)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut line = [words("superTypes"), words("cardTypes")].concat().join(" ");
+    let subtypes = words("subTypes");
+    if !subtypes.is_empty() {
+        line.push_str(" — ");
+        line.push_str(&subtypes.join(" "));
+    }
+    line
+}
+
+fn title_case(constant: &str) -> String {
+    constant
+        .split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first
+                    .to_uppercase()
+                    .chain(letters.flat_map(char::to_lowercase))
+                    .collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> Result<GamePrompt> {
@@ -846,8 +1141,130 @@ pub fn plain_text(html: &str) -> String {
             _ => {}
         }
     }
+    decode_entities(&output)
+}
+
+/// Decodes the HTML entities XMage puts in rules text. XMage sometimes leaves out the closing
+/// semicolon, as in `&bull Each player`, so a name ends at the first other character.
+fn decode_entities(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        output.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        let length = tail
+            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '#')
+            .unwrap_or(tail.len());
+        let name = &tail[..length];
+        let decoded = match name {
+            "nbsp" => Some(' '),
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "mdash" => Some('—'),
+            "ndash" => Some('–'),
+            "bull" => Some('•'),
+            "minus" => Some('−'),
+            "times" => Some('×'),
+            "rarr" => Some('→'),
+            _ => name.strip_prefix('#').and_then(|number| {
+                match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => number.parse().ok(),
+                }
+                .and_then(char::from_u32)
+            }),
+        };
+        match decoded {
+            Some(ch) => {
+                output.push(ch);
+                let after = &tail[length..];
+                rest = after.strip_prefix(';').unwrap_or(after);
+            }
+            None => {
+                output.push('&');
+                rest = tail;
+            }
+        }
+    }
+    output.push_str(rest);
     output
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&#39;", "'")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_lists_group_printings_and_fill_names_from_the_catalogue() {
+        let printing = |name: &str, set: &str, number: &str| {
+            (name.to_owned(), set.to_owned(), number.to_owned())
+        };
+        let mut list = CardList::new(
+            "Deck · Rust".into(),
+            vec![
+                CardSection::new(
+                    "Main deck",
+                    [
+                        printing("", "DOM", "254"),
+                        printing("", "M21", "59"),
+                        printing("", "DOM", "254"),
+                        printing("", "ZZZ", "1"),
+                    ],
+                ),
+                CardSection::new("Sideboard", []),
+            ],
+        );
+        let lookups = std::cell::Cell::new(0);
+        let lookup = |set: &str, number: &str| {
+            lookups.set(lookups.get() + 1);
+            match (set, number) {
+                ("DOM", "254") => Some("Island".to_owned()),
+                ("M21", "59") => Some("Opt".to_owned()),
+                _ => None,
+            }
+        };
+        list.resolve(lookup);
+        list.resolve(lookup);
+        assert_eq!(lookups.get(), 3, "names resolve once per printing");
+        let main = &list.sections[0];
+        assert_eq!(main.total(), 4);
+        let cards: Vec<_> = main
+            .cards
+            .iter()
+            .map(|card| (card.name.as_str(), card.copies))
+            .collect();
+        assert_eq!(cards, [("Island", 2), ("Opt", 1), ("[ZZZ:1]", 1)]);
+        assert_eq!(list.sections[1].total(), 0);
+    }
+
+    #[test]
+    fn rules_text_decodes_entities_with_or_without_semicolons() {
+        assert_eq!(
+            plain_text(
+                "Choose any number &mdash;<br>&bull Each player &amp; you<br>&bull; it&#39;s &#x2014; &lt;b&gt; &unknown; R&D"
+            ),
+            "Choose any number —\n• Each player & you\n• it's — <b> &unknown; R&D"
+        );
+    }
+
+    #[test]
+    fn rules_text_names_the_card_where_xmage_writes_this() {
+        assert_eq!(
+            rules_text(
+                "Whenever {this} deals combat damage &mdash; draw.",
+                "Rankle and Torbran"
+            ),
+            "Whenever Rankle and Torbran deals combat damage — draw."
+        );
+    }
+
+    #[test]
+    fn deck_view_actions_use_the_stock_protocol_names() {
+        let player = Uuid::from_u64_pair(1, 2);
+        assert_eq!(PlayerAction::ViewDeck(player).name(), "VIEW_LIMITED_DECK");
+        assert_eq!(PlayerAction::ViewSideboard(player).name(), "VIEW_SIDEBOARD");
+    }
 }

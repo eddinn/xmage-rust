@@ -1,3 +1,5 @@
+mod board;
+mod card_images;
 mod catalogue;
 mod client;
 mod deck;

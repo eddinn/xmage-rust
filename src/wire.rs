@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use flate2::read::GzDecoder;
 use uuid::Uuid;
 
-use crate::game::{GameEvent, StartedGame};
+use crate::game::{GameEvent, GameResult, StartedGame};
 use crate::java::{Object, Reader, STREAM_HEADER, Value, write_utf};
 use crate::jwrite::{self, Out};
 use crate::tournament::{
@@ -113,7 +113,10 @@ pub enum Callback {
     Started(StartedGame),
     TournamentStarted(TournamentStart),
     TournamentView(TournamentView),
-    TournamentOver { id: Uuid, message: String },
+    TournamentOver {
+        id: Uuid,
+        message: String,
+    },
     DraftStarted(DraftStart),
     DraftProgress(DraftProgress),
     DraftOver(Uuid),
@@ -121,8 +124,25 @@ pub enum Callback {
     Sideboard(PoolOffer),
     Rollback(RollbackRequest),
     Game(GameEvent),
-    GameIssue { game: Uuid, message: String },
-    Notice { title: String, message: String },
+    GameIssue {
+        game: Uuid,
+        message: String,
+    },
+    GameError {
+        game: Uuid,
+        message: String,
+    },
+    GameResult(GameResult),
+    DeckView(PoolOffer),
+    SideboardView {
+        table: Uuid,
+        game: Uuid,
+        player: Uuid,
+    },
+    Notice {
+        title: String,
+        message: String,
+    },
     Closed(String),
 }
 
@@ -288,7 +308,7 @@ fn first_parameter(invocation: &Value) -> Result<&Value> {
         .context("callback invocation has no parameter")
 }
 
-fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
+pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
     ensure!(
         callback.class_name() == "mage.interfaces.callback.ClientCallback",
         "unexpected XMage callback type"
@@ -309,6 +329,7 @@ fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
             | "GAME_PLAY_XMANA"
             | "GAME_GET_AMOUNT"
             | "GAME_GET_MULTI_AMOUNT"
+            | "GAME_INFORM_PERSONAL"
             | "GAME_OVER"
     );
     if !is_game_view
@@ -333,6 +354,10 @@ fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
                 | "USER_REQUEST_DIALOG"
                 | "SERVER_MESSAGE"
                 | "SHOW_USERMESSAGE"
+                | "GAME_ERROR"
+                | "END_GAME_INFO"
+                | "VIEW_LIMITED_DECK"
+                | "VIEW_SIDEBOARD"
         )
     {
         return Ok(None);
@@ -360,6 +385,50 @@ fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
             },
         };
         return Ok(Some(event));
+    }
+    if method == "GAME_ERROR" {
+        return Ok(Some(Callback::GameError {
+            game: read_uuid(callback.field("objectId")?)?,
+            message: payload
+                .text()
+                .unwrap_or("XMage reported a game error without details.")
+                .to_owned(),
+        }));
+    }
+    if method == "END_GAME_INFO" {
+        let game = read_uuid(callback.field("objectId")?)?;
+        return Ok(Some(match GameResult::decode(game, payload) {
+            Ok(result) => Callback::GameResult(result),
+            Err(error) => Callback::GameIssue {
+                game,
+                message: format!("{method}: {error:#}"),
+            },
+        }));
+    }
+    if method == "VIEW_LIMITED_DECK" {
+        let table = read_uuid(callback.field("objectId")?)?;
+        return Ok(Some(match PoolOffer::decode(payload, false) {
+            Ok(offer) if offer.table == table => Callback::DeckView(offer),
+            Ok(_) => Callback::Notice {
+                title: "Deck view".into(),
+                message: "XMage sent a deck for a different table.".into(),
+            },
+            Err(error) => Callback::Notice {
+                title: "Deck view".into(),
+                message: format!("XMage sent a deck this client could not read. {error:#}"),
+            },
+        }));
+    }
+    if method == "VIEW_SIDEBOARD" {
+        ensure!(
+            payload.class_name() == "mage.view.TableClientMessage",
+            "unexpected sideboard-view payload"
+        );
+        return Ok(Some(Callback::SideboardView {
+            table: read_uuid(callback.field("objectId")?)?,
+            game: read_uuid(payload.field("gameId")?)?,
+            player: read_uuid(payload.field("playerId")?)?,
+        }));
     }
     if method == "USER_REQUEST_DIALOG" {
         if payload.class_name() != "mage.view.UserRequestMessage"

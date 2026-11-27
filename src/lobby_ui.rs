@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::card_images::CardImages;
 use crate::catalogue::{DeckSummary, ServerProfile, Store};
 use crate::client::{AccountAction, perform_account_action, validate_login_name};
 use crate::deck::{Deck, Zone, local_path};
@@ -754,6 +755,21 @@ impl Lobby {
                         game.update(event);
                     }
                 }
+                Ok(Some(Event::GameError(message))) => {
+                    if let Some(game) = &mut self.game {
+                        game.receive_error(message);
+                    }
+                }
+                Ok(Some(Event::GameResult(result))) => {
+                    if let Some(game) = &mut self.game {
+                        game.receive_result(result);
+                    }
+                }
+                Ok(Some(Event::CardList(list))) => {
+                    if let Some(game) = &mut self.game {
+                        game.show_cards(list);
+                    }
+                }
                 Ok(Some(Event::Answered(id))) => {
                     self.busy = false;
                     if let Some(game) = &mut self.game {
@@ -865,7 +881,7 @@ impl Lobby {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, store: &Store) {
+    pub fn show(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
         if let Some(reconnect) = &mut self.reconnect {
             ui.heading("Connection lost");
             ui.label(&reconnect.message);
@@ -943,7 +959,7 @@ impl Lobby {
                 );
             }
             let watching = game.watching();
-            match game.show(ui, self.busy, self.preferences, store) {
+            match game.show(ui, self.busy, self.preferences, store, images) {
                 Some(MatchAction::Leave) if watching => {
                     self.run_action(Request::QuitMatch);
                 }

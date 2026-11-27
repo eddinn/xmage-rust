@@ -23,7 +23,7 @@ pub enum Value {
     Array(Vec<Object>),
     Bytes(Vec<u8>),
     Enum(String),
-    Block,
+    Block(Vec<u8>),
     Opaque,
 }
 
@@ -79,20 +79,29 @@ impl Value {
         let Self::Object { class, custom, .. } = self else {
             bail!("expected a Java ArrayList, got {}", self.class_name());
         };
-        ensure!(
-            matches!(
-                class.name.as_str(),
+        // XMage also sends ArrayList subclasses without their own serializer, such as SubTypes.
+        let mut base = Some(class.as_ref());
+        let list = loop {
+            let Some(descriptor) = base else {
+                bail!(
+                    "expected a Java ArrayList or LinkedList, got {}",
+                    class.name
+                );
+            };
+            if matches!(
+                descriptor.name.as_str(),
                 "java.util.ArrayList" | "java.util.LinkedList"
-            ),
-            "expected a Java ArrayList or LinkedList, got {}",
-            class.name
-        );
+            ) {
+                break descriptor.name.as_str();
+            }
+            base = descriptor.parent.as_deref();
+        };
         // ArrayList.writeObject puts its element count in block data before the elements.
         let items = custom
             .iter()
             .map(Rc::as_ref)
-            .filter(|value| !matches!(value, Self::Block));
-        if class.name == "java.util.ArrayList" {
+            .filter(|value| !matches!(value, Self::Block(_)));
+        if list == "java.util.ArrayList" {
             let size = usize::try_from(self.field("size")?.integer()?)?;
             ensure!(
                 items.clone().count() == size,
@@ -112,7 +121,7 @@ impl Value {
                 let mut cells = custom
                     .iter()
                     .map(Rc::as_ref)
-                    .filter(|value| !matches!(value, Self::Block));
+                    .filter(|value| !matches!(value, Self::Block(_)));
                 ensure!(
                     cells.clone().count() % 2 == 0,
                     "Java map has an unpaired entry"
@@ -133,6 +142,32 @@ impl Value {
             .with_context(|| format!("Java map has no key {key}"))
     }
 
+    /// Reads a `java.util.Date`, whose `writeObject` stores epoch milliseconds as block data.
+    pub fn date_millis(&self) -> Result<i64> {
+        let Self::Object { class, custom, .. } = self else {
+            bail!("expected a Java date, got {}", self.class_name());
+        };
+        ensure!(
+            class.name == "java.util.Date",
+            "expected a Java date, got {}",
+            class.name
+        );
+        let bytes: Vec<u8> = custom
+            .iter()
+            .filter_map(|value| match value.as_ref() {
+                Self::Block(bytes) => Some(bytes.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        let millis: [u8; 8] = bytes
+            .as_slice()
+            .try_into()
+            .context("Java date block data is not one long value")?;
+        Ok(i64::from_be_bytes(millis))
+    }
+
     pub fn set_items(&self) -> Result<impl Iterator<Item = &Value>> {
         let Self::Object { class, custom, .. } = self else {
             bail!("expected a Java set");
@@ -148,7 +183,7 @@ impl Value {
         Ok(custom
             .iter()
             .map(Rc::as_ref)
-            .filter(|value| !matches!(value, Self::Block)))
+            .filter(|value| !matches!(value, Self::Block(_))))
     }
 }
 
@@ -305,8 +340,7 @@ impl<R: Read> Reader<R> {
                 } else {
                     self.length(MAX_BYTES)?
                 };
-                self.bytes(length)?;
-                Value::Block
+                Value::Block(self.bytes(length)?)
             }
             0x7e => {
                 self.class(depth + 1)?.context("missing enum class")?;

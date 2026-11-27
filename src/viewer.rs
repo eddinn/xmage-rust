@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
 use image::RgbaImage;
 
+use crate::card_images::CardImages;
 use crate::catalogue::{self, Face, KindFilter, Printing, Store};
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
@@ -119,6 +120,7 @@ enum Screen {
 struct Viewer {
     directory: PathBuf,
     store: Store,
+    images: CardImages,
     screen: Screen,
     deck_editor: Editor,
     lobby: Lobby,
@@ -148,6 +150,7 @@ impl Viewer {
             Screen::Catalogue
         };
         Ok(Self {
+            images: CardImages::new(directory.clone()),
             directory,
             store,
             screen,
@@ -577,6 +580,7 @@ impl eframe::App for Viewer {
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }
+        self.images.poll(context);
         let active = self.lobby.in_game() || self.lobby.in_tournament();
         self.lobby.poll(context, &self.store);
         if !active && (self.lobby.in_game() || self.lobby.in_tournament()) {
@@ -597,7 +601,7 @@ impl eframe::App for Viewer {
             )
             .show(context, |ui| {
                 if self.screen == Screen::Lobby && self.lobby.in_game() {
-                    self.lobby.show(ui, &self.store);
+                    self.lobby.show(ui, &self.store, &mut self.images);
                     return;
                 }
                 egui::ScrollArea::vertical()
@@ -609,7 +613,7 @@ impl eframe::App for Viewer {
                         Screen::Decks => "deck-editor",
                     })
                     .show(ui, |ui| match self.screen {
-                        Screen::Lobby => self.lobby.show(ui, &self.store),
+                        Screen::Lobby => self.lobby.show(ui, &self.store, &mut self.images),
                         Screen::Catalogue => self.card_panel(context, ui),
                         Screen::Decks => {
                             let selection = self

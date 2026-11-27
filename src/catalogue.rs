@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use flate2::read::MultiGzDecoder;
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -16,6 +16,8 @@ use crate::game::GamePreferences;
 
 const BULK_ENDPOINT: &str = "https://api.scryfall.com/bulk-data/default_cards";
 const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+// Scryfall serves card images from this host without rate limits; anything else is refused.
+const CARD_IMAGE_HOST: &str = "cards.scryfall.io";
 const MAX_IMAGE_EDGE: u32 = 4096;
 const MAX_CATALOGUE_LINE: u64 = 512 * 1024;
 
@@ -72,17 +74,95 @@ mod tests {
                 params![id, face, bytes.get_ref()],
             )?;
         }
-        assert!(store.match_art("XQA", "1", "Front", false)?.is_none());
+        let front = store.card_art("XQA", "1", "Front", false, 1)?.unwrap();
+        assert_eq!((front.face, front.bytes.is_none()), (0, true));
+        let reverse = store.card_art("XQA", "1", "Reverse", false, 1)?.unwrap();
+        assert_eq!(reverse.face, 1);
         assert_eq!(
-            store
-                .match_art("XQA", "1", "Reverse", false)?
-                .unwrap()
-                .get_pixel(0, 0),
+            decode_image(&reverse.bytes.unwrap())?.get_pixel(0, 0),
             &pixel
         );
-        assert!(store.match_art("XQA", "2", "Saproling", true)?.is_some());
-        assert!(store.match_art("XQA", "2", "Saproling", false)?.is_none());
-        assert!(store.match_art("", "", "Reverse", false)?.is_none());
+        assert!(store.card_art("XQA", "2", "Saproling", true, 1)?.is_some());
+        assert!(
+            store
+                .card_art("XQA", "2", "Saproling Token", true, 1)?
+                .is_some()
+        );
+        assert!(
+            store
+                .card_art("XQA", "1", "Front Token", false, 1)?
+                .is_none()
+        );
+        assert!(store.card_art("XQA", "2", "Saproling", false, 1)?.is_none());
+        assert!(store.card_art("", "", "Reverse", false, 1)?.is_none());
+        // Tokens XMage sends without a collector number pick their art variant by position.
+        store.0.execute(
+            "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text, faces)
+             VALUES ('token-b', 'Saproling', 'txqa', 'Fixture', '12', 1, '', ?)",
+            [faces(&["Saproling"])?],
+        )?;
+        let first = store
+            .card_art("XQA", "", "Saproling Token", true, 1)?
+            .unwrap();
+        let second = store
+            .card_art("XQA", "", "Saproling Token", true, 2)?
+            .unwrap();
+        let beyond = store
+            .card_art("XQA", "", "Saproling Token", true, 9)?
+            .unwrap();
+        assert_eq!(
+            (first.printing.as_str(), second.printing.as_str()),
+            ("token", "token-b")
+        );
+        assert_eq!(beyond.printing, "token-b");
+        assert!(store.card_art("XQA", "", "Front", false, 1)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn catalogue_import_keeps_scryfall_image_links_per_face() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let image = |id: &str| format!("https://cards.scryfall.io/normal/front/a/b/{id}.jpg");
+        let lines = [
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000001", "name": "Plains", "set": "dom",
+                "set_name": "Dominaria", "collector_number": "250", "layout": "normal",
+                "image_uris": { "normal": image("1") },
+            }),
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000002", "name": "Day // Night", "set": "xqa",
+                "set_name": "Fixture", "collector_number": "7", "layout": "transform",
+                "card_faces": [
+                    { "name": "Day", "image_uris": { "normal": image("2a") } },
+                    { "name": "Night", "image_uris": { "normal": image("2b") } },
+                ],
+            }),
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000003", "name": "Elsewhere", "set": "xqa",
+                "set_name": "Fixture", "collector_number": "8", "layout": "normal",
+                "image_uris": { "normal": "https://example.com/elsewhere.jpg" },
+            }),
+        ]
+        .map(|line| line.to_string())
+        .join("\n");
+        assert_eq!(store.import_lines(Cursor::new(lines))?, 3);
+        let plains = store.card_art("DOM", "250", "Plains", false, 1)?.unwrap();
+        assert_eq!(plains.link, Some(image("1")));
+        let night = store.card_art("XQA", "7", "Night", false, 1)?.unwrap();
+        assert_eq!((night.face, night.link), (1, Some(image("2b"))));
+        let elsewhere = store.card_art("XQA", "8", "Elsewhere", false, 1)?.unwrap();
+        assert!(
+            elsewhere.link.is_none(),
+            "links off Scryfall's image host are dropped"
+        );
+        assert!(matches!(
+            fetch_card_image("https://example.com/elsewhere.jpg"),
+            Err(ImageFetchError::Failed(_))
+        ));
+        store.cache_image(&night.printing, night.face, b"cached")?;
+        let cached = store.card_art("XQA", "7", "Night", false, 1)?.unwrap();
+        assert_eq!(cached.bytes.as_deref(), Some(&b"cached"[..]));
         Ok(())
     }
 
@@ -190,12 +270,18 @@ impl CardText {
 }
 
 #[derive(Deserialize)]
+struct ImageUris {
+    #[serde(default)]
+    normal: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct SourceFace {
     name: String,
     #[serde(flatten)]
     text: CardText,
     #[serde(default)]
-    image_uris: Option<serde::de::IgnoredAny>,
+    image_uris: Option<ImageUris>,
 }
 
 #[derive(Deserialize)]
@@ -208,12 +294,31 @@ struct SourcePrinting {
     layout: String,
     #[serde(default)]
     card_faces: Vec<SourceFace>,
+    #[serde(default)]
+    image_uris: Option<ImageUris>,
     #[serde(flatten)]
     text: CardText,
 }
 
+/// Where the board can get a card's picture: a saved or cached image, or Scryfall's link for it.
+pub struct CardArt {
+    pub printing: String,
+    pub face: usize,
+    pub bytes: Option<Vec<u8>>,
+    pub link: Option<String>,
+}
+
+pub enum ImageFetchError {
+    /// Scryfall answered 429 Too Many Requests and must not be asked again for 30 seconds.
+    RateLimited,
+    Failed(anyhow::Error),
+}
+
+type ImportedPrinting = (Printing, String, Vec<Face>, Vec<Option<String>>);
+
 impl SourcePrinting {
-    fn into_printing(self) -> Result<(Printing, String, Vec<Face>)> {
+    /// Returns the printing, its search text, its faces, and each face's image link.
+    fn into_printing(self) -> Result<ImportedPrinting> {
         let id = Uuid::parse_str(&self.id)
             .context("invalid printing ID")?
             .to_string();
@@ -239,11 +344,14 @@ impl SourcePrinting {
         };
 
         // Split and adventure cards may have several text blocks on one physical face.
-        let faces = if self.card_faces.iter().any(|face| face.image_uris.is_some()) {
+        let (faces, images) = if self.card_faces.iter().any(|face| face.image_uris.is_some()) {
             self.card_faces
                 .into_iter()
-                .map(|face| face.text.into_face(face.name))
-                .collect()
+                .map(|face| {
+                    let link = face.image_uris.and_then(|uris| uris.normal);
+                    (face.text.into_face(face.name), link)
+                })
+                .unzip()
         } else {
             let mut face = self.text.into_face(printing.name.clone());
             if face.rules.is_empty() && !self.card_faces.is_empty() {
@@ -260,9 +368,12 @@ impl SourcePrinting {
                     .collect::<Vec<_>>()
                     .join("\n\n");
             }
-            vec![face]
+            (
+                vec![face],
+                vec![self.image_uris.and_then(|uris| uris.normal)],
+            )
         };
-        Ok((printing, search, faces))
+        Ok((printing, search, faces, images))
     }
 }
 
@@ -302,6 +413,18 @@ impl Store {
                 PRIMARY KEY (printing_id, face)
             );
             CREATE INDEX IF NOT EXISTS printings_by_set_number ON printings (set_code, number);
+            CREATE TABLE IF NOT EXISTS image_links (
+                printing_id TEXT NOT NULL REFERENCES printings(id),
+                face INTEGER NOT NULL,
+                uri TEXT NOT NULL,
+                PRIMARY KEY (printing_id, face)
+            );
+            CREATE TABLE IF NOT EXISTS image_cache (
+                printing_id TEXT NOT NULL REFERENCES printings(id),
+                face INTEGER NOT NULL,
+                bytes BLOB NOT NULL,
+                PRIMARY KEY (printing_id, face)
+            );
             CREATE TABLE IF NOT EXISTS decks (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -566,38 +689,103 @@ impl Store {
         bytes.map(|bytes| decode_image(&bytes)).transpose()
     }
 
-    pub fn match_art(
+    /// Finds the printing face XMage means by set, collector number and name. Tokens may also
+    /// live in Scryfall's token set, which prefixes the set code with `t`. XMage sends many
+    /// tokens without a collector number but with a 1-based art `variant`, which is matched
+    /// against the set's tokens of that name in collector-number order.
+    pub fn card_art(
         &self,
         set: &str,
         number: &str,
         name: &str,
         token: bool,
-    ) -> Result<Option<RgbaImage>> {
-        if set.is_empty() || number.is_empty() {
+        variant: usize,
+    ) -> Result<Option<CardArt>> {
+        if set.is_empty() || name.is_empty() || (number.is_empty() && !token) {
             return Ok(None);
         }
-        let mut statement = self.0.prepare_cached(
-            "SELECT p.name, p.faces, a.face, a.bytes
-             FROM printings p JOIN artwork a ON p.id = a.printing_id
-             WHERE p.number = ?2 AND p.token = ?3
-                 AND (p.set_code = ?1 OR (p.token = 1 AND p.set_code = 't' || ?1))
-             ORDER BY p.set_code = ?1 DESC, p.id, a.face",
-        )?;
-        let mut rows = statement.query(params![set.to_ascii_lowercase(), number, token])?;
-        while let Some(row) = rows.next()? {
-            let face = usize::try_from(row.get::<_, i64>(2)?)?;
-            let printing_name: String = row.get(0)?;
-            let faces: Vec<Face> = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            if (face == 0 && printing_name.eq_ignore_ascii_case(name))
-                || faces
-                    .get(face)
-                    .is_some_and(|entry| entry.name.eq_ignore_ascii_case(name))
-            {
-                let bytes: Vec<u8> = row.get(3)?;
-                return decode_image(&bytes).map(Some);
-            }
+        // XMage names tokens "Wizard Token" where Scryfall says "Wizard".
+        let names: Vec<&str> = std::iter::once(name)
+            .chain(token.then(|| name.strip_suffix(" Token")).flatten())
+            .collect();
+        let named = |candidate: &str| {
+            names
+                .iter()
+                .any(|name| candidate.eq_ignore_ascii_case(name))
+        };
+        let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        let mut candidates: Vec<(String, String, String)> = if number.is_empty() {
+            self.0
+                .prepare_cached(
+                    "SELECT id, name, faces FROM printings
+                     WHERE token = 1 AND (set_code = 't' || ?1 OR set_code = ?1)
+                     ORDER BY set_code = ?1, CAST(number AS INTEGER), number, id",
+                )?
+                .query_map([set.to_ascii_lowercase()], row)?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            self.0
+                .prepare_cached(
+                    "SELECT id, name, faces FROM printings
+                     WHERE number = ?2 AND token = ?3
+                         AND (set_code = ?1 OR (token = 1 AND set_code = 't' || ?1))
+                     ORDER BY set_code = ?1 DESC, id",
+                )?
+                .query_map(params![set.to_ascii_lowercase(), number, token], row)?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        if number.is_empty() {
+            candidates.retain(|(_, printing_name, _)| named(printing_name));
+            let chosen = variant
+                .saturating_sub(1)
+                .min(candidates.len().saturating_sub(1));
+            candidates = candidates.into_iter().skip(chosen).take(1).collect();
+        }
+        for (printing, printing_name, faces) in candidates {
+            let faces: Vec<Face> = serde_json::from_str(&faces)?;
+            let face = if named(&printing_name) || named(xmage_card_name(&printing_name, &faces)) {
+                Some(0)
+            } else {
+                faces.iter().position(|entry| named(&entry.name))
+            };
+            let Some(face) = face else {
+                continue;
+            };
+            let index = i64::try_from(face)?;
+            // An image the player saved by hand wins over one cached from Scryfall.
+            let bytes = self
+                .0
+                .prepare_cached(
+                    "SELECT bytes FROM (
+                         SELECT bytes, 0 AS preference FROM artwork WHERE printing_id = ?1 AND face = ?2
+                         UNION ALL
+                         SELECT bytes, 1 FROM image_cache WHERE printing_id = ?1 AND face = ?2
+                     ) ORDER BY preference LIMIT 1",
+                )?
+                .query_row(params![printing, index], |row| row.get(0))
+                .optional()?;
+            let link = self
+                .0
+                .prepare_cached("SELECT uri FROM image_links WHERE printing_id = ? AND face = ?")?
+                .query_row(params![printing, index], |row| row.get(0))
+                .optional()?;
+            return Ok(Some(CardArt {
+                printing,
+                face,
+                bytes,
+                link,
+            }));
         }
         Ok(None)
+    }
+
+    pub fn cache_image(&self, printing: &str, face: usize, bytes: &[u8]) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO image_cache (printing_id, face, bytes) VALUES (?, ?, ?)
+             ON CONFLICT (printing_id, face) DO UPDATE SET bytes = excluded.bytes",
+            params![printing, i64::try_from(face)?, bytes],
+        )?;
+        Ok(())
     }
 
     pub fn save_image(&self, printing: &str, face: usize, url: &str) -> Result<RgbaImage> {
@@ -677,6 +865,10 @@ impl Store {
     fn import_lines(&mut self, mut reader: impl BufRead) -> Result<usize> {
         let transaction = self.0.transaction()?;
         let count = {
+            let mut forget_links =
+                transaction.prepare("DELETE FROM image_links WHERE printing_id = ?")?;
+            let mut add_link = transaction
+                .prepare("INSERT INTO image_links (printing_id, face, uri) VALUES (?, ?, ?)")?;
             let mut upsert = transaction.prepare(
                 "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text, faces)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -707,7 +899,7 @@ impl Store {
                 }
                 let entry: SourcePrinting = serde_json::from_slice(&line)
                     .with_context(|| format!("reading catalogue record {number}"))?;
-                let (printing, search, faces) = entry
+                let (printing, search, faces, images) = entry
                     .into_printing()
                     .with_context(|| format!("reading catalogue record {number}"))?;
                 upsert.execute(params![
@@ -720,6 +912,12 @@ impl Store {
                     search,
                     serde_json::to_string(&faces)?,
                 ])?;
+                forget_links.execute([&printing.id])?;
+                for (face, link) in images.iter().enumerate() {
+                    if let Some(link) = link.as_deref().filter(|link| is_card_image_link(link)) {
+                        add_link.execute(params![printing.id, i64::try_from(face)?, link])?;
+                    }
+                }
                 count += 1;
             }
             count
@@ -750,7 +948,51 @@ fn http(timeout: Duration, https_only: bool) -> ureq::Agent {
     )
 }
 
-fn decode_image(bytes: &[u8]) -> Result<RgbaImage> {
+fn is_card_image_link(link: &str) -> bool {
+    link.parse::<ureq::http::Uri>()
+        .is_ok_and(|uri| uri.scheme_str() == Some("https") && uri.host() == Some(CARD_IMAGE_HOST))
+}
+
+/// Downloads one card image from Scryfall's image host, the only host the board fetches from.
+pub fn fetch_card_image(link: &str) -> std::result::Result<Vec<u8>, ImageFetchError> {
+    if !is_card_image_link(link) {
+        return Err(ImageFetchError::Failed(anyhow!(
+            "card images are only fetched over HTTPS from {CARD_IMAGE_HOST}"
+        )));
+    }
+    let response = match http(Duration::from_secs(30), true)
+        .get(link)
+        .header("Accept", "image/*")
+        .call()
+    {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(429)) => return Err(ImageFetchError::RateLimited),
+        Err(error) => {
+            return Err(ImageFetchError::Failed(
+                anyhow::Error::new(error).context("downloading a card image"),
+            ));
+        }
+    };
+    let mut bytes = Vec::new();
+    let read = response
+        .into_body()
+        .into_reader()
+        .take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes);
+    let checked = read.map_err(anyhow::Error::from).and_then(|_| {
+        ensure!(
+            bytes.len() <= MAX_IMAGE_BYTES,
+            "the card image exceeds 12 MiB"
+        );
+        decode_image(&bytes).map(|_| ())
+    });
+    match checked {
+        Ok(()) => Ok(bytes),
+        Err(error) => Err(ImageFetchError::Failed(error)),
+    }
+}
+
+pub fn decode_image(bytes: &[u8]) -> Result<RgbaImage> {
     let format = image::guess_format(bytes).context("the link did not return an image")?;
     ensure!(
         matches!(

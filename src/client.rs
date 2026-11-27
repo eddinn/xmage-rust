@@ -618,6 +618,9 @@ impl Client {
         let session = self.rpc.session_id.clone();
         let data = match action {
             PlayerAction::Rollback(turns) => jwrite::integer(turns),
+            PlayerAction::ViewDeck(player) | PlayerAction::ViewSideboard(player) => {
+                jwrite::uuid(player)
+            }
             _ => Out::Null,
         };
         self.rpc.call(

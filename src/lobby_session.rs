@@ -11,7 +11,8 @@ use uuid::Uuid;
 use crate::client::Client;
 use crate::deck::Deck;
 use crate::game::{
-    Answer, GameEvent, GamePreferences, GamePrompt, GameUpdate, GameView, PlayerAction, StartedGame,
+    Answer, CardList, CardSection, GameEvent, GamePreferences, GamePrompt, GameResult, GameUpdate,
+    GameView, PlayerAction, StartedGame,
 };
 use crate::lobby::{FinishedMatch, LobbySnapshot, MatchOptions, RoomRoster, Table, WaitingTable};
 use crate::tournament::{
@@ -135,6 +136,9 @@ pub enum Event {
         title: Option<String>,
     },
     Game(GameEvent),
+    GameError(String),
+    GameResult(GameResult),
+    CardList(CardList),
     Answered(i64),
     ActionSent(PlayerAction),
     Rollback(RollbackRequest),
@@ -434,6 +438,13 @@ impl ActiveGame {
             PlayerAction::ApproveRollback | PlayerAction::DenyRollback => {
                 anyhow::bail!("respond to the active rollback request")
             }
+            // XMage shows a deck or sideboard only for the requester's own seat or a computer.
+            PlayerAction::ViewDeck(target) | PlayerAction::ViewSideboard(target) => ensure!(
+                view.players
+                    .iter()
+                    .any(|entry| entry.id == target && (target == player || !entry.human)),
+                "XMage shows decks only for your own seat and computer players"
+            ),
             _ => {}
         }
         client.game_action(self.start.game, action)
@@ -825,6 +836,59 @@ fn run_connected(
                 Callback::GameIssue { game, message } if matches!(place, Place::Game(active) if game == active.start.game) =>
                 {
                     emit(Event::Notice(message));
+                }
+                Callback::GameError { game, message } if matches!(place, Place::Game(active) if game == active.start.game) =>
+                {
+                    emit(Event::GameError(message));
+                }
+                Callback::GameResult(result) if matches!(place, Place::Game(active) if result.game == active.start.game) =>
+                {
+                    emit(Event::GameResult(result));
+                }
+                Callback::DeckView(offer) => {
+                    if let Place::Game(game) = place
+                        && game.start.table == offer.table
+                    {
+                        // XMage names the viewed deck after its player.
+                        let own = game.start.player.is_some_and(|player| {
+                            game.view.as_ref().is_some_and(|view| {
+                                view.players
+                                    .iter()
+                                    .any(|seat| seat.id == player && seat.name == offer.name)
+                            })
+                        });
+                        let [main, sideboard] = offer.pool.map(|cards| {
+                            cards
+                                .into_iter()
+                                .map(|card| (String::new(), card.set, card.number))
+                        });
+                        emit(Event::CardList(CardList::new(
+                            if own {
+                                "Your deck".into()
+                            } else {
+                                format!("Deck · {}", offer.name)
+                            },
+                            vec![
+                                CardSection::new("Main deck", main),
+                                CardSection::new("Sideboard", sideboard),
+                            ],
+                        )));
+                    }
+                }
+                Callback::SideboardView { table, game: game_id, player } => {
+                    if let Place::Game(game) = place
+                        && game.start.table == table
+                        && game.start.game == game_id
+                        && let Some(seat) = game
+                            .view
+                            .as_ref()
+                            .and_then(|view| view.players.iter().find(|seat| seat.id == player))
+                    {
+                        emit(Event::CardList(CardList::sideboard(
+                            seat,
+                            game.start.player == Some(player),
+                        )));
+                    }
                 }
                 Callback::Chat(event) if matches!(place, Place::Game(game) if game.chat == Some(event.room)) =>
                 {

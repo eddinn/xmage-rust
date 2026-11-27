@@ -55,8 +55,13 @@ Download or import the catalogue before a Limited event to see card names and ru
 
 When prompted, choose who plays first. Each player sees their own opening cards and the public battlefield, life totals, library sizes, and hand counts. Choose **Keep hand** or **Mulligan**. For a London mulligan, click the highlighted cards you want to put on the bottom of your library when XMage asks.
 
-- Use highlighted cards, players, and prompt controls to play lands, cast spells, pay mana, choose targets, and declare attackers and blockers. The battlefield shows public zones, tapped cards, the stack, and combat assignments. Hover a card for rules, game details, and artwork saved for its printing and face.
+- Use highlighted cards, players, and prompt controls to play lands, cast spells, pay mana, choose targets, and declare attackers and blockers. Hover a card for a large image, rules, and game details.
+- The battlefield shows card images. Each player's lands sit at their own edge of the table, with creatures and other permanents toward the middle. Tapped cards turn sideways. Auras and equipment tuck under the permanent they're attached to, and identical permanents stack. Badges show power and toughness, loyalty, counters, and damage. An X marks creatures with summoning sickness.
+- Arrows start at the acting card. During combat, red arrows run from attackers to the player or permanent they attack, and turn grey once the attacker is blocked. Blue arrows run from blockers to the attackers they block. Hover a card to see red arrows to its targets and a blue arrow from an ability's source. Paired cards, banded cards, and auras on players use green, yellow, and magenta arrows.
+- **Fit cards** sizes the battlefield to the window. Clear it to choose a **Card size** yourself.
 - Open **Phase stops** to choose when to keep priority on your turn and your opponents' turns. These preferences are stored locally and sent to XMage. Use **Auto-pass** for a temporary skip or **Cancel auto-pass** to restore normal stops. **Game actions** includes undo, rollback where the server offers it, and conceding the current game.
+- Open **Deck** on your own seat or a computer's seat to view that deck or sideboard. XMage doesn't show other human players' decks.
+- When a game ends, the result shows the game and match outcome, each player's life and match wins, and the game length. Select **Game result** to open it again. Messages XMage sends only to you open in a dialog. If the server reports an error in the game, **Copy report** copies its details with the latest game log lines.
 - Use **Chat and log** to switch between match chat and server game events. Choose **Watch** on an active table that allows spectators, then **Stop watching** to return to the lobby.
 - In a constructed match with multiple wins required, the sideboard screen shows the server's timer and lets you move copies between main and sideboard before submitting. The next game opens when XMage starts it.
 
@@ -74,6 +79,8 @@ On a fresh data directory, select **Download catalogue** to load the Scryfall De
 
 Select a printing, choose its face when applicable, paste a direct PNG, JPEG, WebP, or GIF link into **Image download link**, and select **Save image**. The image is stored for that printing and face and opens from disk the next time you select it.
 
+The catalogue also keeps Scryfall's image link for each printing and face. When a card first appears in a match, the client downloads its image from Scryfall's image host, one card at a time, and stores it in the catalogue. An image you saved yourself takes priority. Select **Refresh catalogue** once to add image links to a catalogue downloaded before this feature. Cards without an image keep a text tile with their name, types, and mana cost.
+
 On Linux and WSL, the SQLite database is stored under `$XDG_DATA_HOME/xmage-rust` or `~/.local/share/xmage-rust`. Use `catalogue --data-dir DIRECTORY` for a different location. Run `catalogue --sync` to refresh metadata from the terminal, or `catalogue --import FILE` to load a local Scryfall-format JSONL or JSONL.GZ export.
 
 ## Deck editor
@@ -86,6 +93,6 @@ Choose **Import .dck** or **Export .dck** and paste the file path. On WSL, you c
 
 ## Verify
 
-`cargo test --locked` checks Java serialization framing, lobby match and deck payloads, list decoding, modified UTF-8, XMage deck round-tripping, multiface card naming, and deck storage across database reopen. For a lobby integration check, run `--lobby` against a stock 1.4.63-V2 server with guest login enabled. For a chat check, send a message from a second client after at least two server lease intervals and confirm it appears in the Rust client's output.
+`cargo test --locked` checks Java serialization framing, modified UTF-8, lobby match and deck payloads, list decoding, end-of-game, game-error and sideboard-view callbacks, deck-list grouping, Limited and Jumpstart pools, XMage deck round-tripping, multiface card naming, rules-text entities, server profiles, card image links and image matching, battlefield rows, piles, tapped-card rotation, card fitting, arrows, and deck storage across database reopen. For a lobby integration check, run `--lobby` against a stock 1.4.63-V2 server with guest login enabled. For a chat check, send a message from a second client after at least two server lease intervals and confirm it appears in the Rust client's output.
 
 Native server support is planned. The stock-client workflows for table creation, the card catalogue, image downloads, and deck editing are documented in [XMage client workflows](docs/xmage-client-workflows.md).
