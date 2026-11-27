@@ -991,6 +991,38 @@ impl MatchPanel {
             let age = self.motion.arrow_age(arrow.from_id, arrow.to_id);
             board::paint_arrow(painter, arrow, now, age);
         }
+        // MTG Arena's aiming arrow: while you choose a target on the table, an arrow runs from
+        // the spell or ability being put on the stack, the newest object there, to the pointer,
+        // and onto a legal target under it.
+        if enabled
+            && let Some(prompt) = &self.prompt
+            && !prompt.opens_window()
+            && let GamePrompt::Target { targets, .. } = &prompt.kind
+            && let Some(source) = view.stack.last()
+            && let Some(from) = positions.cards.get(&source.id).map(|rect| rect.center())
+            && let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
+        {
+            let target = targets.iter().find_map(|id| {
+                positions
+                    .cards
+                    .get(id)
+                    .or_else(|| positions.players.get(id))
+                    .filter(|rect| rect.contains(pointer))
+                    .map(|rect| (*id, rect.center()))
+            });
+            let (to_id, to) = target.unwrap_or((Uuid::nil(), pointer));
+            if from.distance(to) > 24.0 {
+                let aim = board::Arrow {
+                    from_id: source.id,
+                    to_id,
+                    from,
+                    to,
+                    color: board::AIM,
+                };
+                // Fully drawn at once: it follows the pointer rather than growing.
+                board::paint_arrow(painter, &aim, now, 10.0);
+            }
+        }
         // The result's banner holds for a few seconds and fades, leaving the final board.
         if self.ended
             && let Some(result) = &self.result
@@ -2427,6 +2459,9 @@ impl BoardInteraction<'_> {
                     .id_salt(("seat-side", seat.id)),
             );
             side_ui.set_clip_rect(sidebar.expand(4.0).intersect(ui.clip_rect()));
+            // Labels in the seat don't take clicks for text selection, so a click on a name or
+            // a status line still chooses the player.
+            side_ui.style_mut().interaction.selectable_labels = false;
             // A player you may choose, as a target or otherwise, is chosen by a click on their
             // seat, as on the avatar in the stock client. The seat's own buttons sit above this
             // and keep their clicks.

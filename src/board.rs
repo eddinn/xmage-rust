@@ -38,6 +38,8 @@ const SOURCE: Color32 = BLOCK;
 const PAIRED: Color32 = Color32::from_rgb(70, 200, 90);
 const BANDED: Color32 = Color32::from_rgb(240, 208, 48);
 const ENCHANTED_PLAYER: Color32 = Color32::from_rgb(220, 70, 220);
+/// The aiming arrow while you choose a target, as MTG Arena draws one.
+pub const AIM: Color32 = Color32::from_rgb(250, 214, 120);
 
 /// Where cards and players were drawn this frame, for arrows.
 #[derive(Default)]
