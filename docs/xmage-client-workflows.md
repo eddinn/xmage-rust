@@ -159,6 +159,10 @@ On 2026-11-27 a duel against a MAD computer on an isolated stock server checked 
 
 On 2026-11-28 a best-of-three against a MAD computer on the isolated stock server checked these live. The dock showed **Resolve** with Space beside it while the computer's Burst Lightning was on the stack, Space resolved it, and the button turned to **Pass**. The dock took the blue main-phase tint while it waited, and green while it asked who plays first. In game two the opening hand showed large over the dimmed table with **Keep hand** as the main button, and Space kept it. Conceding the last game showed **Defeat** over the table; it faded after a few seconds and the result window opened. Between games the timed sideboard screen comes straight away, so the banner shows only when the match ends. In a later game, dragging Sign in Blood from the end of the opening hand to its start moved it there, the order held after keeping and when a drawn card joined at the right, and dragging a Mountain from the dock onto the table played it.
 
+### Top library card
+
+On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.
+
 ### Preferences screen
 
 On 2026-11-27 the Preferences screen switched between the dark and light themes at once, and the light theme came back after a restart. The deck editor, catalogue and lobby read well in light, and the match kept its dark table and controls under the light header. The interface size went to 125 % and back. On the Keys tab, **Add a key** bound U to Undo, and binding Space to Undo took it from **Pass priority** with a note; restoring the defaults put it back. Sounds start off. The Linux player was checked with a silent WAV through `pw-play` rather than an audible sound, as it was night.

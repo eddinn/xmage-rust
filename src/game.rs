@@ -722,6 +722,19 @@ impl GameView {
                 });
             }
         }
+        // A library played with its top card revealed shows that card, as the stock client's
+        // "top library card" window does; it may be playable from there.
+        for seat in value.field("players")?.list_items()? {
+            if let Ok(top) = seat.field("topCard")
+                && !matches!(top, Value::Null)
+                && let Some(id) = field_uuid(top, "id")
+            {
+                zones.push(CardZone {
+                    label: format!("{}'s top library card", field_text(seat, "name")),
+                    cards: vec![decode_card(id, top)],
+                });
+            }
+        }
         Ok(Self {
             player,
             turn: value.field("turn")?.integer()?,

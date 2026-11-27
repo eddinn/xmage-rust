@@ -61,7 +61,7 @@ What is selectable (`prepareSelectableView`, line 1786): for each prompt the cli
 - Counters: life, poison, energy, experience, rad, ticket; hand and library counts; graveyard count with "Card Types: N" in its tooltip (for delirium-style counts); exile and command zone counts. Graveyard and exile counts turn the active colour when they hold a playable or choosable card.
 - Clicks: graveyard opens a graveyard window, exile an exile dialog, command zone an emblems dialog, library the top-of-library window (for cards that let you look at or play from the top), and a hints button the card hints helper.
 - The match timer shows on the avatar and beside it, green while in buffer time, red under five minutes. The tooltip has name, flag, match wins, and match time left.
-- Rust client: seat sidebar with the same counts, designations and zone buttons, a click on the seat for a choice, the clock in the stock colours counting down, and the graveyard's card-type count on hover. **Gap:** avatar pictures and flags, the top-of-library window.
+- Rust client: seat sidebar with the same counts, designations and zone buttons, a click on the seat for a choice, the clock in the stock colours counting down, and the graveyard's card-type count on hover. The top library card, when a player plays with it revealed, shows in the right column as the stock window shows it. **Gap:** avatar pictures and flags.
 
 ### 1.5 Battlefield right-click menu
 
@@ -319,7 +319,7 @@ Game play first, since every game depends on it:
 7. ~~Right-click menu on the empty battlefield.~~ Done, with the stock items and MTG Arena's full control.
 8. ~~Mouse-wheel enlarged card~~ done as MTG Arena's hover: the picture enlarged beside the text; ~~reordering the hand by dragging~~ done, with MTG Arena's drag onto the table to play.
 9. ~~Multi-amount header, title and running total.~~ Done, with Cancel only when the server allows it (`canCancel`).
-10. Player sidebar: ~~graveyard card-type count, timer colours~~ done, with the clock counting down between views; top-of-library window, avatars and flags remain.
+10. Player sidebar: ~~graveyard card-type count, timer colours~~ done, with the clock counting down between views; ~~top-of-library window~~ done in the right column; avatars and flags remain.
 
 Deck editor (the parity work in progress):
 
