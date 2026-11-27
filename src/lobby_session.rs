@@ -59,6 +59,8 @@ pub enum Request {
         draft: Uuid,
         position: (i64, i64),
         card: Uuid,
+        /// Picks hidden on the draft screen, kept in the sideboard for deck building.
+        hidden: Vec<Uuid>,
     },
     /// The card XMage takes for you if the pick timer runs out.
     MarkDraft {
@@ -305,6 +307,7 @@ impl RunningTournament {
         draft_id: Uuid,
         position: (i64, i64),
         card: Uuid,
+        hidden: &[Uuid],
         emit: &impl Fn(Event),
     ) -> Result<()> {
         let draft = self
@@ -316,7 +319,7 @@ impl RunningTournament {
             position == draft.last_booster && draft.available.contains(&card),
             "XMage has moved on from this booster"
         );
-        let reply = client.pick_draft_card(draft_id, card)?;
+        let reply = client.pick_draft_card(draft_id, card, hidden)?;
         draft.available.clear();
         emit(Event::DraftPicked {
             position,
@@ -1438,11 +1441,12 @@ fn handle_request(
             draft,
             position,
             card,
+            hidden,
         } => {
             tournament
                 .as_mut()
                 .context("there is no active tournament")?
-                .pick(client, draft, position, card, emit)?;
+                .pick(client, draft, position, card, &hidden, emit)?;
         }
         Request::MarkDraft {
             draft,

@@ -690,6 +690,22 @@ pub fn empty_set() -> Out<'static> {
     record(&EMPTY_SET, Vec::new())
 }
 
+/// A `java.util.HashSet` of IDs, written as `HashSet.writeObject` does: capacity, load factor
+/// and size, then the elements. An empty set is the shared empty set, as before.
+pub fn uuid_set(ids: &[uuid::Uuid]) -> Out<'static> {
+    if ids.is_empty() {
+        return empty_set();
+    }
+    let size = ids.len() as u32;
+    let mut header = Vec::new();
+    header.extend(size.max(16).to_be_bytes());
+    header.extend(0.75_f32.to_be_bytes());
+    header.extend(size.to_be_bytes());
+    let mut custom = vec![Out::Block(header)];
+    custom.extend(ids.iter().map(|id| uuid(*id)));
+    Out::Record(&HASH_SET, Vec::new(), custom)
+}
+
 pub fn computer_seat(kind: ComputerKind) -> Out<'static> {
     Out::Enum(&PLAYER_TYPE, kind.protocol_name())
 }
@@ -1088,6 +1104,32 @@ mod tests {
             assert_eq!(items, expected);
         }
     }
+    #[test]
+    fn hidden_picks_are_a_hash_set_of_ids() {
+        let ids = [uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)];
+        let mut bytes = STREAM_HEADER.to_vec();
+        uuid_set(&ids).write(&mut bytes).unwrap();
+        let mut reader = Reader::new(bytes.as_slice()).unwrap();
+        let set = reader.read_object().unwrap();
+        assert_eq!(set.class_name(), "java.util.HashSet");
+        let Value::Object { custom, .. } = &*set else {
+            panic!("expected an object");
+        };
+        let read: Vec<uuid::Uuid> = custom
+            .iter()
+            .filter(|value| !matches!(value.as_ref(), Value::Block(_)))
+            .map(|value| crate::wire::read_uuid(value).unwrap())
+            .collect();
+        assert_eq!(read, ids);
+        let mut empty = STREAM_HEADER.to_vec();
+        uuid_set(&[]).write(&mut empty).unwrap();
+        let empty = Reader::new(empty.as_slice())
+            .unwrap()
+            .read_object()
+            .unwrap();
+        assert_eq!(empty.class_name(), "java.util.Collections$EmptySet");
+    }
+
     #[test]
     fn match_request_keeps_seat_count_and_both_deck_sections() -> Result<()> {
         use crate::lobby::{Attack, ComputerKind, ComputerSeat, MatchRules, Range};

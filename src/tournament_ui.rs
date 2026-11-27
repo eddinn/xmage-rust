@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
@@ -15,8 +15,8 @@ use crate::lands;
 use crate::lobby_session::Request;
 use crate::theme;
 use crate::tournament::{
-    BASICS, DraftCard, DraftProgress, DraftStart, PrintingRef, TournamentStart, TournamentView,
-    validate_limited_pool,
+    BASICS, DraftCard, DraftProgress, DraftStart, PickSuggestion, PrintingRef, TournamentStart,
+    TournamentView, validate_limited_pool,
 };
 
 pub struct TournamentScreen {
@@ -250,6 +250,11 @@ pub struct DraftScreen {
     logged_pack: Option<((i64, i64), Vec<DraftCard>)>,
     /// A newly selected card to mark for the server.
     mark: Option<Uuid>,
+    /// The server's suggestions for the pack on screen, best first.
+    suggestions: Vec<PickSuggestion>,
+    /// Picks hidden as the stock draft hides them: XMage keeps them in the sideboard when the
+    /// deck is built, and the rest go to the main deck.
+    hidden: BTreeSet<Uuid>,
 }
 
 impl DraftScreen {
@@ -268,6 +273,8 @@ impl DraftScreen {
             log_error: None,
             logged_pack: None,
             mark: None,
+            suggestions: Vec::new(),
+            hidden: BTreeSet::new(),
         }
     }
 
@@ -321,6 +328,7 @@ impl DraftScreen {
                 }
                 self.position = progress.position;
                 self.booster = pick.booster;
+                self.suggestions = pick.suggestions;
                 self.deadline = deadline;
                 self.selected = None;
             }
@@ -361,6 +369,7 @@ impl DraftScreen {
         }
         self.selected = None;
         self.booster.clear();
+        self.suggestions.clear();
         self.deadline = None;
         crate::sounds::play(crate::sounds::Sound::DraftSelect);
         if let Some(picks) = picks {
@@ -403,11 +412,18 @@ impl DraftScreen {
             }
         });
         let mut picked = None;
+        let hidden: Vec<Uuid> = self.hidden.iter().copied().collect();
+        let (draft, position) = (self.start.id, self.position);
         let pick = |card: Uuid| Request::PickDraft {
-            draft: self.start.id,
-            position: self.position,
+            draft,
+            position,
             card,
+            hidden: hidden.clone(),
         };
+        // F9 shows every hidden pick again, as in the stock draft.
+        if ui.input(|input| input.key_pressed(egui::Key::F9)) {
+            self.hidden.clear();
+        }
         // The pack as card pictures, as MTG Arena and the stock draft grid show it: a click
         // selects a card, a double-click or Pick takes it. Your picks list on the right.
         let picks_width = (ui.available_width() * 0.24).clamp(200.0, 320.0);
@@ -469,6 +485,15 @@ impl DraftScreen {
                                     egui::StrokeKind::Outside,
                                 );
                             }
+                            // The server's suggestion, as the stock grid's numbered icon.
+                            let suggested: Vec<&PickSuggestion> = self
+                                .suggestions
+                                .iter()
+                                .filter(|suggestion| suggestion.card == card.id)
+                                .collect();
+                            if let Some(best) = suggested.iter().map(|s| s.rank).min() {
+                                suggestion_badge(ui, rect, best);
+                            }
                             if response.double_clicked() {
                                 picked = Some(pick(card.id));
                             } else if response.clicked() {
@@ -477,7 +502,16 @@ impl DraftScreen {
                                 // which takes it if time runs out.
                                 self.mark = Some(card.id);
                             }
-                            response.on_hover_ui(|ui| details.show(ui, &card.printing, store));
+                            response.on_hover_ui(|ui| {
+                                // The server's suggestions above the card, in one tooltip.
+                                for suggestion in &suggested {
+                                    ui.colored_label(
+                                        theme::palette().accent,
+                                        suggestion_hint(suggestion),
+                                    );
+                                }
+                                details.show(ui, &card.printing, store);
+                            });
                         }
                     });
                 }
@@ -485,21 +519,180 @@ impl DraftScreen {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(picks_width);
-                ui.strong(format!("Your picks · {}", self.picks.len()));
-                egui::ScrollArea::vertical()
-                    .id_salt("draft-picks-limited")
-                    .max_height(520.0)
-                    .show(ui, |ui| {
-                        for card in &self.picks {
-                            let label = &details.get(&card.printing, store).name;
-                            ui.label(label)
-                                .on_hover_ui(|ui| details.show(ui, &card.printing, store));
-                        }
-                    });
+                self.picks_panel(ui, store, details);
             });
         });
         picked
     }
+
+    /// Your picks in pick order with their costs, the coloured symbols they ask for, and the
+    /// stock draft's hiding: a right-click hides a pick, which then stays in the sideboard
+    /// when the deck is built.
+    fn picks_panel(&mut self, ui: &mut egui::Ui, store: &Store, details: &mut CardDetails) {
+        let shown: Vec<&DraftCard> = self
+            .picks
+            .iter()
+            .filter(|card| !self.hidden.contains(&card.id))
+            .collect();
+        ui.strong(format!("Your picks · {}", shown.len()));
+        let cards: Vec<crate::deck_stats::StatCard> = shown
+            .iter()
+            .map(|card| {
+                let detail = details.get(&card.printing, store);
+                let face = detail.faces.first();
+                crate::deck_stats::StatCard {
+                    cost: face.map(|face| face.mana_cost.clone()).unwrap_or_default(),
+                    type_line: face.map(|face| face.type_line.clone()).unwrap_or_default(),
+                    quantity: 1,
+                }
+            })
+            .collect();
+        let stats = crate::deck_stats::stats(&cards);
+        if stats.pips.iter().any(|count| *count > 0) {
+            let pips: Vec<String> = ["W", "U", "B", "R", "G"]
+                .iter()
+                .zip(stats.pips)
+                .filter(|(_, count)| *count > 0)
+                .map(|(colour, count)| format!("{{{colour}}} {count}"))
+                .collect();
+            crate::mana::label(ui, &pips.join("   "), |text| egui::RichText::new(text));
+        }
+        if !shown.is_empty() {
+            let count = |number: u32, one: &str, many: &str| {
+                format!("{number} {}", if number == 1 { one } else { many })
+            };
+            ui.weak(format!(
+                "{} · {} · {}",
+                count(stats.types[0], "creature", "creatures"),
+                count(
+                    stats.spells - stats.types[0].min(stats.spells),
+                    "other spell",
+                    "other spells"
+                ),
+                count(stats.lands, "land", "lands")
+            ));
+        }
+        let mut toggle = None;
+        egui::ScrollArea::vertical()
+            .id_salt("draft-picks-limited")
+            .max_height(520.0)
+            .show(ui, |ui| {
+                for card in &shown {
+                    let response = pick_row(ui, details, store, card, false);
+                    response.context_menu(|ui| {
+                        if ui.button("Hide this card").clicked() {
+                            toggle = Some(card.id);
+                            ui.close();
+                        }
+                    });
+                }
+                let hidden: Vec<&DraftCard> = self
+                    .picks
+                    .iter()
+                    .filter(|card| self.hidden.contains(&card.id))
+                    .collect();
+                if !hidden.is_empty() {
+                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new(format!("Hidden · {}", hidden.len()))
+                        .id_salt("draft-hidden-picks")
+                        .show(ui, |ui| {
+                            ui.weak("Hidden picks stay in your sideboard when you build.");
+                            for card in hidden {
+                                let response = pick_row(ui, details, store, card, true);
+                                response.context_menu(|ui| {
+                                    if ui.button("Show this card").clicked() {
+                                        toggle = Some(card.id);
+                                        ui.close();
+                                    }
+                                });
+                            }
+                            if ui
+                                .button("Show all hidden cards")
+                                .on_hover_text("F9")
+                                .clicked()
+                            {
+                                self.hidden.clear();
+                            }
+                        });
+                }
+            });
+        if let Some(card) = toggle
+            && !self.hidden.remove(&card)
+        {
+            self.hidden.insert(card);
+        }
+    }
+}
+
+/// One pick: its name and cost, dimmed when hidden, with the card on hover.
+fn pick_row(
+    ui: &mut egui::Ui,
+    details: &mut CardDetails,
+    store: &Store,
+    card: &DraftCard,
+    hidden: bool,
+) -> egui::Response {
+    let detail = details.get(&card.printing, store);
+    let cost = detail
+        .faces
+        .first()
+        .map(|face| face.mana_cost.clone())
+        .unwrap_or_default();
+    let name = detail.name.clone();
+    let muted = theme::palette().muted;
+    // The row senses clicks as a whole, so a right-click anywhere on it opens its menu.
+    let response = ui
+        .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.horizontal(|ui| {
+                let text = egui::RichText::new(&name);
+                ui.add(egui::Label::new(if hidden { text.color(muted) } else { text }).truncate());
+                if !cost.is_empty() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        crate::mana::label(ui, &cost, |text| egui::RichText::new(text));
+                    });
+                }
+            });
+        })
+        .response;
+    response.on_hover_ui(|ui| details.show(ui, &card.printing, store))
+}
+
+/// The stock draft's hint for a suggested card.
+fn suggestion_hint(suggestion: &PickSuggestion) -> String {
+    let mut hint = format!("Suggested pick #{}", suggestion.rank);
+    if !suggestion.source.is_empty() {
+        hint.push_str(&format!(" by {}", suggestion.source));
+    }
+    if !suggestion.info.is_empty() {
+        hint.push_str(&format!(": {}", suggestion.info));
+    }
+    hint
+}
+
+/// A numbered badge in the card's top right corner, clear of the name and the art's bottom
+/// strip, as the stock grid marks suggestions.
+fn suggestion_badge(ui: &egui::Ui, rect: egui::Rect, rank: i64) {
+    let palette = theme::palette();
+    let radius = (rect.width() * 0.09).max(9.0);
+    let center = egui::pos2(
+        rect.right() - radius - 4.0,
+        rect.top() + rect.height() * 0.17,
+    );
+    let painter = ui.painter();
+    painter.circle(
+        center,
+        radius,
+        palette.accent,
+        egui::Stroke::new(1.5_f32, egui::Color32::from_black_alpha(180)),
+    );
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        rank.to_string(),
+        egui::FontId::proportional(radius * 1.15),
+        egui::Color32::WHITE,
+    );
 }
 
 pub struct LimitedEditor {

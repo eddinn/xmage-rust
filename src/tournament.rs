@@ -221,12 +221,23 @@ pub struct DraftCard {
     pub printing: PrintingRef,
 }
 
+/// A card the server suggests from the pack (`DraftPickSuggest`), best first: its place in
+/// the source's ranking, the source and the reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickSuggestion {
+    pub card: Uuid,
+    pub rank: i64,
+    pub source: String,
+    pub info: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct DraftPick {
     pub booster: Vec<DraftCard>,
     pub picks: Vec<DraftCard>,
     pub seconds: u32,
     pub picking: bool,
+    pub suggestions: Vec<PickSuggestion>,
 }
 
 #[derive(Clone, Debug)]
@@ -269,8 +280,35 @@ impl DraftPick {
             picks: decode_cards(value.field("picks")?)?,
             seconds: u32::try_from(number(value, "timeout")?.max(0))?,
             picking: flag(value, "picking"),
+            // Suggestions are a hint: a server without them, or one sending them in another
+            // shape, still drafts.
+            suggestions: decode_suggestions(value).unwrap_or_default(),
         })
     }
+}
+
+fn decode_suggestions(value: &Value) -> Result<Vec<PickSuggestion>> {
+    let list = value.field("pickSuggests")?;
+    if matches!(list, Value::Null) {
+        return Ok(Vec::new());
+    }
+    let text = |item: &Value, field| {
+        item.field(field)
+            .ok()
+            .and_then(|value| value.text().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    list.list_items()?
+        .map(|item| {
+            Ok(PickSuggestion {
+                card: read_uuid(item.field("cardId")?)?,
+                rank: item.field("rank")?.integer()?,
+                source: text(item, "source"),
+                info: text(item, "info"),
+            })
+        })
+        .collect()
 }
 
 fn decode_cards(value: &Value) -> Result<Vec<DraftCard>> {
@@ -483,6 +521,90 @@ fn display(value: &Value, field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pick_suggestions_decode_and_never_stop_a_draft() -> Result<()> {
+        let uuid = |id: u128| {
+            let id = Uuid::from_u128(id);
+            let (most, least) = id.as_u64_pair();
+            Value::test_object(
+                "java.util.UUID",
+                None,
+                vec![
+                    ("mostSigBits", Value::Integer(most as i64)),
+                    ("leastSigBits", Value::Integer(least as i64)),
+                ],
+                vec![],
+            )
+        };
+        let suggestion = |id, rank| {
+            Value::test_object(
+                "mage.game.draft.DraftPickSuggest",
+                None,
+                vec![
+                    ("cardId", uuid(id)),
+                    ("rank", Value::Integer(rank)),
+                    ("source", Value::Text("AI".into())),
+                    ("info", Value::Null),
+                ],
+                vec![],
+            )
+        };
+        let empty_map = || {
+            Value::test_object(
+                "java.util.LinkedHashMap",
+                Some("java.util.HashMap"),
+                vec![],
+                vec![],
+            )
+        };
+        let view = |suggests: Value| {
+            Value::test_object(
+                "mage.view.DraftPickView",
+                None,
+                vec![
+                    ("booster", empty_map()),
+                    ("picks", empty_map()),
+                    ("picking", Value::Integer(1)),
+                    ("timeout", Value::Integer(40)),
+                    ("pickSuggests", suggests),
+                ],
+                vec![],
+            )
+        };
+        let list = Value::test_object(
+            "java.util.ArrayList",
+            None,
+            vec![("size", Value::Integer(2))],
+            vec![suggestion(7, 1), suggestion(9, 2)],
+        );
+        let pick = DraftPick::decode(&view(list))?;
+        assert_eq!(
+            pick.suggestions,
+            [
+                PickSuggestion {
+                    card: Uuid::from_u128(7),
+                    rank: 1,
+                    source: "AI".into(),
+                    info: String::new(),
+                },
+                PickSuggestion {
+                    card: Uuid::from_u128(9),
+                    rank: 2,
+                    source: "AI".into(),
+                    info: String::new(),
+                },
+            ]
+        );
+        let odd = DraftPick::decode(&view(Value::Text("unexpected".into())))?;
+        assert!(odd.suggestions.is_empty(), "an odd shape is ignored");
+        assert!(
+            DraftPick::decode(&view(Value::Null))?
+                .suggestions
+                .is_empty()
+        );
+        Ok(())
+    }
 
     #[test]
     fn jumpstart_import_preserves_printings_and_drops_empty_packs() -> Result<()> {

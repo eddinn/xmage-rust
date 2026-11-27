@@ -513,7 +513,14 @@ impl Client {
         Ok(())
     }
 
-    pub fn pick_draft_card(&mut self, draft: Uuid, card: Uuid) -> Result<Option<DraftPick>> {
+    /// Picks a card. `hidden` are the picks hidden on the draft screen, which XMage keeps in
+    /// the sideboard when the deck is built; it replaces the set sent before.
+    pub fn pick_draft_card(
+        &mut self,
+        draft: Uuid,
+        card: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Option<DraftPick>> {
         let session = self.rpc.session_id.clone();
         let response = self.rpc.call(
             "sendDraftCardPick",
@@ -521,7 +528,7 @@ impl Client {
                 (UUID, jwrite::uuid(draft)),
                 (STRING, Out::Text(&session)),
                 (UUID, jwrite::uuid(card)),
-                ("java.util.Set", jwrite::empty_set()),
+                ("java.util.Set", jwrite::uuid_set(hidden)),
             ],
         )?;
         if matches!(response.as_ref(), Value::Null) {
