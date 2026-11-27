@@ -2025,9 +2025,12 @@ impl Prompt {
         match &self.kind {
             GamePrompt::Select { .. } => Some(Answer::Boolean(false)),
             GamePrompt::Mulligan(_) => Some(Answer::Boolean(false)),
+            // Space never cancels a target choice; it finishes one with targets already picked.
             GamePrompt::Target {
-                required: false, ..
-            } => Some(Answer::Boolean(false)),
+                required: false,
+                chosen,
+                ..
+            } if !chosen.is_empty() => Some(Answer::Boolean(false)),
             GamePrompt::Question { yes, .. } if yes == "Yes" || yes == "OK" => {
                 Some(Answer::Boolean(true))
             }
@@ -2240,6 +2243,7 @@ impl Prompt {
                 targets,
                 required,
                 cards,
+                chosen,
                 ..
             } => {
                 // Targets are chosen where they are: players by their seats, permanents and
@@ -2256,8 +2260,15 @@ impl Prompt {
                         "Click a highlighted card."
                     });
                 }
+                // As the stock client labels it: with nothing chosen the answer cancels, which
+                // stops a spell being cast, so it isn't on Space; once targets are picked in a
+                // choice of several, Done finishes with them.
                 if !required {
-                    main(ui, "Done", Answer::Boolean(false), answer);
+                    if chosen.is_empty() {
+                        respond(ui, "Cancel", Answer::Boolean(false), answer);
+                    } else {
+                        main(ui, "Done", Answer::Boolean(false), answer);
+                    }
                 }
             }
             GamePrompt::Select {
@@ -4140,6 +4151,35 @@ mod tests {
 #[cfg(test)]
 mod phase_strip_tests {
     use super::*;
+
+    #[test]
+    fn space_never_cancels_a_target_choice() {
+        let target = |required, chosen: Vec<Uuid>| {
+            Prompt::new(
+                1,
+                GamePrompt::Target {
+                    message: "Select any target".into(),
+                    targets: vec![Uuid::from_u128(1)],
+                    chosen,
+                    cards: Vec::new(),
+                    required,
+                },
+                Arc::new(GameView::default()),
+            )
+        };
+        assert!(
+            target(false, Vec::new()).confirm_key().is_none(),
+            "it would cancel the spell"
+        );
+        assert!(target(true, Vec::new()).confirm_key().is_none());
+        assert!(
+            matches!(
+                target(false, vec![Uuid::from_u128(2)]).confirm_key(),
+                Some(Answer::Boolean(false))
+            ),
+            "Done finishes a choice with targets picked"
+        );
+    }
 
     #[test]
     fn mute_hides_only_other_players_talk() {
