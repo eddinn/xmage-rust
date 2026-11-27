@@ -515,6 +515,8 @@ struct ComputerDraft {
 struct DeckPicker {
     decks: Vec<DeckSummary>,
     selected: usize,
+    /// The chosen deck's legality in the table's format, kept until either changes.
+    checked: Option<(usize, String, crate::legality::Check)>,
 }
 
 impl DeckPicker {
@@ -524,13 +526,77 @@ impl DeckPicker {
             .active_deck()?
             .and_then(|(deck, _)| decks.iter().position(|item| item.id == deck.id))
             .unwrap_or_default();
-        Ok(Self { decks, selected })
+        Ok(Self {
+            decks,
+            selected,
+            checked: None,
+        })
     }
 
     fn show(&mut self, ui: &mut egui::Ui) {
         deck_choice(ui, &self.decks, &mut self.selected);
         if self.decks.is_empty() {
             ui.weak("Save a deck in the Decks tab first.");
+        }
+    }
+
+    /// The deck choice with the chosen deck's legality in the table's format, as MTG Arena
+    /// marks a deck that can't enter a queue: XMage checks the deck again when you sit down.
+    fn show_for_format(&mut self, ui: &mut egui::Ui, store: &Store, deck_format: &str) {
+        self.show(ui);
+        let Some(format) = crate::legality::FORMATS
+            .iter()
+            .find(|format| format.xmage == deck_format)
+        else {
+            return;
+        };
+        let stale = self
+            .checked
+            .as_ref()
+            .is_none_or(|(index, name, _)| *index != self.selected || name != deck_format);
+        if stale {
+            self.checked = self.load(store).ok().map(|deck| {
+                let rules = crate::legality::deck_rules(store, &deck);
+                (
+                    self.selected,
+                    deck_format.to_owned(),
+                    crate::legality::check(&deck, format, rules.as_ref()),
+                )
+            });
+        }
+        let Some((_, _, check)) = &self.checked else {
+            return;
+        };
+        let palette = theme::palette();
+        let (text, colour) = match check.verdict {
+            crate::legality::Verdict::Legal => {
+                (format!("Legal in {}", format.name), palette.accent)
+            }
+            crate::legality::Verdict::Incomplete => (
+                format!("Not the right size for {}", format.name),
+                palette.warning,
+            ),
+            crate::legality::Verdict::NotLegal => (
+                format!(
+                    "Not legal in {}: {} problem{}",
+                    format.name,
+                    check.problems.len(),
+                    if check.problems.len() == 1 { "" } else { "s" }
+                ),
+                palette.danger,
+            ),
+            crate::legality::Verdict::Unknown => (
+                format!("{} legality needs a catalogue refresh", format.name),
+                palette.muted,
+            ),
+        };
+        let label = ui.label(RichText::new(text).small().color(colour));
+        if !check.problems.is_empty() {
+            label.on_hover_ui(|ui| {
+                for problem in &check.problems {
+                    ui.label(&problem.text);
+                }
+            });
         }
     }
 
@@ -2605,7 +2671,7 @@ impl Lobby {
                         .show(ui, |ui| {
                             create_fields(ui, snapshot, options);
                             ui.label("Saved deck");
-                            decks.show(ui);
+                            decks.show_for_format(ui, store, &options.deck_format);
                             computer_fields(ui, snapshot, options.seats, decks, computers);
                         });
                     (
@@ -2714,7 +2780,7 @@ impl Lobby {
                         );
                     } else {
                         ui.label("Saved deck");
-                        decks.show(ui);
+                        decks.show_for_format(ui, store, &table.deck_format);
                     }
                     if table.passworded {
                         password_field(ui, "Table password", password);

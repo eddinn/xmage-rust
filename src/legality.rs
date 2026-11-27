@@ -136,6 +136,28 @@ fn card_problem(card: &str, text: String) -> Problem {
     }
 }
 
+/// Each of a deck's cards' rules by name from the catalogue, or none before a catalogue
+/// refresh has stored them.
+pub fn deck_rules(
+    store: &crate::catalogue::Store,
+    deck: &Deck,
+) -> Option<HashMap<String, CardRules>> {
+    store.has_card_rules().unwrap_or(false).then(|| {
+        let mut rules = HashMap::new();
+        for entry in deck
+            .section(crate::deck::Zone::Main)
+            .entries
+            .iter()
+            .chain(&deck.section(crate::deck::Zone::Sideboard).entries)
+        {
+            if let Ok(Some(card)) = store.card_rules(&entry.name) {
+                rules.insert(entry.name.clone(), card);
+            }
+        }
+        rules
+    })
+}
+
 /// Checks a deck against a format. `rules` holds each card's rules by name; `None` when the
 /// catalogue hasn't stored any yet.
 pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRules>>) -> Check {

@@ -655,21 +655,7 @@ impl Editor {
         let fingerprint = deck_fingerprint(&self.deck);
         if self.checked != Some(fingerprint) {
             self.checked = Some(fingerprint);
-            let rules = store.has_card_rules().unwrap_or(false).then(|| {
-                let mut rules = HashMap::new();
-                for entry in self
-                    .deck
-                    .section(Zone::Main)
-                    .entries
-                    .iter()
-                    .chain(&self.deck.section(Zone::Sideboard).entries)
-                {
-                    if let Ok(Some(card)) = store.card_rules(&entry.name) {
-                        rules.insert(entry.name.clone(), card);
-                    }
-                }
-                rules
-            });
+            let rules = legality::deck_rules(store, &self.deck);
             self.checks = FORMATS
                 .iter()
                 .map(|format| legality::check(&self.deck, format, rules.as_ref()))
