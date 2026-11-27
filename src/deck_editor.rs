@@ -570,6 +570,18 @@ impl Editor {
         });
     }
 
+    /// Adds one copy of a printing, as a double-click in the catalogue does.
+    pub fn add_copy(&mut self, printing: &Printing, faces: &[Face], zone: Zone) -> Result<()> {
+        self.deck.add(zone, printing, faces, 1)?;
+        self.dirty = true;
+        let place = match zone {
+            Zone::Main => "the main deck",
+            Zone::Sideboard => "the sideboard",
+        };
+        self.notice = Some((format!("Added {} to {place}.", printing.name), false));
+        Ok(())
+    }
+
     fn add_printing(&mut self, ui: &mut egui::Ui, selection: Option<(&Printing, &[Face])>) {
         let Some((printing, faces)) = selection.filter(|(printing, _)| !printing.token) else {
             ui.weak("Select a card printing in the catalogue to add it to this deck.");

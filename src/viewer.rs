@@ -8,6 +8,7 @@ use image::RgbaImage;
 
 use crate::card_images::CardImages;
 use crate::catalogue::{self, Face, KindFilter, Printing, SearchFilter, Store};
+use crate::deck::Zone;
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
 use crate::native_file;
@@ -523,6 +524,8 @@ impl Viewer {
                 }
                 ui.separator();
                 let mut selection = None;
+                let mut quick_add = None;
+                let decks = self.screen == Screen::Decks;
                 egui::ScrollArea::vertical()
                     .id_salt(("printings", &self.query, self.page, &self.filter))
                     .show(ui, |ui| {
@@ -541,7 +544,26 @@ impl Viewer {
                             let button = egui::Button::selectable(selected, row)
                                 .wrap()
                                 .min_size(Vec2::new(ui.available_width(), 43.0));
-                            if ui.add(button).clicked() {
+                            let response = ui.add(button);
+                            // In the deck editor, a double-click adds a copy as a click does in
+                            // MTG Arena's collection, and a right-click offers either section.
+                            if decks && !printing.token {
+                                if response.double_clicked() {
+                                    quick_add = Some((printing.clone(), Zone::Main));
+                                }
+                                response.context_menu(|ui| {
+                                    for (label, zone) in [
+                                        ("Add a copy to the main deck", Zone::Main),
+                                        ("Add a copy to the sideboard", Zone::Sideboard),
+                                    ] {
+                                        if ui.button(label).clicked() {
+                                            quick_add = Some((printing.clone(), zone));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                            if response.clicked() {
                                 selection = Some(printing.clone());
                             }
                         }
@@ -550,6 +572,18 @@ impl Viewer {
                     && let Err(error) = self.select(context, printing)
                 {
                     self.report(error);
+                }
+                if let Some((printing, zone)) = quick_add {
+                    let added = self.select(context, printing).and_then(|()| {
+                        let card = self
+                            .selected
+                            .as_ref()
+                            .expect("the printing was just selected");
+                        self.deck_editor.add_copy(&card.printing, &card.faces, zone)
+                    });
+                    if let Err(error) = added {
+                        self.report(error);
+                    }
                 }
             });
     }

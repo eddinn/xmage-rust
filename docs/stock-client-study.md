@@ -223,7 +223,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - `DragCardGrid`: the deck shown as card images in columns sorted by mana value, type, colour, rarity or name (creatures optionally in their own row), with a count per column and land and creature counts. Cards drag between main deck and sideboard; double-click moves them. Menus hide and show cards, select by criteria, analyse mana (coloured symbols and land types), "bling" (swap to special printings) and switch to the oldest non-promo printing.
 - `ManaBarChart`, `ManaPieChart`: mana curve and colour charts.
 - **Deck generator** (`deck/generator/`): random deck by colours, format and size, with ratio sliders for creatures, non-creatures and lands.
-- Rust client: text search with All/Cards/Tokens, a text deck list with quantities. Done in the Rust client: colour, mana value, type, rarity and format filters; a card view by mana value; MTG Arena's mana curve; the generator. Dragging from the catalogue remains. **Decided (2026-11-27):** stay a list and add the tools: filters, clipboard import and export, more formats, lands, legality.
+- Rust client: text search with All/Cards/Tokens, a text deck list with quantities. Done in the Rust client: colour, mana value, type, rarity and format filters; a card view by mana value; MTG Arena's mana curve; the generator. A double-click in the catalogue adds a copy, as a click does in MTG Arena's collection, and a right-click adds to either section; dragging remains. **Decided (2026-11-27):** stay a list and add the tools: filters, clipboard import and export, more formats, lands, legality.
 
 ## 3. Lobby, tables, tournaments, draft
 

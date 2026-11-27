@@ -138,6 +138,8 @@ The SQLite database is stored under `%LOCALAPPDATA%\xmage-rust` on Windows, `~/L
 
 Open the catalogue window and select **Decks**. Search for a card on the left, select its printing, then set **Copies** and choose **Add to main** or **Add to sideboard**. Each section shows its card count and lets you change quantities or remove a printing.
 
+As in MTG Arena's collection, double-click a printing in the catalogue list to add a copy to the main deck, or right-click it to add a copy to the main deck or the sideboard.
+
 Enter a deck name and select **Save deck**. Use **Saved decks** to switch decks. The client reopens the last saved or opened deck on launch.
 
 **Import** reads deck lists in the formats the stock client reads: XMage `.dck`, plain or MTGO text, MTG Arena (also Moxfield and Archidekt exports), `.dec`, Magic Workstation `.mwdeck`, MTGO `.dek`, Cockatrice `.cod`, OCTGN `.o8d`, MTGJSON `.json`, and XMage draft logs.
