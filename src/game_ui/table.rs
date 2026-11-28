@@ -575,7 +575,7 @@ impl MatchPanel {
                 _ => self.priority_move = None,
             }
         }
-        // Cards flying to their graveyard or exile, and bolts from resolving spells.
+        // Cards flying to their graveyard or exile.
         if !self.departures.is_empty() && self.rewind.is_none() {
             self.draw_departures(ui, &positions, images);
         }
@@ -1124,10 +1124,7 @@ impl MatchPanel {
             .then_some(prompt.id)
     }
 
-    /// The deck tracker: the cards of your deck not yet seen in your hand, on your battlefield,
-    /// in your graveyard, exile or command zone, by type, each with the odds of drawing it next.
-    /// Cards that left your library some other way still count, so it is a close guide.
-    /// Draws the cards on their way out and the bolts, dropping those done or with nowhere to go.
+    /// Draws the cards on their way out, dropping those done or with nowhere to go.
     pub(super) fn draw_departures(
         &mut self,
         ui: &egui::Ui,
@@ -1136,10 +1133,6 @@ impl MatchPanel {
     ) {
         let length = crate::effects::seconds_f32(DEPART_SECONDS);
         let now = std::time::Instant::now();
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Tooltip,
-            egui::Id::new(("departures", self.start.game)),
-        ));
         let mut draw = CardDraw {
             images,
             positions: &mut Positions::default(),
@@ -1169,36 +1162,6 @@ impl MatchPanel {
                     let center = from.center().lerp(to.center(), t);
                     let rect = egui::Rect::from_center_size(center, size);
                     draw.floating(ui.ctx(), &departure.card, rect, Look::default());
-                }
-                DepartureKind::Bolt(target) => {
-                    // Where the target is now, or where it was when it left the table.
-                    let Some(to) = positions
-                        .cards
-                        .get(&target)
-                        .or_else(|| positions.players.get(&target))
-                        .copied()
-                        .or(departure.to)
-                    else {
-                        continue;
-                    };
-                    let head = from.center().lerp(to.center(), t);
-                    let tail = from.center().lerp(to.center(), (t - 0.18).max(0.0));
-                    painter.line_segment(
-                        [tail, head],
-                        egui::Stroke::new(5.0_f32, theme::WARNING.gamma_multiply(0.35)),
-                    );
-                    painter.line_segment([tail, head], egui::Stroke::new(2.0_f32, theme::WARNING));
-                    painter.circle_filled(head, 6.0, Color32::WHITE.gamma_multiply(0.9));
-                    painter.circle_filled(head, 10.0, theme::WARNING.gamma_multiply(0.35));
-                    // A burst where it lands.
-                    if t > 0.85 {
-                        let burst = (t - 0.85) / 0.15;
-                        painter.circle_stroke(
-                            to.center(),
-                            8.0 + 22.0 * burst,
-                            egui::Stroke::new(3.0_f32, theme::WARNING.gamma_multiply(1.0 - burst)),
-                        );
-                    }
                 }
             }
             keep.push(departure);

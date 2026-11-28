@@ -495,7 +495,13 @@ impl BoardInteraction<'_> {
         let cards: Vec<_> = cards.into_iter().collect();
         let sizes: Vec<_> = cards
             .iter()
-            .map(|card| board::slot_size(width, battlefield && card.tapped))
+            .map(|card| {
+                if battlefield {
+                    board::permanent_size(width, card.tapped)
+                } else {
+                    board::slot_size(width, false)
+                }
+            })
             .collect();
         let rects = board::flow(ui, &sizes, egui::vec2(8.0, 10.0));
         for (card, rect) in cards.into_iter().zip(rects) {

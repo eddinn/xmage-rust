@@ -1156,6 +1156,40 @@ impl Viewer {
     /// A picture download's progress along the bottom of the window, with Stop, while its
     /// window is closed; a click on the progress opens the window again. Left out during a
     /// game, where the table needs the room.
+    /// A line along the bottom of the window, away from games: the client's version and where
+    /// to report a bug or an idea, its GitHub page.
+    fn footer(&self, context: &egui::Context) {
+        if self.screen == Screen::Lobby && self.lobby.in_game() {
+            return;
+        }
+        egui::TopBottomPanel::bottom("footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::palette().background)
+                    .inner_margin(egui::Margin::symmetric(22, 6)),
+            )
+            .show_separator_line(false)
+            .show(context, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        RichText::new(concat!(
+                        "XMage Rust ",
+                        env!("CARGO_PKG_VERSION"),
+                        " is free and open source. Report a bug, suggest an idea or follow along \
+                         on GitHub:"
+                    ))
+                        .small()
+                        .weak(),
+                    );
+                    ui.hyperlink_to(
+                        RichText::new("github.com/eddinn/xmage-rust").small(),
+                        "https://github.com/eddinn/xmage-rust",
+                    );
+                });
+            });
+    }
+
     fn download_bar(&mut self, context: &egui::Context) {
         let in_game = self.screen == Screen::Lobby && self.lobby.in_game();
         let Some(download) = &self.download else {
@@ -1936,6 +1970,7 @@ impl eframe::App for Viewer {
             context.request_repaint();
         }
         self.header(context);
+        self.footer(context);
         self.download_bar(context);
         if matches!(self.screen, Screen::Catalogue | Screen::Decks) {
             self.catalogue_panel(context);

@@ -37,7 +37,7 @@ const STACK_MIN_WIDTH: f32 = 96.0;
 const LIFE_FLASH_SECONDS: f64 = 1.4;
 /// How long a change floats up off a card.
 const FLOAT_SECONDS: f32 = 1.6;
-/// How long a card takes to fly to a graveyard or exile, and a bolt to its target.
+/// How long a card takes to fly to a graveyard or exile.
 const DEPART_SECONDS: f32 = 0.55;
 /// Between cards leaving the stack together, so they go one after another, top first.
 const DEPART_STAGGER: f32 = 0.22;
@@ -210,8 +210,7 @@ pub struct MatchPanel {
     library_open: bool,
     /// Whether the side panel shows the mechanics in play.
     mechanics_open: bool,
-    /// Cards on their way to a graveyard or exile, and bolts from resolving spells to their
-    /// targets, with where each started once known.
+    /// Cards on their way to a graveyard or exile, with where each started once known.
     departures: Vec<Departure>,
     /// Your spells rising from your hand to the middle of the table before they go to the stack.
     casts: Vec<CastFlight>,
@@ -576,9 +575,6 @@ impl MatchPanel {
                 let mut new = departures(previous, &event.view, std::time::Instant::now());
                 for departure in &mut new {
                     departure.from = self.motion.last_rect(departure.card.id);
-                    if let DepartureKind::Bolt(target) = departure.kind {
-                        departure.to = self.motion.last_rect(target);
-                    }
                 }
                 self.departures
                     .extend(new.into_iter().filter(|d| d.from.is_some()));

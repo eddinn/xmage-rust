@@ -93,7 +93,29 @@ pub fn landing_seconds() -> f32 {
 
 /// A card's footprint: upright, or landscape when tapped.
 pub fn slot_size(width: f32, tapped: bool) -> Vec2 {
-    let height = (width * CARD_ASPECT).round();
+    shaped_size(width, CARD_ASPECT, tapped)
+}
+
+/// Height over width of a compact battlefield card: the art's own shape, as XMage Nexus's
+/// compact tiles have the shape of Scryfall's art crop, so the whole art shows unzoomed.
+pub const COMPACT_ASPECT: f32 = 0.75;
+
+/// Height over width of a permanent on the battlefield: a card, or its art when compact.
+pub fn battlefield_aspect() -> f32 {
+    if COMPACT.load(std::sync::atomic::Ordering::Relaxed) {
+        COMPACT_ASPECT
+    } else {
+        CARD_ASPECT
+    }
+}
+
+/// A permanent's footprint on the battlefield, turned sideways when tapped.
+pub fn permanent_size(width: f32, tapped: bool) -> Vec2 {
+    shaped_size(width, battlefield_aspect(), tapped)
+}
+
+fn shaped_size(width: f32, aspect: f32, tapped: bool) -> Vec2 {
+    let height = (width * aspect).round();
     if tapped {
         Vec2::new(height, width)
     } else {
@@ -178,7 +200,12 @@ pub struct CardDraw<'a> {
 impl CardDraw<'_> {
     /// Lays out one card and returns whether it was clicked.
     pub fn card(&mut self, ui: &mut egui::Ui, card: &GameCard, width: f32, look: Look) -> bool {
-        let (_, rect) = ui.allocate_space(slot_size(width, look.battlefield && card.tapped));
+        let size = if look.battlefield {
+            permanent_size(width, card.tapped)
+        } else {
+            slot_size(width, false)
+        };
+        let (_, rect) = ui.allocate_space(size);
         self.card_at(ui, rect, card, look)
     }
 
@@ -1529,13 +1556,13 @@ fn same_pile(first: &GameCard, card: &GameCard, role: &impl Fn(Uuid) -> u8) -> b
 /// The slot's size and each card's rectangle from its top-left corner, back to front:
 /// attachments first, then the pile, so the last card drawn is on top.
 pub fn slot_rects(slot: &Slot<'_>, width: f32) -> (Vec2, Vec<Rect>) {
-    let height = (width * CARD_ASPECT).round();
+    let height = (width * battlefield_aspect()).round();
     let mut rects = Vec::new();
     for (index, card) in slot.attachments.iter().enumerate() {
         let top = index as f32 * ATTACHMENT_STEP * height;
         rects.push(Rect::from_min_size(
             egui::pos2(0.0, top),
-            slot_size(width, card.tapped),
+            permanent_size(width, card.tapped),
         ));
     }
     let base = slot.attachments.len() as f32 * ATTACHMENT_STEP * height;
@@ -1546,7 +1573,7 @@ pub fn slot_rects(slot: &Slot<'_>, width: f32) -> (Vec2, Vec<Rect>) {
         );
         rects.push(Rect::from_min_size(
             offset.to_pos2(),
-            slot_size(width, card.tapped),
+            permanent_size(width, card.tapped),
         ));
     }
     let size = rects
@@ -1753,6 +1780,15 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_compact_tile_shows_the_whole_art() {
+        let tile = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0 * COMPACT_ASPECT));
+        let part = art_cover(tile);
+        // Nearly the whole art window, not a zoomed slice of it.
+        assert!(part.width() / ART_WINDOW.width() > 0.98, "{part:?}");
+        assert!(part.height() / ART_WINDOW.height() > 0.98, "{part:?}");
+    }
 
     #[test]
     fn compact_art_keeps_its_proportions() {

@@ -33,8 +33,6 @@ use crate::wire::{ChatEvent, JoinedTable};
 const BETA: &str = "beta.xmage.today:17171";
 
 pub struct Lobby {
-    /// The Feedback form while it is open.
-    feedback: Option<crate::lobby_session::Feedback>,
     server: String,
     guest: String,
     password: String,
@@ -747,7 +745,6 @@ impl Lobby {
             account: None,
             account_job: None,
             reconnect: None,
-            feedback: None,
             session: None,
             snapshot: None,
             waiting: Vec::new(),
@@ -1936,13 +1933,6 @@ impl Lobby {
             disconnect = ui
                 .add_enabled(!self.busy, egui::Button::new("Disconnect"))
                 .clicked();
-            if ui
-                .add_enabled(!self.busy, egui::Button::new("Feedback…"))
-                .on_hover_text("Send a bug report, an idea or thanks to the people who run this server, as the stock client's Feedback does.")
-                .clicked()
-            {
-                self.feedback = Some(crate::lobby_session::Feedback::default());
-            }
             self.replay_button(ui);
             if self.busy {
                 ui.spinner();
@@ -3091,89 +3081,7 @@ impl Lobby {
         }
     }
 
-    /// The stock Feedback dialog: a type, a short title, what happened or what you would like,
-    /// and an optional address for a reply, sent to the server's feedback list.
-    fn feedback_form(&mut self, context: &egui::Context) {
-        let Some(feedback) = &mut self.feedback else {
-            return;
-        };
-        let mut send = false;
-        let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::new("feedback-form")).show(context, |ui| {
-            ui.set_width(460.0);
-            ui.heading("Feedback");
-            ui.label(
-                RichText::new(format!(
-                    "Sent to the people who run {}.",
-                    self.server.trim()
-                ))
-                .small()
-                .color(theme::palette().muted),
-            );
-            ui.add_space(6.0);
-            let shown = crate::lobby_session::FEEDBACK_TYPES
-                .iter()
-                .find(|(kind, _)| *kind == feedback.kind)
-                .map_or("Choose a type", |(_, label)| label);
-            egui::ComboBox::from_id_salt("feedback-type")
-                .selected_text(shown)
-                .width(300.0)
-                .show_ui(ui, |ui| {
-                    for (kind, label) in crate::lobby_session::FEEDBACK_TYPES {
-                        ui.selectable_value(&mut feedback.kind, kind, label);
-                    }
-                });
-            ui.label("Title");
-            ui.add(
-                egui::TextEdit::singleline(&mut feedback.title)
-                    .char_limit(100)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.label("What happened, or what you would like");
-            ui.add(
-                egui::TextEdit::multiline(&mut feedback.message)
-                    .char_limit(300)
-                    .desired_rows(5)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "{} of 300 characters",
-                    feedback.message.chars().count()
-                ))
-                .small()
-                .color(theme::palette().muted),
-            );
-            ui.label("Email for a reply (optional)");
-            ui.add(
-                egui::TextEdit::singleline(&mut feedback.email)
-                    .char_limit(100)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let ready =
-                    !feedback.title.trim().is_empty() && !feedback.message.trim().is_empty();
-                send = ui
-                    .add_enabled(ready && !self.busy, theme::primary("Send"))
-                    .clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
-        if send && let Some(feedback) = self.feedback.take() {
-            // Nothing waits on the answer: a Notice thanks you, or Rejected says why not.
-            if let Err(error) = self.request(Request::Feedback(feedback)) {
-                self.report(error);
-            }
-        } else if cancel || context.input(|input| input.key_pressed(egui::Key::Escape)) {
-            // Only Cancel or Escape close it: a stray click beside the form keeps what you wrote.
-            let _ = modal;
-            self.feedback = None;
-        }
-    }
-
     pub fn show_dialog(&mut self, context: &egui::Context, store: &Store) {
-        self.feedback_form(context);
         if let Some(intent) = self.leave_match.take() {
             let watching = match intent {
                 LeaveMatch::Game(game) => self

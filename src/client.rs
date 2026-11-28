@@ -776,40 +776,6 @@ impl Client {
         Ok(())
     }
 
-    /// Sends feedback to the people who run the server, as the stock Feedback dialog does
-    /// (`serverAddFeedbackMessage`): a type, a title of up to 100 characters, a message of up
-    /// to 300 and an optional email address.
-    pub fn send_feedback(
-        &mut self,
-        guest: &str,
-        feedback: &crate::lobby_session::Feedback,
-    ) -> Result<()> {
-        let title = feedback.title.trim();
-        let message = feedback.message.trim();
-        ensure!(
-            !title.is_empty() && title.chars().count() <= 100,
-            "enter a title of up to 100 characters"
-        );
-        ensure!(
-            !message.is_empty() && message.chars().count() <= 300,
-            "describe it in up to 300 characters"
-        );
-        let email: String = feedback.email.trim().chars().take(100).collect();
-        let session = self.rpc.session_id.clone();
-        self.rpc.call(
-            "serverAddFeedbackMessage",
-            vec![
-                (STRING, Out::Text(&session)),
-                (STRING, Out::Text(guest)),
-                (STRING, Out::Text(title)),
-                (STRING, Out::Text(feedback.kind)),
-                (STRING, Out::Text(message)),
-                (STRING, Out::Text(&email)),
-            ],
-        )?;
-        Ok(())
-    }
-
     pub fn leave_chat(&mut self, chat: Uuid) -> Result<()> {
         let session = self.rpc.session_id.clone();
         self.rpc.call(

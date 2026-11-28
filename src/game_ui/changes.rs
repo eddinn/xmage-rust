@@ -84,7 +84,7 @@ pub(super) fn attackers_in_order(view: &GameView) -> Vec<(Uuid, Option<Uuid>)> {
         .collect()
 }
 
-/// A card leaving for a graveyard or exile, or a bolt from a resolving spell to a target.
+/// A card leaving for a graveyard or exile.
 pub(super) struct Departure {
     pub(super) card: GameCard,
     pub(super) kind: DepartureKind,
@@ -92,20 +92,17 @@ pub(super) struct Departure {
     pub(super) start: std::time::Instant,
     /// Where the card was last drawn, read once when the flight begins.
     pub(super) from: Option<egui::Rect>,
-    /// Where a bolt lands, read once: its target may leave the table as it resolves.
-    pub(super) to: Option<egui::Rect>,
 }
 
 pub(super) enum DepartureKind {
     /// To this seat's Graveyard or Exile button.
     Zone(Uuid, &'static str),
-    /// A bolt to this object or player.
-    Bolt(Uuid),
 }
 
 /// What left between two views: each permanent, spell or card in your hand that went to a
-/// graveyard or exile, flying to that seat's zone; each spell or ability that left the stack
-/// with targets sends a bolt to each. What leaves the stack goes one after another, top first.
+/// graveyard or exile, flying to that seat's zone. What leaves the stack goes one after another,
+/// top first. (Resolving spells once sent a bolt of light to each target; the player found them
+/// noise and they were removed, 2026-11-28.)
 pub(super) fn departures(
     before: &GameView,
     after: &GameView,
@@ -145,12 +142,6 @@ pub(super) fn departures(
         .iter()
         .filter(|card| !still_on_stack(card.id))
         .collect();
-    // A spell another object that left the stack targeted was most likely countered, so it
-    // sends no bolt to its own targets.
-    let countered: HashSet<Uuid> = left
-        .iter()
-        .flat_map(|card| card.targets.iter().copied())
-        .collect();
     // A name is matched only when one spell of it left and one card of it arrived, so two
     // players' spells of the same name never fly to each other's graveyard.
     let once = |name: &str| {
@@ -169,20 +160,6 @@ pub(super) fn departures(
             continue;
         }
         let start = now + std::time::Duration::from_secs_f32(DEPART_STAGGER * index as f32);
-        let targets: &[Uuid] = if countered.contains(&card.id) {
-            &[]
-        } else {
-            &card.targets
-        };
-        for target in targets {
-            found.push(Departure {
-                card: card.clone(),
-                kind: DepartureKind::Bolt(*target),
-                start,
-                from: None,
-                to: None,
-            });
-        }
         let by_name = || {
             if card.ability || !once(&card.name) {
                 return None;
@@ -196,9 +173,8 @@ pub(super) fn departures(
             found.push(Departure {
                 card: card.clone(),
                 kind: DepartureKind::Zone(seat, zone),
-                start: start + std::time::Duration::from_secs_f32(0.1),
+                start,
                 from: None,
-                to: None,
             });
         }
     }
@@ -214,7 +190,6 @@ pub(super) fn departures(
                 kind: DepartureKind::Zone(seat, zone),
                 start: now,
                 from: None,
-                to: None,
             });
         }
     }

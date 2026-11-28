@@ -537,7 +537,7 @@ fn the_mechanics_in_play_are_listed_with_their_holders() {
 }
 
 #[test]
-fn countered_and_ambiguous_spells_send_nothing_astray() {
+fn ambiguous_spells_send_nothing_astray() {
     let card = |id: u128, name: &str, targets: Vec<Uuid>| GameCard {
         id: Uuid::from_u128(id),
         name: name.into(),
@@ -550,29 +550,6 @@ fn countered_and_ambiguous_spells_send_nothing_astray() {
         graveyard,
         ..GamePlayer::default()
     };
-    // Counterspell (60) counters a Shock (50) aimed at Bob.
-    let before = GameView {
-        stack: vec![
-            card(60, "Counterspell", vec![Uuid::from_u128(50)]),
-            card(50, "Shock", vec![bob]),
-        ],
-        players: vec![seat(ann, Vec::new()), seat(bob, Vec::new())],
-        ..GameView::default()
-    };
-    let after = GameView {
-        players: vec![
-            seat(ann, vec![card(61, "Counterspell", Vec::new())]),
-            seat(bob, vec![card(51, "Shock", Vec::new())]),
-        ],
-        ..GameView::default()
-    };
-    let found = departures(&before, &after, std::time::Instant::now());
-    assert!(
-        !found
-            .iter()
-            .any(|d| matches!(d.kind, DepartureKind::Bolt(target) if target == bob)),
-        "the countered Shock doesn't hit Bob"
-    );
     // Two Lightning Bolts, one each, leave together: neither flies, as either could be
     // whose.
     let before = GameView {
@@ -635,7 +612,6 @@ fn departures_fly_to_their_zone_one_after_another() {
         .map(|departure| {
             let kind = match departure.kind {
                 DepartureKind::Zone(_, zone) => zone.to_owned(),
-                DepartureKind::Bolt(target) => format!("bolt to {}", target.as_u128()),
             };
             let delay = departure.start.duration_since(now).as_secs_f32();
             (
@@ -648,10 +624,9 @@ fn departures_fly_to_their_zone_one_after_another() {
     assert_eq!(
         described,
         [
-            (10, "bolt to 20".to_owned(), 0.0),
-            (10, "Graveyard".to_owned(), 0.1),
-            (11, "Exile".to_owned(), 0.32),
-            (30, "Graveyard".to_owned(), 0.54),
+            (10, "Graveyard".to_owned(), 0.0),
+            (11, "Exile".to_owned(), 0.22),
+            (30, "Graveyard".to_owned(), 0.44),
             (20, "Graveyard".to_owned(), 0.0),
         ]
     );
