@@ -64,7 +64,9 @@ marked **rule** and wait for a decision.
 ## What we already have
 
 Board rows for lands and other permanents, card images, tapped rotation, arrows from sources to
-targets, attackers and blockers marked, the stack as cards in the right column, another player's
+targets, attackers and blockers marked, the stack as a pile in the right column (built 2026-11-28:
+the newest object in front, older ones peeking above it, abilities as cards with a line to their
+source), another player's
 spell shown large for two seconds, a primary button naming the action with Space, a phase bar with
 stop marks, Victory and Defeat banners, a big mulligan hand, hand drag and reorder, Arena keys,
 playable cards marked.
@@ -73,8 +75,8 @@ playable cards marked.
 
 | Idea | Change | Notes |
 | --- | --- | --- |
-| Stack as a pile on the right edge | The top object large and readable, earlier ones peeking behind it; abilities as cards with their source's name and a line to the source | Our stack column could become this pile, or the pile could show beside it |
-| Source lines for abilities | A thin curve from each ability on the stack to its permanent | Our arrows already reach targets; add the source |
+| Stack as a pile on the right edge | The top object large and readable, earlier ones peeking behind it; abilities as cards with their source's name and a line to the source | Built 2026-11-28 in the stack column |
+| Source lines for abilities | A thin curve from each ability on the stack to its permanent | Built 2026-11-28: a green line, always shown |
 | Main button with the next step | "Next · To Combat", "Pass · End turn" | Our primary button names the action; add where it leads |
 | Instructions on the table | "Choose attackers." in the middle of the table | Our dock says it; the table could too |
 | Turn banner | A short banner when the turn passes | We show Victory and Defeat this way already |

@@ -538,6 +538,8 @@ pub struct GameView {
     pub priority_player: String,
     pub hand: Vec<GameCard>,
     pub players: Vec<GamePlayer>,
+    /// The stack, newest object first, as XMage lists it (its `SpellStack` is a deque that
+    /// pushes at the front).
     pub stack: Vec<GameCard>,
     pub playable: HashSet<Uuid>,
     pub combat: Vec<CombatGroup>,

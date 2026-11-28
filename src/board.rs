@@ -30,6 +30,14 @@ const PILE_LIMIT: usize = 5;
 const PILE_STEP: Vec2 = Vec2::new(0.07, 0.10);
 /// Each tucked attachment shows this fraction of its height above the next card.
 const ATTACHMENT_STEP: f32 = 0.16;
+/// The stack as a pile: each older object shows this share of its height above the next,
+/// enough for its name, and at least the smaller share when the pile is tall.
+const STACK_PEEK: f32 = 0.15;
+const STACK_PEEK_TIGHT: f32 = 0.09;
+/// The stack's top card is drawn at most this wide, readable without growing past the column.
+const STACK_TOP_WIDTH: f32 = 250.0;
+/// Narrower than this, the pile's top card can't be read; the column scrolls instead.
+const STACK_MIN_PILE_WIDTH: f32 = 120.0;
 
 const ATTACK: Color32 = Color32::from_rgb(232, 48, 40);
 const BLOCKED: Color32 = Color32::from_rgb(160, 160, 160);
@@ -383,6 +391,22 @@ pub fn fit_width(available: Vec2, measure: impl Fn(f32, f32) -> f32) -> f32 {
 
 /// The largest upright card width, up to `largest`, at which titled sections holding these
 /// numbers of cards all fit `area`, each section taking `title` points above its cards.
+/// The stack as a pile of `count` cards in an area: the cards' width and how far each older card
+/// shows above the next. The top card is as wide as fits, up to a readable size; older cards
+/// show their name strip, closer together when the pile is tall.
+pub fn pile_layout(area: Vec2, count: usize) -> (f32, f32) {
+    let behind = count.saturating_sub(1) as f32;
+    let width_for = |peek: f32| area.y / (CARD_ASPECT * (1.0 + peek * behind));
+    let mut peek = STACK_PEEK;
+    let mut width = width_for(peek).min(area.x).min(STACK_TOP_WIDTH);
+    if width < STACK_MIN_PILE_WIDTH && behind > 0.0 {
+        peek = STACK_PEEK_TIGHT;
+        width = width_for(peek).min(area.x).min(STACK_TOP_WIDTH);
+    }
+    let width = width.max(STACK_MIN_PILE_WIDTH.min(area.x));
+    (width, width * CARD_ASPECT * peek)
+}
+
 pub fn fit_sections(area: Vec2, counts: &[usize], title: f32, largest: f32) -> f32 {
     fit_width(area, |width, area_width| {
         if width > largest {
@@ -476,6 +500,11 @@ fn paint_card(
         painter.add(Shape::mesh(mesh));
     } else {
         paint_text_card(painter, bounds, card);
+    }
+    // An ability, as MTG Arena shows one on the stack: its source's picture, with "Ability"
+    // and the ability's own text over the lower part.
+    if card.ability && !card.face_down && texture.is_some() && pose.angle == 0.0 {
+        ability_panel(painter, pose.upright, card);
     }
 
     // Overlays stay above the bottom strip, which carries the artist and copyright lines
@@ -744,6 +773,77 @@ fn paint_back(painter: &egui::Painter, rect: Rect) {
 }
 
 /// A readable stand-in while a picture loads or when the catalogue has none.
+/// "Ability" and the ability's text on a light panel over a card's lower part, above the strip
+/// with the artist and copyright lines; on a small card only the word.
+fn ability_panel(painter: &egui::Painter, rect: Rect, card: &GameCard) {
+    let width = rect.width();
+    let ink = Color32::from_rgb(34, 32, 30);
+    let paper = Color32::from_rgba_unmultiplied(246, 242, 232, 240);
+    let point = |u: f32, v: f32| pos2(rect.left() + width * u, rect.top() + rect.height() * v);
+    if width < 110.0 {
+        let tag = painter.layout_no_wrap(
+            "Ability".to_owned(),
+            FontId::proportional((width * 0.11).clamp(8.0, 11.0)),
+            ink,
+        );
+        let at = point(0.07, 0.58);
+        painter.rect_filled(
+            Rect::from_min_size(at, tag.size() + vec2(8.0, 4.0)),
+            4.0,
+            paper,
+        );
+        painter.galley(at + vec2(4.0, 2.0), tag, ink);
+        return;
+    }
+    let panel = Rect::from_min_max(point(0.06, 0.55), point(0.94, 0.885));
+    painter.rect_filled(panel, width * 0.03, paper);
+    let size = (width * 0.062).clamp(8.0, 14.0);
+    let inner = panel.shrink(width * 0.035);
+    let heading = painter.layout_no_wrap(
+        "Ability".to_owned(),
+        FontId::proportional(size * 1.1),
+        Color32::from_rgb(120, 80, 20),
+    );
+    let heading_height = heading.size().y;
+    painter.galley(inner.min, heading, ink);
+    let text = if card.rules.trim().is_empty() {
+        card.first_rule.trim()
+    } else {
+        card.rules.trim()
+    };
+    let body = painter.layout(
+        text.replace('\n', " "),
+        FontId::proportional(size),
+        ink,
+        inner.width(),
+    );
+    painter
+        .with_clip_rect(inner)
+        .galley(inner.min + vec2(0.0, heading_height + 3.0), body, ink);
+}
+
+/// A thin, quiet line from an ability on the stack to the permanent it comes from, as MTG
+/// Arena links them; under the arrows to targets.
+pub fn paint_link(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32) {
+    const SAMPLES: usize = 32;
+    let curve = arrow_curve(from, to);
+    let path: Vec<Pos2> = (0..=SAMPLES)
+        .map(|index| bezier(&curve, index as f32 / SAMPLES as f32))
+        .collect();
+    painter.add(Shape::line(
+        path.clone(),
+        Stroke::new(7.0_f32, color.gamma_multiply(0.12)),
+    ));
+    painter.add(Shape::line(
+        path,
+        Stroke::new(1.8_f32, color.gamma_multiply(0.85)),
+    ));
+    for end in [from, to] {
+        painter.circle_filled(end, 4.0, color.gamma_multiply(0.3));
+        painter.circle_filled(end, 2.0, color);
+    }
+}
+
 fn paint_text_card(painter: &egui::Painter, rect: Rect, card: &GameCard) {
     painter.rect_filled(rect, 7.0_f32, theme::RAISED);
     painter.rect_stroke(
@@ -926,8 +1026,10 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     if card.attached_to.is_some() {
         facts.push("Attached".into());
     }
-    if !card.targets.is_empty() {
-        facts.push(format!("{} targets", card.targets.len()));
+    match card.targets.len() {
+        0 => {}
+        1 => facts.push("1 target".into()),
+        count => facts.push(format!("{count} targets")),
     }
     if !facts.is_empty() {
         ui.weak(facts.join("\n"));
@@ -1266,6 +1368,33 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stack_pile_keeps_its_top_card_readable() {
+        let (width, peek) = pile_layout(vec2(240.0, 600.0), 1);
+        assert_eq!(width, 240.0, "one object as wide as the column allows");
+        assert!(peek > 0.0);
+        let (width, peek) = pile_layout(vec2(240.0, 500.0), 6);
+        let height = width * CARD_ASPECT + peek * 5.0;
+        assert!(
+            width > 190.0 && height <= 500.5,
+            "six fit: {width} wide, {height} tall"
+        );
+        assert!((peek / (width * CARD_ASPECT) - STACK_PEEK).abs() < 1e-4);
+        let (width, peek) = pile_layout(vec2(240.0, 400.0), 12);
+        assert!(
+            width >= STACK_MIN_PILE_WIDTH,
+            "a tall pile packs closer before it shrinks"
+        );
+        assert!((peek / (width * CARD_ASPECT) - STACK_PEEK_TIGHT).abs() < 1e-4);
+        let (width, _) = pile_layout(vec2(240.0, 400.0), 30);
+        assert_eq!(width, STACK_MIN_PILE_WIDTH, "past that the column scrolls");
+        assert_eq!(
+            pile_layout(vec2(90.0, 400.0), 1).0,
+            90.0,
+            "never wider than the column"
+        );
+    }
     use crate::game::CombatGroup;
 
     fn card(id: u64, name: &str, types: &str) -> GameCard {

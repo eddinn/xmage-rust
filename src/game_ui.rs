@@ -1462,6 +1462,21 @@ impl MatchPanel {
         // Arrows go on top of the board and hand but under dialogs and tooltips.
         let arrows = board::arrows(view, &positions);
         let painter = ui.painter();
+        // Each ability on the stack is linked to the permanent it comes from, under the arrows.
+        for ability in view.stack.iter().filter(|card| card.ability) {
+            if let (Some(source), Some(on_stack)) = (
+                ability.source.and_then(|id| positions.cards.get(&id)),
+                positions.cards.get(&ability.id),
+            ) && source.center().distance(on_stack.center()) > 24.0
+            {
+                board::paint_link(
+                    painter,
+                    source.center(),
+                    egui::pos2(on_stack.left() + 6.0, on_stack.top() + 14.0),
+                    theme::ACCENT,
+                );
+            }
+        }
         for arrow in &arrows {
             let age = self.motion.arrow_age(arrow.from_id, arrow.to_id);
             board::paint_arrow(painter, arrow, now, age);
@@ -1473,7 +1488,7 @@ impl MatchPanel {
             && let Some(prompt) = &self.prompt
             && !prompt.opens_window()
             && let GamePrompt::Target { targets, .. } = &prompt.kind
-            && let Some(source) = view.stack.last()
+            && let Some(source) = view.stack.first()
             && let Some(from) = positions.cards.get(&source.id).map(|rect| rect.center())
             && let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
         {
@@ -3597,7 +3612,7 @@ impl BoardInteraction<'_> {
     fn stack_column(&mut self, ui: &mut egui::Ui, view: &GameView, hands: &[CardZone]) {
         let mut sections: Vec<(String, Vec<&GameCard>)> = vec![(
             format!("STACK · {}", view.stack.len()),
-            view.stack.iter().rev().collect(),
+            view.stack.iter().collect(),
         )];
         // Hands other players let you see.
         for hand in hands {
@@ -3633,9 +3648,24 @@ impl BoardInteraction<'_> {
             .zip(&states)
             .map(|((_, cards), state)| if state.is_open() { cards.len() } else { 0 })
             .collect();
+        // The stack is a pile, the newest object large; the other sections share what is left.
+        let others_open = counts.iter().skip(1).any(|count| *count > 0);
+        let pile_area = egui::vec2(
+            ui.available_width() - 6.0,
+            (if others_open {
+                ui.available_height() * 0.6
+            } else {
+                ui.available_height()
+            } - 34.0 * counts.len() as f32
+                - 8.0)
+                .max(120.0),
+        );
+        let mut grid_counts = counts.clone();
+        grid_counts[0] = 0;
         let width = board::fit_sections(
-            ui.available_size() - egui::vec2(0.0, 8.0),
-            &counts,
+            ui.available_size()
+                - egui::vec2(0.0, 8.0 + if counts[0] > 0 { pile_area.y } else { 0.0 }),
+            &grid_counts,
             34.0,
             150.0,
         )
@@ -3664,14 +3694,40 @@ impl BoardInteraction<'_> {
                         state.toggle(ui);
                     }
                     state.show_body_unindented(ui, |ui| {
-                        if cards.is_empty() && index == 0 {
-                            ui.weak("Nothing on the stack");
+                        if index == 0 {
+                            self.stack_pile(ui, &cards, pile_area);
+                        } else {
+                            self.cards(ui, cards, false, width);
                         }
-                        self.cards(ui, cards, false, width);
                     });
                     state.store(ui.ctx());
                 }
             });
+    }
+
+    /// The stack as a pile, as MTG Arena shows it: the newest object large enough to read at
+    /// the bottom, each older one above it showing its name strip. Every card answers clicks
+    /// and shows its picture and text on hover as anywhere else.
+    fn stack_pile(&mut self, ui: &mut egui::Ui, newest_first: &[&GameCard], area: egui::Vec2) {
+        if newest_first.is_empty() {
+            ui.weak("Nothing on the stack");
+            return;
+        }
+        let (width, peek) = board::pile_layout(area, newest_first.len());
+        let height = width * board::CARD_ASPECT + peek * (newest_first.len() - 1) as f32;
+        let (_, space) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+        let left = space.center().x - width / 2.0;
+        // The oldest first, so each newer object lies over the one before it.
+        for (index, card) in newest_first.iter().rev().enumerate() {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left, space.top() + peek * index as f32),
+                egui::vec2(width, width * board::CARD_ASPECT),
+            );
+            let look = self.look(card, false);
+            if self.draw.card_at(ui, rect, card, look) {
+                *self.answer = Some(Answer::Choose(card.id));
+            }
+        }
     }
 
     /// Picked already in a choice of several targets.
