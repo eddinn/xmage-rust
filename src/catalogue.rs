@@ -249,7 +249,17 @@ mod tests {
         let chosen = tempfile::tempdir()?;
         store.move_pictures(chosen.path())?;
         assert!(store.move_pictures(chosen.path()).is_err(), "not twice");
-        drop(store);
+        let other = tempfile::tempdir()?;
+        assert!(store.move_pictures(other.path()).is_err(), "one move a run");
+        // Another connection of the same run keeps the file in use.
+        let loader = Store::open(data.path())?;
+        assert_eq!(loader.pictures_file()?, data.path().join(PICTURES_FILE));
+        assert!(
+            data.path().join(PICTURES_FILE).exists(),
+            "not removed while in use"
+        );
+        drop((store, loader));
+        forget_pictures_choice(data.path());
         let store = Store::open(data.path())?;
         assert_eq!(store.pictures_file()?, chosen.path().join(PICTURES_FILE));
         assert_eq!(store.picture_cache_bytes()?, 5);
@@ -1448,6 +1458,15 @@ impl Store {
     /// Copies the downloaded pictures into `folder` and keeps them there from the next start;
     /// the copy in use now is removed then. Returns the new file.
     pub fn move_pictures(&self, folder: &Path) -> Result<PathBuf> {
+        ensure!(
+            self.next_picture_folder()?.is_none(),
+            "restart the client first: the last move takes effect at the next start"
+        );
+        // SQLite's write-ahead log isn't safe on a network share.
+        ensure!(
+            !folder.to_string_lossy().starts_with(r"\\"),
+            "choose a folder on this computer: pictures can't be kept on a network share"
+        );
         let target = folder.join(PICTURES_FILE);
         let current = self.pictures_file()?;
         ensure!(
@@ -1459,10 +1478,16 @@ impl Store {
             "{} holds pictures already; choose another folder, or remove that file first",
             target.display()
         );
-        // A compact copy, made while the client goes on reading the one in use.
-        self.0
+        // A compact copy, made while the client goes on reading the one in use; a copy that
+        // fails half way is removed.
+        if let Err(error) = self
+            .0
             .execute("VACUUM pictures INTO ?1", [target.to_string_lossy()])
-            .with_context(|| format!("copying the pictures to {}", folder.display()))?;
+        {
+            let _ = fs::remove_file(&target);
+            return Err(anyhow::Error::new(error)
+                .context(format!("copying the pictures to {}", folder.display())));
+        }
         self.save_setting(PICTURE_FOLDER, &folder.to_string_lossy())?;
         self.save_setting(PICTURES_LEFT_BEHIND, &current.to_string_lossy())?;
         Ok(target)
@@ -3444,10 +3469,25 @@ const PICTURE_FOLDER: &str = "picture-folder";
 /// The setting naming the pictures file left behind by a move, removed at the next start.
 const PICTURES_LEFT_BEHIND: &str = "pictures-left-behind";
 
+/// The pictures file each data folder uses for the whole run, decided by the first catalogue
+/// connection: later connections (the picture loader, downloads, jobs) attach the same file, so
+/// a folder chosen during the run takes effect only at the next start, and only the first
+/// connection moves old pictures out or removes a file left behind.
+static PICTURES_IN_USE: std::sync::Mutex<Option<HashMap<PathBuf, PathBuf>>> =
+    std::sync::Mutex::new(None);
+
+/// Forgets the run's choice for a data folder, as a new start of the client would.
+#[cfg(test)]
+fn forget_pictures_choice(directory: &Path) {
+    if let Ok(mut chosen) = PICTURES_IN_USE.lock() {
+        chosen.get_or_insert_with(HashMap::new).remove(directory);
+    }
+}
+
 /// Opens the pictures file beside the catalogue (or in the folder chosen for it) as the schema
-/// `pictures`, where the catalogue's queries find its tables by name. Catalogues from before
-/// it kept the pictures inside; they move over once, and the catalogue file shrinks. A file
-/// left behind by a move is removed.
+/// `pictures`, where the catalogue's queries find its tables by name. The first connection of
+/// the run decides the file; catalogues from before kept the pictures inside, and they move over
+/// once, the catalogue file then shrinking; a file left behind by a move is removed.
 fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
     let setting = |key: &str| -> Result<Option<String>> {
         let stored: Option<String> = connection
@@ -3459,12 +3499,25 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
             .optional()?;
         Ok(stored.and_then(|text| serde_json::from_str(&text).ok()))
     };
-    // A chosen folder that isn't there now (a drive unplugged) falls back to the data folder.
-    let folder = setting(PICTURE_FOLDER)?
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_dir())
-        .unwrap_or_else(|| directory.to_owned());
-    let file = folder.join(PICTURES_FILE);
+    let mut chosen = PICTURES_IN_USE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let chosen = chosen.get_or_insert_with(HashMap::new);
+    let first = !chosen.contains_key(directory);
+    let (file, fell_back) = match chosen.get(directory) {
+        Some(file) => (file.clone(), false),
+        None => {
+            // A chosen folder that isn't there now (a drive unplugged) falls back to the data
+            // folder for this run.
+            let wanted = setting(PICTURE_FOLDER)?.map(PathBuf::from);
+            let folder = wanted
+                .clone()
+                .filter(|folder| folder.is_dir())
+                .unwrap_or_else(|| directory.to_owned());
+            let fell_back = wanted.is_some_and(|wanted| wanted != folder);
+            (folder.join(PICTURES_FILE), fell_back)
+        }
+    };
     connection.execute("ATTACH DATABASE ?1 AS pictures", [file.to_string_lossy()])?;
     connection.execute_batch(
         "PRAGMA pictures.journal_mode = WAL;
@@ -3498,10 +3551,31 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
             used INTEGER NOT NULL DEFAULT 0
         );",
     )?;
-    // Pictures kept in the catalogue file by earlier versions move over, once.
+    if first {
+        move_pictures_out(connection)?;
+        if !fell_back {
+            remove_left_behind(connection, &file, setting(PICTURES_LEFT_BEHIND)?)?;
+        }
+        chosen.insert(directory.to_owned(), file);
+    }
+    Ok(())
+}
+
+/// Moves pictures kept in the catalogue file by earlier versions into the pictures file, once:
+/// each table is copied and made safe in the pictures file before it leaves the catalogue, so
+/// an interruption loses nothing, and a second client starting at the same moment finds the
+/// work done. The catalogue then gives the space back.
+fn move_pictures_out(connection: &Connection) -> Result<()> {
     let in_catalogue = |table: &str| -> Result<bool> {
         Ok(connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?)",
+            [table],
+            |row| row.get(0),
+        )?)
+    };
+    let has_used = |table: &str| -> Result<bool> {
+        Ok(connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1, 'main') WHERE name = 'used')",
             [table],
             |row| row.get(0),
         )?)
@@ -3512,16 +3586,39 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
         ("localized_pictures", "printing_id, face, lang, bytes"),
         ("picture_cache", "address, bytes"),
     ] {
-        if in_catalogue(table)? {
-            connection.execute_batch(&format!(
-                "BEGIN;
-                 INSERT OR IGNORE INTO pictures.{table} ({columns})
-                     SELECT {columns} FROM main.{table};
-                 DROP TABLE main.{table};
-                 COMMIT;"
-            ))?;
-            moved = true;
+        if !in_catalogue(table)? {
+            continue;
         }
+        // A large move may keep the files busy for a while; others wait for it.
+        connection.busy_timeout(Duration::from_secs(120))?;
+        let columns = if has_used(table)? {
+            format!("{columns}, used")
+        } else {
+            columns.to_owned()
+        };
+        connection.execute_batch("BEGIN IMMEDIATE")?;
+        let copied = (|| -> Result<()> {
+            if in_catalogue(table)? {
+                connection.execute_batch(&format!(
+                    "INSERT OR IGNORE INTO pictures.{table} ({columns})
+                         SELECT {columns} FROM main.{table};"
+                ))?;
+            }
+            Ok(())
+        })();
+        match copied {
+            Ok(()) => connection.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+        // The copy is in the pictures file for good before the catalogue lets go of it.
+        connection.execute_batch(&format!(
+            "PRAGMA pictures.wal_checkpoint(FULL);
+             DROP TABLE IF EXISTS main.{table};"
+        ))?;
+        moved = true;
     }
     if moved {
         // The catalogue file gives back the pictures' space, and both write-ahead logs are
@@ -3532,19 +3629,30 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
              PRAGMA pictures.wal_checkpoint(TRUNCATE);",
         );
     }
-    // After a move, the file left behind goes once the new one is in use.
-    if let Some(old) = setting(PICTURES_LEFT_BEHIND)?.map(PathBuf::from) {
-        let removed = old == file
-            || [
-                old.clone(),
-                PathBuf::from(format!("{}-wal", old.display())),
-                PathBuf::from(format!("{}-shm", old.display())),
-            ]
-            .iter()
-            .all(|path| !path.exists() || fs::remove_file(path).is_ok());
-        if removed {
-            connection.execute("DELETE FROM settings WHERE key = ?", [PICTURES_LEFT_BEHIND])?;
-        }
+    connection.busy_timeout(Duration::from_secs(5))?;
+    Ok(())
+}
+
+/// Removes the pictures file a move left behind, now that the run uses `file`; the same file
+/// (by its resolved path) is never removed. Kept noted while it can't be removed yet.
+fn remove_left_behind(connection: &Connection, file: &Path, old: Option<String>) -> Result<()> {
+    let Some(old) = old.map(PathBuf::from) else {
+        return Ok(());
+    };
+    let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    let removed = same(&old, file)
+        || [
+            old.clone(),
+            PathBuf::from(format!("{}-wal", old.display())),
+            PathBuf::from(format!("{}-shm", old.display())),
+        ]
+        .iter()
+        .all(|path| !path.exists() || fs::remove_file(path).is_ok());
+    if removed {
+        connection.execute("DELETE FROM settings WHERE key = ?", [PICTURES_LEFT_BEHIND])?;
     }
     Ok(())
 }
