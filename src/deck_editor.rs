@@ -32,6 +32,8 @@ const IMPORTED: &str = "Imported Deck";
 const DECK_FORMATS: &str = "deck-formats";
 /// The setting key of each deck's deck box: the printing it shows on the deck wall.
 const DECK_COVERS: &str = "deck-covers";
+/// The setting key of the deck's view, cards or list.
+const DECK_VIEW: &str = "deck-view";
 
 /// A deck box's printing: set code, collector number and name.
 type Cover = (String, String, String);
@@ -210,12 +212,13 @@ impl ListSort {
     }
 }
 
-/// The deck as a list with quantities, or as card pictures in columns by mana value, as in
-/// MTG Arena's deck builder.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+/// The deck as card pictures in columns by mana value, as in MTG Arena's deck builder (the
+/// first choice, his word: decks show their cards), or as a list with quantities and small
+/// pictures. The choice is kept on this device.
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum DeckView {
-    #[default]
     List,
+    #[default]
     Cards,
 }
 
@@ -252,7 +255,7 @@ impl Editor {
             checked: None,
             format,
             numbers: None,
-            view: DeckView::List,
+            view: store.setting(DECK_VIEW)?.unwrap_or_default(),
             list_sort: ListSort::Added,
             wall: false,
             sideboard_zone: None,
@@ -422,8 +425,14 @@ impl Editor {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("VIEW").small().color(theme::palette().muted));
-            ui.selectable_value(&mut self.view, DeckView::List, "List");
+            let before = self.view;
             ui.selectable_value(&mut self.view, DeckView::Cards, "Cards");
+            ui.selectable_value(&mut self.view, DeckView::List, "List");
+            if self.view != before
+                && let Err(error) = store.save_setting(DECK_VIEW, &self.view)
+            {
+                self.report(error);
+            }
             if self.view == DeckView::List {
                 ui.add_space(10.0);
                 egui::ComboBox::from_id_salt("deck-list-sort")
@@ -1066,7 +1075,8 @@ impl Editor {
         let values = self.numbers(store).values.clone();
         let entries = self.deck.section(Zone::Main).entries.clone();
         if entries.is_empty() {
-            ui.weak("The main deck is empty.");
+            ui.weak("The main deck is empty; drag a card from the catalogue here to add it.");
+            self.sideboard_cards(ui, images);
             return;
         }
         // Columns 0 to 6, 7 and more, then lands.
@@ -1191,24 +1201,77 @@ impl Editor {
                 Err(error) => self.report(error),
             }
         }
-        let sideboard = self.deck.section(Zone::Sideboard);
-        if !sideboard.entries.is_empty() {
-            ui.add_space(8.0);
-            let top = ui.cursor().top();
-            ui.label(
-                RichText::new(format!("Sideboard · {} cards", sideboard.total()))
-                    .color(theme::palette().muted),
-            );
-            ui.horizontal_wrapped(|ui| {
-                for entry in &sideboard.entries {
-                    ui.label(format!("{} × {}", entry.quantity, entry.name));
+        self.sideboard_cards(ui, images);
+    }
+
+    /// The sideboard as card pictures in a row, each with its copies, as MTG Arena shows it
+    /// beside the deck; a right-click moves a copy to the main deck or removes one.
+    fn sideboard_cards(&mut self, ui: &mut egui::Ui, images: &mut CardImages) {
+        const WIDTH: f32 = 96.0;
+        let entries = self.deck.section(Zone::Sideboard).entries.clone();
+        ui.add_space(10.0);
+        let top = ui.cursor().top();
+        let total: u32 = entries.iter().map(|entry| u32::from(entry.quantity)).sum();
+        ui.label(
+            RichText::new(format!("Sideboard · {total}"))
+                .small()
+                .strong(),
+        );
+        if entries.is_empty() {
+            ui.weak("The sideboard is empty; drag a card from the catalogue here to add it.");
+        }
+        let mut edit: Option<(usize, i32)> = None;
+        let mut moved = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for (index, entry) in entries.iter().enumerate() {
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(WIDTH, WIDTH * crate::board::CARD_ASPECT),
+                    egui::Sense::click(),
+                );
+                deck_card(ui, rect, entry, images);
+                response.on_hover_text(&entry.name).context_menu(|ui| {
+                    ui.label(RichText::new(&entry.name).strong());
+                    if ui.button("Move a copy to the main deck").clicked() {
+                        moved = Some(index);
+                        ui.close();
+                    }
+                    if ui.button("Add a copy").clicked() {
+                        edit = Some((index, 1));
+                        ui.close();
+                    }
+                    if ui.button("Remove a copy").clicked() {
+                        edit = Some((index, -1));
+                        ui.close();
+                    }
+                    if ui.button("Remove every copy").clicked() {
+                        edit = Some((index, -i32::from(entry.quantity)));
+                        ui.close();
+                    }
+                });
+            }
+        });
+        let used = ui.min_rect();
+        self.sideboard_zone = Some(egui::Rect::from_min_max(
+            egui::pos2(used.left(), top),
+            used.right_bottom(),
+        ));
+        if let Some((index, change)) = edit {
+            let quantity = i32::from(entries[index].quantity) + change;
+            self.deck
+                .section_mut(Zone::Sideboard)
+                .set_quantity(index, quantity.clamp(0, i32::from(u16::MAX)) as u16);
+            self.dirty = true;
+            self.notice = None;
+        }
+        if let Some(index) = moved {
+            match self.deck.move_copy(Zone::Sideboard, index) {
+                Ok(()) => {
+                    self.dirty = true;
+                    self.notice = None;
                 }
-            });
-            let used = ui.min_rect();
-            self.sideboard_zone = Some(egui::Rect::from_min_max(
-                egui::pos2(used.left(), top),
-                used.right_bottom(),
-            ));
+                Err(error) => self.report(error),
+            }
         }
     }
 
@@ -1354,50 +1417,72 @@ impl Editor {
                 ui.push_id(index, |ui| {
                     ui.add_space(5.0);
                     let problem = card_problem(&entry.name);
-                    let name = RichText::new(&entry.name).strong();
-                    // The name with its cost beside it, as MTG Arena's deck list shows them.
-                    ui.horizontal(|ui| {
-                        // Hover shows the printing's picture beside its text, as MTG Arena's
-                        // deck list does.
-                        ui.label(if problem.is_some() {
-                            name.color(theme::palette().danger)
-                        } else {
-                            name
-                        })
-                        .on_hover_ui(|ui| entry_preview(ui, entry, store, images));
-                        if let Some(cost) = costs
-                            .get(&(entry.set_code.clone(), entry.number.clone()))
-                            .filter(|cost| !cost.is_empty())
-                        {
-                            mana::label(ui, cost, |text| RichText::new(text));
-                        }
-                    });
-                    if let Some(problem) = &problem {
-                        ui.label(
-                            RichText::new(problem)
-                                .small()
-                                .color(theme::palette().danger),
+                    // A small picture of the card beside its lines, as decks show their cards.
+                    ui.horizontal_top(|ui| {
+                        const THUMB: f32 = 46.0;
+                        let (thumb, response) = ui.allocate_exact_size(
+                            egui::vec2(THUMB, THUMB * crate::board::CARD_ASPECT),
+                            egui::Sense::hover(),
                         );
-                    }
-                    ui.horizontal(|ui| {
-                        images
-                            .icons
-                            .show(ui, store, &entry.set_code, Some(&entry.number), 16.0);
-                        ui.weak(format!("{} #{}", entry.set_code, entry.number));
-                        let mut quantity = entry.quantity;
-                        if ui
-                            .add(egui::DragValue::new(&mut quantity).range(1..=u16::MAX))
-                            .changed()
-                        {
-                            edit = Some((index, quantity));
-                        }
-                        if ui.small_button("Remove").clicked() {
-                            edit = Some((index, 0));
-                        }
+                        crate::board::printing_picture(
+                            ui,
+                            thumb,
+                            &entry.name,
+                            (&entry.set_code, &entry.number, false),
+                            images,
+                        );
+                        response.on_hover_ui(|ui| entry_preview(ui, entry, store, images));
+                        ui.vertical(|ui| {
+                            let name = RichText::new(&entry.name).strong();
+                            // The name with its cost beside it, as MTG Arena's deck list shows them.
+                            ui.horizontal(|ui| {
+                                // Hover shows the printing's picture beside its text, as MTG Arena's
+                                // deck list does.
+                                ui.label(if problem.is_some() {
+                                    name.color(theme::palette().danger)
+                                } else {
+                                    name
+                                })
+                                .on_hover_ui(|ui| entry_preview(ui, entry, store, images));
+                                if let Some(cost) = costs
+                                    .get(&(entry.set_code.clone(), entry.number.clone()))
+                                    .filter(|cost| !cost.is_empty())
+                                {
+                                    mana::label(ui, cost, |text| RichText::new(text));
+                                }
+                            });
+                            if let Some(problem) = &problem {
+                                ui.label(
+                                    RichText::new(problem)
+                                        .small()
+                                        .color(theme::palette().danger),
+                                );
+                            }
+                            ui.horizontal(|ui| {
+                                images.icons.show(
+                                    ui,
+                                    store,
+                                    &entry.set_code,
+                                    Some(&entry.number),
+                                    16.0,
+                                );
+                                ui.weak(format!("{} #{}", entry.set_code, entry.number));
+                                let mut quantity = entry.quantity;
+                                if ui
+                                    .add(egui::DragValue::new(&mut quantity).range(1..=u16::MAX))
+                                    .changed()
+                                {
+                                    edit = Some((index, quantity));
+                                }
+                                if ui.small_button("Remove").clicked() {
+                                    edit = Some((index, 0));
+                                }
+                            });
+                            if self.missing_printings.contains(&printing_key(entry)) {
+                                ui.weak("Printing unavailable in catalogue");
+                            }
+                        });
                     });
-                    if self.missing_printings.contains(&printing_key(entry)) {
-                        ui.weak("Printing unavailable in catalogue");
-                    }
                     ui.add_space(4.0);
                     ui.separator();
                 });
