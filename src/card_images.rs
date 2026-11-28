@@ -80,6 +80,8 @@ struct Wanted {
     download: bool,
     /// Where pictures are downloaded from.
     source: PictureSource,
+    /// The language pictures are shown in, by Scryfall's code.
+    language: String,
 }
 
 impl Default for Wanted {
@@ -89,6 +91,7 @@ impl Default for Wanted {
             cards: HashMap::new(),
             download: true,
             source: PictureSource::default(),
+            language: "en".to_owned(),
         }
     }
 }
@@ -201,6 +204,20 @@ impl CardImages {
         }
     }
 
+    /// Chooses the language pictures are shown in; the cards shown reload in it.
+    pub fn set_language(&mut self, language: &str) {
+        let changed = self
+            .wanted
+            .lock()
+            .map(|mut wanted| {
+                std::mem::replace(&mut wanted.language, language.to_owned()) != language
+            })
+            .unwrap_or(false);
+        if changed {
+            self.slots.retain(|_, slot| matches!(slot, Slot::Pending));
+        }
+    }
+
     /// Lets cards without a picture look again, as after a download of pictures.
     pub fn retry_missing(&mut self) {
         self.slots
@@ -274,12 +291,25 @@ fn work(
     let mut last_fetch: Option<Instant> = None;
     while let Ok(key) = queue.recv() {
         let shown = || wanted.lock().is_ok_and(|wanted| wanted.shown(&key));
-        let (download, source) = wanted
+        let (download, source, language) = wanted
             .lock()
-            .map(|wanted| (wanted.download, wanted.source.clone()))
-            .unwrap_or((false, PictureSource::default()));
+            .map(|wanted| {
+                (
+                    wanted.download,
+                    wanted.source.clone(),
+                    wanted.language.clone(),
+                )
+            })
+            .unwrap_or((false, PictureSource::default(), "en".to_owned()));
         let outcome = match &store {
-            Some(store) => load(store, &key, &mut last_fetch, shown, download, &source),
+            Some(store) => {
+                let settings = Settings {
+                    download,
+                    source: &source,
+                    language: &language,
+                };
+                load(store, &key, &mut last_fetch, shown, &settings)
+            }
             None => Outcome::Image(None),
         };
         if finished.send((key, outcome)).is_err() {
@@ -289,53 +319,86 @@ fn work(
     }
 }
 
+/// How pictures are found: whether they may be downloaded, from where, and in which language.
+struct Settings<'a> {
+    download: bool,
+    source: &'a PictureSource,
+    language: &'a str,
+}
+
 /// A saved or cached picture loads at once; one that must be fetched is passed over when the
-/// card is no longer `shown`, and not fetched at all while downloading is off.
+/// card is no longer `shown`, and not fetched at all while downloading is off (the English
+/// picture shows meanwhile when the language's isn't kept).
 fn load(
     store: &Store,
     key: &ArtKey,
     last_fetch: &mut Option<Instant>,
     shown: impl Fn() -> bool,
-    download: bool,
-    source: &PictureSource,
+    settings: &Settings<'_>,
 ) -> Outcome {
-    let Some(art) = store
+    let Some(mut art) = store
         .card_art(&key.set, &key.number, &key.name, key.token, key.variant)
         .ok()
         .flatten()
     else {
         return Outcome::Image(None);
     };
-    if art.bytes.is_none() && !download {
-        return Outcome::Image(None);
+    // A failed lookup only means the English picture shows.
+    let _ = store.localize(&mut art, settings.source, settings.language);
+    let fetching = art.localized.is_some() || (art.bytes.is_none() && art.link.is_some());
+    if fetching && !settings.download {
+        return Outcome::Image(art.bytes.as_deref().and_then(texture_image));
     }
-    if art.bytes.is_none() && art.link.is_some() && !shown() {
+    if fetching && !shown() {
         return Outcome::Skipped;
     }
     let download = art.bytes.is_none() && art.link.is_some();
-    match picture(store, art, source, last_fetch) {
+    match fetch_art(store, &art, settings.source, last_fetch)
+        .and_then(|bytes| texture_image(&bytes))
+    {
         None if download => Outcome::Failed,
         image => Outcome::Image(image),
     }
 }
 
-fn picture(
+/// The art's picture: in its language when it is to be fetched in one (kept, or noted as not
+/// on Scryfall), else the kept English one, else downloaded from the source and kept.
+pub fn fetch_art(
     store: &Store,
-    art: catalogue::CardArt,
+    art: &catalogue::CardArt,
     source: &PictureSource,
     last_fetch: &mut Option<Instant>,
-) -> Option<ColorImage> {
-    let bytes = match &art.bytes {
-        Some(bytes) => bytes.clone(),
-        None => {
-            let (address, any_host) = catalogue::art_address(&art, source)?;
-            let bytes = fetch(&address, any_host, last_fetch)?;
-            // A failed cache write only means the image is fetched again next session.
-            let _ = store.cache_art(&art, &bytes);
-            bytes
+) -> Option<Vec<u8>> {
+    // Failed cache writes only mean a picture is fetched again next session.
+    if let Some(address) = catalogue::localized_address(art, source) {
+        match fetch(&address, false, last_fetch) {
+            Fetched::Bytes(bytes) => {
+                let _ = store.cache_localized(art, Some(&bytes));
+                return Some(bytes);
+            }
+            Fetched::NotFound => {
+                let _ = store.cache_localized(art, None);
+            }
+            // Tried again another time; the English picture shows meanwhile.
+            Fetched::Failed => {}
         }
-    };
-    let image = catalogue::decode_image(&bytes).ok()?;
+    }
+    if let Some(bytes) = art
+        .bytes
+        .clone()
+        .or_else(|| store.kept_picture(art).ok().flatten())
+    {
+        return Some(bytes);
+    }
+    let (address, any_host) = catalogue::art_address(art, source)?;
+    let bytes = fetch(&address, any_host, last_fetch).bytes()?;
+    let _ = store.cache_art(art, &bytes);
+    Some(bytes)
+}
+
+/// A picture made ready to upload, no wider than the board needs.
+fn texture_image(bytes: &[u8]) -> Option<ColorImage> {
+    let image = catalogue::decode_image(bytes).ok()?;
     let image = if image.width() > TEXTURE_WIDTH {
         let height = (u64::from(image.height()) * u64::from(TEXTURE_WIDTH)
             / u64::from(image.width())) as u32;
@@ -347,27 +410,45 @@ fn picture(
     Some(ColorImage::from_rgba_unmultiplied(size, image.as_raw()))
 }
 
+/// What a download gave.
+pub enum Fetched {
+    Bytes(Vec<u8>),
+    /// The address has no picture, as for a card never printed in a language.
+    NotFound,
+    Failed,
+}
+
+impl Fetched {
+    pub fn bytes(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::NotFound | Self::Failed => None,
+        }
+    }
+}
+
 /// Downloads one picture, a polite pause after the last, waiting out Scryfall's rate limit once.
-pub fn fetch(link: &str, any_host: bool, last_fetch: &mut Option<Instant>) -> Option<Vec<u8>> {
+pub fn fetch(link: &str, any_host: bool, last_fetch: &mut Option<Instant>) -> Fetched {
     for attempt in 0..2 {
         if let Some(previous) = *last_fetch {
             thread::sleep(FETCH_SPACING.saturating_sub(previous.elapsed()));
         }
         *last_fetch = Some(Instant::now());
         match catalogue::fetch_picture(link, any_host) {
-            Ok(bytes) => return Some(bytes),
+            Ok(bytes) => return Fetched::Bytes(bytes),
             Err(ImageFetchError::RateLimited) if attempt == 0 => thread::sleep(RATE_LIMIT_PAUSE),
             Err(ImageFetchError::RateLimited) => {
                 eprintln!("Scryfall is still rate limiting card images; skipping {link}");
-                return None;
+                return Fetched::Failed;
             }
+            Err(ImageFetchError::NotFound) => return Fetched::NotFound,
             Err(ImageFetchError::Failed(error)) => {
                 eprintln!("Card image {link} unavailable: {error:#}");
-                return None;
+                return Fetched::Failed;
             }
         }
     }
-    None
+    Fetched::Failed
 }
 
 #[cfg(test)]

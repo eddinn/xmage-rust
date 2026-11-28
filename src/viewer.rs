@@ -25,6 +25,8 @@ const SCREEN_FADE_SECONDS: f64 = 0.22;
 /// The setting keys of where card pictures and the catalogue come from.
 const PICTURE_SOURCE: &str = "picture-source";
 const CATALOGUE_ADDRESS: &str = "catalogue-address";
+/// The setting key of the language card pictures are shown in.
+const PICTURE_LANGUAGE: &str = "picture-language";
 
 enum Launch {
     Viewer,
@@ -161,6 +163,8 @@ struct Viewer {
     picture_source: PictureSource,
     /// Where Refresh catalogue reads the catalogue from; empty for Scryfall.
     catalogue_address: String,
+    /// The language card pictures are shown in, by Scryfall's code.
+    picture_language: String,
     download_dialog: Option<DownloadDialog>,
     download: Option<Download>,
 }
@@ -181,6 +185,9 @@ impl Viewer {
         let draft_log = store.setting(crate::draft_log::SETTING)?.unwrap_or(true);
         let picture_source: PictureSource = store.setting(PICTURE_SOURCE)?.unwrap_or_default();
         let catalogue_address: String = store.setting(CATALOGUE_ADDRESS)?.unwrap_or_default();
+        let picture_language: String = store
+            .setting(PICTURE_LANGUAGE)?
+            .unwrap_or_else(|| "en".to_owned());
         sounds::configure(&sounds);
         let screen = if start_in_lobby {
             Screen::Lobby
@@ -197,6 +204,7 @@ impl Viewer {
                 let mut images = CardImages::new(directory.clone());
                 images.set_download(appearance.download_pictures);
                 images.set_source(picture_source.clone());
+                images.set_language(&picture_language);
                 images
             },
             directory,
@@ -224,6 +232,7 @@ impl Viewer {
             draft_log,
             picture_source,
             catalogue_address,
+            picture_language,
             download_dialog: None,
             download: None,
         })
@@ -248,6 +257,12 @@ impl Viewer {
                 self.picture_source = source;
                 self.store
                     .save_setting(PICTURE_SOURCE, &self.picture_source)
+            }
+            Change::PictureLanguage(language) => {
+                self.images.set_language(&language);
+                self.picture_language = language;
+                self.store
+                    .save_setting(PICTURE_LANGUAGE, &self.picture_language)
             }
             Change::CatalogueAddress(address) => {
                 self.catalogue_address = address;
@@ -388,10 +403,17 @@ impl Viewer {
                 picture_download::Outcome::Start {
                     list,
                     source,
+                    language,
                     redownload,
                 } => {
-                    match Download::start(self.directory.clone(), list, source, redownload, context)
-                    {
+                    match Download::start(
+                        self.directory.clone(),
+                        list,
+                        source,
+                        language,
+                        redownload,
+                        context,
+                    ) {
                         Ok(download) => self.download = Some(download),
                         Err(error) => self.report(error),
                     }
@@ -636,8 +658,10 @@ impl Viewer {
                                     )
                                     .clicked()
                                 {
-                                    self.download_dialog =
-                                        Some(DownloadDialog::new(self.picture_source.clone()));
+                                    self.download_dialog = Some(DownloadDialog::new(
+                                        self.picture_source.clone(),
+                                        &self.picture_language,
+                                    ));
                                 }
                             }
                             None => {
@@ -652,8 +676,10 @@ impl Viewer {
                                     )
                                     .clicked()
                                 {
-                                    self.download_dialog =
-                                        Some(DownloadDialog::new(self.picture_source.clone()));
+                                    self.download_dialog = Some(DownloadDialog::new(
+                                        self.picture_source.clone(),
+                                        &self.picture_language,
+                                    ));
                                 }
                             }
                         }
@@ -1407,6 +1433,7 @@ impl eframe::App for Viewer {
                                     auto_tap: self.lobby.auto_tap(),
                                     picture_source: &self.picture_source,
                                     catalogue_address: &self.catalogue_address,
+                                    picture_language: &self.picture_language,
                                     draft_logs: self
                                         .store
                                         .directory()

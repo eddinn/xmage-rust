@@ -42,6 +42,7 @@ fn size_text(bytes: u64) -> String {
 /// the background, as the stock dialog's "Finding missing images...", and arrives when done.
 struct Counted {
     source: PictureSource,
+    language: String,
     list: PictureList,
     redownload: bool,
     result: Option<Result<DownloadQueue, String>>,
@@ -50,6 +51,8 @@ struct Counted {
 
 pub struct DownloadDialog {
     source: PictureSource,
+    /// The language to download Scryfall's pictures in, by its code.
+    language: String,
     list: PictureList,
     /// Re-download all selected images, as the stock checkbox does.
     redownload: bool,
@@ -60,14 +63,15 @@ pub struct DownloadDialog {
 
 impl DownloadDialog {
     /// Opens on Scryfall's normal size and the ALL list, as the stock dialog does, or on the
-    /// player's own address when that is the picture source.
-    pub fn new(source: PictureSource) -> Self {
+    /// player's own address when that is the picture source; in the player's picture language.
+    pub fn new(source: PictureSource, language: &str) -> Self {
         let source = match source {
             PictureSource::Custom(_) => source,
             _ => PictureSource::ScryfallNormal,
         };
         Self {
             source,
+            language: language.to_owned(),
             list: PictureList::All,
             redownload: false,
             counted: None,
@@ -89,6 +93,7 @@ pub enum Outcome {
     Start {
         list: PictureList,
         source: PictureSource,
+        language: String,
         redownload: bool,
     },
     Stop,
@@ -115,6 +120,7 @@ impl Download {
         directory: PathBuf,
         list: PictureList,
         source: PictureSource,
+        language: String,
         redownload: bool,
         context: &egui::Context,
     ) -> Result<Self> {
@@ -125,9 +131,14 @@ impl Download {
         thread::Builder::new()
             .name("picture-download".into())
             .spawn(move || {
-                if let Err(error) = run(
-                    &directory, &list, &source, redownload, &shared, &stopping, &context,
-                ) && let Ok(mut slot) = shared.error.lock()
+                let order = Order {
+                    list: &list,
+                    source: &source,
+                    language: &language,
+                    redownload,
+                };
+                if let Err(error) = run(&directory, &order, &shared, &stopping, &context)
+                    && let Ok(mut slot) = shared.error.lock()
                 {
                     *slot = Some(format!("{error:#}"));
                 }
@@ -170,17 +181,26 @@ impl Download {
     }
 }
 
+/// What to download: the list, the source, the language and whether kept pictures come again.
+struct Order<'a> {
+    list: &'a PictureList,
+    source: &'a PictureSource,
+    language: &'a str,
+    redownload: bool,
+}
+
 fn run(
     directory: &std::path::Path,
-    list: &PictureList,
-    source: &PictureSource,
-    redownload: bool,
+    order: &Order<'_>,
     progress: &Progress,
     stop: &AtomicBool,
     context: &egui::Context,
 ) -> Result<()> {
     let store = Store::open(directory)?;
-    let arts = store.download_queue(list, source, redownload)?.arts;
+    let source = order.source;
+    let arts = store
+        .download_queue(order.list, source, order.language, order.redownload)?
+        .arts;
     progress.total.store(arts.len(), Ordering::Relaxed);
     context.request_repaint();
     let mut last_fetch = None;
@@ -188,16 +208,21 @@ fn run(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        let fetched = catalogue::art_address(art, source).and_then(|(address, any_host)| {
-            card_images::fetch(&address, any_host, &mut last_fetch)
-        });
-        match fetched {
-            Some(bytes) if store.cache_art(art, &bytes).is_ok() => {
-                progress.done.fetch_add(1, Ordering::Relaxed);
-            }
-            _ => {
-                progress.failed.fetch_add(1, Ordering::Relaxed);
-            }
+        // In another language, the language's picture, or the English one (kept or fetched)
+        // where Scryfall has none in it.
+        let fetched = if art.localized.is_some() {
+            card_images::fetch_art(&store, art, source, &mut last_fetch).is_some()
+        } else {
+            catalogue::art_address(art, source)
+                .and_then(|(address, any_host)| {
+                    card_images::fetch(&address, any_host, &mut last_fetch).bytes()
+                })
+                .is_some_and(|bytes| store.cache_art(art, &bytes).is_ok())
+        };
+        if fetched {
+            progress.done.fetch_add(1, Ordering::Relaxed);
+        } else {
+            progress.failed.fetch_add(1, Ordering::Relaxed);
         }
         if index % 5 == 0 {
             context.request_repaint();
@@ -252,6 +277,24 @@ pub fn show(
                     );
                     ui.end_row();
                 }
+                // The stock dialog's language choice, for the sources that have languages.
+                let languages = dialog.source.is_scryfall();
+                ui.add_enabled(languages, egui::Label::new("Language:"));
+                ui.add_enabled_ui(languages, |ui| {
+                    egui::ComboBox::from_id_salt("download-language")
+                        .selected_text(if languages {
+                            catalogue::language_name(&dialog.language)
+                        } else {
+                            "English"
+                        })
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for (code, name) in catalogue::PICTURE_LANGUAGES {
+                                ui.selectable_value(&mut dialog.language, code.to_owned(), name);
+                            }
+                        });
+                });
+                ui.end_row();
                 ui.label("Sets to download:");
                 let chosen = offered
                     .iter()
@@ -279,16 +322,23 @@ pub fn show(
             dialog.list = list.clone();
         }
         // Count once for each choice, as the stock dialog does when it changes.
+        let language = if dialog.source.is_scryfall() {
+            dialog.language.clone()
+        } else {
+            "en".to_owned()
+        };
         let current = dialog.counted.as_ref().is_some_and(|counted| {
             counted.source == dialog.source
+                && counted.language == language
                 && counted.list == dialog.list
                 && counted.redownload == dialog.redownload
         });
         if running.is_none() && !current {
             let (sender, receiver) = std::sync::mpsc::channel();
-            let (list, source, redownload) = (
+            let (list, source, counted_language, redownload) = (
                 dialog.list.clone(),
                 dialog.source.clone(),
+                language.clone(),
                 dialog.redownload,
             );
             let directory = store.directory();
@@ -299,13 +349,16 @@ pub fn show(
                     let result = directory
                         .ok_or_else(|| anyhow::anyhow!("the catalogue has no folder"))
                         .and_then(|directory| Store::open(&directory))
-                        .and_then(|store| store.download_queue(&list, &source, redownload))
+                        .and_then(|store| {
+                            store.download_queue(&list, &source, &counted_language, redownload)
+                        })
                         .map_err(|error| format!("{error:#}"));
                     let _ = sender.send(result);
                     repaint.request_repaint();
                 });
             dialog.counted = Some(Counted {
                 source: dialog.source.clone(),
+                language: language.clone(),
                 list: dialog.list.clone(),
                 redownload: dialog.redownload,
                 result: started.err().map(|error| Err(error.to_string())),
@@ -418,6 +471,7 @@ pub fn show(
                         outcome = Outcome::Start {
                             list: dialog.list.clone(),
                             source: dialog.source.clone(),
+                            language: language.clone(),
                             redownload: dialog.redownload,
                         };
                     }

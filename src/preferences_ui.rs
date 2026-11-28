@@ -22,6 +22,8 @@ pub enum Change {
     DraftLog(bool),
     AutoTap(bool),
     PictureSource(PictureSource),
+    /// The language card pictures are shown in, by Scryfall's code.
+    PictureLanguage(String),
     /// Where Refresh catalogue reads the catalogue from; empty for Scryfall.
     CatalogueAddress(String),
 }
@@ -35,6 +37,7 @@ pub struct Current<'a> {
     pub draft_log: bool,
     pub auto_tap: bool,
     pub picture_source: &'a PictureSource,
+    pub picture_language: &'a str,
     pub catalogue_address: &'a str,
     /// Where draft logs go, when the data folder is known.
     pub draft_logs: Option<PathBuf>,
@@ -97,6 +100,7 @@ impl PreferencesScreen {
                 changed.or(card_sources(
                     ui,
                     current.picture_source,
+                    current.picture_language,
                     current.catalogue_address,
                 ))
             }
@@ -320,7 +324,12 @@ fn sounds_folder(folder: PathBuf) -> PathBuf {
 
 /// Where card pictures and the card catalogue come from, as the stock client's download
 /// sources offer them, with an address of your own for either.
-fn card_sources(ui: &mut egui::Ui, source: &PictureSource, address: &str) -> Option<Change> {
+fn card_sources(
+    ui: &mut egui::Ui,
+    source: &PictureSource,
+    language: &str,
+    address: &str,
+) -> Option<Change> {
     let mut change = None;
     ui.label(RichText::new("Card pictures and catalogue").strong());
     egui::Grid::new("card-sources")
@@ -364,6 +373,27 @@ fn card_sources(ui: &mut egui::Ui, source: &PictureSource, address: &str) -> Opt
             }
             if &chosen != source {
                 change = Some(Change::PictureSource(chosen));
+            }
+            // The stock "Preferred language" for card pictures.
+            ui.label("Picture language");
+            let mut picked = language.to_owned();
+            egui::ComboBox::from_id_salt("picture-language")
+                .selected_text(crate::catalogue::language_name(&picked))
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for (code, name) in crate::catalogue::PICTURE_LANGUAGES {
+                        ui.selectable_value(&mut picked, code.to_owned(), name);
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Scryfall's pictures in this language where the card was printed in it, \
+                     English where it wasn't. Tokens, Gatherer's and your own address's \
+                     pictures stay English.",
+                );
+            ui.end_row();
+            if picked != language {
+                change = Some(Change::PictureLanguage(picked));
             }
             ui.label("Catalogue from");
             let mut typed = address.to_owned();

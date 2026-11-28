@@ -135,6 +135,7 @@ mod tests {
             number: "146".into(),
             name: "Lightning Bolt".into(),
             multiverse_id: Some(191089),
+            token: false,
         };
         let link = "https://cards.scryfall.io/normal/front/a/b/abc.jpg?1";
         let address = |source: PictureSource| picture_address(&source, Some(link), &facts);
@@ -176,6 +177,7 @@ mod tests {
             bytes: None,
             link: Some(link.into()),
             facts: no_gatherer,
+            localized: None,
         };
         assert_eq!(
             art_address(&art, &PictureSource::Gatherer),
@@ -256,7 +258,7 @@ mod tests {
         );
         store.import_hosted_pictures(Cursor::new(index))?;
         let queue = |list: PictureList, source: PictureSource| -> Result<(usize, usize)> {
-            let queue = store.download_queue(&list, &source, false)?;
+            let queue = store.download_queue(&list, &source, "en", false)?;
             Ok((queue.cards, queue.tokens))
         };
         assert_eq!(
@@ -285,18 +287,81 @@ mod tests {
             (1, 0),
             "its own sets"
         );
-        let missing =
-            store.download_queue(&PictureList::All, &PictureSource::ScryfallNormal, false)?;
+        let missing = store.download_queue(
+            &PictureList::All,
+            &PictureSource::ScryfallNormal,
+            "en",
+            false,
+        )?;
         assert_eq!((missing.missing_cards, missing.missing_tokens), (3, 1));
         store.cache_art(&missing.arts[0], b"kept")?;
         assert_eq!(queue(PictureList::All, PictureSource::ScryfallNormal)?.0, 1);
         assert_eq!(
             store
-                .download_queue(&PictureList::All, &PictureSource::ScryfallNormal, true)?
+                .download_queue(
+                    &PictureList::All,
+                    &PictureSource::ScryfallNormal,
+                    "en",
+                    true
+                )?
                 .cards,
             2,
             "re-downloading takes what is kept too"
         );
+        // In German, Scryfall's cards wait for their German pictures; tokens stay English.
+        let german =
+            |source: PictureSource| store.download_queue(&PictureList::All, &source, "de", false);
+        let queue_de = german(PictureSource::ScryfallNormal)?;
+        assert_eq!(
+            (queue_de.cards, queue_de.tokens),
+            (2, 1),
+            "the Llanowar Elves kept in English is wanted in German"
+        );
+        let named = |name: &str| {
+            queue_de
+                .arts
+                .iter()
+                .find(|art| art.facts.name == name)
+                .cloned()
+                .unwrap()
+        };
+        let (elves, plains) = (named("Llanowar Elves"), named("Plains"));
+        assert_eq!(plains.localized.as_deref(), Some("de"));
+        assert_eq!(named("Soldier").localized, None);
+        assert_eq!(
+            localized_address(&plains, &PictureSource::ScryfallLarge).as_deref(),
+            Some("https://api.scryfall.com/cards/dom/1/de?format=image&version=large")
+        );
+        assert_eq!(localized_address(&plains, &PictureSource::Gatherer), None);
+        assert!(
+            german(PictureSource::Gatherer)?
+                .arts
+                .iter()
+                .all(|art| art.localized.is_none()),
+            "wizards.com gives English pictures"
+        );
+        store.cache_localized(&elves, None)?;
+        store.cache_localized(&plains, Some(b"plains de"))?;
+        assert_eq!(
+            german(PictureSource::ScryfallNormal)?.cards,
+            0,
+            "Plains kept in German; no German Llanowar Elves, and the English one is kept"
+        );
+        let mut art = store.card_art("DOM", "250", "Plains", false, 0)?.unwrap();
+        store.localize(&mut art, &PictureSource::ScryfallNormal, "de")?;
+        assert_eq!(art.bytes.as_deref(), Some(&b"plains de"[..]));
+        let mut art = store.card_art("DOM", "250", "Plains", false, 0)?.unwrap();
+        store.localize(&mut art, &PictureSource::ScryfallNormal, "fr")?;
+        assert_eq!(
+            (art.localized.as_deref(), art.bytes.is_none()),
+            (Some("fr"), true),
+            "not looked for in French yet"
+        );
+        let mut art = store.card_art("DOM", "250", "Plains", false, 0)?.unwrap();
+        store.localize(&mut art, &PictureSource::Gatherer, "de")?;
+        assert_eq!(art.localized, None);
+        assert_eq!(language_name("zhs"), "Chinese Simplified");
+        assert_eq!(language_name("xx"), "English");
         let offered = PictureList::offered(&PictureSource::Gatherer);
         assert_eq!(
             offered[0].1,
@@ -823,13 +888,45 @@ pub struct CardArt {
     pub link: Option<String>,
     /// What another picture source's address is built from.
     pub facts: PictureFacts,
+    /// The language to fetch the picture in first (a Scryfall code), when the player chose one
+    /// other than English and it hasn't been looked for yet; `bytes` then hold the English one.
+    pub localized: Option<String>,
 }
 
 pub enum ImageFetchError {
     /// Scryfall answered 429 Too Many Requests and must not be asked again for 30 seconds.
     RateLimited,
+    /// The address has no picture (404), as for a card never printed in a language.
+    NotFound,
     Failed(anyhow::Error),
 }
+
+/// The languages the stock client offers card pictures in, by Scryfall's codes for them.
+pub const PICTURE_LANGUAGES: [(&str, &str); 11] = [
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("ru", "Russian"),
+    ("zhs", "Chinese Simplified"),
+    ("zht", "Chinese Traditional"),
+];
+
+/// A language's name, English for a code not offered.
+pub fn language_name(code: &str) -> &'static str {
+    PICTURE_LANGUAGES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or("English", |(_, name)| name)
+}
+
+/// Scryfall's API host, which answers a printing's picture in a language with a redirect to
+/// its image host.
+const CARD_API_HOST: &str = "api.scryfall.com";
 
 struct ImportedPrinting {
     printing: Printing,
@@ -1042,6 +1139,15 @@ impl Store {
                 server TEXT PRIMARY KEY COLLATE NOCASE,
                 username TEXT NOT NULL,
                 last_used INTEGER NOT NULL
+            );
+            -- Printing faces' pictures in other languages than English; no bytes when Scryfall
+            -- has none in that language, so English is shown without asking again.
+            CREATE TABLE IF NOT EXISTS localized_pictures (
+                printing_id TEXT NOT NULL,
+                face INTEGER NOT NULL,
+                lang TEXT NOT NULL,
+                bytes BLOB,
+                PRIMARY KEY (printing_id, face, lang)
             );
             -- Pictures known only by their address, such as the stock GrabBag source's.
             CREATE TABLE IF NOT EXISTS picture_cache (
@@ -1658,7 +1764,9 @@ impl Store {
                 number: number.to_owned(),
                 name: name.to_owned(),
                 multiverse_id: None,
+                token: false,
             },
+            localized: None,
         })
     }
 
@@ -1770,7 +1878,7 @@ impl Store {
         let facts = self
             .0
             .prepare_cached(
-                "SELECT set_code, number, name, multiverse_id FROM printings WHERE id = ?",
+                "SELECT set_code, number, name, multiverse_id, token FROM printings WHERE id = ?",
             )?
             .query_row([&printing], |row| {
                 Ok(PictureFacts {
@@ -1779,6 +1887,7 @@ impl Store {
                     number: row.get(1)?,
                     name: row.get(2)?,
                     multiverse_id: row.get(3)?,
+                    token: row.get(4)?,
                 })
             })?;
         Ok(CardArt {
@@ -1787,6 +1896,7 @@ impl Store {
             bytes,
             link,
             facts,
+            localized: None,
         })
     }
 
@@ -1822,16 +1932,94 @@ impl Store {
         Ok(())
     }
 
+    /// Prepares a picture for the player's language: its kept picture in that language, or a
+    /// mark that it should be fetched in it first (`localized`). Nothing changes for English,
+    /// for a source other than Scryfall's, for tokens (the stock client fetches them in English
+    /// only), for a picture saved by hand, or when Scryfall has none in that language.
+    pub fn localize(
+        &self,
+        art: &mut CardArt,
+        source: &PictureSource,
+        language: &str,
+    ) -> Result<()> {
+        let Some(printing) = &art.printing else {
+            return Ok(());
+        };
+        if language == "en" || art.facts.token || !source.is_scryfall() || !source.provides(art) {
+            return Ok(());
+        }
+        let face = i64::try_from(art.face)?;
+        let saved: bool = self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM artwork WHERE printing_id = ? AND face = ?)",
+            )?
+            .query_row(params![printing, face], |row| row.get(0))?;
+        if saved {
+            return Ok(());
+        }
+        let kept: Option<Option<Vec<u8>>> = self
+            .0
+            .prepare_cached(
+                "SELECT bytes FROM localized_pictures
+                 WHERE printing_id = ? AND face = ? AND lang = ?",
+            )?
+            .query_row(params![printing, face, language], |row| row.get(0))
+            .optional()?;
+        match kept {
+            Some(Some(bytes)) => art.bytes = Some(bytes),
+            Some(None) => {}
+            None => art.localized = Some(language.to_owned()),
+        }
+        Ok(())
+    }
+
+    /// The picture kept for the art's printing face, saved by hand or cached, in English.
+    pub fn kept_picture(&self, art: &CardArt) -> Result<Option<Vec<u8>>> {
+        let Some(printing) = &art.printing else {
+            return Ok(None);
+        };
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT bytes FROM (
+                     SELECT bytes, 0 AS preference FROM artwork WHERE printing_id = ?1 AND face = ?2
+                     UNION ALL
+                     SELECT bytes, 1 FROM image_cache WHERE printing_id = ?1 AND face = ?2
+                 ) ORDER BY preference LIMIT 1",
+            )?
+            .query_row(params![printing, i64::try_from(art.face)?], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Keeps a picture fetched in the art's language, or that Scryfall has none in it.
+    pub fn cache_localized(&self, art: &CardArt, bytes: Option<&[u8]>) -> Result<()> {
+        let (Some(printing), Some(language)) = (&art.printing, &art.localized) else {
+            return Ok(());
+        };
+        self.0.execute(
+            "INSERT INTO localized_pictures (printing_id, face, lang, bytes) VALUES (?, ?, ?, ?)
+             ON CONFLICT (printing_id, face, lang) DO UPDATE SET bytes = excluded.bytes",
+            params![printing, i64::try_from(art.face)?, language, bytes],
+        )?;
+        Ok(())
+    }
+
     /// The pictures to download for a list and source, as the stock client's Download images
     /// builds its queue: every XMage card and token the picture index lists, those not kept yet
     /// unless `redownload`; tokens only from a token source and cards only from a card source,
     /// each only when the source has its picture; the list's sets only; basic lands only for
     /// BASIC LAND images, tokens only for TOKEN images. Also counts what is missing in all, as
-    /// the stock dialog's "Missing: N card images / M token images".
+    /// the stock dialog's "Missing: N card images / M token images". In a `language` other
+    /// than English, a card from Scryfall is missing until it is kept in that language, or
+    /// Scryfall is known to have none in it and the English one is kept.
     pub fn download_queue(
         &self,
         list: &PictureList,
         source: &PictureSource,
+        language: &str,
         redownload: bool,
     ) -> Result<DownloadQueue> {
         let sets: HashSet<&str> = xmage_sets()
@@ -1854,18 +2042,35 @@ impl Store {
                                   WHERE c.printing_id = p.id AND c.face = h.face)
                           OR EXISTS (SELECT 1 FROM artwork a
                                      WHERE a.printing_id = p.id AND a.face = h.face)
-                 END
+                 END,
+                 (SELECT l.bytes IS NOT NULL FROM localized_pictures l
+                  WHERE l.printing_id = p.id AND l.face = h.face AND l.lang = ?1),
+                 EXISTS (SELECT 1 FROM artwork a WHERE a.printing_id = p.id AND a.face = h.face)
              FROM hosted_pictures h LEFT JOIN printings p ON p.id = h.printing_id
              ORDER BY h.set_code, h.kind, h.number, h.name",
         )?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query([language])?;
         let mut queue = DownloadQueue::default();
         while let Some(row) = rows.next()? {
             let kind: String = row.get(0)?;
             let set: String = row.get(1)?;
             let name: String = row.get(3)?;
-            let kept: bool = row.get(11)?;
+            let english_kept: bool = row.get(11)?;
+            let in_language: Option<bool> = row.get(12)?;
+            let saved: bool = row.get(13)?;
             let token = kind != "card";
+            let printing: Option<String> = row.get(5)?;
+            // Fetched in the language first unless Scryfall is known to have none in it.
+            let localize = language != "en"
+                && source.is_scryfall()
+                && !token
+                && printing.is_some()
+                && !saved
+                && in_language != Some(false);
+            let kept = match (localize, in_language) {
+                (true, kept) => kept == Some(true),
+                (false, _) => english_kept,
+            };
             if kept && !redownload {
                 continue;
             }
@@ -1889,7 +2094,7 @@ impl Store {
             }
             let picture: String = row.get(4)?;
             let face: i64 = row.get(6)?;
-            let art = match row.get::<_, Option<String>>(5)? {
+            let art = match printing {
                 Some(printing) => CardArt {
                     printing: Some(printing.clone()),
                     face: usize::try_from(face).unwrap_or(0),
@@ -1901,7 +2106,9 @@ impl Store {
                         number: row.get(8)?,
                         name: row.get(9)?,
                         multiverse_id: row.get(10)?,
+                        token,
                     },
+                    localized: localize.then(|| language.to_owned()),
                 },
                 None => CardArt {
                     printing: None,
@@ -1914,7 +2121,9 @@ impl Store {
                         number: row.get(2)?,
                         name,
                         multiverse_id: None,
+                        token,
                     },
+                    localized: None,
                 },
             };
             // Only what the source has a picture of.
@@ -2454,6 +2663,29 @@ pub fn art_address(art: &CardArt, source: &PictureSource) -> Option<(String, boo
     }
 }
 
+/// The address of the picture in the art's language: Scryfall's API for the printing in that
+/// language and the source's size, as the stock client asks for it, which redirects to the
+/// image. None when the art isn't to be fetched in another language.
+pub fn localized_address(art: &CardArt, source: &PictureSource) -> Option<String> {
+    let language = art.localized.as_deref()?;
+    let size = match source {
+        PictureSource::ScryfallLarge => "large",
+        PictureSource::ScryfallNormal => "normal",
+        PictureSource::ScryfallSmall => "small",
+        _ => return None,
+    };
+    if art.facts.set.is_empty() || art.facts.number.is_empty() {
+        return None;
+    }
+    let face = if art.face > 0 { "&face=back" } else { "" };
+    Some(format!(
+        "https://{CARD_API_HOST}/cards/{}/{}/{}?format=image&version={size}{face}",
+        url_encode(&art.facts.set.to_ascii_lowercase()),
+        url_encode(&art.facts.number),
+        url_encode(language),
+    ))
+}
+
 /// The Scryfall set, collector number and face the stock client downloads for this card.
 fn picture_link(
     set: &str,
@@ -2807,6 +3039,15 @@ impl PictureSource {
         true
     }
 
+    /// Scryfall's sources, the ones that offer pictures in other languages. (The stock client
+    /// offers languages for wizards.com too, by Gatherer's language pages, which are gone.)
+    pub fn is_scryfall(&self) -> bool {
+        matches!(
+            self,
+            Self::ScryfallLarge | Self::ScryfallNormal | Self::ScryfallSmall
+        )
+    }
+
     /// wizards.com has no tokens.
     pub fn gives_tokens(&self) -> bool {
         !matches!(self, Self::Gatherer)
@@ -2867,27 +3108,30 @@ pub fn picture_address(
             format!("https://gatherer.wizards.com/Handlers/Image.ashx?multiverseid={id}&type=card")
         }),
         PictureSource::Custom(pattern) => {
-            let encode = |text: &str| -> String {
-                text.bytes()
-                    .map(|byte| match byte {
-                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                            (byte as char).to_string()
-                        }
-                        _ => format!("%{byte:02X}"),
-                    })
-                    .collect()
-            };
             let address = pattern
-                .replace("{set}", &encode(&printing.set))
-                .replace("{number}", &encode(&printing.number))
-                .replace("{name}", &encode(&printing.name))
-                .replace("{id}", &encode(&printing.id));
+                .replace("{set}", &url_encode(&printing.set))
+                .replace("{number}", &url_encode(&printing.number))
+                .replace("{name}", &url_encode(&printing.name))
+                .replace("{id}", &url_encode(&printing.id));
             address
                 .parse::<ureq::http::Uri>()
                 .is_ok_and(|uri| matches!(uri.scheme_str(), Some("http" | "https")))
                 .then_some(address)
         }
     }
+}
+
+/// Text made safe for a web address: letters, digits and `-_.~` as they are, the rest as
+/// `%XX` bytes.
+fn url_encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// What a picture address may be built from.
@@ -2898,6 +3142,7 @@ pub struct PictureFacts {
     pub number: String,
     pub name: String,
     pub multiverse_id: Option<u32>,
+    pub token: bool,
 }
 
 /// Downloads one card picture. Scryfall's image host, Gatherer and imgur are always allowed;
@@ -2906,7 +3151,8 @@ pub fn fetch_picture(link: &str, any_host: bool) -> std::result::Result<Vec<u8>,
     let allowed = link.parse::<ureq::http::Uri>().is_ok_and(|uri| {
         let https = uri.scheme_str() == Some("https");
         let host = uri.host().unwrap_or_default();
-        (https && (host == CARD_IMAGE_HOST || PICTURE_HOSTS.contains(&host)))
+        (https
+            && (host == CARD_IMAGE_HOST || host == CARD_API_HOST || PICTURE_HOSTS.contains(&host)))
             || (any_host && matches!(uri.scheme_str(), Some("http" | "https")))
     });
     if !allowed {
@@ -2929,6 +3175,7 @@ fn fetch_image_bytes(
     {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(429)) => return Err(ImageFetchError::RateLimited),
+        Err(ureq::Error::StatusCode(404)) => return Err(ImageFetchError::NotFound),
         Err(error) => {
             return Err(ImageFetchError::Failed(
                 anyhow::Error::new(error).context("downloading a card image"),
