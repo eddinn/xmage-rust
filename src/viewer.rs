@@ -528,7 +528,10 @@ impl Viewer {
                             .size(16.0)
                             .color(theme::palette().text),
                     );
-                    ui.add_space(14.0);
+                    ui.add_space(28.0);
+                    // Roomier tabs: a wide gap between them (frameless buttons have no
+                    // padding of their own, so the underline runs under the word).
+                    ui.spacing_mut().item_spacing.x = 26.0;
                     let lobby = if self.lobby.in_game() {
                         "Match"
                     } else if self.lobby.in_tournament() {
@@ -570,8 +573,8 @@ impl Viewer {
                                 .animate_value_with_time(id.with("width"), tab.width(), 0.22);
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(
-                                egui::pos2(x + 8.0, tab.bottom() + 3.0),
-                                egui::vec2((width - 16.0).max(0.0), 2.5),
+                                egui::pos2(x, tab.bottom() + 3.0),
+                                egui::vec2(width.max(0.0), 2.5),
                             ),
                             2.0_f32,
                             theme::palette().accent,
@@ -581,6 +584,9 @@ impl Viewer {
                         return;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // The buttons keep their usual padding, with room between them.
+                        ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+                        ui.spacing_mut().item_spacing.x = 12.0;
                         let button = if self.count == 0 {
                             "Download catalogue"
                         } else {
@@ -656,8 +662,11 @@ impl Viewer {
                             ui.spinner();
                         } else if self.count > 0 {
                             ui.label(
-                                RichText::new(format!("{} local printings", self.count))
-                                    .color(theme::palette().muted),
+                                RichText::new(format!(
+                                    "{} local printings",
+                                    picture_download::grouped(self.count)
+                                ))
+                                .color(theme::palette().muted),
                             );
                         }
                     });
