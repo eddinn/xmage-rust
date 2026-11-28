@@ -805,7 +805,10 @@ mod tests {
         let all = pool_sets();
         assert!(all.len() > 150, "XMage's sets with boosters: {}", all.len());
         assert!(all.iter().any(|(code, _)| code == "DOM"));
-        assert!(!all.iter().any(|(code, _)| code == "MDC"), "a Commander set has no boosters");
+        assert!(
+            !all.iter().any(|(code, _)| code == "MDC"),
+            "a Commander set has no boosters"
+        );
         let options = |pool, seats, sets: usize| TournamentOptions {
             mode: TournamentMode {
                 name: "Random".into(),
