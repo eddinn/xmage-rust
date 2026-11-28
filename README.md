@@ -160,7 +160,7 @@ Cards after an empty line, or under a Sideboard, Commander or Companion heading,
 
 **Export** copies the deck for MTG Arena or as MTGO text in one click, or as XMage `.dck`. **To a file…** saves it as `.dck`, MTGO `.txt` or Arena `.mtga`, chosen by the file name's extension, and the dialog asks before replacing a file.
 
-**Lands…** adds basic lands from a set of your choice, defaulting to the set your basics already come from. **Suggest lands** fills the deck to the chosen size (60 by default) the way the stock client does: by the coloured mana symbols of your spells, with hybrid symbols split between your colours, less the colours your other lands make.
+**Test hand…** deals a sample opening hand of seven from the shuffled main deck as card pictures; **Draw a card** adds the next one, and **Mulligan** deals seven again and asks you to click a card per mulligan to put on the bottom, as the London mulligan does. **Lands…** adds basic lands from a set of your choice, defaulting to the set your basics already come from. **Suggest lands** fills the deck to the chosen size (60 by default) the way the stock client does: by the coloured mana symbols of your spells, with hybrid symbols split between your colours, less the colours your other lands make.
 
 **Generate…** makes a random deck as the stock client's generator does: choose colours, a size of 40, 60 or 100, a format the cards must be legal in, singleton, artifacts, non-basic lands or colourless cards, a low, average or high mana curve, and the share of creatures, other spells and lands (38, 21 and 41 % by default). It opens as a new deck to look over and save.
 

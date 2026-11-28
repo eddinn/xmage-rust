@@ -66,6 +66,66 @@ enum Dialog {
     List(String),
     Lands(LandsDialog),
     Generate(Box<GenerateDialog>),
+    TestHand(Box<TestHand>),
+}
+
+/// A sample opening hand from the main deck, as deck-building sites deal one: seven cards
+/// from a shuffled deck, more on request, and the London mulligan, which deals seven again and
+/// puts one card per mulligan on the bottom.
+struct TestHand {
+    library: Vec<Entry>,
+    hand: Vec<Entry>,
+    mulligans: usize,
+    /// Cards still to put on the bottom for this mulligan.
+    to_bottom: usize,
+    random: deck_generator::Random,
+}
+
+impl TestHand {
+    fn new(deck: &Deck) -> Self {
+        let mut hand = Self {
+            library: Vec::new(),
+            hand: Vec::new(),
+            mulligans: 0,
+            to_bottom: 0,
+            random: deck_generator::Random::from_clock(),
+        };
+        hand.deal(deck, 0);
+        hand
+    }
+
+    /// Shuffles the whole main deck and deals seven, with `mulligans` to put back.
+    fn deal(&mut self, deck: &Deck, mulligans: usize) {
+        let mut library: Vec<Entry> = deck
+            .section(Zone::Main)
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                std::iter::repeat_n(
+                    Entry {
+                        quantity: 1,
+                        ..entry.clone()
+                    },
+                    usize::from(entry.quantity),
+                )
+            })
+            .collect();
+        for index in (1..library.len()).rev() {
+            let other = self.random.below(index + 1);
+            library.swap(index, other);
+        }
+        let seven = library.len().min(7);
+        self.hand = library.drain(..seven).collect();
+        self.library = library;
+        self.mulligans = mulligans;
+        self.to_bottom = mulligans.min(self.hand.len());
+    }
+
+    fn draw(&mut self) {
+        if !self.library.is_empty() {
+            self.hand.push(self.library.remove(0));
+        }
+    }
 }
 
 /// The stock deck generator's choices: colours, size, format, and its options.
@@ -645,6 +705,16 @@ impl Editor {
                     Ok(dialog) => self.dialog = Some(Dialog::Lands(dialog)),
                     Err(error) => self.report(error),
                 }
+            }
+            if ui
+                .add_enabled(
+                    self.deck.section(Zone::Main).total() > 0,
+                    egui::Button::new("Test hand…"),
+                )
+                .on_hover_text("Deal a sample opening hand from the main deck.")
+                .clicked()
+            {
+                self.dialog = Some(Dialog::TestHand(Box::new(TestHand::new(&self.deck))));
             }
             if ui
                 .button("Generate…")
@@ -1326,7 +1396,7 @@ impl Editor {
         });
     }
 
-    pub fn show_dialog(&mut self, context: &egui::Context, store: &Store) {
+    pub fn show_dialog(&mut self, context: &egui::Context, store: &Store, images: &mut CardImages) {
         if let Some((action, pending)) = &self.file {
             match pending.answer() {
                 Answer::Waiting => {}
@@ -1370,6 +1440,104 @@ impl Editor {
             Dialog::List(text) => self.list_dialog(context, store, text),
             Dialog::Lands(lands) => self.show_lands(context, store, lands),
             Dialog::Generate(dialog) => self.show_generate(context, store, *dialog),
+            Dialog::TestHand(hand) => self.show_test_hand(context, images, *hand),
+        }
+    }
+
+    /// The sample hand as card pictures, with a new hand, a card drawn, or a mulligan.
+    fn show_test_hand(
+        &mut self,
+        context: &egui::Context,
+        images: &mut CardImages,
+        mut hand: TestHand,
+    ) {
+        const WIDTH: f32 = 140.0;
+        let mut close = false;
+        egui::Modal::new(egui::Id::new("deck-test-hand")).show(context, |ui| {
+            ui.set_width((WIDTH + 8.0) * 7.0);
+            ui.heading("Test hand");
+            let status = if hand.to_bottom > 0 {
+                format!(
+                    "Mulligan {}: click {} card{} to put on the bottom.",
+                    hand.mulligans,
+                    hand.to_bottom,
+                    if hand.to_bottom == 1 { "" } else { "s" }
+                )
+            } else {
+                format!(
+                    "{} in hand, {} left in the library{}.",
+                    hand.hand.len(),
+                    hand.library.len(),
+                    if hand.mulligans > 0 {
+                        format!(", after {} mulligan{}", hand.mulligans, if hand.mulligans == 1 { "" } else { "s" })
+                    } else {
+                        String::new()
+                    }
+                )
+            };
+            ui.weak(status);
+            ui.add_space(6.0);
+            let mut bottom = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                for (index, entry) in hand.hand.iter().enumerate() {
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(WIDTH, WIDTH * crate::board::CARD_ASPECT),
+                        if hand.to_bottom > 0 {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    crate::board::printing_picture(
+                        ui,
+                        rect,
+                        &entry.name,
+                        (&entry.set_code, &entry.number, false),
+                        images,
+                    );
+                    if hand.to_bottom > 0 && response.hovered() {
+                        ui.painter().rect_stroke(
+                            rect.expand(2.0),
+                            WIDTH * 0.05,
+                            egui::Stroke::new(2.0_f32, theme::palette().accent),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    if response.on_hover_text(&entry.name).clicked() {
+                        bottom = Some(index);
+                    }
+                }
+            });
+            if let Some(index) = bottom {
+                let card = hand.hand.remove(index);
+                hand.library.push(card);
+                hand.to_bottom -= 1;
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("New hand").clicked() {
+                    hand.deal(&self.deck, 0);
+                }
+                if ui
+                    .add_enabled(hand.to_bottom == 0 && !hand.library.is_empty(), egui::Button::new("Draw a card"))
+                    .clicked()
+                {
+                    hand.draw();
+                }
+                if ui
+                    .add_enabled(hand.mulligans < 6, egui::Button::new("Mulligan"))
+                    .on_hover_text("The London mulligan: seven new cards, then one per mulligan on the bottom.")
+                    .clicked()
+                {
+                    let mulligans = hand.mulligans + 1;
+                    hand.deal(&self.deck, mulligans);
+                }
+                close = ui.button("Close").clicked();
+            });
+        });
+        if !close && !context.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.dialog = Some(Dialog::TestHand(Box::new(hand)));
         }
     }
 
@@ -2265,4 +2433,28 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
         }
     }
     Ok(missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_hand_deals_seven_and_mulligans_the_london_way() {
+        let deck = Deck::parse(
+            "NAME:Test\n20 [M21:263] Island\n20 [M21:59] Opt\nSB: 2 [M21:1] Spare\n",
+            "test",
+        )
+        .unwrap();
+        let mut hand = TestHand::new(&deck);
+        assert_eq!(hand.hand.len(), 7);
+        assert_eq!(hand.library.len(), 33, "the sideboard stays out");
+        assert!(hand.hand.iter().all(|card| card.quantity == 1));
+        hand.draw();
+        assert_eq!((hand.hand.len(), hand.library.len()), (8, 32));
+        hand.deal(&deck, 2);
+        assert_eq!(hand.hand.len(), 7, "a mulligan deals seven again");
+        assert_eq!(hand.to_bottom, 2, "and puts two on the bottom");
+        assert_eq!(hand.library.len(), 33);
+    }
 }

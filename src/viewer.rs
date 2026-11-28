@@ -1162,7 +1162,8 @@ impl eframe::App for Viewer {
                         }
                     });
             });
-        self.deck_editor.show_dialog(context, &self.store);
+        self.deck_editor
+            .show_dialog(context, &self.store, &mut self.images);
         self.lobby.show_dialog(context, &self.store);
         native_file::show(context, frame);
     }
