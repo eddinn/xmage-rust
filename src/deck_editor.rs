@@ -1089,8 +1089,14 @@ impl Editor {
         let mut edit: Option<(usize, i32)> = None;
         let mut moved = None;
         let mut cover = None;
+        // The wheel scrolls the page down to the sideboard, not the columns sideways; the
+        // scroll bar and a drag move the columns.
         egui::ScrollArea::horizontal()
             .id_salt("deck-cards")
+            .scroll_source(egui::scroll_area::ScrollSource {
+                mouse_wheel: false,
+                ..egui::scroll_area::ScrollSource::ALL
+            })
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     for (column, indices) in columns.iter().enumerate() {
