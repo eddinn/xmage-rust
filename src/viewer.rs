@@ -436,6 +436,7 @@ impl Viewer {
         self.job = None;
         match result? {
             Completed::Synced(imported, hosted) => {
+                self.images.icons.retry_missing();
                 self.count = self.store.count()?;
                 self.filters_ready = self.store.has_card_rules()?;
                 self.sets = self.store.sets_newest_first()?;
@@ -579,6 +580,8 @@ impl Viewer {
                                 "Downloading catalogue",
                                 move |mut store| {
                                     let imported = store.sync_from(&address)?;
+                                    // Set symbols are a nicety: a refresh stands without them.
+                                    let _ = store.sync_set_icons();
                                     let hosted = store
                                         .sync_hosted_pictures()
                                         .map_err(|error| format!("{error:#}"));
@@ -663,7 +666,13 @@ impl Viewer {
                     ui.selectable_value(&mut self.filter.kind, KindFilter::Cards, "Cards");
                     ui.selectable_value(&mut self.filter.kind, KindFilter::Tokens, "Tokens");
                 });
-                search_filters(ui, &mut self.filter, self.filters_ready, &self.sets);
+                search_filters(
+                    ui,
+                    &mut self.filter,
+                    self.filters_ready,
+                    &self.sets,
+                    (&mut self.images.icons, &self.store),
+                );
                 if search.changed() || self.filter != previous_filter {
                     self.page = 0;
                     if let Err(error) = self.refresh_search() {
@@ -728,6 +737,18 @@ impl Viewer {
                                 .wrap()
                                 .min_size(Vec2::new(ui.available_width(), 43.0));
                             let response = ui.add(button);
+                            // The set's symbol at the row's right, coloured by rarity.
+                            let icon = egui::Rect::from_center_size(
+                                egui::pos2(response.rect.right() - 16.0, response.rect.center().y),
+                                Vec2::splat(18.0),
+                            );
+                            self.images.icons.paint(
+                                ui,
+                                icon,
+                                &self.store,
+                                &printing.set_code,
+                                Some(&printing.number),
+                            );
                             // In the deck editor, a double-click adds a copy as a click does in
                             // MTG Arena's collection, and a right-click offers either section.
                             if decks && !printing.token {
@@ -888,16 +909,25 @@ impl Viewer {
         };
         let face = &card.faces[card.face_index];
         ui.label(RichText::new(&face.name).size(26.0).strong());
-        ui.label(
-            RichText::new(format!(
-                "{} · {} #{}{}",
-                card.printing.set_name,
-                card.printing.set_code.to_uppercase(),
-                card.printing.number,
-                if card.printing.token { " · Token" } else { "" },
-            ))
-            .color(theme::palette().muted),
-        );
+        ui.horizontal(|ui| {
+            self.images.icons.show(
+                ui,
+                &self.store,
+                &card.printing.set_code,
+                Some(&card.printing.number),
+                18.0,
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} · {} #{}{}",
+                    card.printing.set_name,
+                    card.printing.set_code.to_uppercase(),
+                    card.printing.number,
+                    if card.printing.token { " · Token" } else { "" },
+                ))
+                .color(theme::palette().muted),
+            );
+        });
         let mut new_face = card.face_index;
         if card.faces.len() > 1 {
             ui.add_space(5.0);
@@ -1023,6 +1053,7 @@ fn search_filters(
     filter: &mut SearchFilter,
     ready: bool,
     sets: &[(String, String)],
+    (icons, store): (&mut crate::set_icons::SetIcons, &Store),
 ) {
     let title = if filter.narrows() {
         "Filters · on"
@@ -1072,7 +1103,10 @@ fn search_filters(
                             || name.to_lowercase().contains(&needle)
                     }) {
                         let value = Some(code.to_lowercase());
-                        ui.selectable_value(&mut filter.set, value, format!("{name} ({code})"));
+                        ui.horizontal(|ui| {
+                            icons.show(ui, store, code, None, 16.0);
+                            ui.selectable_value(&mut filter.set, value, format!("{name} ({code})"));
+                        });
                     }
                     if filter.set != before {
                         find.clear();

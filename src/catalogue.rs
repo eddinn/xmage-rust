@@ -16,6 +16,11 @@ use crate::deck::{Deck, Entry, xmage_card_name};
 use crate::game::GamePreferences;
 
 const BULK_ENDPOINT: &str = "https://api.scryfall.com/bulk-data/default_cards";
+/// Scryfall's list of sets, with each set's symbol as an SVG.
+const SETS_ENDPOINT: &str = "https://api.scryfall.com/sets";
+/// Scryfall's host for set symbols; nothing else is fetched for them.
+const SET_ICON_HOST: &str = "svgs.scryfall.io";
+const MAX_SET_ICON_BYTES: usize = 512 * 1024;
 /// The picture index built by `tools/picture-links/build-index.py` and hosted on web1.
 const HOSTED_PICTURES: &str = "https://mtg.eddinn.net/xmage-rust/xmage-pictures.tsv.gz";
 const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
@@ -1043,6 +1048,12 @@ impl Store {
                 address TEXT PRIMARY KEY,
                 bytes BLOB NOT NULL
             );
+            -- Each set's symbol: Scryfall's address for it, and the SVG once fetched.
+            CREATE TABLE IF NOT EXISTS set_icons (
+                set_code TEXT PRIMARY KEY,
+                uri TEXT NOT NULL,
+                svg BLOB
+            );
             -- The picture index hosted at mtg.eddinn.net: XMage's cards and tokens with the
             -- address of their pictures, refreshed with the catalogue.
             CREATE TABLE IF NOT EXISTS hosted_pictures (
@@ -2036,6 +2047,79 @@ impl Store {
         }
     }
 
+    /// Keeps the address of each set's symbol from Scryfall's list of sets. A symbol already
+    /// fetched stays unless its address changed. Returns how many sets have one.
+    pub fn sync_set_icons(&mut self) -> Result<usize> {
+        #[derive(Deserialize)]
+        struct SetList {
+            data: Vec<SetEntry>,
+        }
+        #[derive(Deserialize)]
+        struct SetEntry {
+            code: String,
+            #[serde(default)]
+            icon_svg_uri: Option<String>,
+        }
+        let response = http(Duration::from_secs(60), true)
+            .get(SETS_ENDPOINT)
+            .header("Accept", "application/json")
+            .call()
+            .context("downloading Scryfall's list of sets")?;
+        let sets: SetList =
+            serde_json::from_reader(response.into_body().into_reader().take(16 * 1024 * 1024))
+                .context("reading Scryfall's list of sets")?;
+        let transaction = self.0.transaction()?;
+        let mut count = 0;
+        {
+            let mut keep = transaction.prepare(
+                "INSERT INTO set_icons (set_code, uri, svg) VALUES (?1, ?2, NULL)
+                 ON CONFLICT (set_code) DO UPDATE SET uri = excluded.uri,
+                     svg = CASE WHEN set_icons.uri = excluded.uri THEN set_icons.svg END",
+            )?;
+            for set in sets.data {
+                let Some(uri) = set.icon_svg_uri.filter(|uri| is_set_icon_link(uri)) else {
+                    continue;
+                };
+                keep.execute(params![set.code.to_ascii_lowercase(), uri])?;
+                count += 1;
+            }
+        }
+        transaction.commit()?;
+        Ok(count)
+    }
+
+    /// A set's symbol: its address, and the SVG when fetched before. None for a set without
+    /// one, or before Refresh catalogue fetched the list.
+    pub fn set_icon(&self, set: &str) -> Result<Option<(String, Option<Vec<u8>>)>> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT uri, svg FROM set_icons WHERE set_code = ?")?
+            .query_row([set.to_ascii_lowercase()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?)
+    }
+
+    pub fn cache_set_icon(&self, set: &str, svg: &[u8]) -> Result<()> {
+        self.0.execute(
+            "UPDATE set_icons SET svg = ? WHERE set_code = ?",
+            params![svg, set.to_ascii_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    /// The rarity of the printing with this set and collector number, as Scryfall writes it
+    /// (common, uncommon, rare, mythic, special, bonus).
+    pub fn rarity_of(&self, set: &str, number: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT rarity FROM printings WHERE set_code = ? AND number = ? LIMIT 1",
+            )?
+            .query_row(params![set.to_ascii_lowercase(), number], |row| row.get(0))
+            .optional()?)
+    }
+
     /// Fetches the picture index hosted at mtg.eddinn.net and keeps it, replacing the last one.
     /// Returns how many pictures it lists.
     pub fn sync_hosted_pictures(&mut self) -> Result<usize> {
@@ -2484,6 +2568,39 @@ fn http(timeout: Duration, https_only: bool) -> ureq::Agent {
 fn is_card_image_link(link: &str) -> bool {
     link.parse::<ureq::http::Uri>()
         .is_ok_and(|uri| uri.scheme_str() == Some("https") && uri.host() == Some(CARD_IMAGE_HOST))
+}
+
+fn is_set_icon_link(link: &str) -> bool {
+    link.parse::<ureq::http::Uri>()
+        .is_ok_and(|uri| uri.scheme_str() == Some("https") && uri.host() == Some(SET_ICON_HOST))
+}
+
+/// Downloads a set symbol, an SVG, from Scryfall's symbol host.
+pub fn fetch_set_icon(link: &str) -> Result<Vec<u8>> {
+    ensure!(
+        is_set_icon_link(link),
+        "set symbols are only fetched over HTTPS from {SET_ICON_HOST}"
+    );
+    let response = http(Duration::from_secs(20), true)
+        .get(link)
+        .header("Accept", "image/svg+xml")
+        .call()
+        .context("downloading a set symbol")?;
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take((MAX_SET_ICON_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= MAX_SET_ICON_BYTES,
+        "the set symbol is too large"
+    );
+    ensure!(
+        String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).contains("<svg"),
+        "the set symbol is not an SVG"
+    );
+    Ok(bytes)
 }
 
 /// Where card pictures come from, as the stock client's download sources offer them:

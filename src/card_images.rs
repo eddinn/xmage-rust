@@ -102,6 +102,8 @@ impl Wanted {
 }
 
 pub struct CardImages {
+    /// Set symbols, loaded beside the pictures.
+    pub icons: crate::set_icons::SetIcons,
     directory: PathBuf,
     worker: Option<(Sender<ArtKey>, Receiver<Finished>)>,
     slots: HashMap<ArtKey, Slot>,
@@ -112,6 +114,7 @@ pub struct CardImages {
 impl CardImages {
     pub fn new(directory: PathBuf) -> Self {
         Self {
+            icons: crate::set_icons::SetIcons::new(directory.clone()),
             directory,
             worker: None,
             slots: HashMap::new(),
@@ -123,6 +126,7 @@ impl CardImages {
     /// Starts the worker on the first frame and uploads the images it finished. Call once
     /// per frame.
     pub fn poll(&mut self, context: &egui::Context) {
+        self.icons.poll(context);
         self.frame += 1;
         if let Ok(mut wanted) = self.wanted.lock() {
             wanted.frame = self.frame;

@@ -1380,6 +1380,9 @@ impl Editor {
                         );
                     }
                     ui.horizontal(|ui| {
+                        images
+                            .icons
+                            .show(ui, store, &entry.set_code, Some(&entry.number), 16.0);
                         ui.weak(format!("{} #{}", entry.set_code, entry.number));
                         let mut quantity = entry.quantity;
                         if ui

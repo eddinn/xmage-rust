@@ -32,6 +32,7 @@ mod native_file;
 mod picture_download;
 mod popular_decks;
 mod preferences_ui;
+mod set_icons;
 mod sounds;
 mod theme;
 mod tournament;

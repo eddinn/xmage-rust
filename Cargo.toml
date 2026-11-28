@@ -12,6 +12,8 @@ anyhow = "1"
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Set symbols are Scryfall SVGs; plain shapes, so no text or font support.
+resvg = { version = "0.45", default-features = false }
 # The system's own open and save dialogs.
 rfd = "0.18.0"
 # Waits for a file dialog's answer on a worker thread.
