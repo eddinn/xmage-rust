@@ -75,32 +75,47 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
     let launch = launch.unwrap_or(Launch::Viewer);
     // Where the files are: --data-dir keeps everything in one folder, as before; else the
     // pointer file says, and the window's first start asks.
+    use crate::locations::{self, Found};
     let directory = match directory {
         Some(directory) => {
-            crate::locations::set_home(&directory);
-            directory
+            // A portable layout given by its folder keeps its layout.
+            let (home, catalogue) = locations::data_dir(&directory);
+            locations::set_home(&home);
+            catalogue
         }
-        None => match crate::locations::find()? {
-            crate::locations::Found::Pointer { home, catalogue } => {
-                crate::locations::set_home(&home);
+        None => match locations::find()? {
+            Found::Pointer { home, catalogue } => {
+                locations::set_home(&home);
                 catalogue
             }
             found if matches!(launch, Launch::Viewer) => {
-                let existing = match found {
-                    crate::locations::Found::OneFolder(folder) => Some(folder),
-                    _ => None,
+                let (existing, missing) = match found {
+                    Found::OneFolder(folder) => (Some(folder), None),
+                    Found::Missing { catalogue, .. } => (None, Some(catalogue)),
+                    _ => (None, None),
                 };
-                return run(Start::Setup(existing), start_in_lobby, invite);
+                return run(Start::Setup(existing, missing), start_in_lobby, invite);
             }
-            // A terminal command before any first start uses the user's folder.
-            crate::locations::Found::OneFolder(folder) => {
-                crate::locations::set_home(&folder);
+            Found::Missing { catalogue, .. } => {
+                bail!(
+                    "the catalogue isn't in {} now; start the client to choose another place",
+                    catalogue.display()
+                )
+            }
+            Found::OneFolder(folder) => {
+                locations::set_home(&folder);
                 folder
             }
-            crate::locations::Found::Nothing => {
-                let folder = crate::locations::user_folder()?;
-                crate::locations::set_home(&folder);
-                folder
+            // A terminal command before any first start makes the default layout.
+            Found::Nothing => {
+                let home = locations::program_folder()
+                    .filter(|folder| locations::writable(folder))
+                    .map_or_else(locations::user_folder, Ok)?;
+                let chosen = crate::setup_ui::Chosen {
+                    layout: locations::Layout::under(&home),
+                    move_from: None,
+                };
+                crate::setup_ui::apply(&chosen)?
             }
         },
     };
@@ -117,8 +132,9 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
 /// How the window starts: with the catalogue open, or with the first start's question.
 enum Start {
     Ready(PathBuf, Store),
-    /// The first start; an install from before is in this folder.
-    Setup(Option<PathBuf>),
+    /// The first start; an install from before is in this folder, or a pointer's catalogue
+    /// is missing from this one.
+    Setup(Option<PathBuf>, Option<PathBuf>),
 }
 
 /// The window: the first start's question until it is answered, then the client.
@@ -148,7 +164,7 @@ impl eframe::App for Shell {
             return;
         };
         if let Some(job) = working {
-            let (chosen, receiver) = &**job;
+            let (_, receiver) = &**job;
             match receiver.try_recv() {
                 Err(TryRecvError::Empty) => {
                     egui::CentralPanel::default().show(context, |ui| {
@@ -172,7 +188,6 @@ impl eframe::App for Shell {
                 }
                 Ok(Ok(directory)) => {
                     let opened = Store::open(&directory).and_then(|store| {
-                        crate::setup_ui::keep_folders(&store, &chosen.layout)?;
                         let mut viewer = Viewer::new(directory, store, *start_in_lobby)?;
                         viewer.started(context, invite.take());
                         Ok(viewer)
@@ -220,8 +235,8 @@ fn run(start: Start, start_in_lobby: bool, invite: Option<crate::invite::Invite>
         Start::Ready(directory, store) => {
             Shell::Main(Box::new(Viewer::new(directory, store, start_in_lobby)?))
         }
-        Start::Setup(existing) => Shell::Setup {
-            screen: Box::new(crate::setup_ui::SetupScreen::new(existing)),
+        Start::Setup(existing, missing) => Shell::Setup {
+            screen: Box::new(crate::setup_ui::SetupScreen::new(existing, missing)),
             start_in_lobby,
             invite: None,
             working: None,

@@ -91,6 +91,12 @@ pub fn hand_off(invite: &Invite) -> bool {
     BufReader::new(stream).read_line(&mut answer).is_ok() && answer.trim() == TAKEN
 }
 
+/// Whether a client already runs on this computer: one takes invite links on the port.
+pub fn listening() -> bool {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+    TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok()
+}
+
 /// Takes links from clients started after this one, until the client ends; none when another
 /// program holds the port, as when another client already runs.
 pub fn listen(context: egui::Context) -> Option<Receiver<Invite>> {

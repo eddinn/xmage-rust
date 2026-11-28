@@ -23,6 +23,10 @@ enum Home {
 pub struct SetupScreen {
     /// An install from before, in this folder.
     existing: Option<PathBuf>,
+    /// A catalogue a pointer named that isn't there now.
+    missing: Option<PathBuf>,
+    /// Whether the client may write beside the program, probed once.
+    program_writable: bool,
     home: Home,
     /// The chosen folder for Other.
     other: Option<PathBuf>,
@@ -41,26 +45,27 @@ pub struct Chosen {
 }
 
 impl SetupScreen {
-    pub fn new(existing: Option<PathBuf>) -> Self {
+    pub fn new(existing: Option<PathBuf>, missing: Option<PathBuf>) -> Self {
+        let program_writable = locations::program_folder()
+            .as_deref()
+            .is_some_and(locations::writable);
         let (home, layout) = match &existing {
             Some(folder) => (
                 Home::Keep,
                 existing_layout(folder, Layout::one_folder(folder)),
             ),
-            None => {
-                match locations::program_folder().filter(|folder| locations::writable(folder)) {
-                    Some(folder) => (Home::Program, Layout::under(&folder)),
-                    None => (
-                        Home::User,
-                        Layout::under(
-                            &locations::user_folder().unwrap_or_else(|_| PathBuf::from(".")),
-                        ),
-                    ),
-                }
-            }
+            None => match locations::program_folder().filter(|_| program_writable) {
+                Some(folder) => (Home::Program, Layout::under(&folder)),
+                None => (
+                    Home::User,
+                    Layout::under(&locations::user_folder().unwrap_or_else(|_| PathBuf::from("."))),
+                ),
+            },
         };
         Self {
             existing,
+            missing,
+            program_writable,
             home,
             other: None,
             layout,
@@ -106,6 +111,18 @@ impl SetupScreen {
                     ui.set_max_width(760.0);
                     ui.heading("Welcome to XMage Rust");
                     ui.add_space(6.0);
+                    if let Some(missing) = &self.missing {
+                        ui.colored_label(
+                            theme::palette().warning,
+                            format!(
+                                "The catalogue was in {} and isn't there now: a drive \
+                                 unplugged, or the folder moved without it. Plug the drive \
+                                 in and start again, or choose where to begin anew.",
+                                missing.display()
+                            ),
+                        );
+                        ui.add_space(6.0);
+                    }
                     ui.label(if self.existing.is_some() {
                         "This version keeps its files in folders of their own, which you can \
                          place anywhere. Your files are where they were; keep them there, or \
@@ -154,7 +171,7 @@ impl SetupScreen {
 
     fn home_choices(&mut self, ui: &mut egui::Ui) {
         let program = locations::program_folder();
-        let program_writable = program.as_deref().is_some_and(locations::writable);
+        let program_writable = self.program_writable;
         let mut choices: Vec<(Home, String, Option<String>)> = Vec::new();
         if let Some(existing) = &self.existing {
             choices.push((
@@ -267,16 +284,20 @@ impl SetupScreen {
 }
 
 /// A layout for an install from before: its pictures stay in a folder of their own when it has
-/// one (chosen under Preferences), wherever the rest goes.
+/// one (chosen under Preferences) and that folder is there now, wherever the rest goes.
 fn existing_layout(existing: &std::path::Path, mut layout: Layout) -> Layout {
-    if let Some(folder) = crate::catalogue::peek_picture_folder(existing) {
+    if let Some(folder) =
+        crate::catalogue::peek_picture_folder(existing).filter(|folder| folder.is_dir())
+    {
         layout.pictures = folder;
     }
     layout
 }
 
-/// Makes the chosen folders, moves an install from before into them and writes the pointer
-/// file. Returns the catalogue's folder.
+/// Makes the chosen folders, moves an install from before into them, opens the catalogue there
+/// and keeps the folders in it, and only then writes the pointer file: a failure on the way
+/// puts moved files back and leaves no pointer, so the next start asks again. Returns the
+/// catalogue's folder.
 pub fn apply(chosen: &Chosen) -> anyhow::Result<PathBuf> {
     let layout = &chosen.layout;
     anyhow::ensure!(
@@ -287,12 +308,23 @@ pub fn apply(chosen: &Chosen) -> anyhow::Result<PathBuf> {
     if let Some(old) = &chosen.move_from {
         locations::move_one_folder(old, layout)?;
     }
-    for place in Place::ALL {
-        std::fs::create_dir_all(layout.folder(place))?;
+    let opened = (|| -> anyhow::Result<()> {
+        for place in Place::ALL {
+            std::fs::create_dir_all(layout.folder(place))?;
+        }
+        locations::set_home(&layout.home);
+        crate::catalogue::use_pictures_in(&layout.catalogue, &layout.pictures);
+        let store = crate::catalogue::Store::open(&layout.catalogue)?;
+        keep_folders(&store, layout)?;
+        drop(store);
+        locations::write_pointer(layout)
+    })();
+    if let Err(error) = opened {
+        if let Some(old) = &chosen.move_from {
+            locations::move_back(old, layout);
+        }
+        return Err(error);
     }
-    locations::write_pointer(layout)?;
-    locations::set_home(&layout.home);
-    crate::catalogue::use_pictures_in(&layout.catalogue, &layout.pictures);
     Ok(layout.catalogue.clone())
 }
 

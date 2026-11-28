@@ -13,7 +13,6 @@
 //! pointer's folder when it lies under it, so a portable folder still works when moved.
 //! `--data-dir` bypasses all of this and keeps everything in one folder, as before.
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -21,8 +20,9 @@ use serde::{Deserialize, Serialize};
 /// The pointer file's name.
 pub const POINTER: &str = "xmage-rust.json";
 
-/// The folder relative paths are kept against: the pointer file's, or `--data-dir`.
-static HOME: OnceLock<PathBuf> = OnceLock::new();
+/// The folder relative paths are kept against: the pointer file's, or `--data-dir`. Set at
+/// start, and again when a first start's retry chooses another place.
+static HOME: std::sync::RwLock<Option<&'static Path>> = std::sync::RwLock::new(None);
 
 /// The folders the client makes, by their setting in the catalogue (all but the catalogue's
 /// own, which the pointer file names).
@@ -154,14 +154,20 @@ pub fn remembered(place: Place) -> Option<PathBuf> {
         .map(|(_, folder)| folder.clone())
 }
 
-/// Sets the folder relative paths are kept against, once at start.
+/// Sets the folder relative paths are kept against.
 pub fn set_home(home: &Path) {
-    let _ = HOME.set(home.to_owned());
+    // Leaked once a run or so (a retry of the first start may set it again): a few bytes.
+    let home: &'static Path = Box::leak(home.to_path_buf().into_boxed_path());
+    *HOME
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(home);
 }
 
 /// The folder relative paths are kept against.
 pub fn home() -> Option<&'static Path> {
-    HOME.get().map(PathBuf::as_path)
+    *HOME
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A kept path made whole: a relative one is under the home folder.
@@ -183,13 +189,16 @@ pub fn to_kept(path: &Path) -> String {
 }
 
 /// The program's own folder, where a portable install keeps its files; none inside a macOS
-/// app bundle, which mustn't be written into.
+/// app bundle (`….app/Contents/MacOS`), which mustn't be written into.
 pub fn program_folder() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
     let folder = program.parent()?.to_owned();
-    let in_bundle = folder
-        .components()
-        .any(|part| part.as_os_str().to_string_lossy().ends_with(".app"));
+    let in_bundle = cfg!(target_os = "macos")
+        && folder.ends_with("Contents/MacOS")
+        && folder
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|bundle| bundle.extension().is_some_and(|ext| ext == "app"));
     (!in_bundle).then_some(folder)
 }
 
@@ -199,14 +208,27 @@ pub fn user_folder() -> Result<PathBuf> {
     crate::catalogue::default_directory()
 }
 
-/// Whether the client may make files in `folder` (made if missing).
+/// Whether the client may make files in `folder` (made if missing): a file of its own is
+/// made there, exclusively, and removed.
 pub fn writable(folder: &Path) -> bool {
     if std::fs::create_dir_all(folder).is_err() {
         return false;
     }
-    let probe = folder.join(format!(".xmage-rust-write-test-{}", std::process::id()));
-    let made = std::fs::write(&probe, b"").is_ok();
-    let _ = std::fs::remove_file(&probe);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let probe = folder.join(format!(
+        ".xmage-rust-write-test-{}-{nanos}",
+        std::process::id()
+    ));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    if made {
+        let _ = std::fs::remove_file(&probe);
+    }
     made
 }
 
@@ -214,10 +236,33 @@ pub fn writable(folder: &Path) -> bool {
 pub enum Found {
     /// A pointer file: the catalogue's folder, and the folder it lies in.
     Pointer { home: PathBuf, catalogue: PathBuf },
+    /// A pointer whose catalogue isn't there (a drive unplugged, a folder copied without it).
+    Missing { catalogue: PathBuf },
     /// An install from before the pointer file, everything in this folder.
     OneFolder(PathBuf),
     /// Nothing yet: a first start.
     Nothing,
+}
+
+/// The catalogue folder a pointer file in `folder` names; none without a readable one.
+pub fn pointer_in(folder: &Path) -> Option<PathBuf> {
+    let file = folder.join(POINTER);
+    let text = std::fs::read_to_string(&file).ok()?;
+    match serde_json::from_str::<Pointer>(&text) {
+        Ok(pointer) => {
+            let catalogue = PathBuf::from(&pointer.catalogue);
+            Some(if catalogue.is_relative() {
+                folder.join(catalogue)
+            } else {
+                catalogue
+            })
+        }
+        // An unreadable pointer is passed over, as if it weren't there.
+        Err(error) => {
+            eprintln!("Passing over {}: {error}", file.display());
+            None
+        }
+    }
 }
 
 /// Looks for the client's files: a pointer beside the program, then one in the user's folder,
@@ -225,19 +270,14 @@ pub enum Found {
 pub fn find() -> Result<Found> {
     let user = user_folder()?;
     for folder in program_folder().into_iter().chain(Some(user.clone())) {
-        let file = folder.join(POINTER);
-        if let Ok(text) = std::fs::read_to_string(&file) {
-            let pointer: Pointer = serde_json::from_str(&text)
-                .with_context(|| format!("reading {}", file.display()))?;
-            let catalogue = PathBuf::from(&pointer.catalogue);
-            let catalogue = if catalogue.is_relative() {
-                folder.join(catalogue)
+        if let Some(catalogue) = pointer_in(&folder) {
+            return Ok(if catalogue.join("catalogue.sqlite3").is_file() {
+                Found::Pointer {
+                    home: folder,
+                    catalogue,
+                }
             } else {
-                catalogue
-            };
-            return Ok(Found::Pointer {
-                home: folder,
-                catalogue,
+                Found::Missing { catalogue }
             });
         }
     }
@@ -245,6 +285,20 @@ pub fn find() -> Result<Found> {
         return Ok(Found::OneFolder(user));
     }
     Ok(Found::Nothing)
+}
+
+/// The home folder and catalogue for `--data-dir`: a pointer file there (or a catalogue
+/// folder its parent's pointer names) keeps its layout; else everything is in that folder.
+pub fn data_dir(folder: &Path) -> (PathBuf, PathBuf) {
+    if let Some(catalogue) = pointer_in(folder) {
+        return (folder.to_owned(), catalogue);
+    }
+    if let Some(parent) = folder.parent()
+        && pointer_in(parent).is_some_and(|catalogue| catalogue == folder)
+    {
+        return (parent.to_owned(), folder.to_owned());
+    }
+    (folder.to_owned(), folder.to_owned())
 }
 
 /// Writes the pointer file for a layout, naming its catalogue folder.
@@ -259,69 +313,147 @@ pub fn write_pointer(layout: &Layout) -> Result<()> {
         .with_context(|| format!("writing {}", layout.home.join(POINTER).display()))
 }
 
-/// Moves a file, across drives too (copied, then the original removed); a missing file is
-/// left alone.
-pub fn move_file(from: &Path, to: &Path) -> Result<()> {
-    if !from.exists() || from == to {
-        return Ok(());
-    }
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    anyhow::ensure!(!to.exists(), "{} is there already", to.display());
-    if std::fs::rename(from, to).is_err() {
-        std::fs::copy(from, to)
-            .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
-        std::fs::remove_file(from)?;
-    }
-    Ok(())
-}
+/// Files moved so far, to put back if a later step fails.
+#[derive(Default)]
+struct Moves(Vec<(PathBuf, PathBuf)>);
 
-/// Moves every file of a folder into another, keeping the folders inside; names already
-/// taken there are left where they are and returned.
-pub fn move_folder(from: &Path, to: &Path) -> Result<Vec<PathBuf>> {
-    let mut left = Vec::new();
-    if !from.is_dir() || from == to {
-        return Ok(left);
+impl Moves {
+    /// Moves a file: renamed on the same drive; across drives copied to a `.part` file first,
+    /// renamed into place and only then the original removed. A missing file is left alone.
+    fn file(&mut self, from: &Path, to: &Path) -> Result<()> {
+        if !from.exists() || from == to {
+            return Ok(());
+        }
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        anyhow::ensure!(!to.exists(), "{} is there already", to.display());
+        match std::fs::rename(from, to) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+                let part = PathBuf::from(format!("{}.part", to.display()));
+                let copied = std::fs::copy(from, &part)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|_| std::fs::rename(&part, to).map_err(anyhow::Error::from));
+                if let Err(error) = copied {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(error.context(format!(
+                        "copying {} to {}",
+                        from.display(),
+                        to.display()
+                    )));
+                }
+                std::fs::remove_file(from)?;
+            }
+            Err(error) => {
+                return Err(anyhow::Error::from(error).context(format!(
+                    "moving {} to {}",
+                    from.display(),
+                    to.display()
+                )));
+            }
+        }
+        self.0.push((from.to_owned(), to.to_owned()));
+        Ok(())
     }
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let source = entry.path();
-        let target = to.join(entry.file_name());
-        if source.is_dir() {
-            left.extend(move_folder(&source, &target)?);
-        } else if target.exists() {
-            left.push(source);
-        } else {
-            move_file(&source, &target)?;
+
+    /// Moves every file of a folder into another, keeping the folders inside; a name taken
+    /// there already stops the move.
+    fn folder(&mut self, from: &Path, to: &Path) -> Result<()> {
+        if !from.is_dir() || from == to {
+            return Ok(());
+        }
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let source = entry.path();
+            let target = to.join(entry.file_name());
+            if source.is_dir() {
+                self.folder(&source, &target)?;
+            } else {
+                self.file(&source, &target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts every file moved so far back where it was.
+    fn undo(self) {
+        for (from, to) in self.0.into_iter().rev() {
+            if std::fs::rename(&to, &from).is_err() && std::fs::copy(&to, &from).is_ok() {
+                let _ = std::fs::remove_file(&to);
+            }
         }
     }
-    // The emptied folder goes; one still holding what couldn't move stays.
-    let _ = std::fs::remove_dir(from);
-    Ok(left)
 }
 
-/// Moves an install from before the pointer file into a new layout: the catalogue (with its
-/// write-ahead files), the pictures file when it sits beside the catalogue, and the draft
-/// logs. Pictures in a folder of their own stay there.
-pub fn move_one_folder(old: &Path, layout: &Layout) -> Result<()> {
-    for name in [
-        "catalogue.sqlite3",
-        "catalogue.sqlite3-wal",
-        "catalogue.sqlite3-shm",
-    ] {
-        move_file(&old.join(name), &layout.catalogue.join(name))?;
+/// Folds a database's write-ahead log into it and empties it, so the database moves as one
+/// file; refused while another program writes to it.
+fn settle_database(file: &Path) -> Result<()> {
+    if !file.exists() {
+        return Ok(());
     }
-    for name in [
-        crate::catalogue::PICTURES_FILE,
-        "pictures.sqlite3-wal",
-        "pictures.sqlite3-shm",
-    ] {
-        move_file(&old.join(name), &layout.pictures.join(name))?;
-    }
-    move_folder(&old.join(crate::draft_log::FOLDER), &layout.logs)?;
+    let connection = rusqlite::Connection::open(file)?;
+    connection.busy_timeout(std::time::Duration::from_secs(2))?;
+    connection
+        .execute_batch("BEGIN IMMEDIATE; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);")
+        .with_context(|| format!("{} is in use; close the other client first", file.display()))?;
     Ok(())
+}
+
+/// Whether another client runs now: it takes invite links on its own port.
+pub fn another_client_runs() -> bool {
+    crate::invite::listening()
+}
+
+/// Moves an install from before the pointer file into a new layout: the catalogue, the
+/// pictures file when it sits beside the catalogue, and the draft logs. Either everything
+/// moves or nothing does; pictures in a folder of their own stay there.
+pub fn move_one_folder(old: &Path, layout: &Layout) -> Result<()> {
+    anyhow::ensure!(
+        !another_client_runs(),
+        "another XMage Rust window is open; close it first"
+    );
+    settle_database(&old.join("catalogue.sqlite3"))?;
+    settle_database(&old.join(crate::catalogue::PICTURES_FILE))?;
+    let mut moves = Moves::default();
+    let moved = (|| -> Result<()> {
+        for (name, folder) in [
+            ("catalogue.sqlite3", &layout.catalogue),
+            (crate::catalogue::PICTURES_FILE, &layout.pictures),
+        ] {
+            moves.file(&old.join(name), &folder.join(name))?;
+            // The emptied log and index go with their database.
+            for side in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(old.join(format!("{name}{side}")));
+            }
+        }
+        moves.folder(&old.join(crate::draft_log::FOLDER), &layout.logs)
+    })();
+    match moved {
+        Ok(()) => {
+            // Emptied folders go; one still holding anything else stays.
+            let _ = std::fs::remove_dir(old.join(crate::draft_log::FOLDER));
+            let _ = std::fs::remove_dir(old);
+            Ok(())
+        }
+        Err(error) => {
+            moves.undo();
+            Err(error)
+        }
+    }
+}
+
+/// Puts back what `move_one_folder` moved, as when the moved catalogue won't open.
+pub fn move_back(old: &Path, layout: &Layout) {
+    let mut moves = Moves::default();
+    for (name, folder) in [
+        ("catalogue.sqlite3", &layout.catalogue),
+        (crate::catalogue::PICTURES_FILE, &layout.pictures),
+    ] {
+        let _ = moves.file(&folder.join(name), &old.join(name));
+    }
+    let _ = moves.folder(&layout.logs, &old.join(crate::draft_log::FOLDER));
 }
 
 #[cfg(test)]
@@ -341,26 +473,76 @@ mod tests {
     #[test]
     fn an_old_install_moves_into_a_layout() -> Result<()> {
         let old = tempfile::tempdir()?;
-        std::fs::write(old.path().join("catalogue.sqlite3"), b"c")?;
-        std::fs::write(old.path().join("pictures.sqlite3"), b"p")?;
+        for name in ["catalogue.sqlite3", "pictures.sqlite3"] {
+            let database = rusqlite::Connection::open(old.path().join(name))?;
+            database.execute_batch(&format!(
+                "PRAGMA journal_mode = WAL; CREATE TABLE marker (name TEXT); \
+                 INSERT INTO marker VALUES ('{name}');"
+            ))?;
+        }
         std::fs::create_dir_all(old.path().join("draft-logs"))?;
         std::fs::write(old.path().join("draft-logs/one.draft"), b"d")?;
         let new = tempfile::tempdir()?;
         let layout = Layout::under(new.path());
         move_one_folder(old.path(), &layout)?;
-        assert_eq!(
-            std::fs::read(layout.catalogue.join("catalogue.sqlite3"))?,
-            b"c"
-        );
-        assert_eq!(
-            std::fs::read(layout.pictures.join("pictures.sqlite3"))?,
-            b"p"
-        );
+        for (folder, name) in [
+            (&layout.catalogue, "catalogue.sqlite3"),
+            (&layout.pictures, "pictures.sqlite3"),
+        ] {
+            let database = rusqlite::Connection::open(folder.join(name))?;
+            let marker: String =
+                database.query_row("SELECT name FROM marker", [], |row| row.get(0))?;
+            assert_eq!(marker, name, "moved whole, its log folded in");
+        }
         assert_eq!(std::fs::read(layout.logs.join("one.draft"))?, b"d");
         assert!(!old.path().join("catalogue.sqlite3").exists());
+        assert!(!old.path().join("catalogue.sqlite3-wal").exists());
         assert!(
             !old.path().join("draft-logs").exists(),
             "emptied and removed"
+        );
+        // Back again, as when the moved catalogue won't open.
+        move_back(old.path(), &layout);
+        assert!(old.path().join("catalogue.sqlite3").is_file());
+        assert!(old.path().join("draft-logs/one.draft").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_move_puts_back_what_moved() -> Result<()> {
+        let old = tempfile::tempdir()?;
+        rusqlite::Connection::open(old.path().join("catalogue.sqlite3"))?
+            .execute_batch("CREATE TABLE marker (name TEXT);")?;
+        std::fs::create_dir_all(old.path().join("draft-logs"))?;
+        std::fs::write(old.path().join("draft-logs/one.draft"), b"d")?;
+        let new = tempfile::tempdir()?;
+        let layout = Layout::under(new.path());
+        // A draft log of that name is there already: the move stops.
+        std::fs::create_dir_all(&layout.logs)?;
+        std::fs::write(layout.logs.join("one.draft"), b"other")?;
+        assert!(move_one_folder(old.path(), &layout).is_err());
+        assert!(old.path().join("catalogue.sqlite3").is_file(), "put back");
+        assert!(!layout.catalogue.join("catalogue.sqlite3").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn data_dir_keeps_a_pointers_layout() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let layout = Layout::under(home.path());
+        write_pointer(&layout)?;
+        assert_eq!(
+            data_dir(home.path()),
+            (home.path().to_owned(), layout.catalogue.clone())
+        );
+        assert_eq!(
+            data_dir(&layout.catalogue),
+            (home.path().to_owned(), layout.catalogue.clone())
+        );
+        let plain = tempfile::tempdir()?;
+        assert_eq!(
+            data_dir(plain.path()),
+            (plain.path().to_owned(), plain.path().to_owned())
         );
         Ok(())
     }
