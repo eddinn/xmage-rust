@@ -399,21 +399,34 @@ impl MatchPanel {
                     positions: &mut positions,
                     motion: &mut self.motion,
                 };
-                // The window keeps within the table; its cards wrap into rows and scroll.
-                let width = (seats_area.width() * 0.7).clamp(320.0, 980.0);
+                // A fixed window in the middle of the table, as the stock ShowCardsDialog: the
+                // cards wrap into rows and scroll, however many there are (a whole library).
+                let (width, height) = card_window_size(seats_area, prompt.cards().len());
                 egui::Window::new("Choose")
                     .id(egui::Id::new("prompt-cards"))
-                    .default_pos(seats_area.center())
-                    .pivot(egui::Align2::CENTER_CENTER)
-                    .default_width(width)
-                    .max_width(width)
-                    .max_height(seats_area.height() * 0.85)
+                    .fixed_rect(egui::Rect::from_center_size(
+                        seats_area.center(),
+                        egui::vec2(width, height),
+                    ))
+                    .title_bar(false)
+                    .resizable(false)
+                    .movable(false)
                     .show(ui.ctx(), |ui| {
                         ui.label(RichText::new(message).strong());
-                        ui.set_max_width(width);
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            prompt.card_choices(ui, enabled, &mut answer, action, &mut draw, 130.0);
-                        });
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                prompt.card_choices(
+                                    ui,
+                                    enabled,
+                                    &mut answer,
+                                    action,
+                                    &mut draw,
+                                    CHOICE_CARD_WIDTH,
+                                );
+                            });
                     });
             }
         }
@@ -1608,4 +1621,29 @@ impl MatchPanel {
             self.game_menu(ui, view, Some(local), action);
         });
     }
+}
+
+/// How wide a card is in the window of cards to choose from.
+const CHOICE_CARD_WIDTH: f32 = 130.0;
+
+/// The size of the window of cards to choose from, within the table: as wide as the table
+/// allows up to ten cards a row, and as tall as its rows need up to most of the table's
+/// height, past which it scrolls.
+pub(super) fn card_window_size(table: egui::Rect, cards: usize) -> (f32, f32) {
+    // Card, the gap between cards, the line for an ability's Order button, the message.
+    const GAP: f32 = 8.0;
+    const EXTRA: f32 = 30.0;
+    const HEADER: f32 = 40.0;
+    let most = (table.width() - 40.0).max(200.0);
+    let per_row = (((most - 24.0 + GAP) / (CHOICE_CARD_WIDTH + GAP)).floor() as usize)
+        .clamp(1, 10)
+        .min(cards.max(1));
+    // At least wide enough for the message, never wider than the table.
+    let width = (per_row as f32 * (CHOICE_CARD_WIDTH + GAP) + 24.0)
+        .max(280.0)
+        .min(most);
+    let rows = cards.max(1).div_ceil(per_row);
+    let row = CHOICE_CARD_WIDTH * board::CARD_ASPECT + GAP + EXTRA;
+    let height = (HEADER + rows as f32 * row).min((table.height() * 0.85).max(200.0));
+    (width, height)
 }

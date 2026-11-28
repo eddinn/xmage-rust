@@ -202,3 +202,23 @@ fn choices_put_your_deck_first_then_what_was_seen() {
     let order = choice_order(&choice, None, &HashSet::new());
     assert_eq!(order[0], (Group::Seen, 1));
 }
+
+#[test]
+fn a_whole_library_to_choose_from_wraps_and_scrolls_within_the_table() {
+    let table = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 700.0));
+    let (width, height) = super::table::card_window_size(table, 53);
+    assert!(width <= table.width() - 40.0, "within the table: {width}");
+    assert!(
+        height <= table.height() * 0.85,
+        "scrolls past most of it: {height}"
+    );
+    let (small_width, small_height) = super::table::card_window_size(table, 3);
+    assert!(
+        small_width < width && small_height < height,
+        "three cards, a small window"
+    );
+    // A narrow table still shows a card a row.
+    let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let (width, _) = super::table::card_window_size(narrow, 53);
+    assert!((200.0..=260.0).contains(&width), "{width}");
+}

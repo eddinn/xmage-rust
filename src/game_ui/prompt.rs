@@ -1,6 +1,9 @@
 //! XMage's prompt to you and the controls that answer it.
 use super::*;
 
+/// Room under a trigger in the choice window for its Order button.
+const ORDER_LINE: f32 = 28.0;
+
 impl Prompt {
     /// The next land to tap for this payment, when lands that make one kind of mana can pay
     /// all of it (`autopay`); none for anything else.
@@ -200,20 +203,34 @@ impl Prompt {
                 ui.horizontal_wrapped(|ui| {
                     for card in cards {
                         let selectable = targets.contains(&card.id);
-                        ui.vertical(|ui| {
-                            let look = Look {
-                                selectable,
-                                ..Look::default()
-                            };
-                            if draw.card(ui, card, width, look) {
-                                *answer = Some(Answer::Choose(card.id));
-                            }
-                            // Triggers waiting to be ordered can be ordered the same way from
-                            // now on, as in the stock client.
-                            if card.ability && selectable {
-                                self.trigger_order(ui, card, orders);
-                            }
-                        });
+                        // A cell of known size, so the row wraps: egui wraps a row only for
+                        // space asked for up front, never for a nested column.
+                        let order_line = if card.ability && selectable {
+                            ORDER_LINE
+                        } else {
+                            0.0
+                        };
+                        let cell = egui::vec2(width, width * board::CARD_ASPECT + order_line);
+                        ui.allocate_ui_with_layout(
+                            cell,
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                let look = Look {
+                                    selectable,
+                                    ..Look::default()
+                                };
+                                // A card that can't be chosen is only shown, as in the stock
+                                // dialog; XMage would ask again.
+                                if draw.card(ui, card, width, look) && selectable {
+                                    *answer = Some(Answer::Choose(card.id));
+                                }
+                                // Triggers waiting to be ordered can be ordered the same way from
+                                // now on, as in the stock client.
+                                if card.ability && selectable {
+                                    self.trigger_order(ui, card, orders);
+                                }
+                            },
+                        );
                     }
                 });
             }

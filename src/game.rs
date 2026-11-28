@@ -1287,6 +1287,16 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
             let required = field_bool(value, "flag");
             let cards = decode_cards(value.field("cardsView1")?)?;
             let mut targets = uuid_list(value.field("targets")?)?;
+            // Choosing among cards (a library search), XMage sends them all and names the ones
+            // that may be chosen in the options' possibleTargets, as the stock ShowCardsDialog
+            // reads them; only without either may every shown card be chosen.
+            if targets.is_empty() {
+                targets = option("possibleTargets")
+                    .ok()
+                    .map(uuid_list)
+                    .transpose()?
+                    .unwrap_or_default();
+            }
             if targets.is_empty() {
                 targets.extend(cards.iter().map(|card| card.id));
             }
