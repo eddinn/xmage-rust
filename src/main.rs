@@ -47,6 +47,7 @@ mod replay;
 mod set_icons;
 mod setup_ui;
 mod sounds;
+mod stock_pictures;
 mod theme;
 mod tournament;
 mod tournament_ui;

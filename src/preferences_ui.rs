@@ -38,6 +38,8 @@ pub enum Change {
     PictureFolder(PathBuf),
     /// Keep the catalogue in this folder from the next start.
     CatalogueFolder(PathBuf),
+    /// Show pictures from a stock XMage client's picture folder (read only), or from none.
+    StockPictures(Option<PathBuf>),
     /// Use this folder for decks, draft logs or replays as it is.
     FolderUse(crate::locations::Place, PathBuf),
     /// Move the files of decks, draft logs or replays into this folder and use it.

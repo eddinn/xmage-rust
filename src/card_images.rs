@@ -364,7 +364,7 @@ fn load(
         .ok()
         .flatten()
     else {
-        return Outcome::Image(None);
+        return Outcome::Image(stock_picture(key).as_deref().and_then(texture_image));
     };
     // A failed lookup only means the English picture shows.
     let _ = store.localize(&mut art, settings.source, settings.language);
@@ -372,6 +372,10 @@ fn load(
     // go sooner.
     if art.bytes.is_some() {
         let _ = store.touch_picture(&art, settings.language);
+    } else {
+        // The stock client's picture, when its folder is in use, is shown as it is there and
+        // not copied into the client's own store.
+        art.bytes = stock_picture(key);
     }
     let fetching = art.localized.is_some() || (art.bytes.is_none() && art.link.is_some());
     if fetching && !settings.download {
@@ -387,6 +391,11 @@ fn load(
         None if download => Outcome::Failed,
         image => Outcome::Image(image),
     }
+}
+
+/// The stock XMage client's picture of the card, when its folder is in use and has one.
+fn stock_picture(key: &ArtKey) -> Option<Vec<u8>> {
+    crate::stock_pictures::find(&key.set, &key.number, &key.name, key.token, key.variant)
 }
 
 /// The art's picture: in its language when it is to be fetched in one (kept, or noted as not

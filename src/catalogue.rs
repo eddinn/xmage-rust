@@ -2929,6 +2929,7 @@ impl Store {
         )?;
         let mut rows = statement.query([language])?;
         let mut queue = DownloadQueue::default();
+        let stock = crate::stock_pictures::in_use() && !redownload;
         while let Some(row) = rows.next()? {
             let kind: String = row.get(0)?;
             let set: String = row.get(1)?;
@@ -2945,9 +2946,21 @@ impl Store {
                 && printing.is_some()
                 && !saved
                 && in_language != Some(false);
+            // An English picture the stock client's folder has needs no download (kept there,
+            // read from there).
             let kept = match (localize, in_language) {
                 (true, kept) => kept == Some(true),
-                (false, _) => english_kept,
+                (false, _) => {
+                    english_kept
+                        || (stock
+                            && crate::stock_pictures::has(
+                                &set,
+                                &row.get::<_, String>(2)?,
+                                &name,
+                                token,
+                                0,
+                            ))
+                }
             };
             if kept && !redownload {
                 continue;

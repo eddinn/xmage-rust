@@ -22,6 +22,8 @@ pub struct FoldersNow {
     pub next_catalogue: Option<PathBuf>,
     /// A copy under way.
     pub busy: bool,
+    /// The stock XMage client's picture folder in use, read only.
+    pub stock: Option<PathBuf>,
 }
 
 /// What a folder row's Choose folder… is for.
@@ -29,6 +31,7 @@ pub struct FoldersNow {
 enum Target {
     Catalogue,
     Place(Place),
+    Stock,
 }
 
 #[derive(Default)]
@@ -88,6 +91,7 @@ pub fn show(
                         "Move the files there, or use that folder as it is, such as the stock \
                          XMage client's own decks folder."
                     }
+                    Target::Stock => "",
                 };
                 if ui
                     .add_enabled(idle, egui::Button::new("Choose folder…"))
@@ -104,6 +108,7 @@ pub fn show(
                 }
                 ui.end_row();
             }
+            stock_row(ui, state, now, idle, &mut change);
         });
     if now.busy {
         ui.horizontal(|ui| {
@@ -135,6 +140,7 @@ pub fn show(
                     Target::Catalogue => change = Some(Change::CatalogueFolder(folder)),
                     Target::Place(Place::Pictures) => change = Some(Change::PictureFolder(folder)),
                     Target::Place(place) => state.asking = Some((place, folder)),
+                    Target::Stock => change = Some(Change::StockPictures(Some(folder))),
                 }
                 state.picking = None;
             }
@@ -172,4 +178,53 @@ pub fn show(
         }
     }
     change
+}
+
+/// The stock XMage client's picture folder: its pictures show before any download, and it is
+/// only read, never written.
+fn stock_row(
+    ui: &mut egui::Ui,
+    state: &mut FoldersState,
+    now: &FoldersNow,
+    idle: bool,
+    change: &mut Option<Change>,
+) {
+    ui.label("Stock XMage pictures");
+    match &now.stock {
+        Some(folder) => {
+            ui.label(RichText::new(folder.display().to_string()).monospace());
+        }
+        None => {
+            ui.weak("None (read only: its set zips and folders, never written to)");
+        }
+    }
+    ui.horizontal(|ui| {
+        if let Some(folder) = &now.stock {
+            if ui.button("Open folder").clicked() {
+                *change = Some(Change::OpenFolder(folder.clone()));
+            }
+            if ui
+                .add_enabled(idle, egui::Button::new("Stop using"))
+                .clicked()
+            {
+                *change = Some(Change::StockPictures(None));
+            }
+        }
+    });
+    if ui
+        .add_enabled(idle, egui::Button::new("Choose folder…"))
+        .on_hover_text(
+            "The stock client's picture folder (mage-client/plugins/images, or the XMage folder \
+             itself): its pictures show here before any download, and the download dialog \
+             leaves them out. The client only reads that folder; new downloads go to its own \
+             pictures.",
+        )
+        .clicked()
+    {
+        state.picking = Some((
+            Target::Stock,
+            native_file::folder(ui.ctx(), "Choose the stock XMage client's picture folder"),
+        ));
+    }
+    ui.end_row();
 }

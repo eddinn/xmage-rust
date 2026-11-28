@@ -392,6 +392,15 @@ impl Viewer {
                 crate::locations::remember(place, &folder);
             }
         }
+        // A stock picture folder not there now (a drive unplugged) is only not read this run.
+        crate::stock_pictures::set_folder(
+            store
+                .setting::<String>(crate::stock_pictures::SETTING)
+                .ok()
+                .flatten()
+                .filter(|folder| !folder.is_empty())
+                .map(PathBuf::from),
+        );
         let count = store.count()?;
         let mut card_search = CardSearch::default();
         let (results, has_next) = card_search.search(&store, "", &SearchFilter::default(), 0)?;
@@ -532,6 +541,7 @@ impl Viewer {
                     })
                 }
             }
+            Change::StockPictures(chosen) => self.use_stock_pictures(chosen),
             Change::FolderUse(place, folder) => std::fs::create_dir_all(&folder)
                 .map_err(anyhow::Error::from)
                 .and_then(|()| self.store.set_folder(place, &folder))
@@ -606,7 +616,46 @@ impl Viewer {
             next_pictures: self.store.next_picture_folder().ok().flatten(),
             next_catalogue,
             busy: false,
+            stock: self
+                .store
+                .setting::<String>(crate::stock_pictures::SETTING)?
+                .filter(|folder| !folder.is_empty())
+                .map(PathBuf::from),
         })
+    }
+
+    /// Reads pictures from a stock XMage client's picture folder from now on, or from none.
+    fn use_stock_pictures(&mut self, chosen: Option<PathBuf>) -> Result<()> {
+        let folder = match &chosen {
+            Some(chosen) => Some(crate::stock_pictures::picture_folder_in(chosen).ok_or_else(
+                || {
+                    anyhow::anyhow!(
+                        "{} has no stock XMage pictures: choose the stock client's \
+                         mage-client/plugins/images folder, or the folder XMage is in",
+                        chosen.display()
+                    )
+                },
+            )?),
+            None => None,
+        };
+        let kept = folder
+            .as_ref()
+            .map(|folder| folder.display().to_string())
+            .unwrap_or_default();
+        self.store
+            .save_setting(crate::stock_pictures::SETTING, &kept)?;
+        crate::stock_pictures::set_folder(folder.clone());
+        self.images.retry_missing();
+        // Preferences measures its folders again.
+        self.picture_cache_size = None;
+        self.notice = Some((
+            match &folder {
+                Some(folder) => format!("Showing the stock pictures in {}.", folder.display()),
+                None => "No longer reading the stock pictures.".to_owned(),
+            },
+            theme::palette().accent,
+        ));
+        Ok(())
     }
 
     /// After a folder changed: noted for the run, the lists that read it refreshed.
