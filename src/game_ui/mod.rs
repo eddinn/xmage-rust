@@ -1487,12 +1487,21 @@ impl MatchPanel {
                 )
                 .clicked()
             {
-                self.replay_file = Some(crate::native_file::save(
-                    ui.ctx(),
-                    "Save the replay",
-                    &[("XMage Rust replay", &[crate::replay::EXTENSION])],
-                    &crate::replay::file_name(&self.recording),
-                ));
+                let filters = [("XMage Rust replay", &[crate::replay::EXTENSION][..])];
+                let name = crate::replay::file_name(&self.recording);
+                // In the replays folder, made when first used.
+                let folder = crate::locations::remembered(crate::locations::Place::Replays)
+                    .filter(|folder| std::fs::create_dir_all(folder).is_ok());
+                self.replay_file = Some(match folder {
+                    Some(folder) => crate::native_file::save_in(
+                        ui.ctx(),
+                        "Save the replay",
+                        &filters,
+                        &name,
+                        &folder,
+                    ),
+                    None => crate::native_file::save(ui.ctx(), "Save the replay", &filters, &name),
+                });
             }
             if !self.replay
                 && ui

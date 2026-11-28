@@ -300,6 +300,50 @@ mod tests {
     }
 
     #[test]
+    fn decks_kept_in_the_catalogue_are_written_out_once() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let deck = Deck::parse("NAME:Old Elves\n4 [M10:146] Lightning Bolt\n", "x")?;
+        store.0.execute(
+            "INSERT INTO decks (id, name, contents, revision) VALUES (?, ?, ?, 3)",
+            params![deck.id, deck.name, serde_json::to_string(&deck)?],
+        )?;
+        store.0.execute(
+            "INSERT INTO active_deck (slot, deck_id) VALUES (1, ?)",
+            [&deck.id],
+        )?;
+        let mut formats = HashMap::new();
+        formats.insert(deck.id.clone(), "Modern".to_owned());
+        store.save_setting("deck-formats", &formats)?;
+        store.save_setting("play-deck", &deck.id)?;
+        let listed = store.decks()?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id.as_str(), listed[0].name.as_str()),
+            ("Old Elves.dck", "Old Elves")
+        );
+        assert!(data.path().join("decks/Old Elves.dck").is_file());
+        let (active, _) = store.active_deck()?.expect("the active deck follows");
+        assert_eq!(active.id, "Old Elves.dck");
+        let formats: HashMap<String, String> = store.setting("deck-formats")?.unwrap();
+        assert_eq!(
+            formats.get("Old Elves.dck").map(String::as_str),
+            Some("Modern")
+        );
+        assert_eq!(
+            store.setting::<String>("play-deck")?.as_deref(),
+            Some("Old Elves.dck")
+        );
+        // Once only: a second listing writes nothing more.
+        assert_eq!(store.decks()?.len(), 1);
+        assert!(
+            store.load_deck("../outside.dck").is_err(),
+            "no way out of the folder"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn network_folders_are_told_apart() {
         assert!(is_network_folder(Path::new(r"\\server\share\pictures")));
         assert!(is_network_folder(Path::new(r"\\?\UNC\server\share")));
@@ -1954,70 +1998,165 @@ impl Store {
         Ok(false)
     }
 
+    /// The saved decks: every `.dck` file in the decks folder and the folders inside it, by
+    /// name (the file's `NAME:` line, else its file name). A deck's id is its path inside the
+    /// folder, as `Elves.dck` or `2023/Tron.dck`.
     pub fn decks(&self) -> Result<Vec<DeckSummary>> {
-        let mut statement = self
-            .0
-            .prepare("SELECT id, name FROM decks ORDER BY name COLLATE NOCASE, id")?;
-        let rows = statement.query_map([], |row| {
-            Ok(DeckSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        self.write_out_decks()?;
+        let folder = self.folder(crate::locations::Place::Decks)?;
+        let mut decks = Vec::new();
+        collect_decks(&folder, &folder, &mut decks);
+        decks.sort_by(|a: &DeckSummary, b: &DeckSummary| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(decks)
     }
 
+    /// The deck open last, while its file is there.
     pub fn active_deck(&self) -> Result<Option<(Deck, i64)>> {
-        let result: Option<(String, i64)> = self.0.query_row(
-            "SELECT contents, revision FROM decks JOIN active_deck ON deck_id = id WHERE slot = 1",
-            [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
-        result
-            .map(|(contents, revision)| Ok((serde_json::from_str(&contents)?, revision)))
-            .transpose()
+        self.write_out_decks()?;
+        let Some(id) = self.setting::<String>(ACTIVE_DECK)? else {
+            return Ok(None);
+        };
+        match self.deck_path(&id) {
+            Ok(path) if path.is_file() => self.load_deck(&id).map(Some),
+            _ => Ok(None),
+        }
     }
 
+    /// A saved deck by its id, with its revision, so a save notices a change made elsewhere
+    /// meanwhile (another window, the stock client, an editor).
     pub fn load_deck(&self, id: &str) -> Result<(Deck, i64)> {
-        let (contents, revision): (String, i64) = self.0.query_row(
-            "SELECT contents, revision FROM decks WHERE id = ?",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        Ok((serde_json::from_str(&contents)?, revision))
+        let path = self.deck_path(id)?;
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut deck = Deck::parse(&text, &stem)?;
+        deck.id = id.to_owned();
+        Ok((deck, deck_revision(&path)?))
     }
 
     pub fn open_deck(&self, id: &str) -> Result<(Deck, i64)> {
         let deck = self.load_deck(id)?;
-        record_active_deck(&self.0, id)?;
+        self.save_setting(ACTIVE_DECK, &id)?;
         Ok(deck)
     }
 
-    pub fn save_deck(&self, deck: &Deck, revision: Option<i64>) -> Result<i64> {
+    /// Saves a deck as its `.dck` file in the decks folder: a deck read from a file goes back to
+    /// it, a new one gets a file named after it. Refused when the file changed since `revision`
+    /// was read. Returns the deck's id (its file) and new revision.
+    pub fn save_deck(&self, deck: &Deck, revision: Option<i64>) -> Result<(String, i64)> {
         let name = deck.name.trim();
         ensure!(!name.is_empty(), "give the deck a name before saving");
-        let contents = serde_json::to_string(deck)?;
-        let transaction = self.0.unchecked_transaction()?;
-        let next_revision = if let Some(previous) = revision {
-            let next = previous.checked_add(1).context("deck revision overflow")?;
-            let changed = transaction.execute(
-                "UPDATE decks SET name = ?, contents = ?, revision = ? WHERE id = ? AND revision = ?",
-                params![name, contents, next, deck.id, previous],
-            )?;
-            ensure!(
-                changed == 1,
-                "another window saved this deck. Open its latest version before editing"
-            );
-            next
+        self.write_out_decks()?;
+        let folder = self.folder(crate::locations::Place::Decks)?;
+        fs::create_dir_all(&folder)
+            .with_context(|| format!("making the decks folder {}", folder.display()))?;
+        let id = if is_deck_file(&deck.id) {
+            deck.id.clone()
         } else {
-            transaction.execute(
-                "INSERT INTO decks (id, name, contents, revision) VALUES (?, ?, ?, 1)",
-                params![deck.id, name, contents],
-            )?;
-            1
+            unused_deck_file(&folder, name)
         };
-        record_active_deck(&transaction, &deck.id)?;
+        let path = self.deck_path(&id)?;
+        if let (Some(previous), true) = (revision, path.exists()) {
+            ensure!(
+                deck_revision(&path)? == previous,
+                "{} changed since it was opened (another window, the stock client or an \
+                 editor). Open it again before saving",
+                path.display()
+            );
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        deck.export_text(&path, &deck.dck_text(), true)?;
+        self.save_setting(ACTIVE_DECK, &id)?;
+        Ok((id.clone(), deck_revision(&path)?))
+    }
+
+    /// A deck file's place, refused when the id would lead out of the decks folder.
+    fn deck_path(&self, id: &str) -> Result<PathBuf> {
+        let relative = Path::new(id);
+        ensure!(
+            is_deck_file(id)
+                && relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "{id} is not a deck file in the decks folder"
+        );
+        Ok(self.folder(crate::locations::Place::Decks)?.join(relative))
+    }
+
+    /// Moves settings kept by deck id (each deck's format and cover card, the deck to play)
+    /// from one id to another, as when a new deck first gets its file.
+    pub fn rename_deck_settings(&self, from: &str, to: &str) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        for key in DECK_KEYED_SETTINGS {
+            if let Some(mut map) =
+                self.setting::<serde_json::Map<String, serde_json::Value>>(key)?
+                && let Some(value) = map.remove(from)
+            {
+                map.insert(to.to_owned(), value);
+                self.save_setting(key, &map)?;
+            }
+        }
+        if self.setting::<String>(PLAY_DECK_SETTING)?.as_deref() == Some(from) {
+            self.save_setting(PLAY_DECK_SETTING, &to)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the decks kept in the catalogue by earlier versions out as `.dck` files, once,
+    /// and moves the settings kept by their ids to the files. The catalogue keeps its copies.
+    fn write_out_decks(&self) -> Result<()> {
+        if self.setting::<bool>(DECKS_WRITTEN_OUT)?.unwrap_or(false) {
+            return Ok(());
+        }
+        let transaction = self.0.unchecked_transaction()?;
+        // Another connection may have done it meanwhile.
+        if self.setting::<bool>(DECKS_WRITTEN_OUT)?.unwrap_or(false) {
+            return Ok(());
+        }
+        let folder = self.folder(crate::locations::Place::Decks)?;
+        let saved: Vec<(String, String)> = self
+            .0
+            .prepare("SELECT id, contents FROM decks ORDER BY name COLLATE NOCASE")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !saved.is_empty() {
+            fs::create_dir_all(&folder)
+                .with_context(|| format!("making the decks folder {}", folder.display()))?;
+        }
+        let active: Option<String> = self
+            .0
+            .query_row(
+                "SELECT deck_id FROM active_deck WHERE slot = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        for (old_id, contents) in saved {
+            let Ok(deck) = serde_json::from_str::<Deck>(&contents) else {
+                continue;
+            };
+            let id = unused_deck_file(&folder, &deck.name);
+            deck.export_text(&folder.join(&id), &deck.dck_text(), false)?;
+            self.rename_deck_settings(&old_id, &id)?;
+            if active.as_deref() == Some(old_id.as_str()) {
+                self.save_setting(ACTIVE_DECK, &id)?;
+            }
+        }
+        self.save_setting(DECKS_WRITTEN_OUT, &true)?;
         transaction.commit()?;
-        Ok(next_revision)
+        Ok(())
     }
 
     pub fn image(&self, printing: &str, face: usize) -> Result<Option<RgbaImage>> {
@@ -3534,6 +3673,88 @@ impl Store {
     }
 }
 
+/// The setting naming the deck opened last, by its file in the decks folder.
+const ACTIVE_DECK: &str = "active-deck";
+/// The setting marking the catalogue's own decks as written out to files.
+const DECKS_WRITTEN_OUT: &str = "decks-written-out";
+/// Settings that keep something for each deck by its id (`deck_editor`'s formats and covers).
+const DECK_KEYED_SETTINGS: [&str; 2] = ["deck-formats", "deck-covers"];
+/// The deck the lobby's Play uses (`lobby_ui`).
+const PLAY_DECK_SETTING: &str = "play-deck";
+
+/// Whether a deck id names a `.dck` file, as file decks' ids do (others are a new deck's).
+fn is_deck_file(id: &str) -> bool {
+    id.to_ascii_lowercase().ends_with(".dck")
+}
+
+/// A deck file's revision: a digest of what it holds, so a save notices any change made
+/// elsewhere since it was read, however coarse the file system's clock (FAT keeps two seconds).
+fn deck_revision(path: &Path) -> Result<i64> {
+    use std::hash::{Hash, Hasher};
+    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Ok(i64::from_ne_bytes(hasher.finish().to_ne_bytes()))
+}
+
+/// A file name for a new deck that no deck file has yet: its name, then " (2)" and on.
+fn unused_deck_file(folder: &Path, name: &str) -> String {
+    let first = crate::native_file::file_name(name, "dck");
+    if !folder.join(&first).exists() {
+        return first;
+    }
+    let stem = first.trim_end_matches(".dck").to_owned();
+    (2..)
+        .map(|number| format!("{stem} ({number}).dck"))
+        .find(|candidate| !folder.join(candidate).exists())
+        .unwrap_or(first)
+}
+
+/// The `.dck` files under `folder` as deck summaries, their ids relative to `root` with `/`.
+fn collect_decks(root: &Path, folder: &Path, decks: &mut Vec<DeckSummary>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if hidden {
+            continue;
+        }
+        if path.is_dir() {
+            collect_decks(root, &path, decks);
+        } else if is_deck_file(&path.to_string_lossy())
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            let id = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let name = deck_file_name(&path).unwrap_or_else(|| {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            decks.push(DeckSummary { id, name });
+        }
+    }
+}
+
+/// A `.dck` file's `NAME:` line, read from its first lines only.
+fn deck_file_name(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    BufReader::new(file)
+        .lines()
+        .take(8)
+        .map_while(std::result::Result::ok)
+        .find_map(|line| {
+            line.strip_prefix("NAME:")
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+        })
+}
+
 /// The file downloaded pictures are kept in, in the data folder or the folder chosen under
 /// Preferences.
 pub const PICTURES_FILE: &str = "pictures.sqlite3";
@@ -3843,15 +4064,6 @@ fn ensure_columns(connection: &Connection, table: &str, columns: &[(&str, &str)]
             ))?;
         }
     }
-    Ok(())
-}
-
-fn record_active_deck(connection: &Connection, id: &str) -> Result<()> {
-    connection.execute(
-        "INSERT INTO active_deck (slot, deck_id) VALUES (1, ?)
-         ON CONFLICT (slot) DO UPDATE SET deck_id = excluded.deck_id",
-        [id],
-    )?;
     Ok(())
 }
 

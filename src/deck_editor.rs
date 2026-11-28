@@ -63,6 +63,8 @@ enum Switch {
 enum FileAction {
     Import,
     Export,
+    /// Save the deck as a file of its own choosing.
+    SaveAs,
 }
 
 enum Dialog {
@@ -434,7 +436,15 @@ impl Editor {
     }
 
     fn save(&mut self, store: &Store) -> Result<()> {
-        self.revision = Some(store.save_deck(&self.deck, self.revision)?);
+        // Saved with the stock editor's layout of the Cards view, as an export is.
+        let deck = self.deck_for_export(store);
+        let (id, revision) = store.save_deck(&deck, self.revision)?;
+        // A new deck's first save gives it its file: what was kept by its old id follows.
+        if id != self.deck.id {
+            store.rename_deck_settings(&self.deck.id, &id)?;
+            self.deck.id = id;
+        }
+        self.revision = Some(revision);
         self.dirty = false;
         self.saved_decks = store.decks()?;
         self.wall_tiles = None;
@@ -838,13 +848,46 @@ impl Editor {
             if ui.button("New deck").clicked() {
                 action = Some(Switch::New);
             }
-            if ui.button("Save deck").clicked()
+            if ui
+                .button("Save deck")
+                .on_hover_text("Saves the deck as its .dck file in the decks folder.")
+                .clicked()
                 && let Err(error) = self.save(store)
             {
                 self.report(error);
             }
             // One system file dialog at a time.
             let idle = self.file.is_none() && self.paste_requested.is_none();
+            let decks_folder = crate::locations::remembered(crate::locations::Place::Decks);
+            if ui
+                .add_enabled(idle, egui::Button::new("Save as…"))
+                .on_hover_text(
+                    "Saves the deck under another name or in another folder; in the decks \
+                     folder it becomes that deck, elsewhere a copy is saved there.",
+                )
+                .clicked()
+            {
+                let name = native_file::file_name(&self.deck.name, "dck");
+                let pending = match decks_folder
+                    .as_deref()
+                    .filter(|folder| std::fs::create_dir_all(folder).is_ok())
+                {
+                    Some(folder) => native_file::save_in(
+                        ui.ctx(),
+                        "Save the deck as",
+                        &[native_file::DECK_FILES],
+                        &name,
+                        folder,
+                    ),
+                    None => native_file::save(
+                        ui.ctx(),
+                        "Save the deck as",
+                        &[native_file::DECK_FILES],
+                        &name,
+                    ),
+                };
+                self.file = Some((FileAction::SaveAs, pending));
+            }
             ui.add_enabled_ui(idle, |ui| {
                 ui.menu_button("Import", |ui| {
                     if ui
@@ -864,7 +907,16 @@ impl Editor {
                         ui.close();
                     }
                     if ui.button("From a file…").clicked() {
-                        let pending = native_file::open(ui.ctx(), "Import a deck", &[DECK_LISTS]);
+                        let pending = match decks_folder.as_deref().filter(|folder| folder.is_dir())
+                        {
+                            Some(folder) => native_file::open_in(
+                                ui.ctx(),
+                                "Import a deck",
+                                &[DECK_LISTS],
+                                folder,
+                            ),
+                            None => native_file::open(ui.ctx(), "Import a deck", &[DECK_LISTS]),
+                        };
                         self.file = Some((FileAction::Import, pending));
                         ui.close();
                     }
@@ -890,8 +942,17 @@ impl Editor {
                     }
                     if ui.button("To a file…").clicked() {
                         let name = native_file::file_name(&self.deck.name, "dck");
-                        let pending =
-                            native_file::save(ui.ctx(), "Export the deck", &EXPORTS, &name);
+                        let pending = match decks_folder.as_deref().filter(|folder| folder.is_dir())
+                        {
+                            Some(folder) => native_file::save_in(
+                                ui.ctx(),
+                                "Export the deck",
+                                &EXPORTS,
+                                &name,
+                                folder,
+                            ),
+                            None => native_file::save(ui.ctx(), "Export the deck", &EXPORTS, &name),
+                        };
                         self.file = Some((FileAction::Export, pending));
                         ui.close();
                     }
@@ -2573,6 +2634,9 @@ impl Editor {
         if action == FileAction::Import {
             return self.import_file(&path, false, store, context);
         }
+        if action == FileAction::SaveAs {
+            return self.save_as(path, store);
+        }
         // The save dialog asked before replacing a file it showed. A name typed without the
         // extension, which some dialogs leave to the program, becomes a .dck and replaces
         // nothing.
@@ -2594,6 +2658,51 @@ impl Editor {
         let deck = self.deck_for_export(store);
         deck.export_text(&path, &deck_list::export(&deck, format), replace)?;
         self.notice = Some((format!("Exported {}.", path.display()), false));
+        self.problems.clear();
+        Ok(())
+    }
+
+    /// Saves the deck to a file the player chose: in the decks folder it becomes that deck from
+    /// now on; elsewhere a copy goes there and the deck stays its own file.
+    fn save_as(&mut self, mut path: PathBuf, store: &Store) -> Result<()> {
+        if path.extension().is_none() {
+            path.set_extension("dck");
+        }
+        let folder = store.folder(crate::locations::Place::Decks)?;
+        let inside = std::fs::canonicalize(path.parent().unwrap_or(&path))
+            .ok()
+            .zip(std::fs::canonicalize(&folder).ok())
+            .and_then(|(parent, folder)| {
+                parent
+                    .strip_prefix(&folder)
+                    .ok()
+                    .map(|relative| relative.join(path.file_name().unwrap_or_default()))
+            });
+        let deck = self.deck_for_export(store);
+        match inside {
+            Some(relative) => {
+                let id = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let mut renamed = deck;
+                renamed.id = id.clone();
+                // The dialog asked before replacing a file.
+                let (id, revision) = store.save_deck(&renamed, None)?;
+                store.rename_deck_settings(&self.deck.id, &id)?;
+                self.deck.id = id;
+                self.revision = Some(revision);
+                self.dirty = false;
+                self.saved_decks = store.decks()?;
+                self.wall_tiles = None;
+                self.notice = Some((format!("Saved {}.", path.display()), false));
+            }
+            None => {
+                deck.export_text(&path, &deck.dck_text(), true)?;
+                self.notice = Some((format!("Saved a copy to {}.", path.display()), false));
+            }
+        }
         self.problems.clear();
         Ok(())
     }

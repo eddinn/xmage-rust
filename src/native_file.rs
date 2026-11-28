@@ -33,6 +33,8 @@ struct Request {
     title: String,
     filters: Vec<Filter>,
     kind: Kind,
+    /// Where the dialog opens, ahead of the folder of the last file chosen.
+    start: Option<PathBuf>,
     answer: mpsc::Sender<Option<PathBuf>>,
 }
 
@@ -89,25 +91,60 @@ impl Pending {
 
 /// Asks the person for a file to open.
 pub fn open(context: &egui::Context, title: &str, filters: &[Filter]) -> Pending {
-    ask(context, title, filters, Kind::Open)
+    ask(context, title, filters, Kind::Open, None)
+}
+
+/// Asks the person for a file to open, the dialog opening in `start`.
+pub fn open_in(context: &egui::Context, title: &str, filters: &[Filter], start: &Path) -> Pending {
+    ask(context, title, filters, Kind::Open, Some(start))
 }
 
 /// Asks the person for a folder.
 pub fn folder(context: &egui::Context, title: &str) -> Pending {
-    ask(context, title, &[], Kind::Folder)
+    ask(context, title, &[], Kind::Folder, None)
 }
 
 /// Asks the person where to save a file, suggesting `file_name`.
 pub fn save(context: &egui::Context, title: &str, filters: &[Filter], file_name: &str) -> Pending {
-    ask(context, title, filters, Kind::Save(file_name.to_owned()))
+    ask(
+        context,
+        title,
+        filters,
+        Kind::Save(file_name.to_owned()),
+        None,
+    )
 }
 
-fn ask(context: &egui::Context, title: &str, filters: &[Filter], kind: Kind) -> Pending {
+/// Asks the person where to save a file, suggesting `file_name` in `start`.
+pub fn save_in(
+    context: &egui::Context,
+    title: &str,
+    filters: &[Filter],
+    file_name: &str,
+    start: &Path,
+) -> Pending {
+    ask(
+        context,
+        title,
+        filters,
+        Kind::Save(file_name.to_owned()),
+        Some(start),
+    )
+}
+
+fn ask(
+    context: &egui::Context,
+    title: &str,
+    filters: &[Filter],
+    kind: Kind,
+    start: Option<&Path>,
+) -> Pending {
     let (answer, receiver) = mpsc::channel();
     Shared::of(context).lock().waiting.push(Request {
         title: title.to_owned(),
         filters: filters.to_vec(),
         kind,
+        start: start.map(Path::to_path_buf),
         answer,
     });
     context.request_repaint();
@@ -140,9 +177,10 @@ pub fn show(context: &egui::Context, parent: &eframe::Frame) {
     for request in std::mem::take(&mut state.waiting) {
         if !system_dialogs() {
             if state.typed.is_none() {
+                let folder = request.start.as_ref().or(state.folder.as_ref());
                 let path = match &request.kind {
                     Kind::Open | Kind::Folder => String::new(),
-                    Kind::Save(name) => state.folder.as_ref().map_or_else(
+                    Kind::Save(name) => folder.map_or_else(
                         || name.clone(),
                         |folder| folder.join(name).display().to_string(),
                     ),
@@ -156,7 +194,8 @@ pub fn show(context: &egui::Context, parent: &eframe::Frame) {
             // A second request while one is typed is dropped, which answers it as cancelled.
             continue;
         }
-        spawn(context, &shared, state.folder.as_deref(), request, parent);
+        let folder = request.start.clone().or_else(|| state.folder.clone());
+        spawn(context, &shared, folder.as_deref(), request, parent);
     }
     if let Some(mut typed) = state.typed.take() {
         drop(state);

@@ -555,17 +555,28 @@ mod tests {
             "NAME:Restart test\n4 [QAC:1] Main Printing\nSB: 2 [QAC:2] Side Printing\n",
             "fallback",
         )?;
-        {
+        let id = {
             let store = Store::open(directory.path())?;
-            assert_eq!(store.save_deck(&expected, None)?, 1);
-        }
+            let (id, _) = store.save_deck(&expected, None)?;
+            assert_eq!(
+                id, "Restart test.dck",
+                "a new deck's file is named after it"
+            );
+            id
+        };
         let store = Store::open(directory.path())?;
         let (saved, revision) = store.active_deck()?.context("deck missing after reopen")?;
-        assert_eq!(saved, expected);
+        assert_eq!(saved.id, id);
+        assert_eq!(saved.name, expected.name);
         assert_eq!(saved.section(Zone::Main).total(), 4);
         assert_eq!(saved.section(Zone::Sideboard).total(), 2);
-        assert_eq!(store.save_deck(&saved, Some(revision))?, 2);
+        let (again, revision) = store.save_deck(&saved, Some(revision))?;
+        assert_eq!(again, id, "saved back to its own file");
+        // Changed elsewhere meanwhile (another window, the stock client): refused.
+        let file = directory.path().join("decks").join(&id);
+        std::fs::write(&file, "NAME:Restart test\n1 [QAC:1] Main Printing\n")?;
         assert!(store.save_deck(&saved, Some(revision)).is_err());
+        assert_eq!(store.decks()?.len(), 1);
         Ok(())
     }
 }

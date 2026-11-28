@@ -2248,11 +2248,17 @@ impl Lobby {
             .on_hover_text("Look through a game saved with Save replay…; no server is needed.")
             .clicked()
         {
-            self.replay_file = Some(crate::native_file::open(
-                ui.ctx(),
-                "Open a replay",
-                &[("XMage Rust replay", &[crate::replay::EXTENSION])],
-            ));
+            let filters = [("XMage Rust replay", &[crate::replay::EXTENSION][..])];
+            self.replay_file = Some(
+                match crate::locations::remembered(crate::locations::Place::Replays)
+                    .filter(|folder| folder.is_dir())
+                {
+                    Some(folder) => {
+                        crate::native_file::open_in(ui.ctx(), "Open a replay", &filters, &folder)
+                    }
+                    None => crate::native_file::open(ui.ctx(), "Open a replay", &filters),
+                },
+            );
         }
         let Some(pending) = &self.replay_file else {
             return;

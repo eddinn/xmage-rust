@@ -132,6 +132,28 @@ impl Layout {
     }
 }
 
+/// The run's folders, for places without the catalogue at hand (the game screen's replays).
+static FOLDERS: std::sync::Mutex<Vec<(Place, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes a folder for the run, as it is now.
+pub fn remember(place: Place, folder: &Path) {
+    let mut folders = FOLDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    folders.retain(|(kept, _)| *kept != place);
+    folders.push((place, folder.to_owned()));
+}
+
+/// A folder of the run, once noted.
+pub fn remembered(place: Place) -> Option<PathBuf> {
+    FOLDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(kept, _)| *kept == place)
+        .map(|(_, folder)| folder.clone())
+}
+
 /// Sets the folder relative paths are kept against, once at start.
 pub fn set_home(home: &Path) {
     let _ = HOME.set(home.to_owned());

@@ -370,6 +370,11 @@ impl Viewer {
     }
 
     fn new(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<Self> {
+        for place in crate::locations::Place::ALL {
+            if let Ok(folder) = store.folder(place) {
+                crate::locations::remember(place, &folder);
+            }
+        }
         let count = store.count()?;
         let mut card_search = CardSearch::default();
         let (results, has_next) = card_search.search(&store, "", &SearchFilter::default(), 0)?;
