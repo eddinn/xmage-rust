@@ -4,7 +4,9 @@
 //! words; cards that match only by set or type come last. Accents, case and punctuation don't
 //! count ("urzas mine" finds Urza's Mine, "lim dul" Lim-Dûl). When no name matches exactly,
 //! close names count: one wrong letter in a word of four letters or more, two in one of eight
-//! or more ("lightening bolt" finds Lightning Bolt). The filters narrow the names first.
+//! or more ("lightening bolt" finds Lightning Bolt). Last come cards whose rules say what you
+//! typed, as XMage Nexus searches rules text ("draw a card", "flying"), from three letters on.
+//! The filters narrow the names first.
 use std::collections::HashMap;
 
 use anyhow::Result;
@@ -25,6 +27,8 @@ struct Entry {
     words: Vec<String>,
     /// The card's sets and type, plain, for matches beyond the name.
     other: String,
+    /// The card's rules text, plain, for the last tier of matches.
+    rules: String,
     printings: usize,
 }
 
@@ -95,20 +99,7 @@ impl CardSearch {
                 ranked.push((order, entry));
             }
         } else {
-            for entry in entries.iter().filter(|entry| passes(entry)) {
-                if let Some(score) = score(entry, &query, &words, false) {
-                    ranked.push((score, entry));
-                }
-            }
-            if ranked.len() < FUZZY_BELOW {
-                for entry in entries.iter().filter(|entry| passes(entry)) {
-                    if score(entry, &query, &words, false).is_none()
-                        && let Some(score) = score(entry, &query, &words, true)
-                    {
-                        ranked.push((score, entry));
-                    }
-                }
-            }
+            ranked = rank(entries.iter().filter(|entry| passes(entry)), &query, &words);
         }
         ranked.sort_by(|(a, first), (b, second)| {
             b.cmp(a).then_with(|| {
@@ -136,12 +127,71 @@ impl CardSearch {
     }
 }
 
+/// The cards that match what was typed, each with its score: by name, set and type, then close
+/// names while few match, then by rules text.
+fn rank<'a>(
+    entries: impl Iterator<Item = &'a Entry> + Clone,
+    query: &str,
+    words: &[&str],
+) -> Vec<(i64, &'a Entry)> {
+    let mut ranked: Vec<(i64, &Entry)> = entries
+        .clone()
+        .filter_map(|entry| score(entry, query, words, false).map(|score| (score, entry)))
+        .collect();
+    let named = ranked.len();
+    if named < FUZZY_BELOW {
+        for entry in entries.clone() {
+            if score(entry, query, words, false).is_none()
+                && let Some(score) = score(entry, query, words, true)
+            {
+                ranked.push((score, entry));
+            }
+        }
+    }
+    if query.len() >= RULES_FROM {
+        let matched: std::collections::HashSet<*const Entry> = ranked
+            .iter()
+            .map(|(_, entry)| *entry as *const Entry)
+            .collect();
+        for entry in entries {
+            if !matched.contains(&(entry as *const Entry))
+                && let Some(score) = rules_score(entry, query, words)
+            {
+                ranked.push((score, entry));
+            }
+        }
+    }
+    ranked
+}
+
+/// Rules text counts from this many typed letters, so one or two letters don't match nearly
+/// every card.
+const RULES_FROM: usize = 3;
+
+/// How well a card's rules say what was typed, below every name, set and type match: the
+/// words together as typed first, then every word as a word or the start of one, in any order.
+fn rules_score(entry: &Entry, query: &str, words: &[&str]) -> Option<i64> {
+    let short = -(entry.plain.len() as i64);
+    let padded = format!(" {} ", entry.rules);
+    if padded.contains(&format!(" {query} ")) {
+        Some(700 + short)
+    } else if words
+        .iter()
+        .all(|word| padded.contains(&format!(" {word}")))
+    {
+        Some(400 + short)
+    } else {
+        None
+    }
+}
+
 fn entry(card: CardName) -> Entry {
     let plain_name = plain(&card.name);
     Entry {
         words: plain_name.split_whitespace().map(str::to_owned).collect(),
         plain: plain_name,
         other: plain(&format!("{} {}", card.type_line, card.sets)),
+        rules: plain(&card.rules),
         name: card.name,
         token: card.token,
         printings: card.printings,
@@ -259,25 +309,14 @@ mod tests {
             type_line: "Land".to_owned(),
             sets: sets.to_owned(),
             printings: 1,
+            rules: String::new(),
         })
     }
 
     fn rank<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a str> {
         let query = plain(query);
         let words: Vec<&str> = query.split_whitespace().collect();
-        let mut ranked: Vec<(i64, &Entry)> = entries
-            .iter()
-            .filter_map(|entry| score(entry, &query, &words, false).map(|score| (score, entry)))
-            .collect();
-        if ranked.len() < FUZZY_BELOW {
-            for entry in entries {
-                if score(entry, &query, &words, false).is_none()
-                    && let Some(score) = score(entry, &query, &words, true)
-                {
-                    ranked.push((score, entry));
-                }
-            }
-        }
+        let mut ranked = super::rank(entries.iter(), &query, &words);
         ranked.sort_by(|(a, first), (b, second)| b.cmp(a).then(first.name.cmp(&second.name)));
         ranked
             .into_iter()
@@ -316,6 +355,46 @@ mod tests {
         assert_eq!(rank(&entries, "lighning blot"), ["Lightning Bolt"]);
         assert!(rank(&entries, "zzzz").is_empty());
         assert_eq!(rank(&entries, "lightning bolt")[0], "Lightning Bolt");
+    }
+
+    #[test]
+    fn rules_text_matches_come_last() {
+        let ruled = |name: &str, rules: &str| {
+            entry(CardName {
+                name: name.to_owned(),
+                token: false,
+                type_line: "Instant".to_owned(),
+                sets: "m10 magic 2010".to_owned(),
+                printings: 1,
+                rules: rules.to_owned(),
+            })
+        };
+        let entries = [
+            ruled("Divination", "Draw two cards."),
+            ruled("Opt", "Scry 1.\nDraw a card."),
+            ruled("Card Draw Trick", "Untap target creature."),
+            ruled(
+                "Brainstorm",
+                "Draw three cards, then put two cards from your hand on top.",
+            ),
+            ruled("Serra Angel", "Flying, vigilance"),
+        ];
+        assert_eq!(
+            rank(&entries, "draw a card"),
+            ["Card Draw Trick", "Opt"],
+            "a name first, then the rules that say it"
+        );
+        assert_eq!(rank(&entries, "flying"), ["Serra Angel"]);
+        assert_eq!(
+            rank(&entries, "two cards draw"),
+            ["Brainstorm", "Divination"],
+            "every word, in any order, equals by name"
+        );
+        assert_eq!(
+            rank(&entries, "dr"),
+            ["Card Draw Trick"],
+            "names match from one letter, rules text from three"
+        );
     }
 
     #[test]

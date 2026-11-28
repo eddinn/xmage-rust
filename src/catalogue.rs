@@ -3080,6 +3080,8 @@ pub struct CardName {
     pub type_line: String,
     pub sets: String,
     pub printings: usize,
+    /// The rules text of the card's faces, for searching by what a card does.
+    pub rules: String,
 }
 
 impl Store {
@@ -3087,14 +3089,26 @@ impl Store {
     pub fn card_name_index(&self) -> Result<Vec<CardName>> {
         let mut statement = self.0.prepare(
             "SELECT name, token, max(type_line), group_concat(DISTINCT set_code),
-                 group_concat(DISTINCT set_name), count(*)
+                 group_concat(DISTINCT set_name), count(*), max(faces)
              FROM printings GROUP BY name, token",
         )?;
         let rows = statement.query_map([], |row| {
             let codes: Option<String> = row.get(3)?;
             let names: Option<String> = row.get(4)?;
             let count: i64 = row.get(5)?;
+            let faces: Option<String> = row.get(6)?;
+            let rules = faces
+                .and_then(|faces| serde_json::from_str::<Vec<Face>>(&faces).ok())
+                .map(|faces| {
+                    faces
+                        .iter()
+                        .map(|face| face.rules.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
             Ok(CardName {
+                rules,
                 name: row.get(0)?,
                 token: row.get(1)?,
                 type_line: row.get::<_, Option<String>>(2)?.unwrap_or_default(),

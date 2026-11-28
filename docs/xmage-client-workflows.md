@@ -183,6 +183,8 @@ To check the floating numbers, a mono-black test deck (Swamps, Vampire Nighthawk
 
 A blue test deck (Islands and Preordain) then checked scry. XMage asks for "cards to PUT on the BOTTOM of your library (Scry)" as a choice of cards, and the window showed them as **STAY ON TOP · 2** and **TO THE BOTTOM · 0**. The first try stacked the two rows and cut off the lower one; the halves now sit side by side, with two cards in each. A click on one Preordain moved it to **TO THE BOTTOM · 1** with the check mark, **Done** finished the scry, and Preordain's draw followed. Surveil's labels come from the same code and a unit test, not a live game.
 
+In the card catalogue on archvillain, typing "draw a card" listed Card Draw (a playtest card named so) first, then Opt, Saw, Vex, Zap, Bind, Blur, Clue, Flux and Hall, whose rules say "Draw a card", shortest names first.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.
