@@ -1,0 +1,782 @@
+//! Tests of the phase strip, the main button, chat and the effects read from views.
+
+use super::*;
+
+#[test]
+fn space_never_cancels_a_target_choice() {
+    let target = |required, chosen: Vec<Uuid>| {
+        Prompt::new(
+            1,
+            GamePrompt::Target {
+                message: "Select any target".into(),
+                targets: vec![Uuid::from_u128(1)],
+                chosen,
+                cards: Vec::new(),
+                required,
+            },
+            Arc::new(GameView::default()),
+        )
+    };
+    assert!(
+        target(false, Vec::new()).confirm_key().is_none(),
+        "it would cancel the spell"
+    );
+    assert!(target(true, Vec::new()).confirm_key().is_none());
+    assert!(
+        matches!(
+            target(false, vec![Uuid::from_u128(2)]).confirm_key(),
+            Some(Answer::Boolean(false))
+        ),
+        "Done finishes a choice with targets picked"
+    );
+}
+
+#[test]
+fn mute_hides_only_other_players_talk() {
+    let line = |kind: &str, sender: &str| ChatEvent {
+        room: Uuid::nil(),
+        message_id: 0,
+        kind: kind.into(),
+        sender: sender.into(),
+        message: "Good game!".into(),
+        sound: None,
+    };
+    assert!(muted_line(&line("TALK", "Computer 1"), Some("Me")));
+    assert!(
+        !muted_line(&line("TALK", "Me"), Some("Me")),
+        "your own lines stay"
+    );
+    assert!(!muted_line(&line("STATUS", ""), Some("Me")), "notices stay");
+    assert!(
+        !muted_line(&line("WHISPER_FROM", "Friend"), Some("Me")),
+        "whispers stay"
+    );
+}
+
+/// Draws the strip for a few frames, clicking the Upkeep step, and returns the change.
+fn click_upkeep(own_turn: bool) -> Option<GamePreferences> {
+    let context = egui::Context::default();
+    let marks = StopMarks {
+        preferences: GamePreferences::default(),
+        own_turn,
+        editable: true,
+    };
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 200.0));
+    // Each frame reports the Upkeep step's place and any change.
+    let frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut seen = (None, None);
+        let _ = context.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let id = ui.id().with(("phase-stop", 1_usize));
+                let changed = phase_strip(ui, "UPKEEP", Some(marks));
+                seen = (ctx.read_response(id).map(|response| response.rect), changed);
+            });
+        });
+        seen
+    };
+    let (upkeep, _) = frame(Vec::new());
+    let point = upkeep.expect("the upkeep step answers clicks").center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: point,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (_, pressed) = frame(vec![egui::Event::PointerMoved(point), button(true)]);
+    let (_, released) = frame(vec![button(false)]);
+    pressed.or(released)
+}
+
+#[test]
+fn a_click_on_a_step_changes_its_stop_for_the_turn_under_way() {
+    let defaults = GamePreferences::default();
+    let mine = click_upkeep(true).expect("a click changes a stop");
+    assert_eq!(mine.own_turn[0], !defaults.own_turn[0]);
+    assert_eq!(mine.opponent_turn, defaults.opponent_turn);
+    let theirs = click_upkeep(false).expect("a click changes a stop");
+    assert_eq!(theirs.opponent_turn[0], !defaults.opponent_turn[0]);
+    assert_eq!(theirs.own_turn, defaults.own_turn);
+}
+
+#[test]
+fn the_main_button_speaks_as_mtg_arena_does() {
+    let mut view = GameView {
+        step: "PRECOMBAT_MAIN".into(),
+        ..GameView::default()
+    };
+    assert_eq!(pass_label(&view, false), "Pass");
+    view.stack.push(GameCard::default());
+    assert_eq!(pass_label(&view, false), "Resolve");
+    view.stack.clear();
+    view.step = "DECLARE_ATTACKERS".into();
+    assert_eq!(pass_label(&view, true), "No attacks");
+    view.combat.push(crate::game::CombatGroup {
+        attackers: vec![GameCard::default()],
+        ..Default::default()
+    });
+    assert_eq!(pass_label(&view, true), "Attack");
+    view.step = "DECLARE_BLOCKERS".into();
+    assert_eq!(pass_label(&view, true), "No blocks");
+    view.combat[0].blockers.push(GameCard::default());
+    assert_eq!(pass_label(&view, true), "Block");
+    assert_eq!(phase_tint("COMBAT_DAMAGE"), theme::DANGER);
+    assert_eq!(phase_tint("POSTCOMBAT_MAIN"), theme::INFO);
+    assert_eq!(phase_tint("UPKEEP"), theme::ACCENT);
+}
+
+#[test]
+fn the_main_button_says_where_a_pass_leads() {
+    let me = Uuid::from_u128(1);
+    let stops = GamePreferences::default();
+    let bears = GameCard {
+        id: Uuid::from_u128(10),
+        name: "Grizzly Bears".into(),
+        types: "CREATURE".into(),
+        ..GameCard::default()
+    };
+    let wall = GameCard {
+        id: Uuid::from_u128(11),
+        name: "Wall of Stone".into(),
+        types: "CREATURE".into(),
+        rules: "Defender".into(),
+        ..GameCard::default()
+    };
+    let seat = |id: u128, name: &str, active: bool, battlefield: Vec<GameCard>| GamePlayer {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        active,
+        battlefield,
+        ..GamePlayer::default()
+    };
+    let view = |step: &str, my_turn: bool, mine: Vec<GameCard>| GameView {
+        step: step.into(),
+        players: vec![
+            seat(1, "You", my_turn, mine),
+            seat(2, "Computer 1", !my_turn, Vec::new()),
+        ],
+        ..GameView::default()
+    };
+    let to = |view: &GameView, stops: &GamePreferences| pass_destination(view, me, stops);
+    let main = view("PRECOMBAT_MAIN", true, Vec::new());
+    assert_eq!(to(&main, &stops).as_deref(), Some("To main 2"));
+    let main = view("PRECOMBAT_MAIN", true, vec![bears.clone()]);
+    assert_eq!(to(&main, &stops).as_deref(), Some("To attack"));
+    let main = view("PRECOMBAT_MAIN", true, vec![wall]);
+    assert_eq!(to(&main, &stops).as_deref(), Some("To main 2"), "defender");
+    let mut sick = bears.clone();
+    sick.summoning_sickness = true;
+    let main = view("PRECOMBAT_MAIN", true, vec![sick]);
+    assert_eq!(
+        to(&main, &stops).as_deref(),
+        Some("To main 2"),
+        "summoning sick"
+    );
+    let second = view("POSTCOMBAT_MAIN", true, Vec::new());
+    assert_eq!(to(&second, &stops).as_deref(), Some("End turn"));
+    let upkeep = view("UPKEEP", false, Vec::new());
+    assert_eq!(to(&upkeep, &stops).as_deref(), Some("To main 1"));
+    let theirs = view("POSTCOMBAT_MAIN", false, Vec::new());
+    assert_eq!(to(&theirs, &stops).as_deref(), Some("To your turn"));
+    let mut attacked = view("DECLARE_ATTACKERS", false, Vec::new());
+    attacked.combat.push(crate::game::CombatGroup {
+        attackers: vec![bears],
+        defender_id: Some(me),
+        ..Default::default()
+    });
+    assert_eq!(to(&attacked, &stops).as_deref(), Some("To blocks"));
+    attacked.step = "DECLARE_BLOCKERS".into();
+    assert_eq!(to(&attacked, &stops).as_deref(), Some("To damage"));
+    let main = view("PRECOMBAT_MAIN", false, Vec::new());
+    assert_eq!(
+        to(&main, &stops.full_control()).as_deref(),
+        Some("To combat"),
+        "full control stops everywhere"
+    );
+    // With three players, the turn passes to the next one in order still playing.
+    let mut three = view("END_TURN", false, Vec::new());
+    three.players.push(seat(3, "Computer 2", false, Vec::new()));
+    assert_eq!(to(&three, &stops).as_deref(), Some("To Computer 2's turn"));
+    three.players[2].left = true;
+    assert_eq!(to(&three, &stops).as_deref(), Some("To your turn"));
+}
+
+#[test]
+fn other_players_creatures_get_their_printed_stats_from_the_catalogue() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let face = crate::catalogue::Face {
+        name: "Typhoid Rats".into(),
+        stats: "1 / 1".into(),
+        ..Default::default()
+    };
+    store.insert_test_printing("rats", "Typhoid Rats", "M15", "118", &[face])?;
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let card = |id: u128, name: &str, stats: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        set: "M15".into(),
+        number: "118".into(),
+        stats: stats.into(),
+        ..GameCard::default()
+    };
+    // Grown Typhoid Rats, and a copy of another creature made from that printing.
+    let battlefield = vec![
+        card(10, "Typhoid Rats", "4/4"),
+        card(11, "Grizzly Bears", "2/2"),
+    ];
+    panel.view = Some(Arc::new(GameView {
+        players: vec![GamePlayer {
+            id: Uuid::from_u128(2),
+            battlefield,
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    }));
+    panel.view_id = Some(1);
+    panel.fill_printed_stats(&store);
+    let view = panel.view.clone().expect("a view");
+    let rats = &view.players[0].battlefield[0];
+    assert_eq!(rats.original_stats.as_deref(), Some("1/1"));
+    assert_eq!(
+        board::stat_changes(rats),
+        Some((std::cmp::Ordering::Greater, std::cmp::Ordering::Greater))
+    );
+    assert_eq!(
+        view.players[0].battlefield[1].original_stats, None,
+        "a copy"
+    );
+    Ok(())
+}
+
+#[test]
+fn permanents_that_entered_this_turn_are_marked() {
+    let card = |id: u128| GameCard {
+        id: Uuid::from_u128(id),
+        ..GameCard::default()
+    };
+    let view = |turn: i64, mine: &[u128], theirs: &[u128]| {
+        let seat = |id: u128, cards: &[u128]| GamePlayer {
+            id: Uuid::from_u128(id),
+            battlefield: cards.iter().map(|id| card(*id)).collect(),
+            ..GamePlayer::default()
+        };
+        Arc::new(GameView {
+            turn,
+            players: vec![seat(1, mine), seat(2, theirs)],
+            ..GameView::default()
+        })
+    };
+    let marks = |view: &GameView| -> Vec<(u128, bool)> {
+        view.players
+            .iter()
+            .flat_map(|player| &player.battlefield)
+            .map(|card| (card.id.as_u128(), card.entered))
+            .collect()
+    };
+    let (mut seen, mut entered) = (None, HashMap::new());
+    // Joined midway: what is there already isn't new.
+    let first = mark_entered(&view(3, &[10], &[20]), &mut seen, &mut entered);
+    assert_eq!(marks(&first), [(10, false), (20, false)]);
+    // A land played this turn, and the other player's creature taken over.
+    let played = mark_entered(&view(3, &[10, 11, 20], &[]), &mut seen, &mut entered);
+    assert_eq!(marks(&played), [(10, false), (11, true), (20, false)]);
+    // Next turn, nothing is new any more.
+    let next = mark_entered(&view(4, &[10, 11, 20], &[]), &mut seen, &mut entered);
+    assert_eq!(marks(&next), [(10, false), (11, false), (20, false)]);
+    // Bounced and played again in the same turn: it entered again.
+    mark_entered(&view(4, &[10, 20], &[]), &mut seen, &mut entered);
+    let again = mark_entered(&view(4, &[10, 11, 20], &[]), &mut seen, &mut entered);
+    assert_eq!(marks(&again), [(10, false), (11, true), (20, false)]);
+}
+
+#[test]
+fn drawn_cards_come_from_the_library_only() {
+    let me = Uuid::from_u128(99);
+    let card = |id: u128| GameCard {
+        id: Uuid::from_u128(id),
+        name: format!("Card {id}"),
+        ..GameCard::default()
+    };
+    let view = |step: &str, library: i64, hand: &[u128], battlefield: &[u128]| GameView {
+        step: step.into(),
+        player: Some(me),
+        hand: hand.iter().map(|id| card(*id)).collect(),
+        players: vec![GamePlayer {
+            id: me,
+            library_count: library,
+            battlefield: battlefield.iter().map(|id| card(*id)).collect(),
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    };
+    let ids = |cards: Vec<GameCard>| -> Vec<u128> {
+        cards.iter().map(|card| card.id.as_u128()).collect()
+    };
+    let before = view("UPKEEP", 40, &[1, 2], &[5]);
+    assert_eq!(
+        ids(drawn_cards(&before, &view("DRAW", 39, &[1, 2, 3], &[5]))),
+        [3]
+    );
+    assert_eq!(
+        ids(drawn_cards(&before, &view("UPKEEP", 40, &[1, 2, 5], &[]))),
+        Vec::<u128>::new(),
+        "a bounced permanent isn't drawn"
+    );
+    assert_eq!(
+        ids(drawn_cards(
+            &view("", 40, &[1], &[]),
+            &view("", 33, &[7, 8, 9], &[])
+        )),
+        Vec::<u128>::new(),
+        "mulligans show large already"
+    );
+    // Remand: the spell (its own object) leaves the stack and its card comes back.
+    let mut cast = view("PRECOMBAT_MAIN", 39, &[1], &[]);
+    let mut spell = card(4);
+    spell.id = Uuid::from_u128(40);
+    cast.stack.push(spell);
+    assert_eq!(
+        ids(drawn_cards(
+            &cast,
+            &view("PRECOMBAT_MAIN", 39, &[1, 4], &[])
+        )),
+        Vec::<u128>::new(),
+        "a returned spell isn't drawn"
+    );
+    // Draw a card in response: only as many as left the library.
+    assert_eq!(
+        ids(drawn_cards(
+            &cast,
+            &view("PRECOMBAT_MAIN", 38, &[1, 4, 6], &[])
+        )),
+        [6]
+    );
+}
+
+#[test]
+fn changes_float_in_words_a_player_reads() {
+    let numbers = |damage: i64, stats: &str, counters: &[(&str, i64)]| CardNumbers {
+        damage,
+        stats: stats.into(),
+        counters: counters
+            .iter()
+            .map(|(name, count)| ((*name).to_owned(), *count))
+            .collect(),
+    };
+    let before = numbers(0, "2/2", &[]);
+    assert_eq!(
+        number_changes(&before, &numbers(3, "2/2", &[])),
+        [("-3".to_owned(), false)]
+    );
+    assert_eq!(
+        number_changes(&before, &numbers(0, "5/5", &[])),
+        [("+3/+3".to_owned(), true)]
+    );
+    assert_eq!(
+        number_changes(&before, &numbers(0, "0/0", &[])),
+        [("-2/-2".to_owned(), false)]
+    );
+    assert_eq!(
+        number_changes(&before, &numbers(0, "3/3", &[("+1/+1", 1)])),
+        [("+1/+1".to_owned(), true), ("+1 +1/+1".to_owned(), true)]
+    );
+    assert_eq!(
+        number_changes(&numbers(3, "2/2", &[]), &numbers(0, "2/2", &[])),
+        Vec::<(String, bool)>::new(),
+        "damage wearing off floats nothing"
+    );
+    assert_eq!(
+        number_changes(&numbers(0, "*/*", &[]), &numbers(0, "4/4", &[])),
+        Vec::<(String, bool)>::new(),
+        "no number to compare"
+    );
+}
+
+#[test]
+fn scry_and_surveil_split_the_cards_into_rows() {
+    assert_eq!(
+        library_split("Select cards to PUT on the BOTTOM of your library (Scry)"),
+        Some(("Stay on top", "To the bottom"))
+    );
+    assert_eq!(
+        library_split("Select card to PUT into your GRAVEYARD (Surveil)"),
+        Some(("Stay on top", "Into your graveyard"))
+    );
+    assert_eq!(library_split("Select a creature to sacrifice"), None);
+}
+
+#[test]
+fn commander_damage_is_read_from_the_commanders_rules() {
+    let seat = |id: u128, name: &str, command: Vec<GameCard>| GamePlayer {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        command,
+        ..GamePlayer::default()
+    };
+    let atraxa = GameCard {
+        name: "Atraxa, Praetors' Voice".into(),
+        rules: "Flying, vigilance, deathtouch, lifelink\nCommander did 13 combat damage to \
+                    player Bob.\nCommander did 4 combat damage to player Cleo."
+            .into(),
+        ..GameCard::default()
+    };
+    let view = GameView {
+        players: vec![
+            seat(1, "Ann", vec![atraxa]),
+            seat(2, "Bob", Vec::new()),
+            seat(3, "Cleo", Vec::new()),
+        ],
+        ..GameView::default()
+    };
+    let nil = Uuid::nil();
+    assert_eq!(
+        commander_damage(&view),
+        [
+            (
+                Uuid::from_u128(2),
+                nil,
+                "Atraxa, Praetors' Voice".to_owned(),
+                13
+            ),
+            (
+                Uuid::from_u128(3),
+                nil,
+                "Atraxa, Praetors' Voice".to_owned(),
+                4
+            ),
+        ]
+    );
+    // Two players' Atraxas stay apart, and one in a graveyard still counts.
+    let mut second = view.players[0].command[0].clone();
+    second.id = Uuid::from_u128(9);
+    second.rules = "Commander did 7 combat damage to player Bob.".into();
+    let mut two = view;
+    two.players[2].graveyard.push(second);
+    let bob: Vec<i64> = commander_damage(&two)
+        .into_iter()
+        .filter(|(target, ..)| *target == Uuid::from_u128(2))
+        .map(|(.., amount)| amount)
+        .collect();
+    assert_eq!(bob, [13, 7]);
+}
+
+#[test]
+fn the_mechanics_in_play_are_listed_with_their_holders() {
+    let ring = GameCard {
+        name: "The Ring".into(),
+        type_line: "Emblem".into(),
+        rules: "Your Ring-bearer is legendary and can't be blocked by creatures with \
+                    greater power."
+            .into(),
+        ..GameCard::default()
+    };
+    let commander = GameCard {
+        name: "Atraxa, Praetors' Voice".into(),
+        types: "CREATURE".into(),
+        ..GameCard::default()
+    };
+    let view = GameView {
+        players: vec![
+            GamePlayer {
+                name: "Ann".into(),
+                monarch: true,
+                counters: vec![("poison".into(), 3)],
+                command: vec![ring, commander],
+                ..GamePlayer::default()
+            },
+            GamePlayer {
+                name: "Bob".into(),
+                counters: vec![("poison".into(), 7)],
+                designations: vec!["City's Blessing".into()],
+                ..GamePlayer::default()
+            },
+        ],
+        ..GameView::default()
+    };
+    let found = mechanics(&view);
+    let names: Vec<&str> = found
+        .iter()
+        .map(|mechanic| mechanic.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "The monarch",
+            "Poison counters",
+            "The Ring",
+            "City's Blessing"
+        ],
+        "a commander isn't a mechanic"
+    );
+    assert_eq!(found[1].holders, ["Ann (3)", "Bob (7)"]);
+    assert!(found[2].meaning.starts_with("Your Ring-bearer"));
+    assert!(mechanics(&GameView::default()).is_empty());
+}
+
+#[test]
+fn countered_and_ambiguous_spells_send_nothing_astray() {
+    let card = |id: u128, name: &str, targets: Vec<Uuid>| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        targets,
+        ..GameCard::default()
+    };
+    let (ann, bob) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let seat = |id: Uuid, graveyard: Vec<GameCard>| GamePlayer {
+        id,
+        graveyard,
+        ..GamePlayer::default()
+    };
+    // Counterspell (60) counters a Shock (50) aimed at Bob.
+    let before = GameView {
+        stack: vec![
+            card(60, "Counterspell", vec![Uuid::from_u128(50)]),
+            card(50, "Shock", vec![bob]),
+        ],
+        players: vec![seat(ann, Vec::new()), seat(bob, Vec::new())],
+        ..GameView::default()
+    };
+    let after = GameView {
+        players: vec![
+            seat(ann, vec![card(61, "Counterspell", Vec::new())]),
+            seat(bob, vec![card(51, "Shock", Vec::new())]),
+        ],
+        ..GameView::default()
+    };
+    let found = departures(&before, &after, std::time::Instant::now());
+    assert!(
+        !found
+            .iter()
+            .any(|d| matches!(d.kind, DepartureKind::Bolt(target) if target == bob)),
+        "the countered Shock doesn't hit Bob"
+    );
+    // Two Lightning Bolts, one each, leave together: neither flies, as either could be
+    // whose.
+    let before = GameView {
+        stack: vec![
+            card(70, "Lightning Bolt", Vec::new()),
+            card(71, "Lightning Bolt", Vec::new()),
+        ],
+        players: vec![seat(ann, Vec::new()), seat(bob, Vec::new())],
+        ..GameView::default()
+    };
+    let after = GameView {
+        players: vec![
+            seat(ann, vec![card(72, "Lightning Bolt", Vec::new())]),
+            seat(bob, vec![card(73, "Lightning Bolt", Vec::new())]),
+        ],
+        ..GameView::default()
+    };
+    assert!(departures(&before, &after, std::time::Instant::now()).is_empty());
+}
+
+#[test]
+fn departures_fly_to_their_zone_one_after_another() {
+    let card = |id: u128, targets: Vec<Uuid>| GameCard {
+        id: Uuid::from_u128(id),
+        targets,
+        ..GameCard::default()
+    };
+    let me = Uuid::from_u128(1);
+    let rats = card(20, Vec::new());
+    let named = |id: u128, name: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        ..GameCard::default()
+    };
+    let mut disfigure = card(30, Vec::new());
+    disfigure.name = "Disfigure".into();
+    let before = GameView {
+        stack: vec![card(10, vec![rats.id]), card(11, Vec::new()), disfigure],
+        players: vec![GamePlayer {
+            id: me,
+            battlefield: vec![rats.clone()],
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    };
+    let after = GameView {
+        players: vec![GamePlayer {
+            id: me,
+            // The spell resolved as its card, which has another id.
+            graveyard: vec![card(10, Vec::new()), rats, named(31, "Disfigure")],
+            exile: vec![card(11, Vec::new())],
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    };
+    let now = std::time::Instant::now();
+    let found = departures(&before, &after, now);
+    let described: Vec<(u128, String, f32)> = found
+        .iter()
+        .map(|departure| {
+            let kind = match departure.kind {
+                DepartureKind::Zone(_, zone) => zone.to_owned(),
+                DepartureKind::Bolt(target) => format!("bolt to {}", target.as_u128()),
+            };
+            let delay = departure.start.duration_since(now).as_secs_f32();
+            (
+                departure.card.id.as_u128(),
+                kind,
+                (delay * 100.0).round() / 100.0,
+            )
+        })
+        .collect();
+    assert_eq!(
+        described,
+        [
+            (10, "bolt to 20".to_owned(), 0.0),
+            (10, "Graveyard".to_owned(), 0.1),
+            (11, "Exile".to_owned(), 0.32),
+            (30, "Graveyard".to_owned(), 0.54),
+            (20, "Graveyard".to_owned(), 0.0),
+        ]
+    );
+}
+
+#[test]
+fn casts_drops_and_strikes_are_found_between_views() {
+    let named = |id: u128, name: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        ..GameCard::default()
+    };
+    let seat = |battlefield: Vec<GameCard>| GamePlayer {
+        id: Uuid::from_u128(1),
+        battlefield,
+        ..GamePlayer::default()
+    };
+    // Casting Grizzly Bears: the hand card goes, a spell of its name comes on the stack.
+    let before = GameView {
+        hand: vec![named(10, "Grizzly Bears"), named(11, "Forest")],
+        players: vec![seat(Vec::new())],
+        ..GameView::default()
+    };
+    let cast = GameView {
+        hand: vec![named(11, "Forest")],
+        stack: vec![named(20, "Grizzly Bears")],
+        players: vec![seat(Vec::new())],
+        ..GameView::default()
+    };
+    let casts = own_casts(&before, &cast);
+    assert_eq!(
+        casts
+            .iter()
+            .map(|(stack, hand, _)| (stack.as_u128(), hand.as_u128()))
+            .collect::<Vec<_>>(),
+        [(20, 10)]
+    );
+    // It resolves: the spell leaves the stack, a permanent of its name arrives.
+    let resolved = GameView {
+        hand: vec![named(11, "Forest")],
+        players: vec![seat(vec![named(30, "Grizzly Bears")])],
+        ..GameView::default()
+    };
+    assert_eq!(
+        drops(&cast, &resolved),
+        [(Uuid::from_u128(30), Uuid::from_u128(20))]
+    );
+    assert!(own_casts(&cast, &resolved).is_empty());
+    let combat = GameView {
+        combat: vec![
+            crate::game::CombatGroup {
+                attackers: vec![named(40, "A"), named(41, "B")],
+                defender_id: Some(Uuid::from_u128(2)),
+                ..Default::default()
+            },
+            crate::game::CombatGroup {
+                attackers: vec![named(42, "C")],
+                defender_id: Some(Uuid::from_u128(3)),
+                ..Default::default()
+            },
+        ],
+        ..GameView::default()
+    };
+    assert_eq!(
+        attackers_in_order(&combat)
+            .iter()
+            .map(|(attacker, defender)| (attacker.as_u128(), defender.map(|id| id.as_u128())))
+            .collect::<Vec<_>>(),
+        [(40, Some(2)), (41, Some(2)), (42, Some(3))]
+    );
+}
+
+#[test]
+fn clocks_redraw_when_their_second_turns() {
+    let after = |elapsed: f64| until_next_second(elapsed).as_secs_f64();
+    assert!((after(2.25) - 0.75).abs() < 1e-9);
+    assert!((after(0.0) - 1.0).abs() < 1e-9);
+    assert!((after(4.999) - 0.02).abs() < 1e-9, "never a busy loop");
+}
+
+#[test]
+fn clocks_spend_the_buffer_first_and_only_with_priority() {
+    let seat = GamePlayer {
+        clock: 600,
+        buffer: 10,
+        priority: true,
+        ..GamePlayer::default()
+    };
+    assert_eq!(clock(&seat, 0.0), Some((610, true)));
+    assert_eq!(clock(&seat, 4.5), Some((606, true)));
+    assert_eq!(clock(&seat, 30.0), Some((580, false)));
+    let waiting = GamePlayer {
+        clock: 600,
+        buffer: 10,
+        ..GamePlayer::default()
+    };
+    assert_eq!(
+        clock(&waiting, 30.0),
+        Some((610, true)),
+        "only priority spends time"
+    );
+    assert_eq!(clock(&GamePlayer::default(), 5.0), None, "no timer");
+}
+
+#[test]
+fn graveyards_count_their_card_types() {
+    let card = |types: &str| GameCard {
+        types: types.into(),
+        ..GameCard::default()
+    };
+    let graveyard = [
+        card("CREATURE ARTIFACT"),
+        card("INSTANT"),
+        card("CREATURE"),
+        card("LAND"),
+    ];
+    assert_eq!(
+        graveyard_types(&graveyard),
+        "4 card types: Artifact, Creature, Instant, Land"
+    );
+    assert_eq!(graveyard_types(&graveyard[1..2]), "1 card type: Instant");
+}
+
+#[test]
+fn full_control_stops_everywhere_and_keeps_the_rest() {
+    let mut preferences = GamePreferences {
+        pass_after_cast: true,
+        automatic_mana: false,
+        ..GamePreferences::default()
+    };
+    preferences.own_turn = [false; 7];
+    let full = preferences.full_control();
+    assert_eq!(full.own_turn, [true; 7]);
+    assert_eq!(full.opponent_turn, [true; 7]);
+    assert!(full.stop_new_stack && full.stop_no_blockers && !full.pass_after_cast);
+    assert!(!full.automatic_mana, "mana settings stay");
+}

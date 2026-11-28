@@ -1,0 +1,204 @@
+//! Tests of the game screen's reading of views and prompts.
+
+use super::*;
+use crate::game::Choice;
+
+#[test]
+fn the_library_tracker_counts_and_smart_stops_pass_when_nothing_is_playable() {
+    let me = Uuid::from_u128(1);
+    let mut deck = Deck::new("Burn".into());
+    for (set, number, name, quantity) in [
+        ("M10", "146", "Lightning Bolt", 2),
+        ("M11", "149", "Lightning Bolt", 2),
+        ("M10", "230", "Mountain", 3),
+    ] {
+        deck.add_printing(
+            Zone::Main,
+            crate::deck::Entry {
+                set_code: set.into(),
+                number: number.into(),
+                name: name.into(),
+                quantity,
+            },
+        )
+        .unwrap();
+    }
+    let card = |id: u128, name: &str, types: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        types: types.into(),
+        ..GameCard::default()
+    };
+    let make = || GameView {
+        hand: vec![
+            card(13, "Lightning Bolt", "INSTANT"),
+            card(14, "Lightning Bolt", "INSTANT"),
+        ],
+        players: vec![GamePlayer {
+            id: me,
+            name: "You".into(),
+            battlefield: vec![card(10, "Mountain", "LAND"), card(11, "Mountain", "LAND")],
+            graveyard: vec![card(12, "Lightning Bolt", "INSTANT")],
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    };
+    let view = make();
+    let (left, gone) = library_cards(&deck, &view, &view.players[0]);
+    assert_eq!(
+        left,
+        [("Lightning Bolt".to_owned(), 1), ("Mountain".to_owned(), 1)],
+        "three Bolts seen across two printings"
+    );
+    assert!(gone.is_empty());
+    let mut all_seen = make();
+    all_seen.hand.push(card(15, "Lightning Bolt", "INSTANT"));
+    let (_, gone) = library_cards(&deck, &all_seen, &all_seen.players[0]);
+    assert_eq!(gone, ["Lightning Bolt"]);
+
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    let select = GamePrompt::Select {
+        message: "Play spells".into(),
+        combat: None,
+        special: None,
+    };
+    let with = |playable: &[u128]| {
+        let mut view = make();
+        view.playable = playable.iter().map(|id| Uuid::from_u128(*id)).collect();
+        Arc::new(view)
+    };
+    panel.prompt = Some(Prompt::new(5, select.clone(), with(&[10, 11])));
+    assert_eq!(panel.smart_pass(), None, "the setting is off");
+    panel.smart_stops = true;
+    assert_eq!(panel.smart_pass(), Some(5), "only lands to tap for mana");
+    panel.smart_passed = Some(5);
+    assert_eq!(panel.smart_pass(), None, "each prompt once");
+    panel.prompt = Some(Prompt::new(6, select.clone(), with(&[10, 13])));
+    assert_eq!(panel.smart_pass(), None, "a Bolt to cast");
+    panel.prompt = Some(Prompt::new(7, select, with(&[])));
+    panel.full_control = true;
+    assert_eq!(panel.smart_pass(), None, "full control stops everywhere");
+}
+
+#[test]
+fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    let view = |turn: i64, active: u128, priority: &str, life: i64| {
+        let seat = |id: u128, name: &str, life: i64| GamePlayer {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            life,
+            active: id == active,
+            ..GamePlayer::default()
+        };
+        Arc::new(GameView {
+            turn,
+            step: "UPKEEP".into(),
+            priority_player: priority.into(),
+            players: vec![seat(1, "You", life), seat(2, "Computer 1", 20)],
+            ..GameView::default()
+        })
+    };
+    let mine = view(1, 1, "You", 20);
+    panel.follow_turns(&mine);
+    assert_eq!(panel.waiting_clock(&mine), None, "your own priority");
+    let theirs = view(2, 2, "Computer 1", 20);
+    panel.recording.record_view(&theirs);
+    panel.follow_turns(&theirs);
+    assert_eq!(
+        panel.waiting_clock(&theirs),
+        Some(("Waiting for Computer 1 · 0:00".to_owned(), false))
+    );
+    assert!(panel.recap.is_none());
+    let back = view(3, 1, "You", 17);
+    panel.follow_turns(&back);
+    assert_eq!(
+        panel.shown_recap().map(|recap| recap.lines.clone()),
+        Some(vec!["You lost 3 life (17 now)".to_owned()]),
+        "your turn starts with what happened"
+    );
+    // With the recap turned off, the next turn starts without one.
+    panel.recap = None;
+    panel.turn_recap = false;
+    let theirs = view(4, 2, "Computer 1", 17);
+    panel.recording.record_view(&theirs);
+    panel.follow_turns(&theirs);
+    let back = view(5, 1, "You", 14);
+    panel.follow_turns(&back);
+    assert!(panel.recap.is_none(), "the recap is a setting");
+}
+
+#[test]
+fn cards_name_their_types_subtypes_and_colours() {
+    let terms = card_terms("Plague Engineer", "Creature — Phyrexian Carrier", "{2}{B}");
+    for term in [
+        "plague engineer",
+        "creature",
+        "phyrexian",
+        "carrier",
+        "black",
+    ] {
+        assert!(terms.contains(&term.to_owned()), "{term}");
+    }
+    let split = card_terms("Fire // Ice", "Instant // Instant", "{1}{R} // {1}{U}");
+    assert!(split.contains(&"red".to_owned()) && split.contains(&"blue".to_owned()));
+}
+
+#[test]
+fn choices_put_your_deck_first_then_what_was_seen() {
+    let item = |key: &str, label: &str| ChoiceItem {
+        key: key.into(),
+        label: label.into(),
+        hint: None,
+    };
+    let choice = Choice {
+        items: vec![
+            item("Elf", "Elf"),
+            item("Rat", "Rat (opponent)"),
+            item("Zombie", "Zombie"),
+            item("Human", "Human"),
+            item("Goblin", "Goblin"),
+        ],
+        ..Choice::default()
+    };
+    let deck = HashMap::from([("zombie".to_owned(), 4), ("human".to_owned(), 9)]);
+    let seen = HashSet::from(["goblin".to_owned()]);
+    let order = choice_order(&choice, Some(&deck), &seen);
+    let keys: Vec<_> = order
+        .iter()
+        .map(|(group, index)| (*group, choice.items[*index].key.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (Group::Deck, "Human"),
+            (Group::Deck, "Zombie"),
+            (Group::Seen, "Rat"),
+            (Group::Seen, "Goblin"),
+            (Group::Rest, "Elf"),
+        ],
+        "most copies first; marked and seen next in the server's order; then the rest"
+    );
+    // Without a deck, the server's order stands apart from what was seen.
+    let order = choice_order(&choice, None, &HashSet::new());
+    assert_eq!(order[0], (Group::Seen, 1));
+}

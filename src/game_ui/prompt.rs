@@ -1,0 +1,512 @@
+//! XMage's prompt to you and the controls that answer it.
+use super::*;
+
+impl Prompt {
+    /// The next land to tap for this payment, when lands that make one kind of mana can pay
+    /// all of it (`autopay`); none for anything else.
+    pub(super) fn auto_pay(&self, player: Uuid) -> Option<Uuid> {
+        let GamePrompt::Mana {
+            message,
+            confirm: false,
+        } = &self.kind
+        else {
+            return None;
+        };
+        let cost = crate::autopay::remaining_cost(message)?;
+        let seat = self.view.players.iter().find(|seat| seat.id == player)?;
+        let sources: Vec<crate::autopay::Source> = seat
+            .battlefield
+            .iter()
+            .filter(|card| card.is_land() && !card.tapped && self.view.playable.contains(&card.id))
+            .filter_map(|card| {
+                crate::autopay::land_mana(&card.type_line, &card.rules).map(|(makes, also)| {
+                    crate::autopay::Source {
+                        id: card.id,
+                        makes,
+                        also,
+                    }
+                })
+            })
+            .collect();
+        // The colours of instants and flash cards still in hand stay open where they can.
+        let keep: Vec<char> = self
+            .view
+            .hand
+            .iter()
+            .filter(|card| {
+                card.types.split_whitespace().any(|kind| kind == "INSTANT")
+                    || crate::keywords::in_rules(&card.rules, &card.name)
+                        .iter()
+                        .any(|(keyword, _)| keyword.name == "flash")
+            })
+            .flat_map(|card| crate::autopay::colours_in(&card.mana))
+            .collect();
+        crate::autopay::plan(&cost, &sources, &keep)?
+            .first()
+            .copied()
+    }
+
+    pub(super) fn new(id: i64, kind: GamePrompt, view: Arc<GameView>) -> Self {
+        let amounts = match &kind {
+            GamePrompt::Amount { range, .. } => vec![range.initial],
+            GamePrompt::MultiAmount { amounts, .. } => {
+                amounts.iter().map(|amount| amount.initial).collect()
+            }
+            _ => Vec::new(),
+        };
+        Self {
+            id,
+            kind,
+            view,
+            amounts,
+            search: String::new(),
+            selected: None,
+            special: false,
+            order: None,
+            auto_pay_clicked: false,
+            since: std::time::Instant::now(),
+        }
+    }
+
+    pub(super) fn message(&self) -> &str {
+        match &self.kind {
+            GamePrompt::StartingPlayer(_) => "Choose who plays first",
+            GamePrompt::MultiAmount { title, .. } if !title.is_empty() => title,
+            GamePrompt::MultiAmount { .. } => "Assign amounts",
+            GamePrompt::Mulligan(message)
+            | GamePrompt::Other(message)
+            | GamePrompt::Question { message, .. }
+            | GamePrompt::Target { message, .. }
+            | GamePrompt::Select { message, .. }
+            | GamePrompt::Mana { message, .. }
+            | GamePrompt::Ability { message, .. }
+            | GamePrompt::Pile { message, .. }
+            | GamePrompt::Amount { message, .. } => message,
+            GamePrompt::Choice(choice) => &choice.message,
+        }
+    }
+
+    pub(super) fn confirm_key(&self) -> Option<Answer> {
+        match &self.kind {
+            GamePrompt::Select { .. } => Some(Answer::Boolean(false)),
+            GamePrompt::Mulligan(_) => Some(Answer::Boolean(false)),
+            // Space never cancels a target choice; it finishes one with targets already picked,
+            // and a scry or surveil, where finishing with none keeps every card on top.
+            GamePrompt::Target {
+                required: false,
+                chosen,
+                message,
+                ..
+            } if !chosen.is_empty() || library_split(message).is_some() => {
+                Some(Answer::Boolean(false))
+            }
+            GamePrompt::Question { yes, .. } if yes == "Yes" || yes == "OK" => {
+                Some(Answer::Boolean(true))
+            }
+            GamePrompt::Mana { confirm: true, .. } => Some(Answer::Boolean(true)),
+            _ => None,
+        }
+    }
+
+    /// Whether the prompt opens its own menu or window, which then takes the keys.
+    pub(super) fn opens_window(&self) -> bool {
+        matches!(
+            self.kind,
+            GamePrompt::Ability { .. } | GamePrompt::Choice(_)
+        ) || self.has_card_choices()
+    }
+
+    /// Whether the prompt offers cards that aren't on the table, which open in a window.
+    pub(super) fn has_card_choices(&self) -> bool {
+        match &self.kind {
+            GamePrompt::Target { cards, .. } => !cards.is_empty(),
+            GamePrompt::Pile { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// The cards this prompt shows, for the inspector.
+    pub(super) fn cards(&self) -> Vec<&GameCard> {
+        match &self.kind {
+            GamePrompt::Target { cards, .. } => cards.iter().collect(),
+            GamePrompt::Pile { piles, .. } => piles.iter().flatten().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Cards to choose from, or piles to choose between, for the choice window.
+    pub(super) fn card_choices(
+        &self,
+        ui: &mut egui::Ui,
+        enabled: bool,
+        answer: &mut Option<Answer>,
+        orders: &mut Option<MatchAction>,
+        draw: &mut CardDraw<'_>,
+        width: f32,
+    ) {
+        ui.add_enabled_ui(enabled, |ui| match &self.kind {
+            // Scry and surveil, as MTG Arena lays them out: what stays on top of your library
+            // and what goes to the bottom or your graveyard, a click moving a card across.
+            GamePrompt::Target {
+                message,
+                targets,
+                chosen,
+                cards,
+                ..
+            } if library_split(message).is_some() => {
+                let (kept, moved) = library_split(message).unwrap_or_default();
+                ui.columns(2, |columns| {
+                    for ((label, picked), ui) in [(kept, false), (moved, true)]
+                        .into_iter()
+                        .zip(columns.iter_mut())
+                    {
+                        let row: Vec<&GameCard> = cards
+                            .iter()
+                            .filter(|card| chosen.contains(&card.id) == picked)
+                            .collect();
+                        ui.label(
+                            RichText::new(format!("{} · {}", label.to_uppercase(), row.len()))
+                                .small()
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        // Two cards side by side in each half, smaller when the half is narrow.
+                        let width = width.min((ui.available_width() - 24.0) / 2.0).max(60.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_min_height(width * board::CARD_ASPECT);
+                            if row.is_empty() {
+                                ui.weak("Click a card to move it here");
+                            }
+                            for card in row {
+                                let look = Look {
+                                    selectable: targets.contains(&card.id) || picked,
+                                    chosen: picked,
+                                    ..Look::default()
+                                };
+                                if draw.card(ui, card, width, look) {
+                                    *answer = Some(Answer::Choose(card.id));
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            GamePrompt::Target { targets, cards, .. } => {
+                ui.horizontal_wrapped(|ui| {
+                    for card in cards {
+                        let selectable = targets.contains(&card.id);
+                        ui.vertical(|ui| {
+                            let look = Look {
+                                selectable,
+                                ..Look::default()
+                            };
+                            if draw.card(ui, card, width, look) {
+                                *answer = Some(Answer::Choose(card.id));
+                            }
+                            // Triggers waiting to be ordered can be ordered the same way from
+                            // now on, as in the stock client.
+                            if card.ability && selectable {
+                                self.trigger_order(ui, card, orders);
+                            }
+                        });
+                    }
+                });
+            }
+            GamePrompt::Pile { piles, .. } => {
+                for (index, cards) in piles.iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        respond(
+                            ui,
+                            format!("Pile {} · {} cards", index + 1, cards.len()),
+                            Answer::Boolean(index == 0),
+                            answer,
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for card in cards {
+                                draw.card(ui, card, width, Look::default());
+                            }
+                        });
+                    });
+                }
+            }
+            _ => {}
+        });
+    }
+
+    /// "Always first" and "always last" for a trigger, by this ability or by its rules text.
+    pub(super) fn trigger_order(
+        &self,
+        ui: &mut egui::Ui,
+        card: &GameCard,
+        orders: &mut Option<MatchAction>,
+    ) {
+        ui.menu_button("Order", |ui| {
+            let mut choose = |ui: &mut egui::Ui, label: &str, order: MatchAction| {
+                if ui.button(label).clicked() {
+                    *orders = Some(order);
+                    ui.close();
+                }
+            };
+            choose(
+                ui,
+                PlayerAction::TriggerFirst(card.id).label(),
+                MatchAction::ActionThenAnswer {
+                    action: PlayerAction::TriggerFirst(card.id),
+                    message_id: self.id,
+                    answer: Answer::Choose(card.id),
+                },
+            );
+            choose(
+                ui,
+                PlayerAction::TriggerLast(card.id).label(),
+                MatchAction::Player(PlayerAction::TriggerLast(card.id)),
+            );
+            if !card.first_rule.is_empty() {
+                choose(
+                    ui,
+                    "Always put abilities with this text first",
+                    MatchAction::Text {
+                        action: TextAction::TriggerName { first: true },
+                        text: card.first_rule.clone(),
+                        answer: Some((self.id, Answer::Choose(card.id))),
+                    },
+                );
+                choose(
+                    ui,
+                    "Always put abilities with this text last",
+                    MatchAction::Text {
+                        action: TextAction::TriggerName { first: false },
+                        text: card.first_rule.clone(),
+                        answer: None,
+                    },
+                );
+            }
+            choose(
+                ui,
+                PlayerAction::ResetTriggerOrder.label(),
+                MatchAction::Player(PlayerAction::ResetTriggerOrder),
+            );
+        });
+    }
+
+    /// The prompt's answers. `pass_detail` says where passing priority leads, under the
+    /// main button.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        player: Uuid,
+        enabled: bool,
+        hint: &str,
+        pass_detail: Option<&str>,
+        answer: &mut Option<Answer>,
+        orders: &mut Option<MatchAction>,
+    ) {
+        let id = self.id;
+        let main = |ui: &mut egui::Ui, label: &str, value: Answer, answer: &mut Option<Answer>| {
+            primary_answer(ui, label, None, hint, value, answer);
+        };
+        ui.add_enabled_ui(enabled, |ui| match &self.kind {
+            GamePrompt::StartingPlayer(targets) => {
+                ui.horizontal_wrapped(|ui| {
+                    for seat in &self.view.players {
+                        if targets.contains(&seat.id) {
+                            let label = if seat.id == player {
+                                "Play first".to_owned()
+                            } else if self.view.players.len() == 2 {
+                                "Draw first".to_owned()
+                            } else {
+                                format!("{} plays first", seat.name)
+                            };
+                            respond(ui, label, Answer::Choose(seat.id), answer);
+                        }
+                    }
+                });
+            }
+            GamePrompt::Mulligan(_) => {
+                ui.horizontal(|ui| {
+                    main(ui, "Keep hand", Answer::Boolean(false), answer);
+                    respond(ui, "Mulligan", Answer::Boolean(true), answer);
+                });
+            }
+            GamePrompt::Question {
+                yes,
+                no,
+                auto_answer,
+                ..
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    if yes == "Yes" || yes == "OK" {
+                        main(ui, yes, Answer::Boolean(true), answer);
+                    } else {
+                        respond(ui, yes, Answer::Boolean(true), answer);
+                    }
+                    respond(ui, no, Answer::Boolean(false), answer);
+                    // XMage can answer the same question by itself for the rest of the game.
+                    if let Some(text) = auto_answer {
+                        ui.menu_button("Always", |ui| {
+                            for (label, value) in [(yes, true), (no, false)] {
+                                if ui.button(format!("Always {label}")).clicked() {
+                                    *orders = Some(MatchAction::Text {
+                                        action: TextAction::AutoAnswer { yes: value },
+                                        text: text.clone(),
+                                        answer: Some((id, Answer::Boolean(value))),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                            if ui.button(PlayerAction::ResetAutoAnswers.label()).clicked() {
+                                *orders = Some(MatchAction::Player(PlayerAction::ResetAutoAnswers));
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+            }
+            GamePrompt::Target {
+                targets,
+                required,
+                cards,
+                chosen,
+                ..
+            } => {
+                // Targets are chosen where they are: players by their seats, permanents and
+                // spells on the table, and other cards in the window over the table.
+                let seats = self
+                    .view
+                    .players
+                    .iter()
+                    .any(|seat| targets.contains(&seat.id));
+                if seats || cards.len() < targets.len() {
+                    ui.weak(if seats {
+                        "Click a highlighted player or card."
+                    } else {
+                        "Click a highlighted card."
+                    });
+                }
+                // As the stock client labels it: with nothing chosen the answer cancels, which
+                // stops a spell being cast, so it isn't on Space; once targets are picked in a
+                // choice of several, Done finishes with them.
+                if !required {
+                    if library_split(self.message()).is_some() {
+                        // Scry and surveil: Done with nothing chosen keeps every card on top.
+                        main(ui, "Done", Answer::Boolean(false), answer);
+                    } else if chosen.is_empty() {
+                        respond(ui, "Cancel", Answer::Boolean(false), answer);
+                    } else {
+                        main(ui, "Done", Answer::Boolean(false), answer);
+                    }
+                }
+            }
+            GamePrompt::Select {
+                special, combat, ..
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    primary_answer(
+                        ui,
+                        pass_label(&self.view, combat.is_some()),
+                        pass_detail.filter(|_| combat.is_none()),
+                        hint,
+                        Answer::Boolean(false),
+                        answer,
+                    );
+                    if let Some(label) = special {
+                        respond(ui, label, Answer::Text(Some("special".into())), answer);
+                    }
+                });
+            }
+            GamePrompt::Mana { confirm, .. } => {
+                let plan = self.auto_pay(player);
+                let mut clicked = false;
+                ui.horizontal_wrapped(|ui| {
+                    if *confirm {
+                        main(ui, "Confirm", Answer::Boolean(true), answer);
+                    }
+                    // MTG Arena taps your lands for you; here the client picks them as clicks
+                    // would, when lands that make one kind of mana can pay all of it.
+                    if let Some(land) = plan {
+                        let before = answer.is_some();
+                        main(ui, "Auto-pay", Answer::Choose(land), answer);
+                        clicked = !before && answer.is_some();
+                    }
+                    if self.view.special {
+                        respond(
+                            ui,
+                            "Special action",
+                            Answer::Text(Some("special".into())),
+                            answer,
+                        );
+                    }
+                    respond(ui, "Cancel payment", Answer::Boolean(false), answer);
+                });
+                if clicked {
+                    self.auto_pay_clicked = true;
+                }
+            }
+            GamePrompt::Ability { choices, .. } => {
+                ui.weak("Choose from the menu by the card, or press its number.");
+                respond(ui, "Cancel", ability_cancel(choices), answer);
+            }
+            GamePrompt::Choice(choice) => {
+                if !choice.sub_message.is_empty() {
+                    mana::label(ui, &choice.sub_message, |text| {
+                        RichText::new(text).color(theme::MUTED)
+                    });
+                }
+                ui.weak("Choose in the window over the table.");
+                if !choice.required {
+                    respond(ui, "Cancel", Answer::Text(None), answer);
+                }
+            }
+            GamePrompt::Pile { .. } => {}
+            GamePrompt::Amount { range, .. } => {
+                amount_field(ui, range, &mut self.amounts[0]);
+                main(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
+                respond(ui, "Cancel", Answer::Boolean(false), answer);
+            }
+            GamePrompt::MultiAmount {
+                range,
+                amounts,
+                header,
+                can_cancel,
+                ..
+            } => {
+                if !header.is_empty() {
+                    mana::label(ui, header, |text| RichText::new(text).color(theme::MUTED));
+                }
+                for (amount, value) in amounts.iter().zip(&mut self.amounts) {
+                    amount_field(ui, amount, value);
+                }
+                // The running total, as the stock dialog counts it: so many out of the most.
+                let total: i64 = self.amounts.iter().map(|value| i64::from(*value)).sum();
+                let valid = (i64::from(range.min)..=i64::from(range.max)).contains(&total);
+                ui.label(
+                    RichText::new(if range.min == range.max {
+                        format!("{total} out of {}", range.max)
+                    } else {
+                        format!("{total} out of {} (at least {})", range.max, range.min)
+                    })
+                    .color(if valid { theme::ACCENT } else { theme::WARNING }),
+                );
+                if ui
+                    .add_enabled(valid, egui::Button::new("Confirm"))
+                    .clicked()
+                {
+                    *answer = Some(Answer::Text(Some(
+                        self.amounts
+                            .iter()
+                            .map(i32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )));
+                }
+                if *can_cancel {
+                    respond(ui, "Cancel", Answer::Boolean(false), answer);
+                }
+            }
+            GamePrompt::Other(_) => {
+                ui.weak("This XMage prompt is unavailable in the Rust client.");
+            }
+        });
+    }
+}
