@@ -16,6 +16,7 @@ use crate::lands::{self, LandCard};
 use crate::legality::{self, Check, FORMATS, Verdict};
 use crate::mana;
 use crate::native_file::{self, Answer, Filter, Pending};
+use crate::popular_decks::{self, PopularDeck};
 use crate::theme;
 
 /// Every deck list format the editor imports, as the stock client does.
@@ -130,6 +131,10 @@ impl TestHand {
 
 /// The stock deck generator's choices: colours, size, format, and its options.
 struct GenerateDialog {
+    /// Whether the dialog shows the popular decks (the first choice) or the random generator.
+    popular: bool,
+    /// The popular deck shown, by its place in `popular_decks::all`.
+    chosen: usize,
     options: deck_generator::Options,
     /// The format the cards must be legal in, by its place in [`FORMATS`]; none for any.
     format: Option<usize>,
@@ -719,11 +724,14 @@ impl Editor {
             if ui
                 .button("Generate…")
                 .on_hover_text(
-                    "A random deck in the colours you choose, as the stock client makes one.",
+                    "A popular tournament deck to start from, or a random deck in the colours \
+                     you choose, as the stock client makes one.",
                 )
                 .clicked()
             {
                 self.dialog = Some(Dialog::Generate(Box::new(GenerateDialog {
+                    popular: true,
+                    chosen: 0,
                     options: deck_generator::Options::default(),
                     format: None,
                     error: None,
@@ -1550,9 +1558,29 @@ impl Editor {
         mut dialog: GenerateDialog,
     ) {
         let mut generate = false;
+        let mut use_popular = false;
         let modal = egui::Modal::new(egui::Id::new("deck-generator")).show(context, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(if dialog.popular { 760.0 } else { 460.0 });
             ui.heading("Generate a deck");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut dialog.popular, true, "Popular decks")
+                    .on_hover_text(
+                        "Whole decks that win tournaments today, to try and learn from.",
+                    );
+                ui.selectable_value(&mut dialog.popular, false, "Random deck")
+                    .on_hover_text(
+                        "Random cards in your colours, as the stock client's generator picks them.",
+                    );
+            });
+            ui.add_space(6.0);
+            if dialog.popular {
+                if let Some(error) = &dialog.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                let (used, cancel) = popular_picker(ui, &mut dialog.chosen);
+                use_popular = used;
+                return cancel;
+            }
             ui.weak("Random cards in your colours, as the stock client's generator picks them.");
             ui.add_space(6.0);
             let options = &mut dialog.options;
@@ -1680,7 +1708,52 @@ impl Editor {
                 Err(error) => dialog.error = Some(format!("{error:#}")),
             }
         }
+        if use_popular {
+            match self.open_popular(store, context, dialog.chosen) {
+                Ok(()) => return,
+                Err(error) => dialog.error = Some(format!("{error:#}")),
+            }
+        }
         self.dialog = Some(Dialog::Generate(Box::new(dialog)));
+    }
+
+    /// Opens a popular deck as a new deck, its printings from the catalogue and its format
+    /// chosen, as an import does.
+    fn open_popular(&mut self, store: &Store, context: &egui::Context, index: usize) -> Result<()> {
+        let popular = popular_decks::all()
+            .decks
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("no such popular deck"))?;
+        let resolved = deck_list::resolve(
+            deck_list::parse(&popular.text(), Format::Text),
+            &popular.name,
+            store,
+        )?;
+        let mut deck = resolved.deck;
+        deck.name = self.unused_name(&popular.name);
+        let mut message = format!(
+            "{}: {}, {} at {} on {}. Save it to keep it.",
+            deck.name,
+            popular.format,
+            popular.placing().to_lowercase(),
+            popular.event,
+            popular.date,
+        );
+        if !resolved.problems.is_empty() {
+            message.push_str(&format!(" Not found: {}", resolved.problems.join("; ")));
+        }
+        let notice = (message, !resolved.problems.is_empty());
+        self.switch(
+            Switch::Imported(deck, notice, resolved.problems),
+            store,
+            context,
+        );
+        // The deck's format, as Arena keeps one per deck, when the editor checks it.
+        if FORMATS.iter().any(|format| format.name == popular.format) {
+            self.format = Some(popular.format.clone());
+            self.save_format(store)?;
+        }
+        Ok(())
     }
 
     fn generated_deck(&self, store: &Store, dialog: &GenerateDialog) -> Result<Deck> {
@@ -2197,6 +2270,127 @@ fn deck_format(store: &Store, deck: &Deck) -> Option<String> {
         .ok()
         .flatten()
         .and_then(|formats| formats.get(&deck.id).cloned())
+}
+
+/// The popular decks: a list, most played first, beside the chosen deck's plan, source and
+/// cards. Returns whether **Use this deck** and **Cancel** were pressed.
+fn popular_picker(ui: &mut egui::Ui, chosen: &mut usize) -> (bool, bool) {
+    let popular = popular_decks::all();
+    let Some(last) = popular.decks.len().checked_sub(1) else {
+        ui.colored_label(ui.visuals().error_fg_color, &popular.note);
+        return (false, ui.button("Cancel").clicked());
+    };
+    *chosen = (*chosen).min(last);
+    ui.weak(format!(
+        "The most played decks in tournaments, across formats, as MTGTop8 counted them on {}. \
+         Every card is one XMage has. Choose one to see how it plays, then open it as a new deck.",
+        popular.measured
+    ));
+    ui.add_space(6.0);
+    // Heights that leave the heading and buttons in view in a short window.
+    let room = ui.ctx().content_rect().height();
+    let mut used = false;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(300.0);
+            egui::ScrollArea::vertical()
+                .id_salt("popular-decks")
+                .max_height((room - 280.0).clamp(160.0, 420.0))
+                .show(ui, |ui| {
+                    for (index, deck) in popular.decks.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            colour_pips(ui, &deck.colours, 14.0, 5);
+                            let text = format!(
+                                "{}\n{} · {} · {} %",
+                                deck.name, deck.format, deck.style, deck.share
+                            );
+                            let response = ui.selectable_label(*chosen == index, text);
+                            if response.clicked() {
+                                *chosen = index;
+                            }
+                            if response.double_clicked() {
+                                used = true;
+                            }
+                        });
+                    }
+                });
+        });
+        ui.add_space(14.0);
+        ui.vertical(|ui| {
+            let deck = &popular.decks[*chosen];
+            popular_details(ui, deck, room);
+            ui.add_space(8.0);
+            used |= ui
+                .add(theme::primary("Use this deck"))
+                .on_hover_text("Opens it as a new deck in the editor; save it to keep it.")
+                .clicked();
+        });
+    });
+    ui.add_space(6.0);
+    let cancel = ui.button("Cancel").clicked();
+    (used, cancel)
+}
+
+/// A popular deck's name, standing, plan, source and main deck.
+fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
+    ui.horizontal(|ui| {
+        colour_pips(ui, &deck.colours, 20.0, deck.colours.len());
+        ui.heading(&deck.name);
+    });
+    ui.label(format!(
+        "{} · {} · {} % of {}'s tournament decks{}",
+        deck.format,
+        deck.style,
+        deck.share,
+        deck.format,
+        if deck.archetype == deck.name {
+            String::new()
+        } else {
+            format!(", counted as {}", deck.archetype)
+        }
+    ));
+    ui.add_space(4.0);
+    ui.label(&deck.about);
+    ui.weak(popular_decks::style_hint(&deck.style));
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(format!(
+            "{}, {}, {}.",
+            deck.placing(),
+            deck.event,
+            deck.date
+        ));
+        ui.hyperlink_to("The list on MTGTop8", &deck.source);
+    });
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .id_salt(("popular-list", &deck.name))
+        .max_height((room - 520.0).clamp(100.0, 240.0))
+        .show(ui, |ui| {
+            ui.columns(2, |columns| {
+                let mut column = 0;
+                for line in &deck.list {
+                    if line == "Sideboard" {
+                        column = 1;
+                        columns[1].label(RichText::new("Sideboard").strong());
+                    } else {
+                        columns[column].label(line);
+                    }
+                }
+            });
+        });
+}
+
+/// The colours as mana symbols, in a row `slots` symbols wide, so names beside a list of them
+/// line up.
+fn colour_pips(ui: &mut egui::Ui, colours: &str, size: f32, slots: usize) {
+    let step = size + 2.0;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(step * slots as f32, size), egui::Sense::hover());
+    for (index, colour) in colours.chars().enumerate() {
+        let center = egui::pos2(rect.left() + step * (index as f32 + 0.5), rect.center().y);
+        mana::paint(ui.painter(), center, size, &colour.to_string());
+    }
 }
 
 /// The mana curve as bars: creatures in the accent at the bottom, other spells above them, the
