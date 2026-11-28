@@ -241,34 +241,47 @@ pub fn menu_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
     list_item(ui, text, false)
 }
 
-/// A row of a list whose label may hold symbols, lit while selected or under the pointer.
+/// A row of a list whose label may hold symbols, lit while selected or under the pointer. The
+/// whole row takes the click: it is sensed after its label is laid out, over the full row, and
+/// the label itself senses nothing (a selectable label took the pointer, so only the words
+/// answered a click).
 pub fn list_item(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     let padding = ui.spacing().button_padding;
-    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
-        let visuals = ui.style().visuals.clone();
-        let widgets = &visuals.widgets;
-        let (fill, color) = if selected {
-            (visuals.selection.bg_fill, visuals.selection.stroke.color)
-        } else if ui.response().hovered() {
-            (widgets.hovered.weak_bg_fill, widgets.hovered.text_color())
-        } else {
-            (Color32::TRANSPARENT, widgets.inactive.text_color())
-        };
-        let corner = widgets.hovered.corner_radius;
-        egui::Frame::new()
-            .fill(fill)
-            .corner_radius(corner)
-            .inner_margin(egui::Margin::symmetric(
-                padding.x as i8,
-                padding.y as i8 + 1,
-            ))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                symbol_row(ui, text, color);
-            });
-    })
-    .response
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let visuals = ui.style().visuals.clone();
+    let widgets = &visuals.widgets;
+    let id = ui.next_auto_id();
+    ui.skip_ahead_auto_ids(1);
+    // Lit by last frame's hover, as the row's place is known only once it is laid out.
+    let hovered = ui
+        .ctx()
+        .read_response(id)
+        .is_some_and(|response| response.hovered());
+    let (fill, color) = if selected {
+        (visuals.selection.bg_fill, visuals.selection.stroke.color)
+    } else if hovered {
+        (widgets.hovered.weak_bg_fill, widgets.hovered.text_color())
+    } else {
+        (Color32::TRANSPARENT, widgets.inactive.text_color())
+    };
+    let row = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(widgets.hovered.corner_radius)
+        .inner_margin(egui::Margin::symmetric(
+            padding.x as i8,
+            padding.y as i8 + 1,
+        ))
+        .show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.set_min_width(ui.available_width());
+            symbol_row(ui, text, color);
+        })
+        .response
+        .rect;
+    let response = ui.interact(row, id, Sense::click());
+    if response.hovered() != hovered {
+        ui.ctx().request_repaint();
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// One line of text and symbols in a button's style.

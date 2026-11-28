@@ -256,11 +256,27 @@ pub(super) fn respond(
     }
 }
 
+/// A number to choose, with its label: beside the box when short, as a player's name, and on a
+/// line of its own above it when long, so the label wraps in the dock and the box stays in
+/// sight (a long one pushed the box behind the hand).
 pub(super) fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) {
-    ui.horizontal(|ui| {
-        mana::label(ui, &amount.label, |text| RichText::new(text));
-        ui.add(egui::DragValue::new(value).range(amount.min..=amount.max));
-    });
+    let field = |ui: &mut egui::Ui, value: &mut i32| {
+        ui.add(
+            egui::DragValue::new(value)
+                .range(amount.min..=amount.max)
+                .speed(0.1),
+        );
+    };
+    let label = crate::announce::without_object_tags(&amount.label);
+    if label.chars().count() <= 24 {
+        ui.horizontal(|ui| {
+            mana::label(ui, &label, |text| RichText::new(text));
+            field(ui, value);
+        });
+    } else {
+        mana::label(ui, &label, |text| RichText::new(text));
+        field(ui, value);
+    }
 }
 
 /// Your stops and the game settings XMage keeps for your session, as the stock Preferences
