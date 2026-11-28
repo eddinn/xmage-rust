@@ -55,6 +55,8 @@ pub struct Lobby {
     last_deck: Option<Deck>,
     /// Every open game, played or watched, in the order they opened.
     games: Vec<MatchPanel>,
+    /// Your record on this device by format, deck and opponents, read when Match history opens.
+    record: Option<[Vec<(String, crate::catalogue::Tally)>; 3]>,
     /// The replay file being chosen with Open replay…, while its dialog is open.
     replay_file: Option<crate::native_file::Pending>,
     /// The game on screen, or the lobby when none.
@@ -741,6 +743,7 @@ impl Lobby {
             last_deck: None,
             games: Vec::new(),
             replay_file: None,
+            record: None,
             current: None,
             tournament: None,
             tournament_chat: RoomChat::default(),
@@ -1300,6 +1303,29 @@ impl Lobby {
                     if self.shown_table == Some(start.table) {
                         self.shown_table = None;
                     }
+                    // The table's format for your record: from its waiting room, the match's
+                    // earlier game, or the lobby's list, whichever knows it.
+                    let format = left
+                        .as_ref()
+                        .and_then(|waiting| waiting.details.as_ref())
+                        .map(|details| details.table.deck_format.clone())
+                        .or_else(|| {
+                            previous
+                                .map(|index| self.games[index].format().to_owned())
+                                .filter(|format| !format.is_empty())
+                        })
+                        .or_else(|| {
+                            self.snapshot.as_ref().and_then(|snapshot| {
+                                snapshot
+                                    .tables
+                                    .iter()
+                                    .find(|table| {
+                                        table.id == start.table
+                                            || Some(table.id) == start.parent_table
+                                    })
+                                    .map(|table| table.deck_format.clone())
+                            })
+                        });
                     let title = left
                         .and_then(|waiting| waiting.details)
                         .map(|details| details.table.display_name().to_owned())
@@ -1312,6 +1338,7 @@ impl Lobby {
                                 .to_owned()
                         });
                     let mut panel = MatchPanel::new(start, title, chat_enabled);
+                    panel.set_format(format.unwrap_or_default());
                     if start.player.is_some() {
                         panel.set_deck(
                             self.decks
@@ -1352,7 +1379,15 @@ impl Lobby {
                 }
                 Ok(Some(Event::GameResult(result))) => {
                     if let Some(panel) = self.panel(result.game) {
+                        // Every game you play is kept for your record on this device.
+                        let record = panel.game_record(&result);
                         panel.receive_result(result);
+                        if let Some(record) = record
+                            && let Err(error) = store.record_game(&record)
+                        {
+                            self.report(error);
+                        }
+                        self.record = None;
                     }
                 }
                 Ok(Some(Event::CardList(game, list))) => {
@@ -1891,7 +1926,7 @@ impl Lobby {
                 LobbyPage::Tables => self.show_tables(ui, store),
                 LobbyPage::Chat => self.show_lobby_chat(ui),
                 LobbyPage::Players => self.show_players(ui, previous != self.page),
-                LobbyPage::History => self.show_history(ui, previous != self.page),
+                LobbyPage::History => self.show_history(ui, store, previous != self.page),
             }
         }
     }
@@ -2069,7 +2104,43 @@ impl Lobby {
         }
     }
 
-    fn show_history(&mut self, ui: &mut egui::Ui, opened: bool) {
+    fn show_history(&mut self, ui: &mut egui::Ui, store: &Store, opened: bool) {
+        // Your record on this device, as XMage Nexus keeps it: every game you finished.
+        if opened || self.record.is_none() {
+            use crate::catalogue::RecordBy;
+            self.record = Some(
+                [RecordBy::Format, RecordBy::Deck, RecordBy::Opponents]
+                    .map(|by| store.game_tallies(by).unwrap_or_default()),
+            );
+        }
+        if let Some(record) = &self.record
+            && !record[0].is_empty()
+        {
+            egui::CollapsingHeader::new(RichText::new("Your record on this device").strong())
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        for (heading, rows) in ["By format", "By deck", "By opponent"]
+                            .into_iter()
+                            .zip(record)
+                        {
+                            ui.vertical(|ui| {
+                                ui.set_max_width(260.0);
+                                ui.label(RichText::new(heading).small().strong());
+                                for (name, tally) in rows.iter().take(8) {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Label::new(name).truncate())
+                                            .on_hover_text(name);
+                                        ui.weak(tally.text());
+                                    });
+                                }
+                            });
+                            ui.add_space(14.0);
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+        }
         let refresh = ui
             .horizontal_wrapped(|ui| {
                 ui.add(

@@ -29,6 +29,7 @@ mod lobby;
 mod lobby_session;
 mod lobby_ui;
 mod mana;
+mod match_stats;
 mod motion;
 mod native_file;
 mod picture_download;

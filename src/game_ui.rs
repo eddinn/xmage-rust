@@ -175,6 +175,10 @@ pub struct MatchPanel {
     /// answered, so each is answered once.
     smart_stops: bool,
     smart_passed: Option<i64>,
+    /// The table's deck format, for your record.
+    format: String,
+    /// The game in numbers, counted when the result arrives.
+    stats: Option<crate::match_stats::MatchStats>,
 }
 
 /// How long the recap shows and new permanents glow.
@@ -338,7 +342,51 @@ impl MatchPanel {
             library_types: None,
             smart_stops: false,
             smart_passed: None,
+            format: String::new(),
+            stats: None,
         }
+    }
+
+    pub fn format(&self) -> &str {
+        &self.format
+    }
+
+    /// The table's deck format, for your record.
+    pub fn set_format(&mut self, format: String) {
+        self.format = format;
+    }
+
+    /// The game for your record, when you played in it.
+    pub fn game_record(&self, result: &GameResult) -> Option<crate::catalogue::GameRecord> {
+        if self.watching() || self.replay || result.game != self.start.game {
+            return None;
+        }
+        let opponents: Vec<&str> = result
+            .players
+            .iter()
+            .filter(|player| !player.local)
+            .map(|player| player.name.as_str())
+            .collect();
+        Some(crate::catalogue::GameRecord {
+            finished: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() as i64),
+            deck: self.deck.as_ref().map_or_else(
+                || "A deck not saved here".to_owned(),
+                |deck| deck.name.clone(),
+            ),
+            format: if self.format.is_empty() {
+                "Unknown format".to_owned()
+            } else {
+                self.format.clone()
+            },
+            opponents: opponents.join(", "),
+            won: result.won,
+            turns: self.view.as_ref().map_or(0, |view| view.turn),
+            seconds: result
+                .duration
+                .map_or(0, |duration| duration.as_secs() as i64),
+        })
     }
 
     /// A replay opened from a file, shown from its first step.
@@ -549,6 +597,15 @@ impl MatchPanel {
             });
             self.result = Some(result);
             self.result_open = true;
+            if let Some(me) = self.start.player {
+                let steps: Vec<Arc<GameView>> = self
+                    .recording
+                    .steps
+                    .iter()
+                    .map(|step| Arc::clone(&step.view))
+                    .collect();
+                self.stats = crate::match_stats::stats(&steps, me);
+            }
         }
     }
 
@@ -2455,8 +2512,10 @@ impl MatchPanel {
     ) {
         let chat = self.chat_enabled;
         let tracker = self.deck.is_some() && !self.watching();
-        // The tabs, then Emotes, wrapping onto a second line when the column is narrow.
+        // The tabs, then Emotes, wrapping onto a second line when the column is narrow; a
+        // button moves whole rather than squeezing its words.
         ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             if ui
                 .selectable_label(!self.log_selected && !self.library_open, "Chat")
                 .clicked()
@@ -2752,6 +2811,54 @@ impl MatchPanel {
                         ));
                     }
                 });
+                // The game in numbers, as XMage Nexus ends a game.
+                if let Some(stats) = &self.stats {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("THIS GAME")
+                            .small()
+                            .strong()
+                            .color(theme::MUTED),
+                    );
+                    egui::Grid::new("game-result-stats")
+                        .num_columns(2)
+                        .spacing([14.0, 2.0])
+                        .show(ui, |ui| {
+                            let mut row = |label: &str, value: String| {
+                                ui.label(RichText::new(label).color(theme::MUTED));
+                                ui.label(value);
+                                ui.end_row();
+                            };
+                            row("Turns", stats.turns.to_string());
+                            row("Damage dealt", stats.damage_dealt.to_string());
+                            row(
+                                "Life lost",
+                                if stats.life_gained > 0 {
+                                    format!("{} (gained {})", stats.life_lost, stats.life_gained)
+                                } else {
+                                    stats.life_lost.to_string()
+                                },
+                            );
+                            row("Spells cast", stats.spells_cast.to_string());
+                            row(
+                                "Creatures died",
+                                format!(
+                                    "{} of yours, {} of theirs",
+                                    stats.creatures_died.0, stats.creatures_died.1
+                                ),
+                            );
+                            if let Some((name, times)) = &stats.star {
+                                row(
+                                    "Your star",
+                                    format!(
+                                        "{name}, attacked {times} time{}",
+                                        if *times == 1 { "" } else { "s" }
+                                    ),
+                                );
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
                 egui::Grid::new("game-result-players")
                     .striped(true)
                     .show(ui, |ui| {

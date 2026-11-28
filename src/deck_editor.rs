@@ -47,6 +47,8 @@ struct WallTile {
     format: Option<&'static str>,
     /// The deck's standing in its chosen format, and the problems when it isn't legal there.
     verdict: Option<(Verdict, Vec<String>)>,
+    /// Your games with the deck on this device.
+    record: Option<crate::catalogue::Tally>,
 }
 
 enum Switch {
@@ -599,6 +601,13 @@ impl Editor {
                                 let mut details = format!("{} cards", tile.cards);
                                 if let Some(format) = tile.format {
                                     details.push_str(&format!(" · {format}"));
+                                }
+                                // Your record with the deck, as XMage Nexus keeps it.
+                                if let Some(record) = tile.record {
+                                    details.push_str(&format!(
+                                        " · {} of {} won",
+                                        record.wins, record.games
+                                    ));
                                 }
                                 ui.label(RichText::new(details).small().color(palette.muted));
                                 if let Some((verdict, problems)) = &tile.verdict
@@ -2370,6 +2379,10 @@ impl Editor {
 fn wall_tiles(store: &Store, saved: &[DeckSummary]) -> Result<Vec<WallTile>> {
     let covers: HashMap<String, Cover> = store.setting(DECK_COVERS)?.unwrap_or_default();
     let formats: HashMap<String, String> = store.setting(DECK_FORMATS)?.unwrap_or_default();
+    let records: HashMap<String, crate::catalogue::Tally> = store
+        .game_tallies(crate::catalogue::RecordBy::Deck)?
+        .into_iter()
+        .collect();
     let mut tiles = Vec::new();
     for summary in saved {
         let (deck, _) = store.load_deck(&summary.id)?;
@@ -2425,6 +2438,7 @@ fn wall_tiles(store: &Store, saved: &[DeckSummary]) -> Result<Vec<WallTile>> {
             cards: deck.section(Zone::Main).total() as u32,
             format: chosen.map(|format| format.name),
             verdict,
+            record: records.get(&summary.name).copied(),
         });
     }
     Ok(tiles)

@@ -226,6 +226,33 @@ mod tests {
     }
 
     #[test]
+    fn finished_games_make_a_record() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let game = |deck: &str, format: &str, won: bool| GameRecord {
+            finished: 1,
+            deck: deck.into(),
+            format: format.into(),
+            opponents: "Computer 1".into(),
+            won,
+            turns: 7,
+            seconds: 300,
+        };
+        store.record_game(&game("Burn", "Constructed - Modern", true))?;
+        store.record_game(&game("Burn", "Constructed - Modern", false))?;
+        store.record_game(&game("Elves", "Constructed - Pauper", true))?;
+        let decks = store.game_tallies(RecordBy::Deck)?;
+        assert_eq!(decks[0], ("Burn".to_owned(), Tally { games: 2, wins: 1 }));
+        assert_eq!(decks[0].1.text(), "1 of 2 won (50 %)");
+        assert_eq!(store.game_tallies(RecordBy::Format)?.len(), 2);
+        assert_eq!(
+            store.game_tallies(RecordBy::Opponents)?,
+            [("Computer 1".to_owned(), Tally { games: 3, wins: 2 })]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn decks_are_checked_against_xmages_cards() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -935,6 +962,44 @@ fn copies_rule(type_line: &str, rules: &str) -> Option<u16> {
         .or_else(|| word.parse().ok())
 }
 
+/// A game you finished as a player, kept for your record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameRecord {
+    /// When it ended, as seconds since 1970.
+    pub finished: i64,
+    pub deck: String,
+    pub format: String,
+    pub opponents: String,
+    pub won: bool,
+    pub turns: i64,
+    pub seconds: i64,
+}
+
+/// Games played and won.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub games: u32,
+    pub wins: u32,
+}
+
+impl Tally {
+    /// "3 of 5 won (60 %)".
+    pub fn text(self) -> String {
+        let share = (self.wins * 100 + self.games / 2)
+            .checked_div(self.games)
+            .unwrap_or(0);
+        format!("{} of {} won ({share} %)", self.wins, self.games)
+    }
+}
+
+/// What your record is grouped by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordBy {
+    Deck,
+    Format,
+    Opponents,
+}
+
 /// A deck printing XMage's card list lacks, and a printing of the same card it has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingPrinting {
@@ -1240,7 +1305,19 @@ impl Store {
                 face INTEGER NOT NULL,
                 PRIMARY KEY (kind, set_code, number, name)
             );
-            CREATE INDEX IF NOT EXISTS hosted_pictures_by_name ON hosted_pictures (kind, name);",
+            CREATE INDEX IF NOT EXISTS hosted_pictures_by_name ON hosted_pictures (kind, name);
+            -- Every game you finished as a player, for your record by deck, format and
+            -- opponent; kept on this device only.
+            CREATE TABLE IF NOT EXISTS game_history (
+                id INTEGER PRIMARY KEY,
+                finished INTEGER NOT NULL,
+                deck TEXT NOT NULL,
+                format TEXT NOT NULL,
+                opponents TEXT NOT NULL,
+                won INTEGER NOT NULL,
+                turns INTEGER NOT NULL,
+                seconds INTEGER NOT NULL
+            );",
         )?;
         // Columns added after the first release; a catalogue refresh fills them.
         ensure_columns(
@@ -2043,6 +2120,47 @@ impl Store {
             }
         }
         Ok(best.map(|(_, printing)| printing))
+    }
+
+    /// Keeps a finished game for your record.
+    pub fn record_game(&self, record: &GameRecord) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO game_history (finished, deck, format, opponents, won, turns, seconds)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![
+                record.finished,
+                record.deck,
+                record.format,
+                record.opponents,
+                record.won,
+                record.turns,
+                record.seconds
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Your record grouped by deck, format or opponents, the most played first.
+    pub fn game_tallies(&self, by: RecordBy) -> Result<Vec<(String, Tally)>> {
+        let column = match by {
+            RecordBy::Deck => "deck",
+            RecordBy::Format => "format",
+            RecordBy::Opponents => "opponents",
+        };
+        let mut statement = self.0.prepare(&format!(
+            "SELECT {column}, count(*), sum(won) FROM game_history
+             GROUP BY {column} ORDER BY count(*) DESC, {column}"
+        ))?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Tally {
+                    games: row.get(1)?,
+                    wins: row.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// How many pictures the hosted index lists here; none before a refresh fetched it.
