@@ -3633,7 +3633,22 @@ impl Prompt {
                 })
             })
             .collect();
-        crate::autopay::plan(&cost, &sources)?.first().copied()
+        // The colours of instants and flash cards still in hand stay open where they can.
+        let keep: Vec<char> = self
+            .view
+            .hand
+            .iter()
+            .filter(|card| {
+                card.types.split_whitespace().any(|kind| kind == "INSTANT")
+                    || crate::keywords::in_rules(&card.rules, &card.name)
+                        .iter()
+                        .any(|(keyword, _)| keyword.name == "flash")
+            })
+            .flat_map(|card| crate::autopay::colours_in(&card.mana))
+            .collect();
+        crate::autopay::plan(&cost, &sources, &keep)?
+            .first()
+            .copied()
     }
 
     fn new(id: i64, kind: GamePrompt, view: Arc<GameView>) -> Self {

@@ -142,11 +142,40 @@ pub fn land_mana(type_line: &str, rules: &str) -> Option<(char, Option<char>)> {
     }
 }
 
+/// The colours a card's mana cost asks for ("{1}{U}{R/G}" asks for U, R and G), for keeping
+/// them open while paying something else.
+pub fn colours_in(mana: &str) -> Vec<char> {
+    let mut colours = Vec::new();
+    for symbol in mana
+        .split('{')
+        .filter_map(|part| part.split_once('}'))
+        .map(|(inner, _)| inner)
+    {
+        for colour in symbol.split('/').filter_map(|part| {
+            let mut chars = part.chars();
+            match (chars.next(), chars.next()) {
+                (Some(colour), None) if COLOURS.contains(&colour) => Some(colour),
+                _ => None,
+            }
+        }) {
+            if !colours.contains(&colour) {
+                colours.push(colour);
+            }
+        }
+    }
+    colours
+}
+
 /// The lands to tap for the whole cost, in order, or none when these sources can't pay it
 /// plainly. Coloured symbols take the sources of their colour first, hybrids the colour there
 /// is more of, and generic mana what is left, colourless first and then the colour there is
-/// most of, keeping scarce colours for later.
-pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
+/// most of, keeping scarce colours for later. Colours in `keep` (those of the instants and
+/// flash cards still in hand, as XMage Nexus's solver keeps them open) are spent last where
+/// the cost allows: a hybrid takes the other colour, and generic mana other lands first.
+pub fn plan(cost: &[Symbol], sources: &[Source], keep: &[char]) -> Option<Vec<Uuid>> {
+    let kept = |source: &Source| {
+        keep.contains(&source.makes) || source.also.is_some_and(|also| keep.contains(&also))
+    };
     let mut left: Vec<Source> = sources.to_vec();
     let mut chosen = Vec::new();
     // A one-kind source of this kind, or else a two-colour one that makes it.
@@ -167,10 +196,11 @@ pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
     for symbol in cost {
         if let Symbol::Hybrid(first, second) = symbol {
             let count = |kind: char| left.iter().filter(|source| source.makes(kind)).count();
-            let colour = if count(*first) >= count(*second) {
-                *first
-            } else {
-                *second
+            let colour = match (keep.contains(first), keep.contains(second)) {
+                (true, false) if count(*second) > 0 => *second,
+                (false, true) if count(*first) > 0 => *first,
+                _ if count(*first) >= count(*second) => *first,
+                _ => *second,
             };
             chosen.push(take(&mut left, colour)?);
         }
@@ -191,11 +221,13 @@ pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
                     .iter()
                     .filter(|other| other.makes == source.makes && other.also.is_none())
                     .count();
-                // One-kind sources first, colourless before colours, then the colour there is
-                // most of; two-colour lands last, as XMage may ask which colour they give.
+                // One-kind sources first, colourless before colours, colours kept open for
+                // instants after the others, then the colour there is most of; two-colour
+                // lands last, as XMage may ask which colour they give.
                 (
                     source.also.is_some(),
                     source.makes != 'C',
+                    kept(source),
                     std::cmp::Reverse(same),
                 )
             })
@@ -215,6 +247,44 @@ mod tests {
             makes,
             also: None,
         }
+    }
+
+    #[test]
+    fn colours_for_instants_in_hand_stay_open() {
+        assert_eq!(colours_in("{1}{U}{R/G}"), ['U', 'R', 'G']);
+        assert_eq!(colours_in("{2}{C}"), Vec::<char>::new());
+        let lands = [
+            source(1, 'U'),
+            source(2, 'U'),
+            source(3, 'R'),
+            source(4, 'R'),
+            source(5, 'R'),
+        ];
+        // A {2}{R} spell with Counterspell ({U}{U}) in hand.
+        let spell = [Symbol::Generic(2), Symbol::Colour('R')];
+        let tapped = |keep: &[char]| {
+            let mut ids: Vec<u128> = plan(&spell, &lands, keep)
+                .expect("payable")
+                .iter()
+                .map(|id| id.as_u128())
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert!(
+            tapped(&[]).contains(&1),
+            "an Island goes when nothing is kept"
+        );
+        assert_eq!(
+            tapped(&['U']),
+            [3, 4, 5],
+            "both Islands stay open for Counterspell"
+        );
+        assert_eq!(
+            plan(&[Symbol::Hybrid('U', 'R')], &lands, &['U']).map(|ids| ids[0].as_u128()),
+            Some(3),
+            "a hybrid pays with the colour not kept"
+        );
     }
 
     #[test]
@@ -279,12 +349,12 @@ mod tests {
         };
         let lands = [dual(1, 'R', 'G'), source(2, 'R'), dual(3, 'R', 'G')];
         assert_eq!(
-            plan(&[Symbol::Colour('R'), Symbol::Colour('G')], &lands),
+            plan(&[Symbol::Colour('R'), Symbol::Colour('G')], &lands, &[]),
             Some(vec![Uuid::from_u128(2), Uuid::from_u128(1)]),
             "red from the Mountain, green from a dual"
         );
         assert_eq!(
-            plan(&[Symbol::Generic(1), Symbol::Colour('G')], &lands),
+            plan(&[Symbol::Generic(1), Symbol::Colour('G')], &lands, &[]),
             Some(vec![Uuid::from_u128(1), Uuid::from_u128(2)]),
             "generic from the Mountain before the other dual"
         );
@@ -299,7 +369,7 @@ mod tests {
             source(4, 'C'),
         ];
         assert_eq!(
-            plan(&[Symbol::Generic(1), Symbol::Colour('W')], &lands),
+            plan(&[Symbol::Generic(1), Symbol::Colour('W')], &lands, &[]),
             Some(vec![Uuid::from_u128(1), Uuid::from_u128(4)]),
             "white from the Plains, the generic from the colourless land"
         );
@@ -311,7 +381,7 @@ mod tests {
             source(4, 'C'),
         ];
         assert_eq!(
-            plan(&[Symbol::Generic(2), Symbol::Colour('W')], &more),
+            plan(&[Symbol::Generic(2), Symbol::Colour('W')], &more, &[]),
             Some(vec![
                 Uuid::from_u128(1),
                 Uuid::from_u128(4),
@@ -320,17 +390,17 @@ mod tests {
             "generic from the colourless land, then from black, the colour there is most of"
         );
         assert_eq!(
-            plan(&[Symbol::Colour('G')], &lands),
+            plan(&[Symbol::Colour('G')], &lands, &[]),
             None,
             "no green source"
         );
         assert_eq!(
-            plan(&[Symbol::Generic(5)], &lands),
+            plan(&[Symbol::Generic(5)], &lands, &[]),
             None,
             "not enough sources"
         );
         assert_eq!(
-            plan(&[Symbol::Hybrid('W', 'B')], &lands),
+            plan(&[Symbol::Hybrid('W', 'B')], &lands, &[]),
             Some(vec![Uuid::from_u128(2)]),
             "the colour there is more of"
         );
