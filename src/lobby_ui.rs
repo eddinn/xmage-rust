@@ -102,6 +102,10 @@ pub struct Lobby {
     ignore: IgnoreList,
     ignore_changed: bool,
     filters_open: bool,
+    /// An invite to a table, kept until the lobby lists the tables of its server.
+    invite: Option<crate::invite::Invite>,
+    /// Join from invite's link field, while it is open.
+    invite_entry: Option<String>,
     query: String,
     page: LobbyPage,
     roster: Option<RoomRoster>,
@@ -781,6 +785,8 @@ impl Lobby {
             ignore: store.setting(crate::ignore::SETTING)?.unwrap_or_default(),
             ignore_changed: false,
             filters_open: false,
+            invite: None,
+            invite_entry: None,
             query: String::new(),
             page: LobbyPage::Tables,
             roster: None,
@@ -908,6 +914,17 @@ impl Lobby {
 
     fn report(&mut self, error: anyhow::Error) {
         self.notice = Some((format!("{error:#}"), true));
+    }
+
+    /// Takes an invite to a table: while not connected, its server fills the Server field;
+    /// once the lobby lists that server's tables, the table's Join opens.
+    pub fn invite(&mut self, invite: crate::invite::Invite) {
+        if self.session.is_none() && !invite.is_on(&self.server) {
+            self.server.clone_from(&invite.server);
+            self.password.clear();
+        }
+        self.page = LobbyPage::Tables;
+        self.invite = Some(invite);
     }
 
     fn connect(&mut self, context: &egui::Context) -> Result<()> {
@@ -2261,6 +2278,16 @@ impl Lobby {
             ));
             self.replay_button(ui);
         });
+        if let Some(invite) = &self.invite {
+            ui.add_space(8.0);
+            ui.colored_label(
+                theme::palette().accent,
+                format!(
+                    "You're invited to a table on {}. Connect to join it.",
+                    invite.server
+                ),
+            );
+        }
         ui.add_space(12.0);
         let mut connect = false;
         const INPUT_WIDTH: f32 = 320.0;
@@ -2568,6 +2595,13 @@ impl Lobby {
             refresh = ui
                 .add_enabled(!self.busy, egui::Button::new("Refresh"))
                 .clicked();
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Join from invite…"))
+                .on_hover_text("Paste an xmage://join link a friend sent you.")
+                .clicked()
+            {
+                self.invite_entry = Some(String::new());
+            }
             ui.checkbox(&mut self.only_open, "Open seats only");
             let label = if self.table_filter.is_default() {
                 "Filters".to_owned()
@@ -2692,6 +2726,80 @@ impl Lobby {
             }
         }
 
+        // Join from invite: a pasted link becomes the invite.
+        if let Some(entry) = &mut self.invite_entry {
+            let mut open = true;
+            let mut chosen = None;
+            egui::Window::new("Join from invite")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Paste the link a friend sent you:");
+                    let field = ui.add(
+                        egui::TextEdit::singleline(entry)
+                            .hint_text("xmage://join/…")
+                            .desired_width(420.0)
+                            .char_limit(512),
+                    );
+                    let parsed = crate::invite::parse(entry);
+                    if !entry.trim().is_empty() && parsed.is_none() {
+                        ui.colored_label(theme::palette().warning, "That isn't an invite link.");
+                    }
+                    let enter =
+                        field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if ui
+                        .add_enabled(parsed.is_some(), theme::primary("Join"))
+                        .clicked()
+                        || (enter && parsed.is_some())
+                    {
+                        chosen = parsed;
+                    }
+                });
+            if let Some(invite) = chosen {
+                self.invite = Some(invite);
+                self.invite_entry = None;
+            } else if !open {
+                self.invite_entry = None;
+            }
+        }
+        // An invite opens its table's Join once this server's tables are listed.
+        if join.is_none()
+            && watch.is_none()
+            && let Some(invite) = self.invite.take()
+        {
+            if !invite.is_on(&self.server) {
+                self.notice = Some((
+                    format!(
+                        "The invite is to a table on {}; you're connected to {}. Disconnect \
+                         and connect there to join it.",
+                        invite.server,
+                        self.server.trim()
+                    ),
+                    true,
+                ));
+            } else {
+                match snapshot
+                    .tables
+                    .iter()
+                    .find(|table| table.id == invite.table)
+                {
+                    Some(table) if table.can_join() => join = Some(table.clone()),
+                    Some(_) => {
+                        self.notice = Some((
+                            "The table you're invited to has no open seat now.".to_owned(),
+                            true,
+                        ));
+                    }
+                    None => {
+                        self.notice = Some((
+                            "The table you're invited to isn't open any more.".to_owned(),
+                            true,
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(table) = watch {
             self.run_action(Request::WatchMatch(table));
             return;
@@ -2822,6 +2930,25 @@ impl Lobby {
                         }
                     });
                 });
+            }
+            if table.is_waiting() && table.occupied_seats < table.total_seats {
+                ui.add_space(6.0);
+                let link = crate::invite::Invite {
+                    server: self.server.trim().to_owned(),
+                    table: table_id,
+                }
+                .link();
+                if ui
+                    .button("Copy invite link")
+                    .on_hover_text(
+                        "A link to send a friend. It opens their client on this server with \
+                         this table's Join; a password stays with you to tell them.",
+                    )
+                    .clicked()
+                {
+                    ui.ctx().copy_text(link);
+                    self.notice = Some(("Invite link copied.".to_owned(), false));
+                }
             }
             ui.add_space(8.0);
             if !table.is_waiting() {

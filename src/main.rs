@@ -22,6 +22,7 @@ mod flags;
 mod game;
 mod game_ui;
 mod ignore;
+mod invite;
 mod java;
 mod jwrite;
 mod keys;
@@ -114,7 +115,10 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Result<Option<Arguments>
 
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
-    if args.next_if_eq("desktop").is_some() || args.peek().is_none() {
+    // An invite link, as the system passes one to the program it opens xmage: links with.
+    if args.next_if_eq("desktop").is_some()
+        || args.peek().is_none_or(|arg| arg.starts_with("xmage://"))
+    {
         return viewer::command(args, true);
     }
     if args.next_if_eq("catalogue").is_some() {

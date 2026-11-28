@@ -34,6 +34,8 @@ pub enum Change {
     PictureCacheLimit(u32),
     /// Remove every downloaded picture.
     ClearPictureCache,
+    /// Set the system to open xmage: invite links with this client.
+    RegisterInvites,
 }
 
 /// The settings as they are now.
@@ -206,7 +208,29 @@ impl PreferencesScreen {
                              \"profanity 0\", \"profanity 1\" or \"profanity 2\" sets it too.",
                         );
                 });
-                if auto_tap != current.auto_tap {
+                // Invite links open the client once the system knows it for xmage: links.
+                let mut register = false;
+                ui.horizontal(|ui| {
+                    ui.label("Invite links");
+                    register = ui
+                        .add_enabled(
+                            crate::invite::can_register(),
+                            egui::Button::new("Open xmage: links with this client"),
+                        )
+                        .on_hover_text(
+                            "A friend's invite link then opens this client, ready to join their \
+                             table. Set for you only; choosing it again after moving the client \
+                             points the links at its new place.",
+                        )
+                        .on_disabled_hover_text(
+                            "macOS opens links only with an app bundle; paste a link into Join \
+                             from invite in the lobby instead.",
+                        )
+                        .clicked();
+                });
+                if register {
+                    Some(Change::RegisterInvites)
+                } else if auto_tap != current.auto_tap {
                     Some(Change::AutoTap(auto_tap))
                 } else if smart_stops != current.smart_stops {
                     Some(Change::SmartStops(smart_stops))

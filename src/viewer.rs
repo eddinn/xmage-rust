@@ -19,7 +19,8 @@ use crate::sounds::{self, SoundSettings};
 use crate::theme::{self, Appearance};
 
 pub const USAGE: &str = "xmage-rust catalogue [--data-dir DIRECTORY] [--sync | --import FILE]";
-pub const DESKTOP_USAGE: &str = "xmage-rust desktop [--data-dir DIRECTORY]";
+pub const DESKTOP_USAGE: &str =
+    "xmage-rust desktop [--data-dir DIRECTORY] [xmage://join/SERVER/TABLE]";
 /// How long a screen takes to fade in when it changes.
 const SCREEN_FADE_SECONDS: f64 = 0.22;
 /// The setting keys of where card pictures and the catalogue come from.
@@ -40,8 +41,15 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
     let usage = if start_in_lobby { DESKTOP_USAGE } else { USAGE };
     let mut directory = None;
     let mut launch = None;
+    let mut invite = None;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
+            link if start_in_lobby && invite.is_none() && link.starts_with("xmage://") => {
+                invite = Some(
+                    crate::invite::parse(link)
+                        .with_context(|| format!("{link:?} is not an XMage invite link"))?,
+                );
+            }
             "--help" | "-h" => {
                 println!("Usage: {usage}");
                 return Ok(());
@@ -60,13 +68,17 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
             _ => bail!("unexpected or repeated argument {argument:?}\nUsage: {usage}"),
         }
     }
+    // A client already running takes the invite; this one then has nothing to do.
+    if invite.as_ref().is_some_and(crate::invite::hand_off) {
+        return Ok(());
+    }
     let directory = match directory {
         Some(directory) => directory,
         None => catalogue::default_directory()?,
     };
     let mut store = Store::open(&directory)?;
     let imported = match launch.unwrap_or(Launch::Viewer) {
-        Launch::Viewer => return run(directory, store, start_in_lobby),
+        Launch::Viewer => return run(directory, store, start_in_lobby, invite),
         Launch::Sync => store.sync()?,
         Launch::Import(path) => store.import_file(&path)?,
     };
@@ -74,8 +86,16 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
     Ok(())
 }
 
-fn run(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<()> {
-    let app = Viewer::new(directory, store, start_in_lobby)?;
+fn run(
+    directory: PathBuf,
+    store: Store,
+    start_in_lobby: bool,
+    invite: Option<crate::invite::Invite>,
+) -> Result<()> {
+    let mut app = Viewer::new(directory, store, start_in_lobby)?;
+    if let Some(invite) = invite {
+        app.lobby.invite(invite);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("XMage Rust")
@@ -90,6 +110,7 @@ fn run(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<()> {
         options,
         Box::new(move |creation| {
             theme::apply(&creation.egui_ctx, &app.appearance);
+            app.invites = crate::invite::listen(creation.egui_ctx.clone());
             Ok(Box::new(app))
         }),
     )
@@ -173,6 +194,8 @@ struct Viewer {
     picture_cache_limit: u32,
     /// Whether the window had the focus last frame.
     focused: bool,
+    /// Invite links handed over by clients started after this one.
+    invites: Option<Receiver<crate::invite::Invite>>,
     /// How many bytes downloaded pictures take, measured when Preferences shows and again
     /// after they change there.
     picture_cache_size: Option<u64>,
@@ -248,6 +271,7 @@ impl Viewer {
             picture_language,
             picture_cache_limit,
             focused: true,
+            invites: None,
             picture_cache_size: None,
             download_dialog: None,
             download: None,
@@ -301,6 +325,9 @@ impl Viewer {
                     })
                 }
             }
+            Change::RegisterInvites => crate::invite::register().map(|done| {
+                self.notice = Some((done, theme::palette().accent));
+            }),
             Change::CatalogueAddress(address) => {
                 self.catalogue_address = address;
                 self.store
@@ -1413,6 +1440,17 @@ impl eframe::App for Viewer {
         }
         if let Err(error) = self.poll_job(context) {
             self.report(error);
+        }
+        // An invite opened from another program goes to the lobby, and the window comes
+        // forward.
+        if let Some(invite) = self
+            .invites
+            .as_ref()
+            .and_then(|invites| invites.try_recv().ok())
+        {
+            self.lobby.invite(invite);
+            self.screen = Screen::Lobby;
+            context.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         self.poll_download(context);
         self.images.poll(context);
