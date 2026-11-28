@@ -1526,7 +1526,16 @@ fn place<'a>(
                 && same_pile(slot.pile[0], card, role)
         })
     {
-        slot.pile.push(card);
+        // One that came this turn goes on top, where its New tag shows; an older one under it.
+        let at = if card.entered {
+            slot.pile.len()
+        } else {
+            slot.pile
+                .iter()
+                .position(|piled| piled.entered)
+                .unwrap_or(slot.pile.len())
+        };
+        slot.pile.insert(at, card);
         return;
     }
     row.push(Slot {
@@ -1546,8 +1555,9 @@ fn same_pile(first: &GameCard, card: &GameCard, role: &impl Fn(Uuid) -> u8) -> b
         && first.stats == card.stats
         && first.damage == card.damage
         && first.counters == card.counters
-        && first.summoning_sickness == card.summoning_sickness
-        && first.entered == card.entered
+        // XMage marks every permanent that came this turn as sick, lands too; it matters (and
+        // shows) only on a creature, so a land played this turn joins its twins.
+        && (!card.is_creature() || first.summoning_sickness == card.summoning_sickness)
         && first.targets.is_empty()
         && card.targets.is_empty()
         && role(first.id) == role(card.id)
@@ -1988,6 +1998,33 @@ mod tests {
         // Attackers never share a pile with creatures that stay home.
         let split = rows(&seat, false, |id| u8::from(id == Uuid::from_u64_pair(0, 2)));
         assert_eq!(split[0][0].pile.len(), 1);
+    }
+
+    #[test]
+    fn a_land_played_this_turn_joins_its_twins_on_top() {
+        let land = |id: u64, entered: bool| GameCard {
+            id: Uuid::from_u64_pair(0, id),
+            name: "Urza's Tower".into(),
+            types: "LAND".into(),
+            entered,
+            // As XMage sends a land played this turn.
+            summoning_sickness: entered,
+            ..GameCard::default()
+        };
+        // XMage may list the new one first; it still goes on top of the pile.
+        let seat = GamePlayer {
+            battlefield: vec![land(3, true), land(1, false), land(2, false)],
+            ..GamePlayer::default()
+        };
+        let rows = rows(&seat, false, |_| 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), 1, "one pile");
+        let ids: Vec<u64> = rows[0][0]
+            .pile
+            .iter()
+            .map(|card| card.id.as_u64_pair().1)
+            .collect();
+        assert_eq!(ids, [1, 2, 3]);
     }
 
     #[test]
