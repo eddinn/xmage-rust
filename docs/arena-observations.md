@@ -25,7 +25,7 @@ marked **rule** and wait for a decision.
 
 - **Tucked under the bottom edge.** Your hand is a row of cards whose top half shows above the
   bottom edge of the screen, in the middle; it takes no space from the table. **rule** (hand whole
-  in the dock under the boards).
+  in the dock under the boards), kept on 2026-11-28: the hand stays in the dock.
 - **Playable cards glow** in a cool colour along their edges; the rest don't.
 - **The opponent's hand** is a row of card backs peeking down from the top edge.
 - **A drawn card** shows large at the side for a moment, then joins the hand.
@@ -86,5 +86,5 @@ playable cards marked.
 | Resolution drop | A short glow where a permanent lands | Card-level, fits the static board |
 | Attack chevrons | A chevron over each attacker toward its defender | Alongside our arrows |
 | Upright tapped cards | Greyed with a tap mark, as an option | **rule**: tapped sideways today |
-| Hand under the edge | The hand as a row of half-shown cards over the table | **rule**: hand whole in the dock today |
+| Hand under the edge | The hand as a row of half-shown cards over the table | Decided 2026-11-28: the hand stays whole in the dock |
 | Opponent's hand as backs | A row of backs along their edge, known cards face up | |
