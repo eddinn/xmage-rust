@@ -1506,6 +1506,14 @@ impl MatchPanel {
             self.confirmation = Some(PlayerAction::Concede);
             ui.close();
         }
+        if ui
+            .button("Leave match…")
+            .on_hover_text("Leave the match; XMage can record it as a loss.")
+            .clicked()
+        {
+            *action = Some(MatchAction::Leave);
+            ui.close();
+        }
         ui.separator();
         if ui
             .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))

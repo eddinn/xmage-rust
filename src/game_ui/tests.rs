@@ -222,3 +222,42 @@ fn a_whole_library_to_choose_from_wraps_and_scrolls_within_the_table() {
     let (width, _) = super::table::card_window_size(narrow, 53);
     assert!((200.0..=260.0).contains(&width), "{width}");
 }
+
+#[test]
+fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    assert!(panel.match_over(), "no summary yet: taken as over");
+    let result = |mine: i64, theirs: i64| crate::game::GameResult {
+        game: Uuid::from_u128(9),
+        won: false,
+        game_info: String::new(),
+        match_info: String::new(),
+        additional_info: String::new(),
+        wins: mine,
+        wins_needed: 2,
+        duration: None,
+        players: [("You", mine, true), ("test1", theirs, false)]
+            .into_iter()
+            .map(|(name, wins, local)| crate::game::ResultPlayer {
+                name: name.into(),
+                life: 0,
+                wins,
+                left: false,
+                local,
+            })
+            .collect(),
+    };
+    panel.result = Some(result(0, 1));
+    assert!(!panel.match_over(), "1-0 of best of three: a game follows");
+    panel.result = Some(result(0, 2));
+    assert!(panel.match_over());
+}

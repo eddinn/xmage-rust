@@ -1824,6 +1824,10 @@ impl Lobby {
                     self.games.remove(index);
                     self.current = None;
                 }
+                Some(MatchAction::Close) => {
+                    self.games.remove(index);
+                    self.current = None;
+                }
                 Some(_) if replay => {}
                 Some(MatchAction::Leave) if watching => {
                     self.run_action(Request::QuitMatch(id));

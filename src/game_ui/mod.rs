@@ -357,6 +357,9 @@ pub enum MatchAction {
     Preferences(GamePreferences),
     Chat(String),
     Leave,
+    /// Close a game that has ended, as the stock client's Close game: only its window goes;
+    /// XMage is told nothing, and the match's next game opens by itself.
+    Close,
 }
 
 impl MatchPanel {
@@ -749,6 +752,18 @@ impl MatchPanel {
             .collect();
     }
 
+    /// Whether the match is decided: a player has the wins it needs, as XMage's end-of-game
+    /// summary tells; without one, after an ended game, it is taken as over.
+    fn match_over(&self) -> bool {
+        self.result.as_ref().is_none_or(|result| {
+            result.wins_needed > 0
+                && result
+                    .players
+                    .iter()
+                    .any(|player| player.wins >= result.wins_needed)
+        })
+    }
+
     pub fn receive_error(&mut self, message: String) {
         self.error = Some(message);
     }
@@ -1131,16 +1146,32 @@ impl MatchPanel {
                     };
                 }
             }
-            let leave = if self.replay {
-                "Close replay"
-            } else if self.watching() {
-                "Stop watching"
-            } else {
-                "Leave match"
-            };
-            if ui
-                .add_enabled(!busy || self.replay, egui::Button::new(leave))
-                .clicked()
+            // A game that has ended closes without a word to XMage; leaving one under way is
+            // under Game actions, with its warning.
+            if self.replay {
+                if ui.button("Close replay").clicked() {
+                    action = Some(MatchAction::Leave);
+                }
+            } else if self.ended {
+                let label = if self.match_over() {
+                    "Close match"
+                } else {
+                    "Close game"
+                };
+                if ui
+                    .add(theme::primary(label))
+                    .on_hover_text(
+                        "Close this finished game's window. A match with games left opens its \
+                         next game by itself.",
+                    )
+                    .clicked()
+                {
+                    action = Some(MatchAction::Close);
+                }
+            } else if self.watching()
+                && ui
+                    .add_enabled(!busy, egui::Button::new("Stop watching"))
+                    .clicked()
             {
                 action = Some(MatchAction::Leave);
             }
