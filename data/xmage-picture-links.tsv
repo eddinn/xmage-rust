@@ -1,0 +1,2867 @@
+# From magefree/mage c5a5215fa086f487c793627446d5d27e81dfbc97 (ScryfallImageSupportTokens.java, ScryfallImageSupportCards.java), MIT licence.
+# xmage key	scryfall set	collector number	face
+10E/Dragon	t10e	3	0
+10E/Goblin	t10e	4	0
+10E/Saproling	t10e	5	0
+10E/Soldier	t10e	1	0
+10E/Wasp	t10e	6	0
+10E/Zombie	t10e	2	0
+2X2/Angel	t2x2	3	0
+2X2/Bear	t2x2	14	0
+2X2/Boar	t2x2	15	0
+2X2/Cat Dragon	t2x2	19	0
+2X2/Drake	t2x2	10	0
+2X2/Egg	t2x2	16	0
+2X2/Eldrazi Scion	t2x2	1	0
+2X2/Elemental	t2x2	13	0
+2X2/Emblem Liliana	t2x2	23	0
+2X2/Emblem Wrenn	t2x2	24	0
+2X2/Faerie Rogue	t2x2	11	0
+2X2/Knight	t2x2	5	0
+2X2/Monk	t2x2	6	0
+2X2/Phyrexian Golem	t2x2	21	0
+2X2/Saproling	t2x2	17	0
+2X2/Soldier	t2x2	7	0
+2X2/Spider	t2x2	18	0
+2X2/Spirit/1	t2x2	2	0
+2X2/Spirit/2	t2x2	8	0
+2X2/Treasure	t2x2	22	0
+2X2/Vampire	t2x2	9	0
+2X2/Worm	t2x2	20	0
+2X2/Zombie	t2x2	12	0
+2XM/Angel	t2xm	3	0
+2XM/Ape	t2xm	12	0
+2XM/Beast	t2xm	13	0
+2XM/Cat	t2xm	4	0
+2XM/Clue	t2xm	22	0
+2XM/Demon	t2xm	9	0
+2XM/Eldrazi Spawn	t2xm	1	0
+2XM/Elemental	t2xm	20	0
+2XM/Elephant	t2xm	14	0
+2XM/Elf Warrior	t2xm	21	0
+2XM/Golem	t2xm	23	0
+2XM/Human Soldier	t2xm	5	0
+2XM/Marit Lage	t2xm	11	0
+2XM/Myr	t2xm	24	0
+2XM/Ooze	t2xm	15	0
+2XM/Phyrexian Germ	t2xm	10	0
+2XM/Phyrexian Myr	t2xm	7	0
+2XM/Phyrexian Wurm/1	t2xm	29	0
+2XM/Phyrexian Wurm/2	t2xm	30	0
+2XM/Plant	t2xm	16	0
+2XM/Saproling	t2xm	17	0
+2XM/Servo	t2xm	25	0
+2XM/Shapeshifter	t2xm	2	0
+2XM/Soldier	t2xm	6	0
+2XM/Squirrel	t2xm	18	0
+2XM/Thopter/1	t2xm	26	0
+2XM/Thopter/2	t2xm	8	0
+2XM/Treasure	t2xm	27	0
+2XM/Tuktuk the Returned	t2xm	28	0
+2XM/Wolf	t2xm	19	0
+30A/Beast	t30a	8	0
+30A/Bird	t30a	4	0
+30A/Clue/1	t30a	11	0
+30A/Clue/2	t30a	12	0
+30A/Demon	t30a	6	0
+30A/Human	t30a	1	0
+30A/Human Cleric	t30a	10	0
+30A/Human Warrior	t30a	2	0
+30A/Human Wizard	t30a	5	0
+30A/Skeleton	t30a	7	0
+30A/Soldier	t30a	3	0
+30A/Treasure/1	t30a	13	0
+30A/Treasure/2	t30a	14	0
+30A/Treasure/3	t30a	15	0
+30A/Wasp	t30a	16	0
+30A/Wolf	t30a	9	0
+40K/Astartes Warrior/1	t40k	12	0
+40K/Astartes Warrior/2	t40k	1	0
+40K/Blue Horror	t40k	20	0
+40K/Cherubael	t40k	13	0
+40K/Clue	t40k	21	0
+40K/Insect	t40k	22	0
+40K/Necron Warrior	t40k	14	0
+40K/Plaguebearer of Nurgle	t40k	15	0
+40K/Robot	t40k	23	0
+40K/Soldier/1	t40k	2	0
+40K/Soldier/2	t40k	3	0
+40K/Soldier/3	t40k	4	0
+40K/Spawn	t40k	16	0
+40K/Tyranid Gargoyle	t40k	9	0
+40K/Tyranid Warrior	t40k	19	0
+40K/Tyranid/1	t40k	17	0
+40K/Tyranid/2	t40k	18	0
+8ED/Bird	p03	7	0
+A25/Angel	ta25	2	0
+A25/Elf Warrior	ta25	11	0
+A25/Fish	ta25	5	0
+A25/Goblin	ta25	9	0
+A25/Insect	ta25	12	0
+A25/Kobolds of Kher Keep	ta25	10	0
+A25/Kraken	ta25	6	0
+A25/Skeleton	ta25	8	0
+A25/Soldier	ta25	3	0
+A25/Spirit/1	ta25	1	0
+A25/Spirit/2	ta25	4	0
+A25/Stangg Twin	ta25	14	0
+A25/Whale	ta25	7	0
+A25/Wolf	ta25	13	0
+ACR/Assassin	tacr	4	0
+ACR/Emblem Capitoline Triad	tacr	7	0
+ACR/Human Rogue	tacr	3	0
+ACR/Phobos	tacr	5	0
+ACR/Shapeshifter	tacr	2	0
+ACR/Treasure	tacr	6	0
+AER/Emblem Tezzeret	taer	4	0
+AER/Etherium Cell	taer	3	0
+AER/Gremlin	taer	1	0
+AER/Ragavan	taer	2	0
+AFC/Angel	tafc	1	0
+AFC/Beast	tafc	7	0
+AFC/Clue	tafc	10	0
+AFC/Dragon	tafc	6	0
+AFC/Dragon Spirit	tafc	9	0
+AFC/Illusion	tafc	3	0
+AFC/Knight	tafc	2	0
+AFC/Rat	tafc	5	0
+AFC/Saproling	tafc	8	0
+AFC/Servo	tafc	11	0
+AFC/Thopter	tafc	12	0
+AFR/Angel	tafr	1	0
+AFR/Boo	tafr	10	0
+AFR/Devil	tafr	11	0
+AFR/Dog Illusion	tafr	3	0
+AFR/Dungeon of the Mad Mage	tafr	20	0
+AFR/Emblem Ellywick	tafr	16	0
+AFR/Emblem Lolth	tafr	17	0
+AFR/Emblem Mordenkainen	tafr	18	0
+AFR/Emblem Zariel	tafr	19	0
+AFR/Faerie Dragon	tafr	4	0
+AFR/Goblin	tafr	12	0
+AFR/Guenhwyvar	tafr	13	0
+AFR/Icingdeath, Frost Tongue	tafr	2	0
+AFR/Lost Mine of Phandelver	tafr	21	0
+AFR/Skeleton	tafr	6	0
+AFR/Spider	tafr	7	0
+AFR/The Atropal	tafr	5	0
+AFR/Tomb of Annihilation	tafr	22	0
+AFR/Treasure	tafr	15	0
+AFR/Vecna	tafr	8	0
+AFR/Wolf	tafr	14	0
+AFR/Zombie	tafr	9	0
+AKH/Beast	takh	21	0
+AKH/Cat	takh	16	0
+AKH/Drake	takh	18	0
+AKH/Emblem Gideon	takh	25	0
+AKH/Hippo	takh	22	0
+AKH/Insect	takh	19	0
+AKH/Snake	takh	23	0
+AKH/Warrior	takh	17	0
+AKH/Wurm	takh	24	0
+AKH/Zombie	takh	20	0
+ALA/Beast	tala	10	0
+ALA/Dragon	tala	6	0
+ALA/Goblin	tala	7	0
+ALA/Homunculus	tala	2	0
+ALA/Ooze	tala	8	0
+ALA/Saproling	tala	9	0
+ALA/Skeleton	tala	4	0
+ALA/Soldier	tala	1	0
+ALA/Thopter	tala	3	0
+ALA/Zombie	tala	5	0
+ARB/Bird Soldier	tarb	1	0
+ARB/Dragon	tarb	3	0
+ARB/Lizard	tarb	2	0
+ARB/Zombie Wizard	tarb	4	0
+AVR/Angel	tavr	1	0
+AVR/Demon	tavr	5	0
+AVR/Emblem Tamiyo	tavr	8	0
+AVR/Human/1	tavr	7	0
+AVR/Human/2	tavr	2	0
+AVR/Spirit/1	tavr	4	0
+AVR/Spirit/2	tavr	3	0
+AVR/Zombie	tavr	6	0
+BBD/Beast	tbbd	5	0
+BBD/Emblem Rowan Kenrith	tbbd	8	0
+BBD/Emblem Will Kenrith	tbbd	7	0
+BBD/Myr	tbbd	6	0
+BBD/Spirit	tbbd	1	0
+BBD/Warrior	tbbd	2	0
+BBD/Zombie	tbbd	3	0
+BBD/Zombie Giant	tbbd	4	0
+BFZ/Dragon	tbfz	8	0
+BFZ/Eldrazi	tbfz	1	0
+BFZ/Eldrazi Scion/1	tbfz	2	0
+BFZ/Eldrazi Scion/2	tbfz	3	0
+BFZ/Eldrazi Scion/3	tbfz	4	0
+BFZ/Elemental/1	tbfz	11	0
+BFZ/Elemental/2	tbfz	9	0
+BFZ/Emblem Gideon	tbfz	12	0
+BFZ/Emblem Kiora	tbfz	14	0
+BFZ/Emblem Nixilis	tbfz	13	0
+BFZ/Knight Ally	tbfz	5	0
+BFZ/Kor Ally	tbfz	6	0
+BFZ/Octopus	tbfz	7	0
+BFZ/Plant	tbfz	10	0
+BIG/Bat	tbig	1	0
+BIG/Blood	tbig	2	0
+BIG/Construct	tbig	3	0
+BIG/Food	tbig	4	0
+BIG/Gnome	tbig	5	0
+BIG/Golem	tbig	6	0
+BIG/Map	tbig	7	0
+BLB/Bat	tblb	10	0
+BLB/Cragflame	tblb	26	0
+BLB/Emblem Ral	tblb	30	0
+BLB/Fish	tblb	7	0
+BLB/Food	tblb	27	0
+BLB/Otter	tblb	25	0
+BLB/Rabbit	tblb	3	0
+BLB/Rat	tblb	13	0
+BLB/Snail	tblb	14	0
+BLB/Squirrel	tblb	23	0
+BLB/Sword	tblb	28	0
+BLB/Treasure	tblb	29	0
+BLB/Wall	tblb	4	0
+BLC/Beast/1	tblc	24	0
+BLC/Beast/2	tblc	25	0
+BLC/Bird/1	tblc	11	0
+BLC/Bird/2	tblc	3	0
+BLC/Blood	tblc	36	0
+BLC/Cat	tblc	26	0
+BLC/Citizen	tblc	33	0
+BLC/Clue	tblc	37	0
+BLC/Eldrazi	tblc	2	0
+BLC/Elemental	tblc	4	0
+BLC/Elephant	tblc	27	0
+BLC/Faerie	tblc	12	0
+BLC/Frog Lizard	tblc	28	0
+BLC/Goat	tblc	5	0
+BLC/Goblin	tblc	21	0
+BLC/Hamster	tblc	22	0
+BLC/Human	tblc	6	0
+BLC/Human Soldier	tblc	7	0
+BLC/Illusion	tblc	13	0
+BLC/Octopus	tblc	14	0
+BLC/Pest	tblc	34	0
+BLC/Phyrexian Golem	tblc	38	0
+BLC/Raccoon	tblc	29	0
+BLC/Rat	tblc	19	0
+BLC/Saproling	tblc	30	0
+BLC/Shapeshifter	tblc	15	0
+BLC/Shark	tblc	16	0
+BLC/Soldier	tblc	8	0
+BLC/Spider	tblc	31	0
+BLC/Spirit	tblc	9	0
+BLC/Squid	tblc	17	0
+BLC/Storm Crow	tblc	18	0
+BLC/Thopter	tblc	39	0
+BLC/Wolf/1	tblc	35	0
+BLC/Wolf/2	tblc	32	0
+BNG/Bird/1	tbng	4	0
+BNG/Bird/2	tbng	1	0
+BNG/Cat Soldier	tbng	2	0
+BNG/Centaur	tbng	8	0
+BNG/Elemental	tbng	7	0
+BNG/Emblem Kiora	tbng	11	0
+BNG/Gold	tbng	10	0
+BNG/Kraken	tbng	5	0
+BNG/Soldier	tbng	3	0
+BNG/Wolf	tbng	9	0
+BNG/Zombie	tbng	6	0
+BOT/Laserbeak	tbot	1	0
+BOT/Ravage	tbot	2	0
+BRC/Construct	tbrc	8	0
+BRC/Eldrazi	tbrc	2	0
+BRC/Elemental	tbrc	14	0
+BRC/Faerie	tbrc	4	0
+BRC/Goat	tbrc	3	0
+BRC/Inkling	tbrc	7	0
+BRC/Myr	tbrc	10	0
+BRC/Phyrexian Horror	tbrc	11	0
+BRC/Phyrexian Myr	tbrc	5	0
+BRC/Scrap	tbrc	12	0
+BRC/Servo	tbrc	13	0
+BRC/Thopter	tbrc	6	0
+BRO/Bear	tbro	2	0
+BRO/Construct/1	tbro	5	0
+BRO/Construct/2	tbro	4	0
+BRO/Emblem Saheeli	tbro	12	0
+BRO/Forest Dryad	tbro	3	0
+BRO/Golem	tbro	6	0
+BRO/Powerstone	tbro	7	0
+BRO/Soldier/1	tbro	8	0
+BRO/Soldier/2	tbro	9	0
+BRO/Spirit	tbro	1	0
+BRO/Thopter	tbro	10	0
+BRO/Zombie	tbro	11	0
+C14/Angel	tc14	1	0
+C14/Ape	tc14	18	0
+C14/Beast/1	tc14	19	0
+C14/Beast/2	tc14	20	0
+C14/Cat	tc14	2	0
+C14/Demon/1	tc14	13	0
+C14/Demon/2	tc14	12	0
+C14/Elemental	tc14	21	0
+C14/Elephant	tc14	22	0
+C14/Elf Druid	tc14	23	0
+C14/Elf Warrior	tc14	24	0
+C14/Emblem Daretti	tc14	36	0
+C14/Emblem Nixilis	tc14	35	0
+C14/Emblem Teferi	tc14	34	0
+C14/Fish	tc14	8	0
+C14/Gargoyle	tc14	27	0
+C14/Goat	tc14	3	0
+C14/Goblin	tc14	17	0
+C14/Horror	tc14	15	0
+C14/Kor Soldier	tc14	4	0
+C14/Kraken	tc14	9	0
+C14/Myr	tc14	28	0
+C14/Pegasus	tc14	5	0
+C14/Pentavite	tc14	29	0
+C14/Phyrexian Germ	tc14	14	0
+C14/Phyrexian Wurm/1	tc14	32	0
+C14/Phyrexian Wurm/2	tc14	33	0
+C14/Soldier	tc14	6	0
+C14/Spirit	tc14	7	0
+C14/Stoneforged Blade	tc14	30	0
+C14/Treefolk	tc14	25	0
+C14/Tuktuk the Returned	tc14	31	0
+C14/Whale	tc14	10	0
+C14/Wolf	tc14	26	0
+C14/Zombie/1	tc14	16	0
+C14/Zombie/2	tc14	11	0
+C15/Angel	tc15	2	0
+C15/Bear	tc15	12	0
+C15/Beast	tc15	13	0
+C15/Cat	tc15	3	0
+C15/Dragon	tc15	9	0
+C15/Drake	tc15	6	0
+C15/Elemental	tc15	20	0
+C15/Elemental Shaman	tc15	10	0
+C15/Elephant	tc15	14	0
+C15/Frog Lizard	tc15	15	0
+C15/Gold	tc15	24	0
+C15/Knight/1	tc15	4	0
+C15/Knight/2	tc15	5	0
+C15/Lightning Rager	tc15	11	0
+C15/Phyrexian Germ	tc15	7	0
+C15/Saproling	tc15	16	0
+C15/Shapeshifter	tc15	1	0
+C15/Snake/1	tc15	17	0
+C15/Snake/2	tc15	21	0
+C15/Spider	tc15	18	0
+C15/Spirit/1	tc15	23	0
+C15/Spirit/2	tc15	22	0
+C15/Wolf	tc15	19	0
+C15/Zombie	tc15	8	0
+C16/Beast	tc16	14	0
+C16/Bird/1	tc16	7	0
+C16/Bird/2	tc16	2	0
+C16/Elemental	tc16	3	0
+C16/Elf Warrior	tc16	15	0
+C16/Emblem Daretti	tc16	21	0
+C16/Goat	tc16	4	0
+C16/Goblin	tc16	12	0
+C16/Myr	tc16	20	0
+C16/Ogre	tc16	13	0
+C16/Phyrexian Germ	tc16	10	0
+C16/Phyrexian Horror	tc16	19	0
+C16/Saproling/1	tc16	16	0
+C16/Saproling/2	tc16	17	0
+C16/Soldier	tc16	5	0
+C16/Spirit/1	tc16	1	0
+C16/Spirit/2	tc16	6	0
+C16/Squid	tc16	8	0
+C16/Thopter	tc16	9	0
+C16/Worm	tc16	18	0
+C16/Zombie	tc16	11	0
+C17/Bat	tc17	2	0
+C17/Cat	tc17	1	0
+C17/Cat Dragon	tc17	9	0
+C17/Cat Warrior	tc17	8	0
+C17/Dragon/1	tc17	6	0
+C17/Dragon/2	tc17	7	0
+C17/Eldrazi Spawn	tc17	11	0
+C17/Gold	tc17	10	0
+C17/Rat	tc17	3	0
+C17/Vampire	tc17	4	0
+C17/Zombie	tc17	5	0
+C18/Angel	tc18	3	0
+C18/Beast/1	tc18	13	0
+C18/Beast/2	tc18	14	0
+C18/Cat	tc18	5	0
+C18/Cat Warrior	tc18	15	0
+C18/Clue	tc18	19	0
+C18/Construct/1	tc18	20	0
+C18/Construct/2	tc18	21	0
+C18/Dragon	tc18	11	0
+C18/Dragon Egg	tc18	10	0
+C18/Elemental	tc18	16	0
+C18/Mask	tc18	4	0
+C18/Myr	tc18	23	0
+C18/Phyrexian Horror	tc18	22	0
+C18/Phyrexian Myr	tc18	7	0
+C18/Plant	tc18	17	0
+C18/Servo	tc18	24	0
+C18/Shapeshifter	tc18	2	0
+C18/Soldier	tc18	6	0
+C18/Survivor	tc18	12	0
+C18/Thopter/1	tc18	25	0
+C18/Thopter/2	tc18	26	0
+C18/Thopter/3	tc18	8	0
+C18/Worm	tc18	18	0
+C18/Zombie	tc18	9	0
+C19/Assassin	tc19	9	0
+C19/Beast/1	tc19	13	0
+C19/Beast/2	tc19	14	0
+C19/Bird/1	tc19	2	0
+C19/Bird/2	tc19	1	0
+C19/Centaur	tc19	15	0
+C19/Dragon	tc19	12	0
+C19/Drake	tc19	8	0
+C19/Egg	tc19	16	0
+C19/Eldrazi	tc19	26	0
+C19/Emblem Nixilis	tc19	29	0
+C19/Gargoyle	tc19	22	0
+C19/Human	tc19	3	0
+C19/Pegasus	tc19	4	0
+C19/Phyrexian Horror	tc19	23	0
+C19/Plant	tc19	17	0
+C19/Rhino	tc19	18	0
+C19/Saproling	tc19	19	0
+C19/Sculpture	tc19	24	0
+C19/Snake	tc19	20	0
+C19/Spirit	tc19	5	0
+C19/Treasure	tc19	25	0
+C19/Wurm	tc19	21	0
+C19/Zombie/1	tc19	10	0
+C19/Zombie/2	tc19	11	0
+C20/Angel	tc20	1	0
+C20/Beast	tc20	11	0
+C20/Bird	tc20	2	0
+C20/Bird Illusion	tc20	7	0
+C20/Dinosaur Cat	tc20	16	0
+C20/Drake	tc20	8	0
+C20/Elemental/1	tc20	10	0
+C20/Elemental/2	tc20	3	0
+C20/Goblin Warrior	tc20	17	0
+C20/Human	tc20	4	0
+C20/Hydra	tc20	12	0
+C20/Insect/1	tc20	13	0
+C20/Insect/2	tc20	18	0
+C20/Saproling	tc20	14	0
+C20/Snake	tc20	15	0
+C20/Soldier	tc20	5	0
+C20/Spirit	tc20	6	0
+C20/Treasure	tc20	19	0
+C20/Zombie	tc20	9	0
+C21/Beast/1	tc21	10	0
+C21/Beast/2	tc21	11	0
+C21/Boar	tc21	12	0
+C21/Construct/1	tc21	22	0
+C21/Construct/2	tc21	23	0
+C21/Demon	tc21	7	0
+C21/Drake	tc21	2	0
+C21/Eldrazi	tc21	1	0
+C21/Elemental	tc21	20	0
+C21/Elephant	tc21	13	0
+C21/Fish	tc21	3	0
+C21/Food	tc21	24	0
+C21/Frog Lizard	tc21	14	0
+C21/Fungus Beast	tc21	15	0
+C21/Golem/1	tc21	25	0
+C21/Golem/2	tc21	27	0
+C21/Golem/3	tc21	26	0
+C21/Horror	tc21	8	0
+C21/Hydra	tc21	16	0
+C21/Insect	tc21	17	0
+C21/Kraken	tc21	4	0
+C21/Myr	tc21	28	0
+C21/Saproling	tc21	18	0
+C21/Spirit	tc21	21	0
+C21/Thopter	tc21	29	0
+C21/Whale	tc21	5	0
+C21/Wurm	tc21	19	0
+C21/Zombie	tc21	9	0
+CALC/C-Pillar of the Paruns	dis	176	0
+CC2/Snake	cc2	9	0
+CC2/Zombie	cc2	9	1
+CLB/Angel Warrior	tclb	25	0
+CLB/Beast	tclb	38	0
+CLB/Boar	tclb	12	0
+CLB/Boo	tclb	9	0
+CLB/Centaur	tclb	39	0
+CLB/Clue	tclb	47	0
+CLB/Construct	tclb	16	0
+CLB/Demon	tclb	7	0
+CLB/Devil	tclb	10	0
+CLB/Dragon/1	tclb	11	0
+CLB/Dragon/2	tclb	33	0
+CLB/Eldrazi Horror	tclb	21	0
+CLB/Emblem Rowan Kenrith	tclb	49	0
+CLB/Emblem Will Kenrith	tclb	50	0
+CLB/Faerie Dragon	tclb	6	0
+CLB/Goat	tclb	1	0
+CLB/Goblin	tclb	34	0
+CLB/Gold	tclb	48	0
+CLB/Horror	tclb	31	0
+CLB/Human	tclb	26	0
+CLB/Inkling	tclb	45	0
+CLB/Insect	tclb	40	0
+CLB/Knight	tclb	2	0
+CLB/Kobolds of Kher Keep	tclb	35	0
+CLB/Kor Warrior	tclb	27	0
+CLB/Ogre	tclb	36	0
+CLB/Ox	tclb	13	0
+CLB/Pegasus	tclb	3	0
+CLB/Phyrexian Beast	tclb	41	0
+CLB/Pirate	tclb	37	0
+CLB/Rabbit	tclb	4	0
+CLB/Saproling	tclb	14	0
+CLB/Satyr	tclb	46	0
+CLB/Shapeshifter/1	tclb	22	0
+CLB/Shapeshifter/2	tclb	23	0
+CLB/Shapeshifter/3	tclb	24	0
+CLB/Shapeshifter/4	tclb	28	0
+CLB/Skeleton	tclb	8	0
+CLB/Soldier	tclb	5	0
+CLB/Spider	tclb	42	0
+CLB/Squid	tclb	29	0
+CLB/Squirrel	tclb	15	0
+CLB/Treasure	tclb	17	0
+CLB/Undercity	tclb	20	0
+CLB/Volo's Journal	tclb	18	0
+CLB/Warrior	tclb	32	0
+CLB/Wizard	tclb	30	0
+CLB/Wolf	tclb	43	0
+CLB/Wurm	tclb	44	0
+CM2/Bird	tcm2	2	0
+CM2/Elemental Shaman	tcm2	8	0
+CM2/Emblem Daretti	tcm2	18	0
+CM2/Goat	tcm2	3	0
+CM2/Goblin	tcm2	9	0
+CM2/Knight	tcm2	4	0
+CM2/Lightning Rager	tcm2	10	0
+CM2/Myr	tcm2	12	0
+CM2/Pentavite	tcm2	13	0
+CM2/Phyrexian Germ	tcm2	6	0
+CM2/Phyrexian Wurm/1	tcm2	16	0
+CM2/Phyrexian Wurm/2	tcm2	17	0
+CM2/Saproling	tcm2	11	0
+CM2/Shapeshifter	tcm2	1	0
+CM2/Spirit	tcm2	5	0
+CM2/Triskelavite	tcm2	14	0
+CM2/Tuktuk the Returned	tcm2	15	0
+CM2/Zombie	tcm2	7	0
+CMA/Beast/1	tcma	7	0
+CMA/Beast/2	tcma	8	0
+CMA/Dragon	tcma	6	0
+CMA/Drake	tcma	18	0
+CMA/Elemental	tcma	9	0
+CMA/Elephant	tcma	10	0
+CMA/Elf Druid	tcma	11	0
+CMA/Elf Warrior	tcma	12	0
+CMA/Gargoyle	tcma	19	0
+CMA/Kithkin Soldier	tcma	1	0
+CMA/Knight	tcma	2	0
+CMA/Phyrexian Germ	tcma	4	0
+CMA/Saproling	tcma	13	0
+CMA/Spider	tcma	14	0
+CMA/Spirit	tcma	3	0
+CMA/Treefolk	tcma	15	0
+CMA/Wolf/1	tcma	16	0
+CMA/Wolf/2	tcma	17	0
+CMA/Zombie	tcma	5	0
+CMM/Angel	tcmm	59	0
+CMM/Assassin	tcmm	14	0
+CMM/Avacyn	tcmm	60	0
+CMM/Bird	tcmm	4	0
+CMM/Bird Illusion	tcmm	11	0
+CMM/Cat Beast	tcmm	61	0
+CMM/Cat/1	tcmm	30	0
+CMM/Cat/2	tcmm	5	0
+CMM/Cleric	tcmm	62	0
+CMM/Clue	tcmm	40	0
+CMM/Construct/1	tcmm	42	0
+CMM/Construct/2	tcmm	41	0
+CMM/Construct/3	tcmm	74	0
+CMM/Construct/4	tcmm	75	0
+CMM/Demon	tcmm	15	0
+CMM/Dragon Egg	tcmm	22	0
+CMM/Dragon/1	tcmm	20	0
+CMM/Dragon/2	tcmm	70	0
+CMM/Dragon/3	tcmm	21	0
+CMM/Drake	tcmm	12	0
+CMM/Dwarf Berserker	tcmm	23	0
+CMM/Eldrazi	tcmm	1	0
+CMM/Eldrazi Scion	tcmm	2	0
+CMM/Eldrazi Spawn	tcmm	3	0
+CMM/Elemental/1	tcmm	24	0
+CMM/Elemental/2	tcmm	25	0
+CMM/Elemental/3	tcmm	26	0
+CMM/Elemental/4	tcmm	37	0
+CMM/Elephant	tcmm	31	0
+CMM/Elf Druid	tcmm	32	0
+CMM/Elf Warrior	tcmm	72	0
+CMM/Emblem Ajani	tcmm	77	0
+CMM/Emblem Chandra/1	tcmm	78	0
+CMM/Emblem Chandra/2	tcmm	79	0
+CMM/Emblem Daretti	tcmm	51	0
+CMM/Emblem Elspeth	tcmm	80	0
+CMM/Emblem Narset	tcmm	81	0
+CMM/Emblem Nixilis	tcmm	52	0
+CMM/Emblem Teferi	tcmm	53	0
+CMM/Goblin	tcmm	27	0
+CMM/Graveborn	tcmm	38	0
+CMM/Human Soldier	tcmm	6	0
+CMM/Human Warrior	tcmm	63	0
+CMM/Insect	tcmm	33	0
+CMM/Knight	tcmm	7	0
+CMM/Kor Ally	tcmm	64	0
+CMM/Kor Soldier	tcmm	8	0
+CMM/Myr	tcmm	43	0
+CMM/Ogre	tcmm	28	0
+CMM/Ox	tcmm	65	0
+CMM/Pegasus	tcmm	66	0
+CMM/Phyrexian Beast	tcmm	34	0
+CMM/Phyrexian Germ	tcmm	16	0
+CMM/Phyrexian Golem	tcmm	76	0
+CMM/Phyrexian Myr	tcmm	44	0
+CMM/Rat	tcmm	17	0
+CMM/Saproling	tcmm	35	0
+CMM/Satyr	tcmm	29	0
+CMM/Servo	tcmm	45	0
+CMM/Sliver	tcmm	57	0
+CMM/Sliver Army	tcmm	68	0
+CMM/Soldier	tcmm	9	0
+CMM/Spider	tcmm	36	0
+CMM/Spirit/1	tcmm	58	0
+CMM/Spirit/2	tcmm	10	0
+CMM/Spirit/3	tcmm	39	0
+CMM/Stoneforged Blade	tcmm	46	0
+CMM/Thopter	tcmm	47	0
+CMM/Thrull	tcmm	18	0
+CMM/Treasure	tcmm	48	0
+CMM/Wall	tcmm	67	0
+CMM/Wizard	tcmm	71	0
+CMM/Wurm	tcmm	73	0
+CMM/Zombie Army	tcmm	69	0
+CMM/Zombie/1	tcmm	19	0
+CMM/Zombie/2	tcmm	13	0
+CMR/Angel	tcmr	1	0
+CMR/Beast/1	tcmr	18	0
+CMR/Beast/2	tcmr	19	0
+CMR/Cat	tcmr	15	0
+CMR/Dragon	tcmr	7	0
+CMR/Elephant	tcmr	20	0
+CMR/Elf Warrior	tcmr	8	0
+CMR/Golem	tcmr	9	0
+CMR/Illusion	tcmr	17	0
+CMR/Phyrexian Horror	tcmr	10	0
+CMR/Plant	tcmr	21	0
+CMR/Rock	tcmr	11	0
+CMR/Salamander Warrior	tcmr	4	0
+CMR/Saproling	tcmr	22	0
+CMR/Soldier/1	tcmr	16	0
+CMR/Soldier/2	tcmr	2	0
+CMR/Spirit	tcmr	3	0
+CMR/Thrull	tcmr	5	0
+CMR/Treasure	tcmr	12	0
+CMR/Zombie	tcmr	6	0
+CN2/Assassin	tcn2	5	0
+CN2/Beast	tcn2	10	0
+CN2/Construct	tcn2	12	0
+CN2/Dragon	tcn2	7	0
+CN2/Insect	tcn2	11	0
+CN2/Lizard	tcn2	9	0
+CN2/Soldier	tcn2	2	0
+CN2/Spirit	tcn2	4	0
+CN2/Zombie	tcn2	6	0
+CNS/Construct	tcns	8	0
+CNS/Demon	tcns	2	0
+CNS/Elephant	tcns	5	0
+CNS/Emblem Dack	tcns	9	0
+CNS/Spirit	tcns	1	0
+CNS/Squirrel	tcns	6	0
+CNS/Wolf	tcns	7	0
+CNS/Zombie	tcns	3	0
+CON/Angel	tcon	1	0
+CON/Elemental	tcon	2	0
+DD1/Elemental	tdd1	T1	0
+DD1/Elf Warrior	tdd1	T2	0
+DD1/Goblin	tdd1	T3	0
+DD2/Elemental Shaman	tdd2	1	0
+DDC/Demon	tddc	2	0
+DDC/Spirit	tddc	1	0
+DDC/Thrull	tddc	3	0
+DDD/Beast/1	tddd	T1	0
+DDD/Beast/2	tddd	T2	0
+DDD/Elephant	tddd	T3	0
+DDE/Hornet	tdde	1	0
+DDE/Phyrexian Minion	tdde	2	0
+DDE/Saproling	tdde	3	0
+DDF/Soldier	tddf	1	0
+DDG/Goblin	tddg	1	0
+DDH/Griffin	tddh	1	0
+DDH/Saproling	tddh	2	0
+DDI/Emblem Koth	tddi	2	0
+DDI/Emblem Venser	tddi	1	0
+DDJ/Saproling	tddj	1	0
+DDK/Spirit	tddk	1	0
+DDL/Beast	tddl	2	0
+DDL/Griffin	tddl	1	0
+DDM/Assassin	tddm	1	0
+DDN/Goblin	ddn	82	0
+DDO/Kraken	ddo	67	0
+DDO/Soldier	ddo	66	0
+DDP/Eldrazi Spawn/1	ddp	76	0
+DDP/Eldrazi Spawn/2	ddp	77	0
+DDP/Eldrazi Spawn/3	ddp	78	0
+DDP/Hellion	ddp	79	0
+DDP/Plant	ddp	80	0
+DDQ/Angel	ddq	77	0
+DDQ/Human	ddq	78	0
+DDQ/Spirit	ddq	79	0
+DDQ/Zombie	ddq	80	0
+DDR/Demon	ddr	72	0
+DDR/Eldrazi Scion	ddr	71	0
+DDR/Elemental	ddr	74	0
+DDR/Emblem Nixilis	ddr	76	0
+DDR/Plant	ddr	75	0
+DDR/Zombie Giant	ddr	73	0
+DDS/Beast	tdds	4	0
+DDS/Drake	tdds	1	0
+DDS/Elemental	tdds	2	0
+DDS/Elephant	tdds	5	0
+DDS/Elf Warrior	tdds	6	0
+DDS/Goblin	tdds	3	0
+DDS/Wurm	tdds	7	0
+DDT/Elemental	tddt	1	0
+DDT/Goblin	tddt	3	0
+DDT/Wall	tddt	2	0
+DDU/Elf Warrior	tddu	1	0
+DDU/Myr	tddu	2	0
+DDU/Thopter/1	tddu	3	0
+DDU/Thopter/2	tddu	4	0
+DFT/Cat	tdft	2	0
+DFT/Dinosaur Dragon	tdft	4	0
+DFT/Elephant	tdft	6	0
+DFT/Emblem Chandra	tdft	13	0
+DFT/Goblin	tdft	5	0
+DFT/Insect	tdft	7	0
+DFT/Pilot	tdft	1	0
+DFT/Servo	tdft	8	0
+DFT/Thopter/1	tdft	9	0
+DFT/Thopter/2	tdft	10	0
+DFT/Treasure	tdft	11	0
+DFT/Vehicle	tdft	12	0
+DFT/Zombie	tdft	3	0
+DGM/Elemental	tdgm	1	0
+DIS/Elemental	togw	9	0
+DIS/Emblem Momir	pmoa	61	0
+DKA/Emblem Sorin	tdka	3	0
+DKA/Human	tdka	1	0
+DKA/Vampire	tdka	2	0
+DMC/Angel	tdmu	1	0
+DMC/Badger	tdmu	15	0
+DMC/Bear	tdmc	7	0
+DMC/Cat Warrior	tdmu	17	0
+DMC/Egg	tdmc	8	0
+DMC/Elephant	tdmc	9	0
+DMC/Griffin	tdmc	1	0
+DMC/Human	tdmc	2	0
+DMC/Hydra	tdmc	10	0
+DMC/Insect	tdmu	7	0
+DMC/Kavu	tdmc	12	0
+DMC/Knight/1	tdmc	3	0
+DMC/Knight/2	tdmu	3	0
+DMC/Kobolds of Kher Keep	tdmu	13	0
+DMC/Merfolk	tdmu	5	0
+DMC/Ragavan	tdmc	6	0
+DMC/Sand Warrior	tdmu	20	0
+DMC/Snake	tdmc	11	0
+DMC/Stangg Twin	tdmu	21	0
+DMC/Treasure	tdmu	24	0
+DMC/Warrior	tdmc	4	0
+DMC/Wurm	tdmu	19	0
+DMC/Zombie	tdmu	9	0
+DMC/Zombie Knight	tdmc	5	0
+DMR/Bird	tdmr	1	0
+DMR/Cat/1	tdmr	3	0
+DMR/Cat/2	tdmr	8	0
+DMR/Construct	tdmr	14	0
+DMR/Elemental	tdmr	6	0
+DMR/Elephant	tdmr	9	0
+DMR/Goblin	tdmr	7	0
+DMR/Griffin	tdmr	2	0
+DMR/Insect	tdmr	10	0
+DMR/Marit Lage	tdmr	4	0
+DMR/Saproling	tdmr	11	0
+DMR/Sheep	tdmr	12	0
+DMR/Squirrel	tdmr	13	0
+DMR/Zombie	tdmr	5	0
+DMU/Beast	tdmu	16	0
+DMU/Bird/1	tdmu	6	0
+DMU/Bird/2	tdmu	2	0
+DMU/Dragon	tdmu	10	0
+DMU/Elemental	tdmu	11	0
+DMU/Emblem Ajani	tdmu	25	0
+DMU/Emblem Jaya	tdmu	26	0
+DMU/Goblin	tdmu	12	0
+DMU/Monk	tdmu	14	0
+DMU/Ornithopter	tdmu	22	0
+DMU/Phyrexian	tdmu	8	0
+DMU/Powerstone	tdmu	23	0
+DMU/Saproling	tdmu	18	0
+DMU/Soldier	tdmu	4	0
+DOM/Cleric	tdom	4	0
+DOM/Construct	tdom	14	0
+DOM/Demon	tdom	7	0
+DOM/Elemental	tdom	8	0
+DOM/Emblem Jaya Ballard	tdom	15	0
+DOM/Emblem Teferi	tdom	16	0
+DOM/Goblin	tdom	9	0
+DOM/Karox Bladewing	tdom	10	0
+DOM/Knight/1	tdom	1	0
+DOM/Knight/2	tdom	2	0
+DOM/Nightmare Horror	tdom	6	0
+DOM/Saproling/1	tdom	11	0
+DOM/Saproling/2	tdom	12	0
+DOM/Saproling/3	tdom	13	0
+DOM/Soldier	tdom	3	0
+DOM/Zombie Knight	tdom	5	0
+DRC/Beast/1	tdrc	10	0
+DRC/Beast/2	tdrc	11	0
+DRC/Construct	tdrc	12	0
+DRC/Golem/1	tdrc	13	0
+DRC/Golem/2	tdrc	14	0
+DRC/Golem/3	tdrc	15	0
+DRC/Nalaar Aetherjet	tdrc	16	0
+DRC/Shapeshifter	tdrc	4	0
+DRC/Zombie Army	tdrc	8	0
+DRC/Zombie Warrior	tdrc	9	0
+DRC/Zombie/1	tdrc	3	0
+DRC/Zombie/2	tdrc	7	0
+DSC/Angel	tdsc	2	0
+DSC/Beast	tdsc	8	0
+DSC/Bird	tdsc	5	0
+DSC/Demon	tdsc	6	0
+DSC/Devil	tdsc	7	0
+DSC/Elemental	tdsc	9	0
+DSC/Fractal	tdsc	20	0
+DSC/Human Soldier	tdsc	3	0
+DSC/Inkling	tdsc	21	0
+DSC/Insect/1	tdsc	22	0
+DSC/Insect/2	tdsc	10	0
+DSC/Insect/3	tdsc	11	0
+DSC/Insect/4	tdsc	12	0
+DSC/Ooze/1	tdsc	14	0
+DSC/Ooze/2	tdsc	13	0
+DSC/Phyrexian Beast	tdsc	15	0
+DSC/Shapeshifter	tdsc	1	0
+DSC/Shark	tdsc	4	0
+DSC/Spider	tdsc	16	0
+DSC/Treefolk	tdsc	17	0
+DSC/Wurm/1	tdsc	18	0
+DSC/Wurm/2	tdsc	19	0
+DSK/Beast	tdsk	3	0
+DSK/Demon	tdsk	9	0
+DSK/Emblem Kaito	tdsk	17	0
+DSK/Everywhere	tdsk	16	0
+DSK/Glimmer	tdsk	4	0
+DSK/Gremlin	tdsk	11	0
+DSK/Horror	tdsk	10	0
+DSK/Insect/1	tdsk	13	0
+DSK/Insect/2	tdsk	5	0
+DSK/Primo, the Indivisible	tdsk	14	0
+DSK/Shard	tdsk	2	0
+DSK/Spider	tdsk	12	0
+DSK/Spirit/1	tdsk	6	0
+DSK/Spirit/2	tdsk	8	0
+DSK/Toy	tdsk	7	0
+DSK/Treasure	tdsk	15	0
+DTK/Djinn Monk	tdtk	2	0
+DTK/Dragon	tdtk	5	0
+DTK/Emblem Narset	tdtk	8	0
+DTK/Goblin	tdtk	6	0
+DTK/Warrior	tdtk	1	0
+DTK/Zombie	tdtk	3	0
+DTK/Zombie Horror	tdtk	4	0
+DVD/Demon	tdvd	6	0
+DVD/Spirit	tdvd	5	0
+DVD/Thrull	tdvd	7	0
+E01/Beast/1	te01	4	0
+E01/Beast/2	te01	5	0
+E01/Soldier	te01	1	0
+E01/Spirit	te01	2	0
+E02/Saproling	e02	T1	0
+ECC/Elemental/1	tecc	2	0
+ECC/Elemental/2	tecc	9	0
+ECC/Elemental/3	tecc	10	0
+ECC/Elf Warrior	tecc	4	0
+ECC/Plant	tecc	5	0
+ECC/Rhino Warrior	tecc	6	0
+ECC/Saproling	tecc	7	0
+ECC/Scarecrow	tecc	11	0
+ECC/Snake	tecc	8	0
+ECC/Zombie	tecc	3	0
+ECL/Blood Crypt/349b	ecl	349	1
+ECL/Elf	tecl	4	0
+ECL/Elk	tecl	2	0
+ECL/Emblem Oko	tecl	12	0
+ECL/Faerie	tecl	5	0
+ECL/Goblin	tecl	6	0
+ECL/Hallowed Fountain/347b	ecl	347	1
+ECL/Kithkin	tecl	7	0
+ECL/Merfolk	tecl	8	0
+ECL/Mutavault	tecl	11	0
+ECL/Overgrown Tomb/350b	ecl	350	1
+ECL/Shapeshifter	tecl	1	0
+ECL/Steam Vents/348b	ecl	348	1
+ECL/Temple Garden/351b	ecl	351	1
+ECL/Treasure	tecl	10	0
+ECL/Treefolk	tecl	3	0
+ECL/Worm	tecl	9	0
+ELD/Bear	teld	8	0
+ELD/Boar	teld	9	0
+ELD/Dwarf	teld	7	0
+ELD/Emblem Garruk	teld	19	0
+ELD/Faerie	teld	5	0
+ELD/Food/1	teld	15	0
+ELD/Food/2	teld	16	0
+ELD/Food/3	teld	17	0
+ELD/Food/4	teld	18	0
+ELD/Giant	teld	10	0
+ELD/Goat	teld	1	0
+ELD/Human	teld	2	0
+ELD/Human Cleric	teld	11	0
+ELD/Human Rogue	teld	12	0
+ELD/Human Warrior	teld	13	0
+ELD/Knight	teld	3	0
+ELD/Mouse	teld	4	0
+ELD/Rat	teld	6	0
+ELD/Wolf	teld	14	0
+EMA/Carnivore	tema	7	0
+EMA/Dragon	tema	8	0
+EMA/Elemental/1	tema	9	0
+EMA/Elemental/2	tema	14	0
+EMA/Elephant	tema	11	0
+EMA/Elf Warrior	tema	12	0
+EMA/Emblem Dack	tema	16	0
+EMA/Goblin	tema	10	0
+EMA/Goblin Soldier	tema	15	0
+EMA/Serf	tema	5	0
+EMA/Soldier	tema	2	0
+EMA/Spirit/1	tema	1	0
+EMA/Spirit/2	tema	3	0
+EMA/Wall	tema	4	0
+EMA/Wurm	tema	13	0
+EMA/Zombie	tema	6	0
+EMN/Eldrazi Horror	temn	1	0
+EMN/Emblem Liliana	temn	9	0
+EMN/Emblem Tamiyo	temn	10	0
+EMN/Human	temn	7	0
+EMN/Human Wizard	temn	2	0
+EMN/Spider	temn	8	0
+EMN/Zombie/1	temn	3	0
+EMN/Zombie/2	temn	4	0
+EMN/Zombie/3	temn	5	0
+EMN/Zombie/4	temn	6	0
+EOC/Beast/1	teoc	5	0
+EOC/Beast/2	teoc	6	0
+EOC/Bird	teoc	3	0
+EOC/Clue	teoc	10	0
+EOC/Elemental/1	teoc	7	0
+EOC/Elemental/2	teoc	8	0
+EOC/Gnome	teoc	11	0
+EOC/Golem/1	teoc	12	0
+EOC/Golem/2	teoc	13	0
+EOC/Golem/3	teoc	14	0
+EOC/Incubator	teoc	15	0
+EOC/Insect	teoc	4	0
+EOC/Pest	teoc	9	0
+EOC/Phyrexian	teoc	15	1
+EOC/Shapeshifter	teoc	2	0
+EOC/Thopter	teoc	16	0
+EOE/Drone	teoe	3	0
+EOE/Emblem Tezzeret	teoe	11	0
+EOE/Human Soldier	teoe	2	0
+EOE/Lander/1	teoe	4	0
+EOE/Lander/2	teoe	5	0
+EOE/Lander/3	teoe	6	0
+EOE/Lander/4	teoe	7	0
+EOE/Lander/5	teoe	8	0
+EOE/Munitions	teoe	9	0
+EOE/Robot	teoe	10	0
+EOE/Sliver	teoe	1	0
+EVE/Beast	teve	3	0
+EVE/Bird	teve	2	0
+EVE/Elemental	teve	5	0
+EVE/Goat	teve	1	0
+EVE/Goblin Soldier	teve	7	0
+EVE/Spirit	teve	4	0
+EVE/Worm	teve	6	0
+EVG/Elemental	tevg	1	0
+EVG/Elf Warrior	tevg	2	0
+EVG/Goblin	tevg	3	0
+F12/Human	f12	1a	0
+F12/Wolf	f12	1a	1
+F17/Dinosaur	f17	11	0
+F17/Pirate	f17	12	0
+F17/Treasure/1	f17	11	1
+F17/Treasure/2	f17	12	1
+F17/Treasure/3	f17	10	1
+F17/Vampire	f17	10	0
+FDC/Angel/1	tfdc	1	0
+FDC/Angel/2	tfdc	2	0
+FDC/Beast	tfdc	10	0
+FDC/Clue	tfdc	13	0
+FDC/Dragon/1	tfdc	7	0
+FDC/Dragon/2	tfdc	8	0
+FDC/Dragon/3	tfdc	9	0
+FDC/Myr	tfdc	14	0
+FDC/Phyrexian Beast	tfdc	11	0
+FDC/Phyrexian Germ	tfdc	4	0
+FDC/Spider	tfdc	12	0
+FDC/Spirit	tfdc	3	0
+FDC/Thopter	tfdc	15	0
+FDC/Treasure	tfdc	16	0
+FDC/Zombie	tfdc	5	0
+FDC/Zombie Knight	tfdc	6	0
+FDN/Beast/1	tfdn	32	0
+FDN/Beast/2	tfdn	33	0
+FDN/Cat Beast	tfdn	28	0
+FDN/Cat/1	tfdn	1	0
+FDN/Cat/2	tfdn	27	0
+FDN/Cat/3	tfdn	2	0
+FDN/Dog	tfdn	29	0
+FDN/Dragon/1	tfdn	16	0
+FDN/Dragon/2	tfdn	17	0
+FDN/Drake	tfdn	8	0
+FDN/Elf Warrior	tfdn	19	0
+FDN/Emblem Kaito	tfdn	24	0
+FDN/Emblem Vivien	tfdn	25	0
+FDN/Faerie	tfdn	9	0
+FDN/Fish	tfdn	10	0
+FDN/Food	tfdn	22	0
+FDN/Goblin	tfdn	18	0
+FDN/Human	tfdn	3	0
+FDN/Insect	tfdn	21	0
+FDN/Knight	tfdn	4	0
+FDN/Koma's Coil	tfdn	11	0
+FDN/Ninja	tfdn	12	0
+FDN/Phyrexian Goblin	tfdn	31	0
+FDN/Rabbit	tfdn	5	0
+FDN/Raccoon	tfdn	20	0
+FDN/Rat/1	tfdn	14	0
+FDN/Rat/2	tfdn	30	0
+FDN/Scion of the Deep	tfdn	13	0
+FDN/Soldier	tfdn	6	0
+FDN/Spirit	tfdn	7	0
+FDN/Treasure	tfdn	23	0
+FDN/Zombie	tfdn	15	0
+FIC/Bird	tfic	4	0
+FIC/Clue	tfic	9	0
+FIC/Human Soldier	tfic	1	0
+FIC/Rebel	tfic	7	0
+FIC/Soldier	tfic	2	0
+FIC/Spirit	tfic	3	0
+FIC/Squid	tfic	5	0
+FIC/The Blackjack	tfic	8	0
+FIC/Zombie	tfic	6	0
+FIN/Angelo	tfin	19	0
+FIN/Bird/1	tfin	16	0
+FIN/Bird/2	tfin	17	0
+FIN/Darkstar	tfin	20	0
+FIN/Elemental	tfin	21	0
+FIN/Emblem Sephiroth	tfin	24	0
+FIN/Food	tfin	22	0
+FIN/Frog	tfin	18	0
+FIN/Hero/1	tfin	2	0
+FIN/Hero/10	tfin	27	0
+FIN/Hero/11	tfin	28	0
+FIN/Hero/12	tfin	29	0
+FIN/Hero/13	tfin	30	0
+FIN/Hero/14	tfin	31	0
+FIN/Hero/15	tfin	32	0
+FIN/Hero/16	tfin	33	0
+FIN/Hero/2	tfin	3	0
+FIN/Hero/3	tfin	4	0
+FIN/Hero/4	tfin	5	0
+FIN/Hero/5	tfin	6	0
+FIN/Hero/6	tfin	7	0
+FIN/Hero/7	tfin	8	0
+FIN/Hero/8	tfin	9	0
+FIN/Hero/9	tfin	26	0
+FIN/Horror	tfin	13	0
+FIN/Knight	tfin	10	0
+FIN/Moogle/1	tfin	11	0
+FIN/Moogle/2	tfin	34	0
+FIN/Robot	tfin	12	0
+FIN/Treasure/1	tfin	23	0
+FIN/Treasure/2	tfin	36	0
+FIN/Wizard/1	tfin	14	0
+FIN/Wizard/2	tfin	15	0
+FIN/Wizard/3	tfin	35	0
+FRA/Ajani's Pridemate	tfra	2	0
+FRA/Angel	tfra	3	0
+FRA/Beast	tfra	8	0
+FRA/Cadet	tfra	1	0
+FRA/Dragon	tfra	7	0
+FRA/Emblem Ajani	tfra	16	0
+FRA/Emblem Chandra/1	tfra	17	0
+FRA/Emblem Chandra/2	tfra	18	0
+FRA/Forest Tentacle	tfra	9	0
+FRA/Heartwood	tfra	11	0
+FRA/Illusion	tfra	4	0
+FRA/Jace	tfra	5	0
+FRA/Leviathan	tfra	6	0
+FRA/Lotus	tfra	12	0
+FRA/Mowu	tfra	10	0
+FRA/Sculpture Treasure	tfra	13	0
+FRA/Thopter	tfra	14	0
+FRA/Treasure	tfra	15	0
+FRC/Angel	tfrc	1	0
+FRC/Citizen	tfrc	11	0
+FRC/Gingerbrute	tfrc	12	0
+FRC/Goblin	tfrc	9	0
+FRC/Incubator	tfrc	13	0
+FRC/Insect	tfrc	2	0
+FRC/Kobolds of Kher Keep	tfrc	10	0
+FRC/Map	tfrc	14	0
+FRC/Myr	tfrc	15	0
+FRC/Phyrexian	tfrc	13	1
+FRC/Phyrexian Mite	tfrc	16	0
+FRC/Rogue	tfrc	7	0
+FRC/Shark	tfrc	6	0
+FRC/Soldier	tfrc	3	0
+FRC/Spirit	tfrc	4	0
+FRC/Warrior	tfrc	5	0
+FRC/Zombie Army	tfrc	8	0
+FRF/Monk	tfrf	1	0
+FRF/Spirit	tfrf	2	0
+FRF/Warrior	tfrf	3	0
+GK1/Centaur	tgk1	10	1
+GK1/Elemental	tgk1	10	0
+GK1/Goblin	tgk1	3	1
+GK1/Horror	tgk1	1	1
+GK1/Saproling/1	tgk1	8	0
+GK1/Saproling/2	tgk1	5	0
+GK1/Soldier	tgk1	6	0
+GK1/Voja	tgk1	11	0
+GK1/Weird	tgk1	3	0
+GK1/Wurm	tgk1	9	0
+GK2/Bat	tgk2	3	0
+GK2/Bird	tgk2	1	0
+GK2/Cleric	tgk2	4	0
+GK2/Dragon	tgk2	5	0
+GK2/Goblin	tgk2	6	0
+GK2/Ooze	tgk2	9	0
+GK2/Saproling	tgk2	7	0
+GK2/Spirit	tgk2	2	0
+GK2/Wurm	tgk2	8	0
+GN2/Dinosaur	tgn2	3	0
+GN2/Dragon/1	tgn2	1	0
+GN2/Dragon/2	tgn2	2	0
+GN3/Angel	tgn3	1	0
+GN3/Bird Illusion	tgn3	4	0
+GN3/Demon	tgn3	6	0
+GN3/Dragon	tgn3	8	0
+GN3/Drake	tgn3	5	0
+GN3/Elf Warrior	tgn3	9	0
+GN3/Human Soldier	tgn3	2	0
+GN3/Soldier	tgn3	3	0
+GN3/Treasure	tgn3	10	0
+GN3/Zombie	tgn3	7	0
+GRN/Angel	tgrn	1	0
+GRN/Bird Illusion	tgrn	3	0
+GRN/Elf Knight	tgrn	6	0
+GRN/Emblem Ral	tgrn	7	0
+GRN/Emblem Vraska	tgrn	8	0
+GRN/Goblin	tgrn	4	0
+GRN/Insect	tgrn	5	0
+GRN/Soldier	tgrn	2	0
+GS1/Mowu	gs1	T1	0
+GTC/Angel	tgtc	1	0
+GTC/Cleric	tgtc	4	0
+GTC/Emblem Domri	tgtc	8	0
+GTC/Frog Lizard	tgtc	3	0
+GTC/Horror	tgtc	5	0
+GTC/Rat	tgtc	2	0
+GTC/Soldier	tgtc	6	0
+GTC/Spirit	tgtc	7	0
+GVL/Bat	tgvl	11	0
+GVL/Beast/1	tgvl	8	0
+GVL/Beast/2	tgvl	9	0
+GVL/Elephant	tgvl	10	0
+H17/Dragon	h17	4	0
+HHO/Treasure	hho	21★	0
+HOB/Axe	thob	10	0
+HOB/Bear	thob	7	0
+HOB/Bird Soldier	thob	1	0
+HOB/Dragon	thob	5	0
+HOB/Dwarf	thob	6	0
+HOB/Elf	thob	8	0
+HOB/Goblin Army/1	thob	3	0
+HOB/Goblin Army/2	thob	4	0
+HOB/Human Soldier	thob	2	0
+HOB/Stone Boulder	thob	11	0
+HOB/Treasure/1	thob	12	0
+HOB/Treasure/2	thob	13	0
+HOB/Wolf	thob	9	0
+HOU/Horse	thou	10	0
+HOU/Insect	thou	12	0
+HOU/Snake	thou	11	0
+IKO/Beast	tiko	10	0
+IKO/Cat	tiko	1	0
+IKO/Cat Bird	tiko	2	0
+IKO/Dinosaur	tiko	8	0
+IKO/Dinosaur Beast	tiko	11	0
+IKO/Emblem Narset	tiko	12	0
+IKO/Feather	tiko	9	0
+IKO/Human Soldier/1	tiko	3	0
+IKO/Human Soldier/2	tiko	4	0
+IKO/Human Soldier/3	tiko	5	0
+IKO/Kraken	tiko	6	0
+IKO/Shark	tiko	7	0
+IMA/Angel	tima	1	0
+IMA/Beast	tima	7	0
+IMA/Bird	tima	2	0
+IMA/Djinn Monk	tima	4	0
+IMA/Dragon/1	tima	5	0
+IMA/Dragon/2	tima	6	0
+IMA/Spirit	tima	3	0
+INR/Blood	tinr	21	0
+INR/Clue	tinr	22	0
+INR/Demon	tinr	6	0
+INR/Eldrazi Horror	tinr	1	0
+INR/Elemental	tinr	13	0
+INR/Emblem Arlinn	tinr	23	0
+INR/Emblem Chandra	tinr	24	0
+INR/Emblem Jace	tinr	25	0
+INR/Emblem Tamiyo	tinr	26	0
+INR/Emblem Wrenn	tinr	27	0
+INR/Human Cleric	tinr	19	0
+INR/Human Soldier/1	tinr	3	0
+INR/Human Soldier/2	tinr	20	0
+INR/Human Wizard	tinr	5	0
+INR/Human/1	tinr	14	0
+INR/Human/2	tinr	2	0
+INR/Insect	tinr	15	0
+INR/Spider	tinr	16	0
+INR/Spirit	tinr	4	0
+INR/Treefolk	tinr	17	0
+INR/Vampire/1	tinr	7	0
+INR/Vampire/2	tinr	8	0
+INR/Wolf/1	tinr	9	0
+INR/Wolf/2	tinr	18	0
+INR/Zombie/1	tinr	12	0
+INR/Zombie/2	tinr	10	0
+INR/Zombie/3	tinr	11	0
+ISD/Angel	tisd	1	0
+ISD/Demon	tisd	4	0
+ISD/Homunculus	tisd	3	0
+ISD/Ooze	tisd	10	0
+ISD/Spider	tisd	11	0
+ISD/Spirit	tisd	2	0
+ISD/Vampire	tisd	5	0
+ISD/Wolf/1	tisd	6	0
+ISD/Wolf/2	tisd	12	0
+ISD/Zombie/1	tisd	7	0
+ISD/Zombie/2	tisd	8	0
+ISD/Zombie/3	tisd	9	0
+J12/Centaur	j12	9	0
+J13/Golem	j13	9	0
+JOU/Hydra	tjou	4	0
+JOU/Minotaur	tjou	3	0
+JOU/Snake	tjou	6	0
+JOU/Sphinx	tjou	1	0
+JOU/Spider	tjou	5	0
+JOU/Zombie	tjou	2	0
+JVC/Elemental Shaman	tjvc	4	0
+KHC/Bird	tkhc	1	0
+KHC/Boar	tkhc	5	0
+KHC/Elemental	tkhc	6	0
+KHC/Kithkin Soldier	tkhc	2	0
+KHC/Pegasus	tkhc	3	0
+KHC/Servo	tkhc	7	0
+KHC/Soldier	tkhc	4	0
+KHC/Thopter	tkhc	8	0
+KHM/Angel Warrior	tkhm	2	0
+KHM/Bear	tkhm	13	0
+KHM/Bird	tkhm	5	0
+KHM/Cat	tkhm	14	0
+KHM/Demon Berserker	tkhm	10	0
+KHM/Dragon	tkhm	11	0
+KHM/Dwarf Berserker	tkhm	12	0
+KHM/Elf Warrior	tkhm	15	0
+KHM/Emblem Kaya	tkhm	20	0
+KHM/Emblem Tibalt	tkhm	21	0
+KHM/Emblem Tyvar	tkhm	22	0
+KHM/Giant Wizard	tkhm	6	0
+KHM/Human Warrior	tkhm	3	0
+KHM/Icy Manalith	tkhm	17	0
+KHM/Koma's Coil	tkhm	7	0
+KHM/Replicated Ring	tkhm	18	0
+KHM/Shapeshifter	tkhm	8	0
+KHM/Shard	tkhm	1	0
+KHM/Spirit	tkhm	4	0
+KHM/Treasure	tkhm	19	0
+KHM/Troll Warrior	tkhm	16	0
+KHM/Zombie Berserker	tkhm	9	0
+KLD/Beast	tkld	1	0
+KLD/Construct/1	tkld	2	0
+KLD/Construct/2	tkld	3	0
+KLD/Emblem Chandra	tkld	10	0
+KLD/Emblem Dovin	tkld	12	0
+KLD/Emblem Nissa	tkld	11	0
+KLD/Servo/1	tkld	4	0
+KLD/Servo/2	tkld	5	0
+KLD/Servo/3	tkld	6	0
+KLD/Thopter/1	tkld	7	0
+KLD/Thopter/2	tkld	8	0
+KLD/Thopter/3	tkld	9	0
+KTK/Bear	tktk	8	0
+KTK/Bird	tktk	1	0
+KTK/Emblem Sarkhan	tktk	12	0
+KTK/Emblem Sorin	tktk	13	0
+KTK/Goblin	tktk	7	0
+KTK/Snake	tktk	9	0
+KTK/Spirit	tktk	2	0
+KTK/Spirit Warrior	tktk	10	0
+KTK/Vampire	tktk	5	0
+KTK/Warrior/1	tktk	3	0
+KTK/Warrior/2	tktk	4	0
+KTK/Zombie	tktk	6	0
+LCC/Beast	tlcc	8	0
+LCC/Bird	tlcc	2	0
+LCC/Blood	tlcc	15	0
+LCC/Boar	tlcc	9	0
+LCC/Dinosaur	tlcc	10	0
+LCC/Dinosaur Beast	tlcc	11	0
+LCC/Elephant	tlcc	12	0
+LCC/Emblem Sorin	tlcc	16	0
+LCC/Frog Lizard	tlcc	13	0
+LCC/Merfolk	tlcc	3	0
+LCC/Pirate	tlcc	5	0
+LCC/Ragavan	tlcc	7	0
+LCC/Salamander Warrior	tlcc	4	0
+LCC/Shapeshifter	tlcc	1	0
+LCC/Vampire/1	tlcc	6	0
+LCC/Vampire/2	tlcc	14	0
+LCI/Angel	tlci	2	0
+LCI/Bat	tlci	6	0
+LCI/Dinosaur Egg	tlci	11	0
+LCI/Dinosaur/1	tlci	10	0
+LCI/Dinosaur/2	tlci	9	0
+LCI/Fungus	tlci	7	0
+LCI/Fungus Dinosaur	tlci	12	0
+LCI/Gnome	tlci	16	0
+LCI/Gnome Soldier	tlci	3	0
+LCI/Golem	tlci	13	0
+LCI/Map	tlci	17	0
+LCI/Merfolk	tlci	5	0
+LCI/Skeleton Pirate	tlci	8	0
+LCI/Spirit	tlci	14	0
+LCI/Treasure	tlci	18	0
+LCI/Vampire	tlci	4	0
+LCI/Vampire Demon	tlci	15	0
+LRW/Avatar	tlrw	1	0
+LRW/Beast	tlrw	7	0
+LRW/Elemental Shaman	tlrw	6	0
+LRW/Elemental/1	tlrw	8	0
+LRW/Elemental/2	tlrw	2	0
+LRW/Elf Warrior	tlrw	9	0
+LRW/Goblin Rogue	tlrw	5	0
+LRW/Kithkin Soldier	tlrw	3	0
+LRW/Merfolk Wizard	tlrw	4	0
+LRW/Shapeshifter	tlrw	11	0
+LRW/Wolf	tlrw	10	0
+LTC/Beast	tltc	10	0
+LTC/Bird/1	tltc	6	0
+LTC/Bird/2	tltc	1	0
+LTC/Dragon	tltc	14	0
+LTC/Elf Warrior	tltc	11	0
+LTC/Goat	tltc	2	0
+LTC/Goblin	tltc	8	0
+LTC/Halfling	tltc	3	0
+LTC/Human	tltc	4	0
+LTC/Human Knight	tltc	9	0
+LTC/Insect	tltc	12	0
+LTC/Soldier	tltc	5	0
+LTC/Treefolk	tltc	13	0
+LTC/Wraith	tltc	7	0
+LTR/Ballistic Boulder	tltr	8	0
+LTR/Food/1	tltr	9	0
+LTR/Food/2	tltr	10	0
+LTR/Food/3	tltr	11	0
+LTR/Human Soldier/1	tltr	1	0
+LTR/Human Soldier/2	tltr	2	0
+LTR/Orc Army/1	tltr	5	0
+LTR/Orc Army/2	tltr	6	0
+LTR/Smaug	tltr	7	0
+LTR/Spirit	tltr	3	0
+LTR/Tentacle	tltr	4	0
+LTR/The One Ring/001	ltr	0	0
+LTR/Treasure	tltr	12	0
+M10/Avatar	tm10	1	0
+M10/Beast	tm10	5	0
+M10/Gargoyle	tm10	8	0
+M10/Goblin	tm10	4	0
+M10/Insect	tm10	6	0
+M10/Soldier	tm10	2	0
+M10/Wolf	tm10	7	0
+M10/Zombie	tm10	3	0
+M11/Avatar	tm11	1	0
+M11/Beast	tm11	4	0
+M11/Bird	tm11	2	0
+M11/Ooze/1	tm11	6	0
+M11/Ooze/2	tm11	5	0
+M11/Zombie	tm11	3	0
+M12/Beast	tm12	4	0
+M12/Bird	tm12	1	0
+M12/Pentavite	tm12	7	0
+M12/Saproling	tm12	5	0
+M12/Soldier	tm12	2	0
+M12/Wurm	tm12	6	0
+M12/Zombie	tm12	3	0
+M13/Beast	tm13	8	0
+M13/Cat	tm13	1	0
+M13/Drake	tm13	4	0
+M13/Emblem Liliana	tm13	11	0
+M13/Goat	tm13	2	0
+M13/Goblin	tm13	6	0
+M13/Hellion	tm13	7	0
+M13/Saproling	tm13	9	0
+M13/Soldier	tm13	3	0
+M13/Wurm	tm13	10	0
+M13/Zombie	tm13	5	0
+M14/Angel	tm14	2	0
+M14/Beast	tm14	9	0
+M14/Cat	tm14	3	0
+M14/Dragon	tm14	6	0
+M14/Elemental/1	tm14	7	0
+M14/Elemental/2	tm14	8	0
+M14/Emblem Garruk	tm14	13	0
+M14/Emblem Liliana	tm14	12	0
+M14/Goat	tm14	4	0
+M14/Saproling	tm14	10	0
+M14/Sliver	tm14	1	0
+M14/Wolf	tm14	11	0
+M14/Zombie	tm14	5	0
+M15/Beast/1	tm15	5	0
+M15/Beast/2	tm15	9	0
+M15/Dragon	tm15	7	0
+M15/Emblem Ajani	tm15	13	0
+M15/Emblem Garruk	tm15	14	0
+M15/Goblin	tm15	8	0
+M15/Insect	tm15	10	0
+M15/Land Mine	tm15	12	0
+M15/Sliver	tm15	1	0
+M15/Soldier	tm15	2	0
+M15/Spirit	tm15	3	0
+M15/Squid	tm15	4	0
+M15/Treefolk Warrior	tm15	11	0
+M15/Zombie	tm15	6	0
+M19/Angel	tm19	1	0
+M19/Avatar	tm19	2	0
+M19/Bat	tm19	7	0
+M19/Beast	tm19	12	0
+M19/Cat	tm19	3	0
+M19/Dragon/1	tm19	9	0
+M19/Dragon/2	tm19	10	0
+M19/Elf Warrior	tm19	13	0
+M19/Emblem Ajani	tm19	15	0
+M19/Emblem Tezzeret	tm19	16	0
+M19/Emblem Vivien	tm19	17	0
+M19/Goblin	tm19	11	0
+M19/Knight	tm19	4	0
+M19/Ox	tm19	5	0
+M19/Soldier	tm19	6	0
+M19/Thopter	tm19	14	0
+M19/Zombie	tm19	8	0
+M20/Ajani's Pridemate	tm20	1	0
+M20/Demon	tm20	5	0
+M20/Elemental	tm20	7	0
+M20/Elemental Bird	tm20	4	0
+M20/Emblem Chandra	tm20	11	0
+M20/Emblem Yanling	tm20	12	0
+M20/Golem	tm20	9	0
+M20/Soldier	tm20	2	0
+M20/Spirit	tm20	3	0
+M20/Treasure	tm20	10	0
+M20/Wolf	tm20	8	0
+M20/Zombie	tm20	6	0
+M21/Angel	tm21	1	0
+M21/Beast	tm21	10	0
+M21/Bird	tm21	2	0
+M21/Cat/1	tm21	20	0
+M21/Cat/2	tm21	11	0
+M21/Construct	tm21	14	0
+M21/Demon	tm21	6	0
+M21/Dog	tm21	19	0
+M21/Emblem Basri	tm21	16	0
+M21/Emblem Garruk	tm21	17	0
+M21/Emblem Liliana	tm21	18	0
+M21/Goblin Wizard	tm21	8	0
+M21/Griffin	tm21	3	0
+M21/Knight	tm21	4	0
+M21/Pirate	tm21	9	0
+M21/Saproling	tm21	12	0
+M21/Soldier	tm21	5	0
+M21/Treasure	tm21	15	0
+M21/Weird	tm21	13	0
+M21/Zombie	tm21	7	0
+M3C/Aetherborn	tm3c	9	0
+M3C/Ape	tm3c	14	0
+M3C/Beast/1	tm3c	10	0
+M3C/Beast/2	tm3c	15	0
+M3C/Beast/3	tm3c	16	0
+M3C/Boar	tm3c	17	0
+M3C/Construct	tm3c	24	0
+M3C/Dragon	tm3c	12	0
+M3C/Eldrazi	tm3c	1	0
+M3C/Eldrazi Angel	tm3c	2	0
+M3C/Eldrazi Scion	tm3c	3	0
+M3C/Elephant	tm3c	18	0
+M3C/Emblem Garruk	tm3c	27	0
+M3C/Emblem Vivien	tm3c	28	0
+M3C/Forest Dryad	tm3c	19	0
+M3C/Goblin	tm3c	13	0
+M3C/Hydra	tm3c	20	0
+M3C/Illusion	tm3c	6	0
+M3C/Marit Lage	tm3c	11	0
+M3C/Myr	tm3c	25	0
+M3C/Phyrexian Myr	tm3c	7	0
+M3C/Sand Warrior	tm3c	23	0
+M3C/Saproling	tm3c	21	0
+M3C/Shapeshifter/1	tm3c	4	0
+M3C/Shapeshifter/2	tm3c	8	0
+M3C/Spirit	tm3c	5	0
+M3C/Tarmogoyf	tm3c	22	0
+M3C/Thopter	tm3c	26	0
+MB1/Goblin Trenches	plst	EMA-203	0
+MB1/Prophetic Bolt	plst	C15-231	0
+MBS/Golem	tmbs	3	0
+MBS/Phyrexian Germ	tmbs	1	0
+MBS/Phyrexian Horror	tmbs	4	0
+MBS/Thopter	tmbs	5	0
+MBS/Zombie	tmbs	2	0
+MD1/Emblem Elspeth	tmd1	4	0
+MD1/Phyrexian Myr	tmd1	3	0
+MD1/Soldier	tmd1	1	0
+MD1/Spirit	tmd1	2	0
+MDD/Angel	tmdd	3	0
+MDD/Elf Warrior	tmdd	11	0
+MDD/Giant	tmdd	12	0
+MDD/Mindless-One	tmdd	9	0
+MDD/Spirit Sorcerer	tmdd	8	0
+MDD/Zombie	tmdd	10	0
+MED/Beast	tmed	W1	0
+MED/Construct/1	tmed	R1	0
+MED/Construct/2	tmed	G3	0
+MED/Dragon	tmed	W2	0
+MED/Emblem Dack	tmed	R2	0
+MED/Emblem Domri	tmed	R3	0
+MED/Emblem Elspeth	tmed	G4	0
+MED/Emblem Garruk	tmed	W3	0
+MED/Emblem Jaya Ballard	tmed	R4	0
+MED/Emblem Liliana	tmed	G5	0
+MED/Emblem Ral	tmed	G6	0
+MED/Emblem Tamiyo	tmed	R5	0
+MED/Emblem Teferi	tmed	G7	0
+MED/Emblem Vraska	tmed	G8	0
+MED/Soldier	tmed	G1	0
+MED/Zombie	tmed	G2	0
+MH1/Angel	tmh1	2	0
+MH1/Bear	tmh1	11	0
+MH1/Bird	tmh1	3	0
+MH1/Construct	tmh1	17	0
+MH1/Elemental/1	tmh1	8	0
+MH1/Elemental/2	tmh1	9	0
+MH1/Elephant	tmh1	12	0
+MH1/Emblem Serra	tmh1	20	0
+MH1/Emblem Wrenn	tmh1	21	0
+MH1/Goblin	tmh1	10	0
+MH1/Golem	tmh1	18	0
+MH1/Illusion	tmh1	5	0
+MH1/Marit Lage	tmh1	6	0
+MH1/Myr	tmh1	19	0
+MH1/Rhino	tmh1	13	0
+MH1/Shapeshifter	tmh1	1	0
+MH1/Soldier	tmh1	4	0
+MH1/Spider	tmh1	14	0
+MH1/Spirit	tmh1	16	0
+MH1/Squirrel	tmh1	15	0
+MH1/Zombie	tmh1	7	0
+MH2/Beast	tmh2	9	0
+MH2/Bird	tmh2	1	0
+MH2/Clue/1	tmh2	14	0
+MH2/Clue/2	tmh2	15	0
+MH2/Construct	tmh2	16	0
+MH2/Crab	tmh2	2	0
+MH2/Elemental	tmh2	10	0
+MH2/Food/1	tmh2	17	0
+MH2/Food/2	tmh2	18	0
+MH2/Goblin	tmh2	8	0
+MH2/Golem	tmh2	12	0
+MH2/Insect	tmh2	13	0
+MH2/Phyrexian Germ	tmh2	3	0
+MH2/Squirrel	tmh2	11	0
+MH2/Thopter	tmh2	19	0
+MH2/Treasure/1	tmh2	20	0
+MH2/Treasure/2	tmh2	21	0
+MH2/Zombie	tmh2	6	0
+MH2/Zombie Army	tmh2	7	0
+MH3/Angel	tmh3	3	0
+MH3/Bird	tmh3	9	0
+MH3/Blood	tmh3	29	0
+MH3/Cat	tmh3	4	0
+MH3/Cat Warrior	tmh3	5	0
+MH3/Clue	tmh3	30	0
+MH3/Eldrazi Spawn	tmh3	2	0
+MH3/Emblem Tamiyo	tmh3	35	0
+MH3/Fish	tmh3	10	0
+MH3/Food	tmh3	31	0
+MH3/Fox	tmh3	6	0
+MH3/Gremlin	tmh3	23	0
+MH3/Insect/1	tmh3	27	0
+MH3/Insect/2	tmh3	25	0
+MH3/Kraken	tmh3	11	0
+MH3/Moonfolk	tmh3	12	0
+MH3/Phyrexian Germ	tmh3	16	0
+MH3/Phyrexian Golem	tmh3	32	0
+MH3/Phyrexian Wurm/1	tmh3	17	0
+MH3/Phyrexian Wurm/2	tmh3	18	0
+MH3/Plant	tmh3	26	0
+MH3/Rat	tmh3	19	0
+MH3/Servo	tmh3	33	0
+MH3/Snake	tmh3	20	0
+MH3/Soldier	tmh3	7	0
+MH3/Spellgorger Weird	tmh3	24	0
+MH3/Spirit/1	tmh3	8	0
+MH3/Spirit/2	tmh3	28	0
+MH3/Thopter	tmh3	13	0
+MH3/Treasure	tmh3	34	0
+MH3/Whale	tmh3	14	0
+MH3/Zombie	tmh3	21	0
+MH3/Zombie Army	tmh3	22	0
+MIC/Beast	tmic	7	0
+MIC/Centaur	tmic	8	0
+MIC/Eldrazi Spawn	tmic	1	0
+MIC/Elephant	tmic	9	0
+MIC/Human Soldier	tmic	2	0
+MIC/Knight	tmic	3	0
+MIC/Rhino	tmic	10	0
+MIC/Snake	tmic	11	0
+MIC/Zombie Army	tmic	6	0
+MIC/Zombie/1	tmic	5	0
+MIC/Zombie/2	tmic	4	0
+MID/Bat	tmid	4	0
+MID/Beast	tmid	8	0
+MID/Bird	tmid	3	0
+MID/Clue	tmid	16	0
+MID/Devil	tmid	6	0
+MID/Elemental	tmid	7	0
+MID/Emblem Teferi	tmid	17	0
+MID/Emblem Wrenn	tmid	18	0
+MID/Human	tmid	1	0
+MID/Insect	tmid	9	0
+MID/Ooze	tmid	10	0
+MID/Spider	tmid	11	0
+MID/Spirit	tmid	2	0
+MID/Treefolk	tmid	12	0
+MID/Vampire	tmid	14	0
+MID/Wolf	tmid	13	0
+MID/Zombie/1	tmid	5	0
+MID/Zombie/2	tmid	15	0
+MKC/Cat	tmkc	15	0
+MKC/Clue	tmkc	22	0
+MKC/Construct	tmkc	23	0
+MKC/Drake	tmkc	6	0
+MKC/Eldrazi	tmkc	1	0
+MKC/Food	tmkc	24	0
+MKC/Gold	tmkc	25	0
+MKC/Human Soldier	tmkc	2	0
+MKC/Insect/1	tmkc	16	0
+MKC/Insect/2	tmkc	17	0
+MKC/Kobolds of Kher Keep	tmkc	12	0
+MKC/Koma's Coil	tmkc	7	0
+MKC/Lightning Rager	tmkc	13	0
+MKC/Ogre	tmkc	14	0
+MKC/Phyrexian Germ	tmkc	10	0
+MKC/Rhino Warrior	tmkc	18	0
+MKC/Salamander Warrior	tmkc	8	0
+MKC/Saproling	tmkc	19	0
+MKC/Snake	tmkc	20	0
+MKC/Soldier	tmkc	3	0
+MKC/Spirit	tmkc	4	0
+MKC/Tentacle	tmkc	9	0
+MKC/Tiny	tmkc	21	0
+MKC/Treasure	tmkc	26	0
+MKC/Zombie	tmkc	11	0
+MKM/Bat	tmkm	4	0
+MKM/Clue/1	tmkm	14	0
+MKM/Clue/2	tmkm	15	0
+MKM/Clue/3	tmkm	16	0
+MKM/Clue/4	tmkm	17	0
+MKM/Clue/5	tmkm	18	0
+MKM/Detective	tmkm	10	0
+MKM/Dog	tmkm	1	0
+MKM/Goblin	tmkm	6	0
+MKM/Human	tmkm	2	0
+MKM/Imp	tmkm	7	0
+MKM/Merfolk	tmkm	3	0
+MKM/Ooze	tmkm	8	0
+MKM/Plant	tmkm	9	0
+MKM/Skeleton	tmkm	5	0
+MKM/Spider	tmkm	11	0
+MKM/Spirit	tmkm	12	0
+MKM/Thopter/1	tmkm	19	0
+MKM/Thopter/2	tmkm	20	0
+MKM/Voja Fenstalker	tmkm	13	0
+MM2/Eldrazi Spawn/1	tmm2	1	0
+MM2/Eldrazi Spawn/2	tmm2	2	0
+MM2/Eldrazi Spawn/3	tmm2	3	0
+MM2/Elephant	tmm2	9	0
+MM2/Faerie Rogue	tmm2	6	0
+MM2/Golem	tmm2	15	0
+MM2/Insect	tmm2	10	0
+MM2/Myr	tmm2	16	0
+MM2/Phyrexian Germ	tmm2	7	0
+MM2/Saproling	tmm2	11	0
+MM2/Snake	tmm2	12	0
+MM2/Soldier	tmm2	4	0
+MM2/Spirit	tmm2	5	0
+MM2/Thrull	tmm2	8	0
+MM2/Wolf	tmm2	13	0
+MM2/Worm	tmm2	14	0
+MM3/Angel	tmm3	1	0
+MM3/Beast/1	tmm3	9	0
+MM3/Beast/2	tmm3	10	0
+MM3/Bird	tmm3	2	0
+MM3/Centaur	tmm3	11	0
+MM3/Dragon	tmm3	7	0
+MM3/Elemental	tmm3	16	0
+MM3/Elephant	tmm3	12	0
+MM3/Emblem Domri	tmm3	21	0
+MM3/Giant Warrior	tmm3	17	0
+MM3/Goblin	tmm3	8	0
+MM3/Goblin Warrior	tmm3	18	0
+MM3/Ooze	tmm3	13	0
+MM3/Phyrexian Golem	tmm3	20	0
+MM3/Saproling	tmm3	14	0
+MM3/Soldier/1	tmm3	3	0
+MM3/Soldier/2	tmm3	19	0
+MM3/Spider	tmm3	5	0
+MM3/Spirit	tmm3	4	0
+MM3/Wurm	tmm3	15	0
+MM3/Zombie	tmm3	6	0
+MMA/Bat	tmma	5	0
+MMA/Dragon	tmma	9	0
+MMA/Elemental	tmma	11	0
+MMA/Emblem Elspeth	tmma	16	0
+MMA/Faerie Rogue	tmma	14	0
+MMA/Giant Warrior	tmma	1	0
+MMA/Goblin	tmma	10	0
+MMA/Goblin Rogue	tmma	6	0
+MMA/Illusion	tmma	4	0
+MMA/Kithkin Soldier	tmma	2	0
+MMA/Saproling	tmma	12	0
+MMA/Soldier	tmma	3	0
+MMA/Spider	tmma	7	0
+MMA/Treefolk Shaman	tmma	13	0
+MMA/Worm	tmma	15	0
+MMA/Zombie	tmma	8	0
+MOC/Angel/1	tmoc	3	0
+MOC/Angel/2	tmoc	4	0
+MOC/Assassin	tmoc	17	0
+MOC/Beast	tmoc	28	0
+MOC/Bird	tmoc	5	0
+MOC/Blood	tmoc	32	0
+MOC/Butterfly	tmoc	29	0
+MOC/Clue	tmoc	33	0
+MOC/Construct	tmoc	34	0
+MOC/Demon	tmoc	18	0
+MOC/Eldrazi	tmoc	1	0
+MOC/Elemental	tmoc	22	0
+MOC/Elephant	tmoc	30	0
+MOC/Emblem Elspeth	tmoc	43	0
+MOC/Emblem Teferi	tmoc	44	0
+MOC/Faerie	tmoc	11	0
+MOC/Feather	tmoc	23	0
+MOC/Food	tmoc	35	0
+MOC/Goblin	tmoc	24	0
+MOC/Gold	tmoc	36	0
+MOC/Golem	tmoc	37	0
+MOC/Gremlin	tmoc	25	0
+MOC/Human/1	tmoc	26	0
+MOC/Human/2	tmoc	6	0
+MOC/Insect	tmoc	31	0
+MOC/Knight	tmoc	7	0
+MOC/Kobolds of Kher Keep	tmoc	27	0
+MOC/Myr	tmoc	38	0
+MOC/Phyrexian Germ	tmoc	19	0
+MOC/Phyrexian Golem	tmoc	39	0
+MOC/Phyrexian Horror	tmoc	40	0
+MOC/Replicated Ring	tmoc	41	0
+MOC/Servo	tmoc	42	0
+MOC/Shapeshifter	tmoc	12	0
+MOC/Sliver	tmoc	2	0
+MOC/Soldier	tmoc	8	0
+MOC/Spirit/1	tmoc	13	0
+MOC/Spirit/2	tmoc	9	0
+MOC/Squid	tmoc	14	0
+MOC/Tentacle	tmoc	15	0
+MOC/Thopter	tmoc	16	0
+MOC/Vampire Knight	tmoc	20	0
+MOC/Warrior	tmoc	10	0
+MOC/Zombie Knight	tmoc	21	0
+MOM/Dinosaur	tmom	7	0
+MOM/Elemental	tmom	9	0
+MOM/Emblem Teferi	tmom	22	0
+MOM/Emblem Wrenn	tmom	23	0
+MOM/First Mate Ragavan	tmom	6	0
+MOM/Incubator	tmom	16	0
+MOM/Knight	tmom	10	0
+MOM/Kraken	tmom	4	0
+MOM/Monk	tmom	1	0
+MOM/Phyrexian Hydra/1	tmom	12	0
+MOM/Phyrexian Hydra/2	tmom	11	0
+MOM/Phyrexian Saproling	tmom	8	0
+MOM/Phyrexian/1	tmom	16	1
+MOM/Phyrexian/2	tmom	17	1
+MOM/Phyrexian/3	tmom	18	1
+MOM/Soldier	tmom	2	0
+MOM/Spirit/1	tmom	14	0
+MOM/Spirit/2	tmom	13	0
+MOM/Thopter	tmom	19	0
+MOM/Treasure/1	tmom	20	0
+MOM/Treasure/2	tmom	21	0
+MOM/Vampire	tmom	3	0
+MOM/Warrior	tmom	15	0
+MOM/Zombie	tmom	5	0
+MOR/Faerie Rogue	tmor	2	0
+MOR/Giant Warrior	tmor	1	0
+MOR/Treefolk Shaman	tmor	3	0
+MPR/Bear	mpr	7	0
+MPR/Beast	mpr	8	0
+MPR/Bird	mpr	4	0
+MPR/Elephant	mpr	3	0
+MPR/Goblin Soldier	mpr	6	0
+MPR/Saproling	mpr	2	0
+MPR/Spirit	mpr	5	0
+MSC/Angel/1	tmsc	4	0
+MSC/Angel/2	tmsc	20	0
+MSC/Ape Villain/1	tmsc	10	0
+MSC/Ape Villain/2	tmsc	26	0
+MSC/Beast/1	tmsc	11	0
+MSC/Beast/2	tmsc	27	0
+MSC/Bird/1	tmsc	5	0
+MSC/Bird/2	tmsc	21	0
+MSC/Construct/1	tmsc	14	0
+MSC/Construct/2	tmsc	30	0
+MSC/Council of Reeds/1	tmsc	8	0
+MSC/Council of Reeds/2	tmsc	24	0
+MSC/Elephant/1	tmsc	12	0
+MSC/Elephant/2	tmsc	28	0
+MSC/Goat/1	tmsc	6	0
+MSC/Goat/2	tmsc	22	0
+MSC/Ox/1	tmsc	7	0
+MSC/Ox/2	tmsc	23	0
+MSC/Rhino/1	tmsc	13	0
+MSC/Rhino/2	tmsc	29	0
+MSC/Robot Hero	tmsc	32	0
+MSC/Rogue/1	tmsc	9	0
+MSC/Rogue/2	tmsc	25	0
+MSC/Shapeshifter/1	tmsc	2	0
+MSC/Shapeshifter/2	tmsc	18	0
+MSC/Vibranium/1	tmsc	15	0
+MSC/Vibranium/2	tmsc	31	0
+MSC/Wall/1	tmsc	3	0
+MSC/Wall/2	tmsc	19	0
+MSH/Alien	tmsh	11	0
+MSH/Clue	tmsh	17	0
+MSH/Doombot	tmsh	18	0
+MSH/Food	tmsh	19	0
+MSH/Galactus	tmsh	8	0
+MSH/Hero	tmsh	2	0
+MSH/Insect	tmsh	12	0
+MSH/Leviathan	tmsh	5	0
+MSH/Merfolk/1	tmsh	6	0
+MSH/Merfolk/2	tmsh	24	0
+MSH/Moloid	tmsh	13	0
+MSH/Redwing	tmsh	7	0
+MSH/Robot Villain/1	tmsh	20	0
+MSH/Robot Villain/2	tmsh	26	0
+MSH/Soldier/1	tmsh	3	0
+MSH/Soldier/2	tmsh	4	0
+MSH/Soldier/3	tmsh	23	0
+MSH/Squirrel	tmsh	14	0
+MSH/Sturdy Shield	tmsh	21	0
+MSH/The Tiger God	tmsh	1	0
+MSH/The Void	tmsh	10	0
+MSH/Treasure/1	tmsh	22	0
+MSH/Treasure/2	tmsh	27	0
+MSH/Villain/1	tmsh	9	0
+MSH/Villain/2	tmsh	25	0
+MSH/Wall	tmsh	1	0
+MSH/Zabu	tmsh	16	0
+MUL/Elemental	tmul	2	0
+MUL/Phyrexian Myr	tmul	1	0
+NCC/Beast	tncc	21	0
+NCC/Cat Beast	tncc	4	0
+NCC/Clue	tncc	34	0
+NCC/Demon	tncc	15	0
+NCC/Devil	tncc	17	0
+NCC/Drake	tncc	10	0
+NCC/Eldrazi	tncc	1	0
+NCC/Eldrazi Spawn	tncc	2	0
+NCC/Elemental/1	tncc	18	0
+NCC/Elemental/2	tncc	32	0
+NCC/Elemental/3	tncc	5	0
+NCC/Elephant	tncc	22	0
+NCC/Elf Warrior	tncc	23	0
+NCC/Faerie	tncc	11	0
+NCC/Food	tncc	35	0
+NCC/Goat	tncc	6	0
+NCC/Human	tncc	7	0
+NCC/Human Soldier	tncc	8	0
+NCC/Insect	tncc	24	0
+NCC/Lightning Rager	tncc	19	0
+NCC/Ogre	tncc	20	0
+NCC/Ooze/1	tncc	25	0
+NCC/Ooze/2	tncc	26	0
+NCC/Plant	tncc	27	0
+NCC/Saproling	tncc	28	0
+NCC/Soldier/1	tncc	9	0
+NCC/Soldier/2	tncc	33	0
+NCC/Spider	tncc	29	0
+NCC/Squid	tncc	12	0
+NCC/Tentacle	tncc	13	0
+NCC/Thopter	tncc	36	0
+NCC/Treefolk	tncc	30	0
+NCC/Wurm	tncc	31	0
+NCC/Zombie	tncc	16	0
+NEC/Angel	tnec	2	0
+NEC/Beast	tnec	7	0
+NEC/Elemental	tnec	4	0
+NEC/Elephant	tnec	8	0
+NEC/Goblin	tnec	5	0
+NEC/Myr	tnec	11	0
+NEC/Phyrexian Germ	tnec	3	0
+NEC/Plant	tnec	9	0
+NEC/Saproling	tnec	10	0
+NEC/Shrine	tnec	1	0
+NEC/Smoke Blessing	tnec	6	0
+NEC/Thopter	tnec	12	0
+NEO/Construct/1	tneo	15	0
+NEO/Construct/2	tneo	6	0
+NEO/Dragon Spirit	tneo	7	0
+NEO/Emblem Kaito	tneo	18	0
+NEO/Emblem Tezzeret	tneo	19	0
+NEO/Goblin Shaman	tneo	8	0
+NEO/Human Monk	tneo	10	0
+NEO/Keimi	tneo	13	0
+NEO/Mechtitan	tneo	14	0
+NEO/Ninja	tneo	4	0
+NEO/Pilot	tneo	1	0
+NEO/Rat Rogue	tneo	5	0
+NEO/Samurai	tneo	3	0
+NEO/Spirit/1	tneo	2	0
+NEO/Spirit/2	tneo	12	0
+NEO/Spirit/3	tneo	11	0
+NEO/Spirit/4	tneo	9	0
+NEO/Tamiyo's Notebook	tneo	16	0
+NEO/Treasure	tneo	17	0
+NPH/Beast	tnph	1	0
+NPH/Phyrexian Goblin	tnph	2	0
+NPH/Phyrexian Golem	tnph	3	0
+NPH/Phyrexian Myr	tnph	4	0
+ODY/Bear	mpr	7	0
+ODY/Beast	mpr	8	0
+ODY/Elephant	pr2	5	0
+ODY/Squirrel	pr2	3	0
+ODY/Wurm	pr2	6	0
+ODY/Zombie	pr2	4	0
+OGW/Angel	togw	7	0
+OGW/Eldrazi Scion/1	togw	1	0
+OGW/Eldrazi Scion/2	togw	2	0
+OGW/Eldrazi Scion/3	togw	3	0
+OGW/Eldrazi Scion/4	togw	4	0
+OGW/Eldrazi Scion/5	togw	5	0
+OGW/Eldrazi Scion/6	togw	6	0
+OGW/Elemental/1	togw	10	0
+OGW/Elemental/2	togw	9	0
+OGW/Plant	togw	11	0
+OGW/Zombie	togw	8	0
+ONC/Angel/1	tonc	2	0
+ONC/Angel/2	tonc	3	0
+ONC/Beast	tonc	13	0
+ONC/Bird	tonc	4	0
+ONC/Dragon	tonc	10	0
+ONC/Eldrazi	tonc	1	0
+ONC/Elephant	tonc	14	0
+ONC/Goblin	tonc	11	0
+ONC/Golem	tonc	18	0
+ONC/Human	tonc	5	0
+ONC/Human Soldier	tonc	6	0
+ONC/Kobolds of Kher Keep	tonc	12	0
+ONC/Myr	tonc	19	0
+ONC/Phyrexian Germ	tonc	23	0
+ONC/Phyrexian Horror	tonc	20	0
+ONC/Phyrexian Insect	tonc	15	0
+ONC/Phyrexian Wurm	tonc	16	0
+ONC/Soldier/1	tonc	7	0
+ONC/Soldier/2	tonc	8	0
+ONC/Soldier/3	tonc	17	0
+ONC/Spirit	tonc	9	0
+ONC/Thopter	tonc	21	0
+ONE/Cat	tone	1	0
+ONE/Drone	tone	8	0
+ONE/Emblem Koth	tone	13	0
+ONE/Phyrexian Beast	tone	6	0
+ONE/Phyrexian Goblin	tone	3	0
+ONE/Phyrexian Golem	tone	10	0
+ONE/Phyrexian Horror/1	tone	7	0
+ONE/Phyrexian Horror/2	tone	4	0
+ONE/Phyrexian Mite/1	tone	11	0
+ONE/Phyrexian Mite/2	tone	12	0
+ONE/Rebel	tone	5	0
+ONE/Samurai	tone	2	0
+ONE/The Hollow Sentinel	tone	9	0
+ORI/Angel	tori	1	0
+ORI/Ashaya, the Awoken World	tori	7	0
+ORI/Demon	tori	4	0
+ORI/Elemental	tori	8	0
+ORI/Elf Warrior	tori	9	0
+ORI/Emblem Chandra	tori	14	0
+ORI/Emblem Jace	tori	12	0
+ORI/Emblem Liliana	tori	13	0
+ORI/Goblin	tori	6	0
+ORI/Knight	tori	2	0
+ORI/Soldier	tori	3	0
+ORI/Thopter/1	tori	10	0
+ORI/Thopter/2	tori	11	0
+ORI/Zombie	tori	5	0
+OTC/Angel	totc	3	0
+OTC/Ape	totc	15	0
+OTC/Assassin	totc	7	0
+OTC/Bird Illusion	totc	4	0
+OTC/Blood	totc	24	0
+OTC/Boar	totc	16	0
+OTC/Dragon	totc	11	0
+OTC/Dragon Egg	totc	12	0
+OTC/Dragon Elemental	totc	13	0
+OTC/Drake	totc	5	0
+OTC/Eldrazi	totc	1	0
+OTC/Eldrazi Scion	totc	2	0
+OTC/Elemental/1	totc	17	0
+OTC/Elemental/2	totc	14	0
+OTC/Elemental/3	totc	21	0
+OTC/Food	totc	25	0
+OTC/Inkling	totc	22	0
+OTC/Insect	totc	18	0
+OTC/Plant	totc	19	0
+OTC/Plant Warrior	totc	20	0
+OTC/Rat	totc	8	0
+OTC/Rogue	totc	9	0
+OTC/Sand Warrior	totc	23	0
+OTC/Shark	totc	6	0
+OTC/Soldier	totc	26	0
+OTC/Thopter	totc	27	0
+OTC/Zombie	totc	10	0
+OTJ/Angel	totj	2	0
+OTJ/Beau	totj	6	0
+OTJ/Bird	totj	7	0
+OTJ/Clue	totj	16	0
+OTJ/Dinosaur	totj	9	0
+OTJ/Elemental	totj	12	0
+OTJ/Elk	totj	13	0
+OTJ/Mercenary	totj	10	0
+OTJ/Meteorite	totj	17	0
+OTJ/Ox	totj	3	0
+OTJ/Scorpion Dragon	totj	11	0
+OTJ/Sheep	totj	4	0
+OTJ/Spirit	totj	5	0
+OTJ/Treasure	totj	18	0
+OTJ/Vampire Rogue	totj	8	0
+OTJ/Varmint	totj	14	0
+OTJ/Zombie Rogue	totj	15	0
+OTP/Food	totp	5	0
+OTP/Human Cleric	totp	1	0
+OTP/Human Rogue	totp	2	0
+OTP/Human Warrior	totp	3	0
+OTP/Pest	totp	4	0
+P03/Bear	p03	4	0
+P03/Bird	p03	7	0
+P03/Demon	p03	6	0
+P03/Goblin	p03	5	0
+P03/Insect	p03	2	0
+P03/Sliver	p03	3	0
+P04/Angel	p04	2	0
+P04/Beast	p04	5	0
+P04/Myr	p04	4	0
+P04/Pentavite	p04	3	0
+P04/Spirit	p04	6	0
+PCA/Angel	tpca	5	0
+PCA/Beast	tpca	13	0
+PCA/Boar	tpca	14	0
+PCA/Dragon	tpca	10	0
+PCA/Eldrazi	tpca	1	0
+PCA/Eldrazi Spawn/1	tpca	2	0
+PCA/Eldrazi Spawn/2	tpca	3	0
+PCA/Eldrazi Spawn/3	tpca	4	0
+PCA/Goat	tpca	6	0
+PCA/Goblin	tpca	11	0
+PCA/Hellion	tpca	12	0
+PCA/Insect	tpca	15	0
+PCA/Ooze/1	tpca	16	0
+PCA/Ooze/2	tpca	17	0
+PCA/Phyrexian Germ	tpca	7	0
+PCA/Plane - Academy at Tolaria West	opca	9	0
+PCA/Plane - Agyrem	opca	11	0
+PCA/Plane - Akoum	opca	12	0
+PCA/Plane - Astral Arena	opca	14	0
+PCA/Plane - Bant	opca	15	0
+PCA/Plane - Edge of Malacol	opca	20	0
+PCA/Plane - Feeding Grounds	opca	23	0
+PCA/Plane - Fields of Summer	opca	24	0
+PCA/Plane - Hedron Fields of Agadeem	opca	35	0
+PCA/Plane - Lethe Lake	opca	47	0
+PCA/Plane - Naya	opca	55	0
+PCA/Plane - Panopticon	opca	62	0
+PCA/Plane - Tazeem	opca	78	0
+PCA/Plane - The Dark Barony	opca	19	0
+PCA/Plane - The Eon Fog	opca	22	0
+PCA/Plane - The Great Forest	opca	32	0
+PCA/Plane - The Zephyr Maze	opca	86	0
+PCA/Plane - Trail of the Mage-Rings	opca	80	0
+PCA/Plane - Truga Jungle	opca	81	0
+PCA/Plane - Turri Island	opca	82	0
+PCA/Plane - Undercity Reaches	opca	83	0
+PCA/Plant	tpca	18	0
+PCA/Saproling	tpca	19	0
+PCA/Spider	tpca	8	0
+PCA/Zombie	tpca	9	0
+PEMN/Zombie/1	pemn	1Z	0
+PEMN/Zombie/2	pemn	1Z	1
+PHEL/Angel	phel	1★	0
+PIP/Alien	tpip	6	0
+PIP/Clue	tpip	11	0
+PIP/Food/1	tpip	12	0
+PIP/Food/2	tpip	13	0
+PIP/Food/3	tpip	14	0
+PIP/Human Knight	tpip	2	0
+PIP/Human Soldier	tpip	3	0
+PIP/Junk	tpip	15	0
+PIP/Robot	tpip	16	0
+PIP/Settlement	tpip	8	0
+PIP/Soldier/1	tpip	10	0
+PIP/Soldier/2	tpip	4	0
+PIP/Squirrel	tpip	9	0
+PIP/Thopter	tpip	17	0
+PIP/Treasure/1	tpip	18	0
+PIP/Treasure/2	tpip	19	0
+PIP/Warrior	tpip	5	0
+PIP/Wasteland Survival Guide	tpip	20	0
+PIP/Zombie Mutant	tpip	7	0
+PL21/Minotaur	pl21	2★	0
+PL23/Food	pl23	2	0
+PL24/Dragon	pl24	3	0
+PL25/Snake	pl25	2	0
+PL26/Treasure	pl26	2	0
+REX/Command Tower/26b	rex	26	1
+REX/Dinosaur	trex	1	0
+REX/Forest/25b	rex	25	1
+REX/Island/22b	rex	22	1
+REX/Mountain/24b	rex	24	1
+REX/Plains/21b	rex	21	1
+REX/Swamp/23b	rex	23	1
+REX/Treasure	trex	2	0
+RIX/Elemental/1	trix	1	0
+RIX/Elemental/2	trix	2	0
+RIX/Emblem Huatli	trix	5	0
+RIX/Golem	trix	4	0
+RIX/Saproling	trix	3	0
+RNA/Beast	trna	8	0
+RNA/Centaur	trna	5	0
+RNA/Emblem Domri	trna	13	0
+RNA/Frog Lizard	trna	6	0
+RNA/Goblin	trna	4	0
+RNA/Human	trna	1	0
+RNA/Illusion	trna	2	0
+RNA/Ooze	trna	7	0
+RNA/Sphinx	trna	9	0
+RNA/Spirit	trna	10	0
+RNA/Thopter	trna	11	0
+RNA/Treasure	trna	12	0
+RNA/Zombie	trna	3	0
+ROE/Eldrazi Spawn/1	troe	1a	0
+ROE/Eldrazi Spawn/2	troe	1b	0
+ROE/Eldrazi Spawn/3	troe	1c	0
+ROE/Elemental	troe	2	0
+ROE/Hellion	troe	3	0
+ROE/Ooze	troe	4	0
+ROE/Tuktuk the Returned	troe	5	0
+RTR/Assassin	trtr	4	0
+RTR/Bird	trtr	1	0
+RTR/Centaur	trtr	7	0
+RTR/Dragon	trtr	5	0
+RTR/Elemental	trtr	12	0
+RTR/Goblin	trtr	6	0
+RTR/Knight	trtr	2	0
+RTR/Ooze	trtr	8	0
+RTR/Rhino	trtr	9	0
+RTR/Saproling	trtr	10	0
+RTR/Soldier	trtr	3	0
+RTR/Wurm	trtr	11	0
+RVR/Angel/1	trvr	2	0
+RVR/Angel/2	trvr	3	0
+RVR/Beast	trvr	14	0
+RVR/Bird	trvr	1	0
+RVR/Bird Illusion	trvr	5	0
+RVR/Centaur	trvr	10	0
+RVR/Dragon	trvr	7	0
+RVR/Elf Knight	trvr	15	0
+RVR/Emblem Domri	trvr	20	0
+RVR/Goblin/1	trvr	8	0
+RVR/Goblin/2	trvr	9	0
+RVR/Rhino	trvr	11	0
+RVR/Saproling	trvr	12	0
+RVR/Soldier	trvr	16	0
+RVR/Sphinx	trvr	17	0
+RVR/Spirit/1	trvr	4	0
+RVR/Spirit/2	trvr	18	0
+RVR/Voja	trvr	19	0
+RVR/Wurm	trvr	13	0
+RVR/Zombie	trvr	6	0
+SCD/Beast	tscd	19	0
+SCD/Bird	tscd	2	0
+SCD/Cat	tscd	3	0
+SCD/Cat Beast	tscd	4	0
+SCD/Cat Bird	tscd	5	0
+SCD/Demon	tscd	12	0
+SCD/Dragon	tscd	16	0
+SCD/Eldrazi	tscd	1	0
+SCD/Elephant	tscd	20	0
+SCD/Elf Warrior	tscd	21	0
+SCD/Emblem Nixilis	tscd	26	0
+SCD/Emblem Sarkhan	tscd	27	0
+SCD/Faerie	tscd	10	0
+SCD/Human Warrior	tscd	6	0
+SCD/Insect	tscd	22	0
+SCD/Karox Bladewing	tscd	17	0
+SCD/Ogre	tscd	18	0
+SCD/Pegasus	tscd	7	0
+SCD/Saproling	tscd	23	0
+SCD/Soldier	tscd	8	0
+SCD/Spirit	tscd	9	0
+SCD/Thopter/1	tscd	24	0
+SCD/Thopter/2	tscd	11	0
+SCD/Treasure	tscd	25	0
+SCD/Zombie	tscd	13	0
+SCD/Zombie Army	tscd	14	0
+SCD/Zombie Knight	tscd	15	0
+SHM/Elemental/1	tshm	9	0
+SHM/Elemental/2	tshm	4	0
+SHM/Elf Warrior/1	tshm	5	0
+SHM/Elf Warrior/2	tshm	12	0
+SHM/Faerie Rogue	tshm	8	0
+SHM/Giant Warrior	tshm	10	0
+SHM/Goblin Warrior	tshm	11	0
+SHM/Kithkin Soldier	tshm	1	0
+SHM/Rat	tshm	3	0
+SHM/Spider	tshm	6	0
+SHM/Spirit	tshm	2	0
+SHM/Wolf	tshm	7	0
+SLD/Adrix and Nev, Twincasters/1544b	sld	1544	1
+SLD/Aesi, Tyrant of Gyre Strait/1873b	sld	1873	1
+SLD/Ajani Goldmane/1453b	sld	1453	1
+SLD/Ajani Goldmane/745b	sld	745	1
+SLD/Angel	sld	1340	0
+SLD/Anje Falkenrath/1874b	sld	1874	1
+SLD/Anointed Procession/1511b	sld	1511	1
+SLD/Birds of Paradise/1675b	sld	1675	1
+SLD/Blightsteel Colossus/1079b	sld	1079	1
+SLD/Blood	sld	2180	0
+SLD/Cat/1	sld	1517	0
+SLD/Cat/2	sld	27	0
+SLD/Cat/3	sld	28	0
+SLD/Chandra Nalaar/1456b	sld	1456	1
+SLD/Chandra Nalaar/748b	sld	748	1
+SLD/Chulane, Teller of Tales/1875b	sld	1875	1
+SLD/Clue	sld	348	0
+SLD/Cordyceps Infected/1	sld	2201	0
+SLD/Cordyceps Infected/2	sld	2206	0
+SLD/Darksteel Colossus/1081b	sld	1081	1
+SLD/Deadly Dispute/1IFIYW	sld	IFIYW-1	0
+SLD/Deadly Dispute/6IFIYW	sld	IFIYW-6	0
+SLD/Death Baron/1458b	sld	1458	1
+SLD/Dog	sld	1516	0
+SLD/Doubling Cube/1080b	sld	1080	1
+SLD/Dragonlord Atarka/1970b	sld	1970	1
+SLD/Dragonlord Dromoka/1971b	sld	1971	1
+SLD/Dragonlord Kolaghan/1972b	sld	1972	1
+SLD/Dragonlord Ojutai/1973b	sld	1973	1
+SLD/Dragonlord Silumgar/1974b	sld	1974	1
+SLD/Egg	sld	1398	0
+SLD/Estrid's Invocation/1325b	sld	1325	1
+SLD/Estrid, the Masked/1327b	sld	1327	1
+SLD/Etali, Primal Storm/1123b	sld	1123	1
+SLD/Faerie Rogue/1	sld	13	0
+SLD/Faerie Rogue/2	sld	14	0
+SLD/Faerie Rogue/3	sld	15	0
+SLD/Faerie Rogue/4	sld	16	0
+SLD/Food/1	sld	1938	0
+SLD/Food/2	sld	2010	0
+SLD/Food/3	sld	2011	0
+SLD/Food/4	sld	2012	0
+SLD/Food/5	sld	2013	0
+SLD/Food/6	sld	2064	0
+SLD/Garruk Wildspeaker/1457b	sld	1457	1
+SLD/Garruk Wildspeaker/749b	sld	749	1
+SLD/Ghalta, Primal Hunger/1124b	sld	1124	1
+SLD/Goblin/1	sld	219	0
+SLD/Goblin/2	sld	2421	0
+SLD/Grimgrin, Corpse-Born/1461b	sld	1461	1
+SLD/Hydra	sld	1334	0
+SLD/Icingdeath, Frost Tongue	sld	1018	0
+SLD/Jace Beleren/1454b	sld	1454	1
+SLD/Jace Beleren/746b	sld	746	1
+SLD/Jetmir, Nexus of Revels/1509b	sld	1509	1
+SLD/Jetmir, Nexus of Revels/1555b	sld	1555	1
+SLD/Jinnie Fay, Jetmir's Second/1510b	sld	1510	1
+SLD/Jinnie Fay, Jetmir's Second/1556b	sld	1556	1
+SLD/Kardur, Doomscourge/1807b	sld	1807	1
+SLD/Krark's Thumb/383b	sld	383	1
+SLD/Krark, the Thumbless/1543b	sld	1543	1
+SLD/Lightning Bolt/2IFIYW	sld	IFIYW-2	0
+SLD/Lightning Bolt/7IFIYW	sld	IFIYW-7	0
+SLD/Lightning Greaves/4IFIYW	sld	IFIYW-4	0
+SLD/Lightning Greaves/9IFIYW	sld	IFIYW-9	0
+SLD/Liliana Vess/1455b	sld	1455	1
+SLD/Liliana Vess/747b	sld	747	1
+SLD/Marit Lage	sld	1681	0
+SLD/Mechtitan	sld	1969	0
+SLD/Mechtitan Core/1965b	sld	1965	1
+SLD/Mechtitan Core/1969b	sld	1969	1
+SLD/Mechtitan/1	sld	1969	0
+SLD/Mechtitan/2	sld	1969	1
+SLD/Myr	sld	2101	0
+SLD/Norin the Wary/827b	sld	827	1
+SLD/Noxious Ghoul/1459b	sld	1459	1
+SLD/Okaun, Eye of Chaos/380*b	sld	380★	1
+SLD/Okaun, Eye of Chaos/380b	sld	380	1
+SLD/Parhelion II/1964b	sld	1964	1
+SLD/Peacewalker Colossus/1966b	sld	1966	1
+SLD/Propaganda/381b	sld	381	1
+SLD/Radha, Heart of Keld/1876b	sld	1876	1
+SLD/Reckoner Bankbuster/1967b	sld	1967	1
+SLD/Rin and Seri, Inseparable/1508b	sld	1508	1
+SLD/Rin and Seri, Inseparable/1554b	sld	1554	1
+SLD/Sakashima of a Thousand Faces/1541b	sld	1541	1
+SLD/Saproling	sld	1139	0
+SLD/Shapeshifter/1	sld	1906	0
+SLD/Shapeshifter/2	sld	1907	0
+SLD/Shapeshifter/3	sld	1908	0
+SLD/Shapeshifter/4	sld	1909	0
+SLD/Shrine	sld	1835	0
+SLD/Smuggler's Copter/1968b	sld	1968	1
+SLD/Sol Ring/10IFIYW	sld	IFIYW-10	0
+SLD/Sol Ring/1512b	sld	1512	1
+SLD/Sol Ring/5IFIYW	sld	IFIYW-5	0
+SLD/Spirit/1	sld	1341	0
+SLD/Spirit/2	sld	1852	0
+SLD/Squirrel	sld	200	0
+SLD/Steely Resolve/1326b	sld	1326	1
+SLD/Stitch in Time/382b	sld	382	1
+SLD/Teferi's Ageless Insight/2214b	sld	2214	1
+SLD/Terror/750b	sld	750	1
+SLD/Thrill of Possibility/3IFIYW	sld	IFIYW-3	0
+SLD/Thrill of Possibility/8IFIYW	sld	IFIYW-8	0
+SLD/Treasure/1	sld	1432	0
+SLD/Treasure/2	sld	1736	0
+SLD/Treasure/3	sld	1507	0
+SLD/Treasure/4	sld	153	0
+SLD/Treasure/5	sld	2065	0
+SLD/Treasure/6	sld	2094	0
+SLD/Tuvasa the Sunlit/1328b	sld	1328	1
+SLD/Ulamog, the Ceaseless Hunger/1122b	sld	1122	1
+SLD/Unholy Grotto/1462b	sld	1462	1
+SLD/Walker/1	sld	148	0
+SLD/Walker/2	sld	149	0
+SLD/Walker/3	sld	150	0
+SLD/Walker/4	sld	151	0
+SLD/Walker/5	sld	152	0
+SLD/Warrior	sld	1752	0
+SLD/Wolf	sld	1613	0
+SLD/Wurm	sld	1306	0
+SLD/Yargle, Glutton of Urborg/1542b	sld	1542	1
+SLD/Zndrsplt, Eye of Wisdom/379*b	sld	379★	1
+SLD/Zndrsplt, Eye of Wisdom/379b	sld	379	1
+SLD/Zombie	sld	1357	0
+SLD/Zombie Master/1460b	sld	1460	1
+SNC/Angel	tsnc	2	0
+SNC/Cat	tsnc	9	0
+SNC/Citizen	tsnc	12	0
+SNC/Devil	tsnc	8	0
+SNC/Dog	tsnc	10	0
+SNC/Fish	tsnc	4	0
+SNC/Ogre Warrior	tsnc	6	0
+SNC/Rhino Warrior	tsnc	11	0
+SNC/Rogue	tsnc	7	0
+SNC/Spirit	tsnc	3	0
+SNC/Treasure/1	tsnc	13	0
+SNC/Treasure/2	tsnc	14	0
+SNC/Treasure/3	tsnc	15	0
+SNC/Treasure/4	tsnc	16	0
+SNC/Treasure/5	tsnc	17	0
+SNC/Wizard	tsnc	5	0
+SOC/Beast	tsoc	14	0
+SOC/Boar	tsoc	15	0
+SOC/Cat	tsoc	2	0
+SOC/Contract	tsoc	3	0
+SOC/Dragon Illusion	tsoc	13	0
+SOC/Eldrazi Spawn	tsoc	1	0
+SOC/Elemental/1	tsoc	19	0
+SOC/Elemental/2	tsoc	20	0
+SOC/Elemental/3	tsoc	21	0
+SOC/Food	tsoc	27	0
+SOC/Frog Lizard	tsoc	16	0
+SOC/Fungus Beast	tsoc	17	0
+SOC/Goat	tsoc	4	0
+SOC/Illusion	tsoc	7	0
+SOC/Inkling	tsoc	22	0
+SOC/Pegasus	tsoc	5	0
+SOC/Pest	tsoc	23	0
+SOC/Phyrexian Germ	tsoc	9	0
+SOC/Phyrexian Myr	tsoc	8	0
+SOC/Primo, the Indivisible	tsoc	24	0
+SOC/Rogue	tsoc	10	0
+SOC/Saproling	tsoc	18	0
+SOC/Snake	tsoc	11	0
+SOC/Spirit	tsoc	6	0
+SOC/Thopter	tsoc	28	0
+SOC/Worm	tsoc	26	0
+SOC/Zombie	tsoc	12	0
+SOI/Angel	tsoi	1	0
+SOI/Clue/1	tsoi	11	0
+SOI/Clue/2	tsoi	12	0
+SOI/Clue/3	tsoi	13	0
+SOI/Clue/4	tsoi	14	0
+SOI/Clue/5	tsoi	15	0
+SOI/Clue/6	tsoi	16	0
+SOI/Devil	tsoi	6	0
+SOI/Emblem Arlinn	tsoi	18	0
+SOI/Emblem Jace	tsoi	17	0
+SOI/Human Cleric	tsoi	10	0
+SOI/Human Soldier	tsoi	2	0
+SOI/Insect	tsoi	7	0
+SOI/Ooze	tsoi	8	0
+SOI/Spirit	tsoi	3	0
+SOI/Tamiyo's Journal/265+a	soi	265†a	0
+SOI/Tamiyo's Journal/265+b	soi	265†b	0
+SOI/Tamiyo's Journal/265+c	soi	265†c	0
+SOI/Tamiyo's Journal/265+d	soi	265†d	0
+SOI/Tamiyo's Journal/265+e	soi	265†e	0
+SOI/Vampire Knight	tsoi	4	0
+SOI/Wolf	tsoi	9	0
+SOI/Zombie	tsoi	5	0
+SOM/Cat	tsom	1	0
+SOM/Goblin	tsom	3	0
+SOM/Golem	tsom	6	0
+SOM/Myr	tsom	7	0
+SOM/Phyrexian Insect	tsom	4	0
+SOM/Phyrexian Wurm/1	tsom	8	0
+SOM/Phyrexian Wurm/2	tsom	9	0
+SOM/Soldier	tsom	2	0
+SOM/Wolf	tsom	5	0
+SOS/Elemental/1	tsos	2	0
+SOS/Elemental/2	tsos	3	0
+SOS/Emblem Dellian	tsos	13	0
+SOS/Fractal/1	tsos	4	0
+SOS/Fractal/2	tsos	5	0
+SOS/Inkling/1	tsos	6	0
+SOS/Inkling/2	tsos	7	0
+SOS/Pest/1	tsos	8	0
+SOS/Pest/2	tsos	9	0
+SOS/Spirit/1	tsos	10	0
+SOS/Spirit/2	tsos	11	0
+SOS/Treasure	tsos	12	0
+SPM/Food	tspm	5	0
+SPM/Human	tspm	4	0
+SPM/Illusion	tspm	2	0
+SPM/Robot	tspm	6	0
+SPM/Spider	tspm	3	0
+SPM/Treasure	tspm	7	0
+STX/Avatar	tstx	1	0
+STX/Elemental	tstx	2	0
+STX/Emblem Lukka	tstx	8	0
+STX/Emblem Rowan	tstx	9	0
+STX/Fractal	tstx	3	0
+STX/Inkling	tstx	4	0
+STX/Pest	tstx	5	0
+STX/Spirit	tstx	6	0
+STX/Treasure	tstx	7	0
+TDC/Angel	ttdc	2	0
+TDC/Beast	ttdc	20	0
+TDC/Citizen	ttdc	26	0
+TDC/Dog	ttdc	3	0
+TDC/Dragon Egg	ttdc	12	0
+TDC/Dragon Illusion	ttdc	15	0
+TDC/Dragon/1	ttdc	13	0
+TDC/Dragon/2	ttdc	14	0
+TDC/Eldrazi	ttdc	1	0
+TDC/Elemental/1	ttdc	16	0
+TDC/Elemental/2	ttdc	17	0
+TDC/Elemental/3	ttdc	27	0
+TDC/First Mate Ragavan	ttdc	18	0
+TDC/Frog Lizard	ttdc	21	0
+TDC/Goat	ttdc	4	0
+TDC/Gold	ttdc	29	0
+TDC/Human	ttdc	5	0
+TDC/Inkling	ttdc	28	0
+TDC/Insect/1	ttdc	22	0
+TDC/Insect/2	ttdc	23	0
+TDC/Karox Bladewing	ttdc	19	0
+TDC/Myr	ttdc	30	0
+TDC/Plant	ttdc	24	0
+TDC/Rat	ttdc	9	0
+TDC/Salamander Warrior	ttdc	8	0
+TDC/Servo	ttdc	31	0
+TDC/Snake	ttdc	10	0
+TDC/Soldier	ttdc	32	0
+TDC/Spider	ttdc	25	0
+TDC/Spirit	ttdc	6	0
+TDC/Thopter	ttdc	33	0
+TDC/Wall	ttdc	7	0
+TDM/Bird	ttdm	2	0
+TDM/Bloomvine Regent/381b	tdm	381	1
+TDM/Clarion Conqueror/377b	tdm	377	1
+TDM/Dragon	ttdm	11	0
+TDM/Elephant	ttdm	14	0
+TDM/Goblin	ttdm	12	0
+TDM/Magmatic Hellkite/380b	tdm	380	1
+TDM/Marang River Regent/378b	tdm	378	1
+TDM/Monk	ttdm	3	0
+TDM/Reliquary Dragon	ttdm	15	0
+TDM/Scavenger Regent/379b	tdm	379	1
+TDM/Soldier/1	ttdm	4	0
+TDM/Soldier/2	ttdm	5	0
+TDM/Spirit/1	ttdm	9	0
+TDM/Spirit/2	ttdm	6	0
+TDM/Spirit/3	ttdm	7	0
+TDM/Spirit/4	ttdm	8	0
+TDM/Treasure	ttdm	16	0
+TDM/Ugin, Eye of the Storms/382b	tdm	382	1
+TDM/Warrior	ttdm	13	0
+TDM/Zombie Druid	ttdm	10	0
+THB/Elemental	tthb	8	0
+THB/Goat	tthb	1	0
+THB/Gold	tthb	13	0
+THB/Human Soldier	tthb	2	0
+THB/Kraken	tthb	4	0
+THB/Nightmare	tthb	12	0
+THB/Pegasus	tthb	3	0
+THB/Reflection	tthb	5	0
+THB/Satyr	tthb	9	0
+THB/Spider	tthb	10	0
+THB/Tentacle	tthb	6	0
+THB/Wall	tthb	14	0
+THB/Wolf	tthb	11	0
+THB/Zombie	tthb	7	0
+THS/Bird	tths	4	0
+THS/Boar	tths	8	0
+THS/Cleric	tths	1	0
+THS/Elemental	tths	5	0
+THS/Emblem Elspeth	tths	11	0
+THS/Golem	tths	10	0
+THS/Harpy	tths	6	0
+THS/Satyr	tths	9	0
+THS/Soldier/1	tths	2	0
+THS/Soldier/2	tths	3	0
+THS/Soldier/3	tths	7	0
+TLA/Ally/1	ttla	4	0
+TLA/Ally/2	ttla	5	0
+TLA/Ally/3	ttla	6	0
+TLA/Ally/4	ttla	7	0
+TLA/Ally/5	ttla	8	0
+TLA/Ballistic Boulder	ttla	13	0
+TLA/Bear	ttla	12	0
+TLA/Clue/1	ttla	14	0
+TLA/Clue/2	ttla	15	0
+TLA/Clue/3	ttla	16	0
+TLA/Clue/4	ttla	17	0
+TLA/Clue/5	ttla	18	0
+TLA/Dragon	ttla	9	0
+TLA/Food/1	ttla	19	0
+TLA/Food/2	ttla	20	0
+TLA/Food/3	ttla	21	0
+TLA/Monk	ttla	10	0
+TLA/Soldier	ttla	11	0
+TLA/Spirit	ttla	3	0
+TLA/Treasure	ttla	22	0
+TLE/Marit Lage	ttle	1	0
+TLE/Soldier	ttle	2	0
+TMT/Clue	ttmc	2	0
+TMT/Dinosaur Soldier	ttmt	2	0
+TMT/Food	ttmt	8	0
+TMT/Insect Warrior	ttmt	4	0
+TMT/Mutagen	ttmt	9	0
+TMT/Mutant	ttmt	7	0
+TMT/Ninja	ttmt	5	0
+TMT/Ninja Turtle Spirit	ttmt	3	0
+TMT/Ooze	ttmc	1	0
+TMT/Rat	ttmt	6	0
+TMT/Robot	ttmt	10	0
+TMT/Treasure	ttmc	3	0
+TRC/Ape/1	ttrc	3	0
+TRC/Ape/2	ttrc	10	0
+TRC/Beast/1	ttrc	4	0
+TRC/Beast/2	ttrc	11	0
+TRC/Citizen/1	ttrc	6	0
+TRC/Citizen/2	ttrc	13	0
+TRC/Insect/1	ttrc	5	0
+TRC/Insect/2	ttrc	12	0
+TRC/Tribble/1	ttrc	2	0
+TRC/Tribble/2	ttrc	9	0
+TRK/Borg/1	ttrk	19	0
+TRK/Borg/2	ttrk	20	0
+TRK/Clue/1	ttrk	21	0
+TRK/Clue/2	ttrk	22	0
+TRK/Food	ttrk	23	0
+TRK/Human	ttrk	1	0
+TRK/Illusion	ttrk	24	0
+TRK/Klingon Warrior/1	ttrk	3	0
+TRK/Klingon Warrior/2	ttrk	4	0
+TRK/Klingon Warrior/3	ttrk	5	0
+TRK/Murf	ttrk	16	0
+TRK/New Planet	ttrk	27	0
+TRK/Officer/1	ttrk	6	0
+TRK/Officer/10	ttrk	15	0
+TRK/Officer/2	ttrk	7	0
+TRK/Officer/3	ttrk	8	0
+TRK/Officer/4	ttrk	9	0
+TRK/Officer/5	ttrk	10	0
+TRK/Officer/6	ttrk	11	0
+TRK/Officer/7	ttrk	12	0
+TRK/Officer/8	ttrk	13	0
+TRK/Officer/9	ttrk	14	0
+TRK/Porthos	ttrk	17	0
+TRK/Romulan	ttrk	2	0
+TRK/Treasure	ttrk	26	0
+TRK/Worm	ttrk	18	0
+TSR/Ape	ttsr	10	0
+TSR/Assembly-Worker	ttsr	14	0
+TSR/Bat	ttsr	4	0
+TSR/Cloud Sprite	ttsr	3	0
+TSR/Giant	ttsr	7	0
+TSR/Goblin	ttsr	8	0
+TSR/Griffin	ttsr	1	0
+TSR/Insect	ttsr	11	0
+TSR/Knight	ttsr	5	0
+TSR/Kobolds of Kher Keep	ttsr	9	0
+TSR/Llanowar Elves	ttsr	12	0
+TSR/Metallic Sliver	ttsr	15	0
+TSR/Saproling	ttsr	13	0
+TSR/Soldier	ttsr	2	0
+TSR/Spider	ttsr	6	0
+UGL/Goblin	tugl	92	0
+UGL/Pegasus	tugl	89	0
+UGL/Rabid Sheep	tugl	93	0
+UGL/Soldier	tugl	90	0
+UGL/Squirrel	tugl	94	0
+UGL/Zombie	tugl	91	0
+UMA/Citizen	tuma	1	0
+UMA/Drake	tuma	3	0
+UMA/Elemental/1	tuma	13	0
+UMA/Elemental/2	tuma	9	0
+UMA/Elemental/3	tuma	10	0
+UMA/Faerie Rogue	tuma	5	0
+UMA/Homunculus	tuma	4	0
+UMA/Marit Lage	tuma	6	0
+UMA/Ooze	tuma	14	0
+UMA/Soldier	tuma	11	0
+UMA/Spark Elemental	tuma	12	0
+UMA/Spider	tuma	15	0
+UMA/Spirit/1	tuma	2	0
+UMA/Spirit/2	tuma	16	0
+UMA/Wurm	tuma	7	0
+UMA/Zombie	tuma	8	0
+UND/Goblin	tund	2	0
+UNF/Clown Robot/1	tunf	2	0
+UNF/Clown Robot/2	tunf	3	0
+UNF/Squirrel	tunf	8	0
+UNF/Storm Crow	tunf	5	0
+UST/Angel	tust	1	0
+UST/Beast	tust	13	0
+UST/Brainiac	tust	10	0
+UST/Clue	tust	18	0
+UST/Dragon	tust	16	0
+UST/Elemental/1	tust	11	0
+UST/Elemental/2	tust	17	0
+UST/Gnome	tust	20	0
+UST/Goat	tust	2	0
+UST/Goblin	tust	12	0
+UST/Saproling	tust	14	0
+UST/Spirit	tust	3	0
+UST/Squirrel	tust	15	0
+UST/Storm Crow	tust	5	0
+UST/Thopter	tust	6	0
+UST/Vampire	tust	8	0
+UST/Zombie	tust	9	0
+V16/Marit Lage	v16	16	0
+VOC/Angel	tvoc	2	0
+VOC/Bat	tvoc	4	0
+VOC/Clue	tvoc	5	0
+VOC/Spirit/1	tvoc	1	0
+VOC/Spirit/2	tvoc	3	0
+VOC/Thopter	tvoc	6	0
+VOW/Blood	tvow	17	0
+VOW/Boar	tvow	12	0
+VOW/Dragon Illusion	tvow	9	0
+VOW/Emblem Chandra	tvow	20	0
+VOW/Human Soldier	tvow	15	0
+VOW/Human/1	tvow	10	0
+VOW/Human/2	tvow	1	0
+VOW/Insect	tvow	13	0
+VOW/Slug	tvow	6	0
+VOW/Spirit Cleric	tvow	4	0
+VOW/Spirit/1	tvow	2	0
+VOW/Spirit/2	tvow	3	0
+VOW/Treasure	tvow	18	0
+VOW/Vampire/1	tvow	16	0
+VOW/Vampire/2	tvow	7	0
+VOW/Wolf/1	tvow	14	0
+VOW/Wolf/2	tvow	11	0
+VOW/Zombie/1	tvow	8	0
+VOW/Zombie/2	tvow	5	0
+WAR/Angel	twar	2	0
+WAR/Assassin	twar	6	0
+WAR/Citizen	twar	16	0
+WAR/Devil	twar	12	0
+WAR/Dragon	twar	13	0
+WAR/Emblem Nissa	twar	19	0
+WAR/Goblin	twar	14	0
+WAR/Servo	twar	18	0
+WAR/Soldier	twar	3	0
+WAR/Spirit	twar	1	0
+WAR/Voja, Friend to Elves	twar	17	0
+WAR/Wall	twar	4	0
+WAR/Wizard	twar	5	0
+WAR/Wolf	twar	15	0
+WAR/Zombie	twar	7	0
+WAR/Zombie Army/1	twar	10	0
+WAR/Zombie Army/2	twar	8	0
+WAR/Zombie Army/3	twar	9	0
+WAR/Zombie Warrior	twar	11	0
+WHO/Alien	twho	2	0
+WHO/Alien Angel	twho	11	0
+WHO/Alien Insect	twho	19	0
+WHO/Alien Rhino	twho	3	0
+WHO/Alien Salamander	twho	16	0
+WHO/Alien Warrior	twho	14	0
+WHO/Beast	twho	17	0
+WHO/Clue/1	twho	21	0
+WHO/Clue/2	twho	22	0
+WHO/Clue/3	twho	23	0
+WHO/Dalek	twho	12	0
+WHO/Dinosaur	twho	20	0
+WHO/Fish	twho	10	0
+WHO/Food/1	twho	25	0
+WHO/Food/2	twho	26	0
+WHO/Food/3	twho	27	0
+WHO/Horse	twho	4	0
+WHO/Human Noble	twho	7	0
+WHO/Human/1	twho	6	0
+WHO/Human/2	twho	5	0
+WHO/Mark of the Rani	twho	15	0
+WHO/Mutant	twho	18	0
+WHO/Soldier	twho	8	0
+WHO/Treasure/1	twho	28	0
+WHO/Treasure/2	twho	29	0
+WHO/Treasure/3	twho	30	0
+WHO/Treasure/4	twho	31	0
+WHO/Warrior	twho	9	0
+WOC/Faerie	twoc	10	0
+WOC/Faerie Rogue/1	twoc	11	0
+WOC/Faerie Rogue/2	twoc	16	0
+WOC/Human Soldier	twoc	7	0
+WOC/Monster	twoc	1	0
+WOC/Pegasus	twoc	9	0
+WOC/Pirate	twoc	12	0
+WOC/Royal	twoc	2	0
+WOC/Saproling	twoc	15	0
+WOC/Virtuous	twoc	2	0
+WOE/Beast	twoe	8	0
+WOE/Bird	twoe	1	0
+WOE/Cursed	twoe	17	0
+WOE/Elemental	twoe	9	0
+WOE/Faerie	twoe	5	0
+WOE/Food/1	twoe	10	0
+WOE/Food/2	twoe	11	0
+WOE/Food/3	twoe	12	0
+WOE/Food/4	twoe	13	0
+WOE/Human	twoe	2	0
+WOE/Knight	twoe	3	0
+WOE/Monster	twoe	15	0
+WOE/Mouse	twoe	4	0
+WOE/Nightmare	twoe	6	0
+WOE/Rat	twoe	7	0
+WOE/Royal	twoe	16	0
+WOE/Sorcerer	twoe	15	0
+WOE/Treasure	twoe	14	0
+WOE/Wicked	twoe	17	0
+WOE/Young Hero	twoe	16	0
+WWK/Construct	twwk	6	0
+WWK/Dragon	twwk	2	0
+WWK/Elephant	twwk	4	0
+WWK/Ogre	twwk	3	0
+WWK/Plant	twwk	5	0
+WWK/Soldier Ally	twwk	1	0
+XLN/Dinosaur	txln	5	0
+XLN/Illusion	txln	2	0
+XLN/Merfolk	txln	3	0
+XLN/Pirate	txln	4	0
+XLN/Plant	txln	6	0
+XLN/Treasure/1	txln	7	0
+XLN/Treasure/2	txln	8	0
+XLN/Treasure/3	txln	9	0
+XLN/Treasure/4	txln	10	0
+XLN/Vampire	txln	1	0
+ZEN/Angel	tzen	1	0
+ZEN/Beast	tzen	9	0
+ZEN/Bird	tzen	2	0
+ZEN/Elemental	tzen	8	0
+ZEN/Illusion	tzen	4	0
+ZEN/Kor Soldier	tzen	3	0
+ZEN/Merfolk	tzen	5	0
+ZEN/Snake	tzen	10	0
+ZEN/Vampire	tzen	6	0
+ZEN/Wolf	tzen	11	0
+ZEN/Zombie Giant	tzen	7	0
+ZNC/Beast	tznc	7	0
+ZNC/Bird	tznc	1	0
+ZNC/Elemental/1	tznc	10	0
+ZNC/Elemental/2	tznc	8	0
+ZNC/Faerie Rogue	tznc	3	0
+ZNC/Goblin Rogue	tznc	5	0
+ZNC/Kor Ally	tznc	2	0
+ZNC/Phyrexian Germ	tznc	4	0
+ZNC/Rat	tznc	6	0
+ZNC/Saproling	tznc	9	0
+ZNC/Thopter	tznc	11	0
+ZNR/Angel Warrior	tznr	1	0
+ZNR/Cat	tznr	2	0
+ZNR/Cat Beast	tznr	3	0
+ZNR/Construct	tznr	10	0
+ZNR/Drake	tznr	5	0
+ZNR/Goblin Construct	tznr	11	0
+ZNR/Hydra	tznr	9	0
+ZNR/Illusion	tznr	6	0
+ZNR/Insect	tznr	7	0
+ZNR/Kor Warrior	tznr	4	0
+ZNR/Plant	tznr	8	0

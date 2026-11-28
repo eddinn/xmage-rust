@@ -25,6 +25,9 @@ const FETCH_SPACING: Duration = Duration::from_millis(100);
 const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(30);
 /// A waiting card not drawn for this many frames has left the screen.
 const STALE_FRAMES: u64 = 2;
+/// A picture whose download failed, as when the network drops for a moment, is tried again
+/// after this long rather than left as a text tile until the client restarts.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ArtKey {
@@ -50,12 +53,18 @@ impl ArtKey {
 
 enum Slot {
     Pending,
-    Missing,
-    Ready { texture: TextureHandle, used: u64 },
+    /// No picture: none to find, or, with a time, a download that failed until then.
+    Missing(Option<Instant>),
+    Ready {
+        texture: TextureHandle,
+        used: u64,
+    },
 }
 
 enum Outcome {
     Image(Option<ColorImage>),
+    /// The download failed; worth another try later.
+    Failed,
     /// Not fetched because the card left the screen; it is queued again when it returns.
     Skipped,
 }
@@ -139,6 +148,11 @@ impl CardImages {
             }
             let image = match outcome {
                 Outcome::Image(image) => image,
+                Outcome::Failed => {
+                    self.slots
+                        .insert(key, Slot::Missing(Some(Instant::now() + RETRY_AFTER)));
+                    continue;
+                }
                 Outcome::Skipped => {
                     self.slots.remove(&key);
                     continue;
@@ -153,7 +167,7 @@ impl CardImages {
                     ),
                     used: self.frame,
                 },
-                None => Slot::Missing,
+                None => Slot::Missing(None),
             };
             self.slots.insert(key, slot);
         }
@@ -168,13 +182,19 @@ impl CardImages {
             .map(|mut wanted| std::mem::replace(&mut wanted.download, download) != download)
             .unwrap_or(false);
         if changed && download {
-            self.slots.retain(|_, slot| !matches!(slot, Slot::Missing));
+            self.slots
+                .retain(|_, slot| !matches!(slot, Slot::Missing(_)));
         }
     }
 
     /// The card's picture once it is loaded. The first call queues it.
     pub fn texture(&mut self, card: &GameCard) -> Option<TextureHandle> {
         let key = ArtKey::of(card)?;
+        if let Some(Slot::Missing(Some(retry))) = self.slots.get(&key)
+            && Instant::now() >= *retry
+        {
+            self.slots.remove(&key);
+        }
         match self.slots.get_mut(&key) {
             Some(Slot::Ready { texture, used }) => {
                 *used = self.frame;
@@ -188,7 +208,7 @@ impl CardImages {
                 }
                 None
             }
-            Some(Slot::Missing) => None,
+            Some(Slot::Missing(_)) => None,
             None => {
                 let (requests, _) = self.worker.as_ref()?;
                 if let Ok(mut wanted) = self.wanted.lock() {
@@ -268,7 +288,11 @@ fn load(
     if art.bytes.is_none() && art.link.is_some() && !shown() {
         return Outcome::Skipped;
     }
-    Outcome::Image(picture(store, art, last_fetch))
+    let download = art.bytes.is_none() && art.link.is_some();
+    match picture(store, art, last_fetch) {
+        None if download => Outcome::Failed,
+        image => Outcome::Image(image),
+    }
 }
 
 fn picture(

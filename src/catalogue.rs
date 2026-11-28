@@ -121,6 +121,56 @@ mod tests {
     }
 
     #[test]
+    fn xmage_names_and_numbers_find_scryfall_pictures() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let image = |id: &str| format!("https://cards.scryfall.io/normal/front/a/b/{id}.jpg");
+        let card = |id: u32, name: &str, set: &str, number: &str, layout: &str| {
+            serde_json::json!({
+                "id": format!("00000000-0000-0000-0000-{id:012}"), "name": name, "set": set,
+                "set_name": "Fixture", "collector_number": number, "layout": layout,
+                "image_uris": { "normal": image(&id.to_string()) },
+            })
+            .to_string()
+        };
+        let lines = [
+            card(1, "Andúril, Flame of the West", "ltr", "236", "normal"),
+            card(2, "Alive // Well", "dgm", "121", "split"),
+            card(3, "Ajani, the Greathearted", "war", "184★", "normal"),
+            card(4, "Huatli, Radiant Champion Emblem", "trix", "5", "emblem"),
+        ]
+        .join("\n");
+        assert_eq!(store.import_lines(Cursor::new(lines))?, 4);
+        let link = |set: &str, number: &str, name: &str, token: bool| -> Result<Option<String>> {
+            Ok(store
+                .card_art(set, number, name, token, 0)?
+                .and_then(|art| art.link))
+        };
+        assert_eq!(
+            link("LTR", "236", "Anduril, Flame of the West", false)?,
+            Some(image("1")),
+            "XMage writes the name without its accent"
+        );
+        assert_eq!(
+            link("DGM", "121", "Well", false)?,
+            Some(image("2")),
+            "one half of a split card"
+        );
+        assert_eq!(
+            link("WAR", "184*", "Ajani, the Greathearted", false)?,
+            Some(image("3")),
+            "XMage's * is Scryfall's ★"
+        );
+        assert_eq!(
+            link("RIX", "", "Emblem Huatli", true)?,
+            Some(image("4")),
+            "an emblem, through the stock client's table"
+        );
+        assert_eq!(link("RIX", "", "Emblem Nobody", true)?, None);
+        Ok(())
+    }
+
+    #[test]
     fn catalogue_import_keeps_scryfall_image_links_per_face() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -1309,7 +1359,10 @@ impl Store {
     /// Finds the printing face XMage means by set, collector number and name. Tokens may also
     /// live in Scryfall's token set, which prefixes the set code with `t`. XMage sends many
     /// tokens without a collector number but with a 1-based art `variant`, which is matched
-    /// against the set's tokens of that name in collector-number order.
+    /// against the set's tokens of that name in collector-number order. XMage's variant numbers
+    /// end in `*` or `+` where Scryfall's end in ★ or †, and what is kept elsewhere on Scryfall
+    /// (emblems, planes, dungeons, some backs and variants) is found through the stock client's
+    /// table of Scryfall pictures (`data/xmage-picture-links.tsv`).
     pub fn card_art(
         &self,
         set: &str,
@@ -1321,14 +1374,42 @@ impl Store {
         if set.is_empty() || name.is_empty() || (number.is_empty() && !token) {
             return Ok(None);
         }
-        // XMage names tokens "Wizard Token" where Scryfall says "Wizard".
-        let names: Vec<&str> = std::iter::once(name)
+        if let Some(art) = self.art_by_name(set, number, name, token, variant)? {
+            return Ok(Some(art));
+        }
+        if let Some(scryfall) = scryfall_number(number)
+            && let Some(art) = self.art_by_name(set, &scryfall, name, token, variant)?
+        {
+            return Ok(Some(art));
+        }
+        match picture_link(set, number, name, token, variant) {
+            Some((scryfall_set, scryfall_number, face)) => {
+                self.art_at(scryfall_set, scryfall_number, face)
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn art_by_name(
+        &self,
+        set: &str,
+        number: &str,
+        name: &str,
+        token: bool,
+        variant: usize,
+    ) -> Result<Option<CardArt>> {
+        // XMage names tokens "Wizard Token" where Scryfall says "Wizard", and writes names
+        // without accents ("Anduril" for "Andúril") or as one half of a split card.
+        let names: Vec<String> = std::iter::once(name)
             .chain(token.then(|| name.strip_suffix(" Token")).flatten())
+            .map(plain_name)
             .collect();
         let named = |candidate: &str| {
-            names
-                .iter()
-                .any(|name| candidate.eq_ignore_ascii_case(name))
+            let candidate = plain_name(candidate);
+            names.contains(&candidate)
+                || candidate
+                    .split(" // ")
+                    .any(|part| names.iter().any(|name| name == part))
         };
         let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
         let mut candidates: Vec<(String, String, String)> = if number.is_empty() {
@@ -1361,39 +1442,65 @@ impl Store {
         for (printing, printing_name, faces) in candidates {
             let faces: Vec<Face> = serde_json::from_str(&faces)?;
             let face = if named(&printing_name) || named(xmage_card_name(&printing_name, &faces)) {
-                Some(0)
+                // A two-faced card's back is its second face.
+                faces
+                    .iter()
+                    .position(|entry| plain_name(&entry.name) == names[0])
+                    .or(Some(0))
             } else {
                 faces.iter().position(|entry| named(&entry.name))
             };
             let Some(face) = face else {
                 continue;
             };
-            let index = i64::try_from(face)?;
-            // An image the player saved by hand wins over one cached from Scryfall.
-            let bytes = self
-                .0
-                .prepare_cached(
-                    "SELECT bytes FROM (
-                         SELECT bytes, 0 AS preference FROM artwork WHERE printing_id = ?1 AND face = ?2
-                         UNION ALL
-                         SELECT bytes, 1 FROM image_cache WHERE printing_id = ?1 AND face = ?2
-                     ) ORDER BY preference LIMIT 1",
-                )?
-                .query_row(params![printing, index], |row| row.get(0))
-                .optional()?;
-            let link = self
-                .0
-                .prepare_cached("SELECT uri FROM image_links WHERE printing_id = ? AND face = ?")?
-                .query_row(params![printing, index], |row| row.get(0))
-                .optional()?;
-            return Ok(Some(CardArt {
-                printing,
-                face,
-                bytes,
-                link,
-            }));
+            return self.art_of(printing, face).map(Some);
         }
         Ok(None)
+    }
+
+    /// The face of the printing with this Scryfall set and collector number.
+    fn art_at(&self, set: &str, number: &str, face: usize) -> Result<Option<CardArt>> {
+        let printing: Option<(String, String)> = self
+            .0
+            .prepare_cached(
+                "SELECT id, faces FROM printings WHERE set_code = ? AND number = ? ORDER BY id",
+            )?
+            .query_row(params![set, number], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((printing, faces)) = printing else {
+            return Ok(None);
+        };
+        let faces: Vec<Face> = serde_json::from_str(&faces)?;
+        let face = if face < faces.len() { face } else { 0 };
+        self.art_of(printing, face).map(Some)
+    }
+
+    /// A printing face's picture: the one saved by hand, the cached one, and its link.
+    fn art_of(&self, printing: String, face: usize) -> Result<CardArt> {
+        let index = i64::try_from(face)?;
+        // An image the player saved by hand wins over one cached from Scryfall.
+        let bytes = self
+            .0
+            .prepare_cached(
+                "SELECT bytes FROM (
+                     SELECT bytes, 0 AS preference FROM artwork WHERE printing_id = ?1 AND face = ?2
+                     UNION ALL
+                     SELECT bytes, 1 FROM image_cache WHERE printing_id = ?1 AND face = ?2
+                 ) ORDER BY preference LIMIT 1",
+            )?
+            .query_row(params![printing, index], |row| row.get(0))
+            .optional()?;
+        let link = self
+            .0
+            .prepare_cached("SELECT uri FROM image_links WHERE printing_id = ? AND face = ?")?
+            .query_row(params![printing, index], |row| row.get(0))
+            .optional()?;
+        Ok(CardArt {
+            printing,
+            face,
+            bytes,
+            link,
+        })
     }
 
     pub fn cache_image(&self, printing: &str, face: usize, bytes: &[u8]) -> Result<()> {
@@ -1590,6 +1697,68 @@ impl Store {
         transaction.commit()?;
         Ok(count)
     }
+}
+
+/// A card name without accents, case or stray spaces, for matching XMage's names to Scryfall's.
+fn plain_name(name: &str) -> String {
+    crate::deck_list::normal_name(name).to_lowercase()
+}
+
+/// Scryfall's collector number for XMage's variant numbers: `*` is ★ and `+` is †.
+fn scryfall_number(number: &str) -> Option<String> {
+    let scryfall = number.replace('*', "★").replace('+', "†");
+    (scryfall != number).then_some(scryfall)
+}
+
+/// The stock client's table of pictures Scryfall keeps under another set or number, by
+/// XMage's key: "SET/Name/number" or "SET/Name" for cards, "SET/Name/variant" or "SET/Name"
+/// for tokens, emblems, planes and dungeons.
+fn picture_links() -> &'static std::collections::HashMap<String, (String, String, usize)> {
+    static LINKS: std::sync::OnceLock<std::collections::HashMap<String, (String, String, usize)>> =
+        std::sync::OnceLock::new();
+    LINKS.get_or_init(|| {
+        include_str!("../data/xmage-picture-links.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let key = fields.next()?;
+                let set = fields.next()?;
+                let number = fields.next()?;
+                let face = fields.next()?.parse().ok()?;
+                Some((key.to_owned(), (set.to_owned(), number.to_owned(), face)))
+            })
+            .collect()
+    })
+}
+
+/// The Scryfall set, collector number and face the stock client downloads for this card.
+fn picture_link(
+    set: &str,
+    number: &str,
+    name: &str,
+    token: bool,
+    variant: usize,
+) -> Option<(&'static str, &'static str, usize)> {
+    let set = set.to_ascii_uppercase();
+    let links = picture_links();
+    let names = std::iter::once(name).chain(token.then(|| name.strip_suffix(" Token")).flatten());
+    let mut keys = Vec::new();
+    for name in names {
+        if token {
+            if variant > 0 {
+                keys.push(format!("{set}/{name}/{variant}"));
+            }
+        } else if !number.is_empty() {
+            keys.push(format!("{set}/{name}/{number}"));
+        }
+        keys.push(format!("{set}/{name}"));
+    }
+    keys.iter().find_map(|key| {
+        links
+            .get(key)
+            .map(|(set, number, face)| (set.as_str(), number.as_str(), *face))
+    })
 }
 
 /// Adds the columns a table lacks, for catalogues made by earlier versions.
