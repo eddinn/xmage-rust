@@ -27,7 +27,7 @@ without copying its code.
 | Mana solver that keeps colours open | An opt-in exact solver that taps sources for the cost and keeps colours open for instants in hand | Auto-pay and auto-tap | Choose lands so the colours of the instants still in hand stay untapped where the cost allows |
 | Mechanics panel | A tab with each mechanic in play (day and night, dungeons, the Ring, the monarch) and who holds it | Designations in the seat sidebar | A tab that explains each mechanic in play and its owner, from the view's designations |
 | Commander damage matrix | Damage dealt by each commander to each player, with warnings from 12 and 18 | Built 2026-11-28: each player's sidebar shows the combat damage each commander dealt them ("Atraxa, Praetors' Voice 13/21"), amber from 12 and red from 18, read from the lines XMage's `CommanderInfoWatcher` adds to the commander's rules; unit-tested, not yet seen in a live Commander game | |
-| Rank tiers from ratings | Arena-style tiers in the player list and a leaderboard of the room | Ratings as numbers | A tier badge beside the rating, derived from it, explained on hover |
+| Rank tiers from ratings | Arena-style tiers in the player list and a leaderboard of the room | Built 2026-11-28: a tier beside each rating in **Players** (Bronze to Master, from XMage's displayed rating), explained on hover; seen on archvillain ("800 Bronze") | |
 
 ## Hand, battlefield, stack and animations (read 2026-11-28)
 

@@ -2082,16 +2082,8 @@ impl Lobby {
                         crate::flags::show(ui, &player.flag);
                     });
                     ui.label(&player.activity);
-                    ui.label(if player.constructed_rating > 0 {
-                        player.constructed_rating.to_string()
-                    } else {
-                        "—".into()
-                    });
-                    ui.label(if player.limited_rating > 0 {
-                        player.limited_rating.to_string()
-                    } else {
-                        "—".into()
-                    });
+                    rating_cell(ui, player.constructed_rating);
+                    rating_cell(ui, player.limited_rating);
                     // Whisper through the server's \w command, or ignore, as the stock chat
                     // commands do.
                     ui.horizontal(|ui| {
@@ -4373,4 +4365,57 @@ fn seats(ui: &mut egui::Ui, occupied: u32, total: u32) {
         2.0_f32,
         theme::palette().accent,
     );
+}
+
+/// A tier for a rating as XMage shows it (its Glicko rating minus twice the rating's
+/// deviation, so a new player starts at 800 and climbs as games settle it), as XMage Nexus
+/// shows rank tiers: the name and its colour.
+fn rating_tier(rating: i64) -> Option<(&'static str, egui::Color32)> {
+    let tiers = [
+        (1800, "Master", egui::Color32::from_rgb(214, 120, 255)),
+        (1600, "Diamond", egui::Color32::from_rgb(120, 200, 255)),
+        (1400, "Platinum", egui::Color32::from_rgb(110, 220, 190)),
+        (1200, "Gold", egui::Color32::from_rgb(235, 190, 80)),
+        (1000, "Silver", egui::Color32::from_rgb(190, 196, 206)),
+        (1, "Bronze", egui::Color32::from_rgb(200, 130, 80)),
+    ];
+    tiers
+        .into_iter()
+        .find(|(from, _, _)| rating >= *from)
+        .map(|(_, name, color)| (name, color))
+}
+
+/// A rating with its tier beside it, the tiers explained on hover; a dash for none.
+fn rating_cell(ui: &mut egui::Ui, rating: i64) {
+    match rating_tier(rating) {
+        Some((tier, color)) => {
+            ui.horizontal(|ui| {
+                ui.label(rating.to_string());
+                ui.label(RichText::new(tier).small().strong().color(color));
+            })
+            .response
+            .on_hover_text(
+                "A tier from the rating XMage shows (its rating less twice its uncertainty, so \
+                 new players start at 800): Bronze, Silver from 1000, Gold from 1200, Platinum \
+                 from 1400, Diamond from 1600, Master from 1800.",
+            );
+        }
+        None => {
+            ui.label("—");
+        }
+    }
+}
+
+#[cfg(test)]
+mod rating_tests {
+    use super::*;
+
+    #[test]
+    fn ratings_get_a_tier() {
+        assert_eq!(rating_tier(0), None, "no rating yet");
+        assert_eq!(rating_tier(800).map(|(tier, _)| tier), Some("Bronze"));
+        assert_eq!(rating_tier(1000).map(|(tier, _)| tier), Some("Silver"));
+        assert_eq!(rating_tier(1450).map(|(tier, _)| tier), Some("Platinum"));
+        assert_eq!(rating_tier(2100).map(|(tier, _)| tier), Some("Master"));
+    }
 }
