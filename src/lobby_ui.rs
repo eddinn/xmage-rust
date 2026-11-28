@@ -62,6 +62,11 @@ pub struct Lobby {
     keymap: Keymap,
     /// Whether lands are tapped for payments without Auto-pay (setting "auto-tap").
     auto_tap: bool,
+    /// The deck Play vs computer uses, by id (setting "play-deck"); none for the deck open in
+    /// Decks.
+    play_deck: Option<String>,
+    /// The saved decks for that choice, read again while the choice is open.
+    play_decks: Vec<DeckSummary>,
     sideboard: Option<Sideboard>,
     leave_match: Option<LeaveMatch>,
     /// What the match form's settings menu last said.
@@ -622,6 +627,8 @@ const TABLE_FILTERS_SETTING: &str = "table-filters";
 pub const KEYMAP: &str = "keymap";
 /// The setting key of tapping lands for payments without Auto-pay.
 const AUTO_TAP: &str = "auto-tap";
+/// The setting key of the deck Play vs computer uses.
+const PLAY_DECK: &str = "play-deck";
 
 /// A deck format list with a search field, since servers offer dozens of formats.
 fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[String]) {
@@ -694,6 +701,8 @@ impl Lobby {
             full_control: false,
             keymap: store.setting(KEYMAP)?.unwrap_or_default(),
             auto_tap: store.setting(AUTO_TAP)?.unwrap_or(false),
+            play_deck: store.setting(PLAY_DECK)?.unwrap_or(None),
+            play_decks: store.decks()?,
             sideboard: None,
             leave_match: None,
             form_notice: None,
@@ -2204,9 +2213,44 @@ impl Lobby {
                     theme::primary("Play vs computer"),
                 )
                 .on_hover_text(
-                    "Your last match's settings and deck against the computer, started at once.",
+                    "Your last match's settings with the deck beside, against the computer, \
+                     started at once.",
                 )
                 .clicked();
+            // The deck to play, as MTG Arena's Play screen chooses one; read when opened.
+            let chosen = self
+                .play_deck
+                .as_ref()
+                .and_then(|id| self.play_decks.iter().find(|deck| &deck.id == id))
+                .map_or("Deck open in Decks", |deck| deck.name.as_str())
+                .to_owned();
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("play-deck")
+                .selected_text(chosen)
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    if let Ok(decks) = store.decks() {
+                        self.play_decks = decks;
+                    }
+                    if ui
+                        .selectable_label(self.play_deck.is_none(), "Deck open in Decks")
+                        .clicked()
+                    {
+                        picked = Some(None);
+                    }
+                    for deck in &self.play_decks {
+                        let selected = self.play_deck.as_deref() == Some(deck.id.as_str());
+                        if ui.selectable_label(selected, &deck.name).clicked() {
+                            picked = Some(Some(deck.id.clone()));
+                        }
+                    }
+                });
+            if let Some(deck) = picked {
+                self.play_deck = deck;
+                if let Err(error) = store.save_setting(PLAY_DECK, &self.play_deck) {
+                    self.notice = Some((format!("{error:#}"), true));
+                }
+            }
             create = ui
                 .add_enabled(
                     !self.busy
@@ -2357,7 +2401,7 @@ impl Lobby {
             return;
         }
         if quick {
-            match quick_match(snapshot, store) {
+            match quick_match(snapshot, store, self.play_deck.as_deref()) {
                 Ok(request) => {
                     if self.run_action(request) {
                         self.quick_start = true;
@@ -3006,9 +3050,13 @@ impl Lobby {
 
 /// MTG Arena's Play: your last match's settings, or the defaults, with every other seat a
 /// computer, started as soon as the table is ready.
-fn quick_match(snapshot: &LobbySnapshot, store: &Store) -> Result<Request> {
-    let decks = DeckPicker::new(store)?;
+fn quick_match(snapshot: &LobbySnapshot, store: &Store, deck: Option<&str>) -> Result<Request> {
+    let mut decks = DeckPicker::new(store)?;
     anyhow::ensure!(!decks.decks.is_empty(), "save a deck first, in Decks");
+    // The deck chosen beside the button, while it is still saved.
+    if let Some(index) = deck.and_then(|id| decks.decks.iter().position(|saved| saved.id == id)) {
+        decks.selected = index;
+    }
     let first = snapshot
         .game_modes
         .first()
