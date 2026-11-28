@@ -19,6 +19,7 @@ mod draft_log;
 mod draft_reasons;
 mod effects;
 mod flags;
+mod folders_ui;
 mod game;
 mod game_ui;
 mod ignore;

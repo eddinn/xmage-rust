@@ -82,6 +82,8 @@ pub struct Lobby {
     play_deck: Option<String>,
     /// The saved decks for that choice, read again while the choice is open.
     play_decks: Vec<DeckSummary>,
+    /// When the play deck list last read the decks folder.
+    play_decks_read: f64,
     sideboard: Option<Sideboard>,
     leave_match: Option<LeaveMatch>,
     /// What the match form's settings menu last said.
@@ -772,6 +774,7 @@ impl Lobby {
             },
             play_deck: store.setting(PLAY_DECK)?.unwrap_or(None),
             play_decks: store.decks()?,
+            play_decks_read: f64::NEG_INFINITY,
             sideboard: None,
             leave_match: None,
             form_notice: None,
@@ -2567,9 +2570,14 @@ impl Lobby {
                 .selected_text(chosen)
                 .width(170.0)
                 .show_ui(ui, |ui| {
-                    if let Ok(decks) = store.decks() {
+                    // The decks folder is read as the list opens, not on every frame it shows.
+                    let now = ui.input(|input| input.time);
+                    if now - self.play_decks_read > 2.0
+                        && let Ok(decks) = store.decks()
+                    {
                         self.play_decks = decks;
                     }
+                    self.play_decks_read = now;
                     if ui
                         .selectable_label(self.play_deck.is_none(), "Deck open in Decks")
                         .clicked()

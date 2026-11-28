@@ -426,6 +426,13 @@ impl Editor {
         })
     }
 
+    /// Reads the decks folder again, as after it changed.
+    pub fn reload_decks(&mut self, store: &Store) -> Result<()> {
+        self.saved_decks = store.decks()?;
+        self.wall_tiles = None;
+        Ok(())
+    }
+
     pub fn has_saved_deck(&self) -> bool {
         self.revision.is_some()
     }
@@ -2665,32 +2672,47 @@ impl Editor {
     /// Saves the deck to a file the player chose: in the decks folder it becomes that deck from
     /// now on; elsewhere a copy goes there and the deck stays its own file.
     fn save_as(&mut self, mut path: PathBuf, store: &Store) -> Result<()> {
-        if path.extension().is_none() {
-            path.set_extension("dck");
+        // A deck file ends in .dck; a name typed without it ("Tron", "Tron.v2") gets it, and
+        // then the dialog never asked about replacing a file of that name.
+        let asked = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dck"));
+        if !asked {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".dck");
+            path.set_file_name(name);
+            anyhow::ensure!(
+                !path.exists(),
+                "{} is there already; choose another name",
+                path.display()
+            );
         }
         let folder = store.folder(crate::locations::Place::Decks)?;
-        let inside = std::fs::canonicalize(path.parent().unwrap_or(&path))
+        let deck = self.deck_for_export(store);
+        crate::deck::write_text(&path, &deck.dck_text(), true)?;
+        // In the decks folder, by its real name (as the file system keeps its case), the file
+        // becomes the deck from now on; elsewhere it is a copy.
+        let inside = std::fs::canonicalize(&path)
             .ok()
             .zip(std::fs::canonicalize(&folder).ok())
-            .and_then(|(parent, folder)| {
-                parent
-                    .strip_prefix(&folder)
-                    .ok()
-                    .map(|relative| relative.join(path.file_name().unwrap_or_default()))
+            .and_then(|(file, folder)| {
+                file.strip_prefix(&folder).ok().map(|relative| {
+                    relative
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
             });
-        let deck = self.deck_for_export(store);
         match inside {
-            Some(relative) => {
-                let id = relative
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                let mut renamed = deck;
-                renamed.id = id.clone();
-                // The dialog asked before replacing a file.
-                let (id, revision) = store.save_deck(&renamed, None)?;
-                store.rename_deck_settings(&self.deck.id, &id)?;
+            Some(id) => {
+                let (_, revision) = store.load_deck(&id)?;
+                // The deck saved before keeps its own format and cover; the new one gets them
+                // too, unless it had its own.
+                if self.deck.id != id {
+                    store.copy_deck_settings(&self.deck.id, &id)?;
+                }
+                store.open_deck(&id)?;
                 self.deck.id = id;
                 self.revision = Some(revision);
                 self.dirty = false;
@@ -2699,7 +2721,6 @@ impl Editor {
                 self.notice = Some((format!("Saved {}.", path.display()), false));
             }
             None => {
-                deck.export_text(&path, &deck.dck_text(), true)?;
                 self.notice = Some((format!("Saved a copy to {}.", path.display()), false));
             }
         }

@@ -279,15 +279,21 @@ impl Deck {
     }
 
     pub fn parse(text: &str, fallback_name: &str) -> Result<Self> {
+        let deck = Self::parse_saved(text, fallback_name)?;
+        ensure!(
+            deck.main.total() > 0 || deck.sideboard.total() > 0,
+            "the .dck file contains no card entries"
+        );
+        Ok(deck)
+    }
+
+    /// A deck from the decks folder, which may hold a deck without cards yet.
+    pub fn parse_saved(text: &str, fallback_name: &str) -> Result<Self> {
         let mut deck = Self::new(fallback_name.to_owned());
         for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             deck.read_dck_line(line.trim())
                 .with_context(|| format!(".dck line {}", index + 1))?;
         }
-        ensure!(
-            deck.main.total() > 0 || deck.sideboard.total() > 0,
-            "the .dck file contains no card entries"
-        );
         Ok(deck)
     }
 
@@ -344,6 +350,14 @@ impl Deck {
             self.main.total() > 0 || self.sideboard.total() > 0,
             "add a card before exporting"
         );
+        write_text(path, text, replace)
+    }
+}
+
+/// Writes a file whole through a temporary file beside it, so a failure leaves the old one;
+/// with `replace` false an existing file is refused.
+pub fn write_text(path: &Path, text: &str, replace: bool) -> Result<()> {
+    {
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -372,7 +386,9 @@ impl Deck {
         }
         Ok(())
     }
+}
 
+impl Deck {
     /// The deck as XMage's `.dck` text.
     pub fn dck_text(&self) -> String {
         let mut bytes = Vec::new();

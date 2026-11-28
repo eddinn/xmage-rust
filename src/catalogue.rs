@@ -316,11 +316,30 @@ mod tests {
         formats.insert(deck.id.clone(), "Modern".to_owned());
         store.save_setting("deck-formats", &formats)?;
         store.save_setting("play-deck", &deck.id)?;
+        // As in a catalogue from before decks were files: not written out yet.
+        store
+            .0
+            .execute("DELETE FROM settings WHERE key = ?", [DECKS_WRITTEN_OUT])?;
+        // An empty deck (the old catalogue allowed one) is written out too.
+        let empty = Deck::new("Empty one".to_owned());
+        store.0.execute(
+            "INSERT INTO decks (id, name, contents, revision) VALUES (?, ?, ?, 1)",
+            params![empty.id, empty.name, serde_json::to_string(&empty)?],
+        )?;
         let listed = store.decks()?;
-        assert_eq!(listed.len(), 1);
         assert_eq!(
-            (listed[0].id.as_str(), listed[0].name.as_str()),
+            listed.len(),
+            2,
+            "{:?}",
+            listed.iter().map(|deck| &deck.id).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            (listed[1].id.as_str(), listed[1].name.as_str()),
             ("Old Elves.dck", "Old Elves")
+        );
+        assert!(
+            store.load_deck("Empty one.dck").is_ok(),
+            "an empty deck opens"
         );
         assert!(data.path().join("decks/Old Elves.dck").is_file());
         let (active, _) = store.active_deck()?.expect("the active deck follows");
@@ -335,7 +354,7 @@ mod tests {
             Some("Old Elves.dck")
         );
         // Once only: a second listing writes nothing more.
-        assert_eq!(store.decks()?.len(), 1);
+        assert_eq!(store.decks()?.len(), 2);
         assert!(
             store.load_deck("../outside.dck").is_err(),
             "no way out of the folder"
@@ -1516,7 +1535,12 @@ impl Store {
             ],
         )?;
         attach_pictures(&connection, directory)?;
-        Ok(Self(connection))
+        let store = Self(connection);
+        // Decks kept by earlier versions become files before anything reads the deck settings.
+        if let Err(error) = store.write_out_decks() {
+            eprintln!("Writing out the saved decks: {error:#}");
+        }
+        Ok(store)
     }
 
     /// The file downloaded pictures are kept in.
@@ -1548,6 +1572,70 @@ impl Store {
             }
             _ => home.join(place.folder_name()),
         })
+    }
+
+    /// The catalogue's own file.
+    pub fn catalogue_file(&self) -> Result<PathBuf> {
+        let file: String = self.0.query_row(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(plain_path(PathBuf::from(file)))
+    }
+
+    /// Copies the catalogue into `folder` and points the pointer file at it, used from the next
+    /// start, when the copy left behind is removed. Every folder is kept as a setting first, so
+    /// those that followed the catalogue's folder stay where they are. Refused without a
+    /// pointer file, as with `--data-dir`.
+    pub fn move_catalogue(&self, folder: &Path) -> Result<PathBuf> {
+        use crate::locations::Place;
+        let current = self.catalogue_file()?;
+        let target = folder.join("catalogue.sqlite3");
+        ensure!(
+            !same_path(&target, &current),
+            "the catalogue is in that folder already"
+        );
+        ensure!(
+            !target.exists(),
+            "{} holds a catalogue already; choose another folder",
+            target.display()
+        );
+        ensure!(
+            !is_network_folder(folder),
+            "choose a folder on this computer: the catalogue can't be kept on a network share"
+        );
+        ensure!(
+            crate::locations::home()
+                .and_then(crate::locations::pointer_in)
+                .is_some(),
+            "started with --data-dir, the catalogue stays in that folder"
+        );
+        for place in Place::ALL {
+            let now = self.folder(place)?;
+            self.set_folder(place, &now)?;
+        }
+        self.save_setting(CATALOGUE_LEFT_BEHIND, &current.to_string_lossy())?;
+        fs::create_dir_all(folder)?;
+        if let Err(error) = self
+            .0
+            .execute("VACUUM main INTO ?1", [target.to_string_lossy()])
+        {
+            let _ = fs::remove_file(&target);
+            let _ = self.0.execute(
+                "DELETE FROM settings WHERE key = ?",
+                [CATALOGUE_LEFT_BEHIND],
+            );
+            return Err(anyhow::Error::new(error)
+                .context(format!("copying the catalogue to {}", folder.display())));
+        }
+        // The copy in use now notes nothing left behind: it is the one left.
+        let _ = self.0.execute(
+            "DELETE FROM settings WHERE key = ?",
+            [CATALOGUE_LEFT_BEHIND],
+        );
+        crate::locations::point_to(folder)?;
+        Ok(target)
     }
 
     /// Keeps a folder for decks, draft logs or replays (pictures move with `move_pictures`).
@@ -2021,8 +2109,10 @@ impl Store {
         let Some(id) = self.setting::<String>(ACTIVE_DECK)? else {
             return Ok(None);
         };
+        // A file that's gone or can't be read leaves no deck open, rather than an editor that
+        // never opens.
         match self.deck_path(&id) {
-            Ok(path) if path.is_file() => self.load_deck(&id).map(Some),
+            Ok(path) if path.is_file() => Ok(self.load_deck(&id).ok()),
             _ => Ok(None),
         }
     }
@@ -2031,15 +2121,16 @@ impl Store {
     /// meanwhile (another window, the stock client, an editor).
     pub fn load_deck(&self, id: &str) -> Result<(Deck, i64)> {
         let path = self.deck_path(id)?;
-        let text =
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        // One read for the deck and its revision, so a change between them can't slip by.
+        let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let stem = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut deck = Deck::parse(&text, &stem)?;
+        let mut deck = Deck::parse_saved(&String::from_utf8_lossy(&bytes), &stem)
+            .with_context(|| format!("reading {}", path.display()))?;
         deck.id = id.to_owned();
-        Ok((deck, deck_revision(&path)?))
+        Ok((deck, digest(&bytes)))
     }
 
     pub fn open_deck(&self, id: &str) -> Result<(Deck, i64)> {
@@ -2058,10 +2149,11 @@ impl Store {
         let folder = self.folder(crate::locations::Place::Decks)?;
         fs::create_dir_all(&folder)
             .with_context(|| format!("making the decks folder {}", folder.display()))?;
-        let id = if is_deck_file(&deck.id) {
-            deck.id.clone()
-        } else {
+        let new = !is_deck_file(&deck.id);
+        let id = if new {
             unused_deck_file(&folder, name)
+        } else {
+            deck.id.clone()
         };
         let path = self.deck_path(&id)?;
         if let (Some(previous), true) = (revision, path.exists()) {
@@ -2075,7 +2167,8 @@ impl Store {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        deck.export_text(&path, &deck.dck_text(), true)?;
+        // A new deck's file never replaces one made meanwhile.
+        crate::deck::write_text(&path, &deck.dck_text(), !new)?;
         self.save_setting(ACTIVE_DECK, &id)?;
         Ok((id.clone(), deck_revision(&path)?))
     }
@@ -2096,19 +2189,37 @@ impl Store {
     /// Moves settings kept by deck id (each deck's format and cover card, the deck to play)
     /// from one id to another, as when a new deck first gets its file.
     pub fn rename_deck_settings(&self, from: &str, to: &str) -> Result<()> {
+        self.carry_deck_settings(from, to, true)
+    }
+
+    /// Gives a deck saved as another file the first one's format and cover card, keeping
+    /// the first's and anything the other file had of its own.
+    pub fn copy_deck_settings(&self, from: &str, to: &str) -> Result<()> {
+        self.carry_deck_settings(from, to, false)
+    }
+
+    fn carry_deck_settings(&self, from: &str, to: &str, moving: bool) -> Result<()> {
         if from == to {
             return Ok(());
         }
         for key in DECK_KEYED_SETTINGS {
-            if let Some(mut map) =
-                self.setting::<serde_json::Map<String, serde_json::Value>>(key)?
-                && let Some(value) = map.remove(from)
-            {
-                map.insert(to.to_owned(), value);
+            let Some(mut map) = self.setting::<serde_json::Map<String, serde_json::Value>>(key)?
+            else {
+                continue;
+            };
+            let value = if moving {
+                map.remove(from)
+            } else {
+                map.get(from).cloned()
+            };
+            if let Some(value) = value {
+                if !map.contains_key(to) {
+                    map.insert(to.to_owned(), value);
+                }
                 self.save_setting(key, &map)?;
             }
         }
-        if self.setting::<String>(PLAY_DECK_SETTING)?.as_deref() == Some(from) {
+        if moving && self.setting::<String>(PLAY_DECK_SETTING)?.as_deref() == Some(from) {
             self.save_setting(PLAY_DECK_SETTING, &to)?;
         }
         Ok(())
@@ -2120,11 +2231,25 @@ impl Store {
         if self.setting::<bool>(DECKS_WRITTEN_OUT)?.unwrap_or(false) {
             return Ok(());
         }
-        let transaction = self.0.unchecked_transaction()?;
-        // Another connection may have done it meanwhile.
-        if self.setting::<bool>(DECKS_WRITTEN_OUT)?.unwrap_or(false) {
-            return Ok(());
+        // One connection at a time writes them, the others then finding it done.
+        self.0.execute_batch("BEGIN IMMEDIATE")?;
+        let done = (|| -> Result<()> {
+            if self.setting::<bool>(DECKS_WRITTEN_OUT)?.unwrap_or(false) {
+                return Ok(());
+            }
+            self.write_out_deck_rows()
+        })();
+        match done {
+            Ok(()) => self.0.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = self.0.execute_batch("ROLLBACK");
+                return Err(error);
+            }
         }
+        Ok(())
+    }
+
+    fn write_out_deck_rows(&self) -> Result<()> {
         let folder = self.folder(crate::locations::Place::Decks)?;
         let saved: Vec<(String, String)> = self
             .0
@@ -2144,18 +2269,35 @@ impl Store {
             )
             .optional()?;
         for (old_id, contents) in saved {
-            let Ok(deck) = serde_json::from_str::<Deck>(&contents) else {
-                continue;
+            let deck = match serde_json::from_str::<Deck>(&contents) {
+                Ok(deck) => deck,
+                Err(error) => {
+                    eprintln!("A saved deck couldn't be read and stays in the catalogue: {error}");
+                    continue;
+                }
             };
-            let id = unused_deck_file(&folder, &deck.name);
-            deck.export_text(&folder.join(&id), &deck.dck_text(), false)?;
+            let text = deck.dck_text();
+            // A file holding the same deck already (an earlier, interrupted run) is reused.
+            let id = same_deck_file(&folder, &deck.name, &text)
+                .unwrap_or_else(|| unused_deck_file(&folder, &deck.name));
+            let path = folder.join(&id);
+            if !path.exists()
+                && let Err(error) = crate::deck::write_text(&path, &text, false)
+            {
+                eprintln!(
+                    "The deck {} couldn't be written to {}: {error:#}",
+                    deck.name,
+                    path.display()
+                );
+                continue;
+            }
             self.rename_deck_settings(&old_id, &id)?;
             if active.as_deref() == Some(old_id.as_str()) {
                 self.save_setting(ACTIVE_DECK, &id)?;
             }
         }
+        // Done, even with a deck that couldn't be written: the catalogue keeps its copy.
         self.save_setting(DECKS_WRITTEN_OUT, &true)?;
-        transaction.commit()?;
         Ok(())
     }
 
@@ -3673,6 +3815,9 @@ impl Store {
     }
 }
 
+/// The setting naming the catalogue file a move left behind, removed at the next start.
+const CATALOGUE_LEFT_BEHIND: &str = "catalogue-left-behind";
+
 /// The setting naming the deck opened last, by its file in the decks folder.
 const ACTIVE_DECK: &str = "active-deck";
 /// The setting marking the catalogue's own decks as written out to files.
@@ -3690,11 +3835,26 @@ fn is_deck_file(id: &str) -> bool {
 /// A deck file's revision: a digest of what it holds, so a save notices any change made
 /// elsewhere since it was read, however coarse the file system's clock (FAT keeps two seconds).
 fn deck_revision(path: &Path) -> Result<i64> {
-    use std::hash::{Hash, Hasher};
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(digest(&bytes))
+}
+
+/// A digest of a file's bytes, as its revision.
+fn digest(bytes: &[u8]) -> i64 {
+    use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
-    Ok(i64::from_ne_bytes(hasher.finish().to_ne_bytes()))
+    i64::from_ne_bytes(hasher.finish().to_ne_bytes())
+}
+
+/// A deck file named after the deck (or with " (2)" and on) that holds exactly `text`.
+fn same_deck_file(folder: &Path, name: &str, text: &str) -> Option<String> {
+    let first = crate::native_file::file_name(name, "dck");
+    let stem = first.trim_end_matches(".dck").to_owned();
+    std::iter::once(first)
+        .chain((2..100).map(|number| format!("{stem} ({number}).dck")))
+        .take_while(|candidate| folder.join(candidate).exists())
+        .find(|candidate| fs::read_to_string(folder.join(candidate)).is_ok_and(|held| held == text))
 }
 
 /// A file name for a new deck that no deck file has yet: its name, then " (2)" and on.
@@ -3710,19 +3870,28 @@ fn unused_deck_file(folder: &Path, name: &str) -> String {
         .unwrap_or(first)
 }
 
-/// The `.dck` files under `folder` as deck summaries, their ids relative to `root` with `/`.
+/// The `.dck` files under `folder` as deck summaries, their ids relative to `root` with `/`;
+/// links aren't followed and folders more than six deep aren't read.
 fn collect_decks(root: &Path, folder: &Path, decks: &mut Vec<DeckSummary>) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
+    let depth = folder
+        .strip_prefix(root)
+        .map_or(0, |relative| relative.components().count());
     for entry in entries.flatten() {
         let path = entry.path();
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        if hidden {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if hidden || kind.is_symlink() {
             continue;
         }
-        if path.is_dir() {
-            collect_decks(root, &path, decks);
+        if kind.is_dir() {
+            if depth < 6 {
+                collect_decks(root, &path, decks);
+            }
         } else if is_deck_file(&path.to_string_lossy())
             && let Ok(relative) = path.strip_prefix(root)
         {
@@ -3749,7 +3918,8 @@ fn deck_file_name(path: &Path) -> Option<String> {
         .take(8)
         .map_while(std::result::Result::ok)
         .find_map(|line| {
-            line.strip_prefix("NAME:")
+            line.trim_start_matches('\u{feff}')
+                .strip_prefix("NAME:")
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty())
         })
@@ -3889,6 +4059,24 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
         move_pictures_out(connection)?;
         if !fell_back {
             remove_left_behind(connection, &file, setting(PICTURES_LEFT_BEHIND)?)?;
+        }
+        // A catalogue moved: the copy left behind goes, once this one is in use.
+        if let Some(old) = setting(CATALOGUE_LEFT_BEHIND)?.map(PathBuf::from) {
+            let own = directory.join("catalogue.sqlite3");
+            let removed = same_path(&old, &own)
+                || [
+                    old.clone(),
+                    PathBuf::from(format!("{}-wal", old.display())),
+                    PathBuf::from(format!("{}-shm", old.display())),
+                ]
+                .iter()
+                .all(|path| !path.exists() || fs::remove_file(path).is_ok());
+            if removed {
+                connection.execute(
+                    "DELETE FROM settings WHERE key = ?",
+                    [CATALOGUE_LEFT_BEHIND],
+                )?;
+            }
         }
         chosen.insert(directory.to_owned(), PictureChoice { file, opened: true });
     }

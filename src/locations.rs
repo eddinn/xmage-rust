@@ -343,7 +343,13 @@ impl Moves {
                         to.display()
                     )));
                 }
-                std::fs::remove_file(from)?;
+                // The original stays until the copy is in place; if it can't go (held open),
+                // the copy goes instead and nothing has moved.
+                if let Err(error) = std::fs::remove_file(from) {
+                    let _ = std::fs::remove_file(to);
+                    return Err(anyhow::Error::from(error)
+                        .context(format!("removing {} after copying it", from.display())));
+                }
             }
             Err(error) => {
                 return Err(anyhow::Error::from(error).context(format!(
@@ -377,11 +383,19 @@ impl Moves {
         Ok(())
     }
 
-    /// Puts every file moved so far back where it was.
+    /// Puts every file moved so far back where it was, across drives through a `.part`
+    /// file so a failed copy never leaves a cut-off original.
     fn undo(self) {
         for (from, to) in self.0.into_iter().rev() {
-            if std::fs::rename(&to, &from).is_err() && std::fs::copy(&to, &from).is_ok() {
+            if std::fs::rename(&to, &from).is_ok() {
+                continue;
+            }
+            let part = PathBuf::from(format!("{}.part", from.display()));
+            let copied = std::fs::copy(&to, &part).is_ok() && std::fs::rename(&part, &from).is_ok();
+            if copied {
                 let _ = std::fs::remove_file(&to);
+            } else {
+                let _ = std::fs::remove_file(&part);
             }
         }
     }
@@ -395,9 +409,80 @@ fn settle_database(file: &Path) -> Result<()> {
     }
     let connection = rusqlite::Connection::open(file)?;
     connection.busy_timeout(std::time::Duration::from_secs(2))?;
+    let in_use = || format!("{} is in use; close the other client first", file.display());
     connection
-        .execute_batch("BEGIN IMMEDIATE; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);")
-        .with_context(|| format!("{} is in use; close the other client first", file.display()))?;
+        .execute_batch("BEGIN IMMEDIATE; COMMIT;")
+        .with_context(in_use)?;
+    // The checkpoint answers whether it was held up (a reader) and how much of the log it
+    // folded in; anything short of all of it stops the move, as the log is left behind.
+    let (busy, log, folded): (i64, i64, i64) = connection
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .with_context(in_use)?;
+    anyhow::ensure!(busy == 0 && log <= folded, "{}", in_use());
+    Ok(())
+}
+
+/// Moves a folder's contents into another, all or nothing; the emptied folder goes.
+pub fn move_contents(from: &Path, to: &Path) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    let mut moves = Moves::default();
+    if let Err(error) = moves.folder(from, to) {
+        moves.undo();
+        return Err(error);
+    }
+    remove_empty(from);
+    Ok(())
+}
+
+/// Removes a folder and the folders inside it while they are empty.
+fn remove_empty(folder: &Path) {
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                remove_empty(&entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(folder);
+}
+
+/// Points the pointer file in the home folder at another catalogue folder; false when there
+/// is no pointer file (`--data-dir` keeping everything in one folder).
+pub fn point_to(catalogue: &Path) -> Result<bool> {
+    let Some(home) = home() else {
+        return Ok(false);
+    };
+    if pointer_in(home).is_none() {
+        return Ok(false);
+    }
+    let kept = match catalogue.strip_prefix(home) {
+        Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
+        _ => catalogue.display().to_string(),
+    };
+    let text = serde_json::to_string_pretty(&Pointer { catalogue: kept })?;
+    std::fs::write(home.join(POINTER), text + "\n")
+        .with_context(|| format!("writing {}", home.join(POINTER).display()))?;
+    Ok(true)
+}
+
+/// Opens a folder in the system's file manager.
+pub fn open_folder(folder: &Path) -> Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(folder)
+        .spawn()
+        .with_context(|| format!("opening {}", folder.display()))?;
     Ok(())
 }
 
@@ -433,7 +518,7 @@ pub fn move_one_folder(old: &Path, layout: &Layout) -> Result<()> {
     match moved {
         Ok(()) => {
             // Emptied folders go; one still holding anything else stays.
-            let _ = std::fs::remove_dir(old.join(crate::draft_log::FOLDER));
+            remove_empty(&old.join(crate::draft_log::FOLDER));
             let _ = std::fs::remove_dir(old);
             Ok(())
         }

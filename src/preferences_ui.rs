@@ -36,6 +36,14 @@ pub enum Change {
     ClearPictureCache,
     /// Keep the downloaded pictures in this folder from the next start.
     PictureFolder(PathBuf),
+    /// Keep the catalogue in this folder from the next start.
+    CatalogueFolder(PathBuf),
+    /// Use this folder for decks, draft logs or replays as it is.
+    FolderUse(crate::locations::Place, PathBuf),
+    /// Move the files of decks, draft logs or replays into this folder and use it.
+    FolderMove(crate::locations::Place, PathBuf),
+    /// Show a folder in the system's file manager.
+    OpenFolder(PathBuf),
     /// Set the system to open xmage: invite links with this client.
     RegisterInvites,
     /// Whether to ask GitHub for a newer version at start.
@@ -64,11 +72,8 @@ pub struct Current<'a> {
     pub picture_cache_size: Option<u64>,
     /// Whether the downloaded pictures are being removed.
     pub clearing_pictures: bool,
-    /// The file downloaded pictures are kept in now, and the folder chosen for them from the
-    /// next start when it differs; once measured.
-    pub picture_place: Option<(PathBuf, Option<PathBuf>)>,
-    /// Whether the downloaded pictures are being copied to another folder.
-    pub moving_pictures: bool,
+    /// The folders as they are now, once measured.
+    pub folders: Option<crate::folders_ui::FoldersNow>,
     /// Where draft logs go, when the data folder is known.
     pub draft_logs: Option<PathBuf>,
 }
@@ -80,6 +85,7 @@ enum Tab {
     Game,
     Keys,
     Sounds,
+    Folders,
 }
 
 /// Waiting for the key to bind to a command.
@@ -95,8 +101,7 @@ pub struct PreferencesScreen {
     capture: Option<Capture>,
     notice: Option<String>,
     folder: Option<Pending>,
-    /// The folder picker for downloaded pictures, while it is open.
-    picture_folder: Option<Pending>,
+    folders: crate::folders_ui::FoldersState,
 }
 
 /// Interface sizes offered as steps, as percentages.
@@ -116,6 +121,7 @@ impl PreferencesScreen {
                 (Tab::Game, "Game"),
                 (Tab::Keys, "Keys"),
                 (Tab::Sounds, "Sounds"),
+                (Tab::Folders, "Folders"),
             ] {
                 if ui.selectable_label(self.tab == tab, label).clicked() {
                     self.tab = tab;
@@ -136,7 +142,7 @@ impl PreferencesScreen {
                         current.picture_language,
                         current.catalogue_address,
                     ))
-                    .or(picture_cache(ui, &mut self.picture_folder, &current))
+                    .or(picture_cache(ui, &current))
             }
             Tab::Game => {
                 let mut game = current.game;
@@ -262,6 +268,9 @@ impl PreferencesScreen {
             }
             Tab::Keys => self.keys(ui, current.keymap),
             Tab::Sounds => self.sounds(ui, current.sounds),
+            Tab::Folders => {
+                crate::folders_ui::show(ui, &mut self.folders, current.folders.as_ref())
+            }
         }
     }
 
@@ -548,11 +557,7 @@ fn size_text(bytes: u64) -> String {
 }
 
 /// How much disk downloaded pictures may take, how much they take, and a button to remove them.
-fn picture_cache(
-    ui: &mut egui::Ui,
-    picker: &mut Option<Pending>,
-    current: &Current<'_>,
-) -> Option<Change> {
+fn picture_cache(ui: &mut egui::Ui, current: &Current<'_>) -> Option<Change> {
     let (limit, size, clearing) = (
         current.picture_cache_limit,
         current.picture_cache_size,
@@ -560,57 +565,6 @@ fn picture_cache(
     );
     let mut change = None;
     ui.add_space(4.0);
-    // Where they are kept: beside the catalogue unless another folder is chosen, such as a
-    // drive with more room.
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Pictures are kept in");
-        match &current.picture_place {
-            Some((file, _)) => {
-                let folder = file.parent().unwrap_or(file);
-                ui.label(RichText::new(folder.display().to_string()).monospace());
-            }
-            None => {
-                ui.weak("…");
-            }
-        }
-        if current.moving_pictures {
-            ui.spinner();
-            ui.label("Copying…");
-        } else if ui
-            .add_enabled(picker.is_none(), egui::Button::new("Choose folder…"))
-            .on_hover_text(
-                "The pictures are copied there, and kept there from the next start of the \
-                 client; the copy here is removed then. Your decks, settings and the pictures \
-                 you saved by hand stay with the catalogue. Choose a folder on this computer: \
-                 the file can be damaged on a network share.",
-            )
-            .clicked()
-        {
-            *picker = Some(native_file::folder(
-                ui.ctx(),
-                "Choose a folder for downloaded card pictures",
-            ));
-        }
-    });
-    if let Some((_, Some(next))) = &current.picture_place {
-        ui.colored_label(
-            theme::palette().accent,
-            format!(
-                "From the next start: {}. Restart the client to use them there.",
-                next.display()
-            ),
-        );
-    }
-    if let Some(pending) = picker {
-        match pending.answer() {
-            Answer::Waiting => {}
-            Answer::Cancelled => *picker = None,
-            Answer::Chosen(folder) => {
-                *picker = None;
-                change = Some(Change::PictureFolder(folder));
-            }
-        }
-    }
     ui.horizontal(|ui| {
         ui.label("Keep downloaded pictures up to");
         let label = |megabytes: u32| {

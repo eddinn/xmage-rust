@@ -284,6 +284,8 @@ enum Completed {
     PicturesCleared(u64, bool),
     /// The pictures were copied to this file, kept there from the next start.
     PicturesMoved(PathBuf),
+    /// The catalogue was copied to this file, used from the next start.
+    CatalogueMoved(PathBuf),
 }
 
 struct Job {
@@ -353,8 +355,8 @@ struct Viewer {
     /// How many bytes downloaded pictures take, measured when Preferences shows and again
     /// after they change there.
     picture_cache_size: Option<u64>,
-    /// Where the pictures are kept and where from the next start, measured with their size.
-    picture_place: Option<(PathBuf, Option<PathBuf>)>,
+    /// Every folder as it is now, measured with the pictures' size.
+    folders_now: Option<crate::folders_ui::FoldersNow>,
     download_dialog: Option<DownloadDialog>,
     download: Option<Download>,
 }
@@ -457,7 +459,7 @@ impl Viewer {
             picture_language,
             picture_cache_limit,
             focused: true,
-            picture_place: None,
+            folders_now: None,
             invites: None,
             update_check,
             update_answer: None,
@@ -519,6 +521,28 @@ impl Viewer {
                     })
                 }
             }
+            Change::CatalogueFolder(folder) => {
+                if self.job.is_some() || self.download.is_some() {
+                    Err(anyhow::anyhow!(
+                        "wait for the catalogue and any picture download to finish first"
+                    ))
+                } else {
+                    self.start_job(context, "Copying the catalogue", move |store| {
+                        store.move_catalogue(&folder).map(Completed::CatalogueMoved)
+                    })
+                }
+            }
+            Change::FolderUse(place, folder) => std::fs::create_dir_all(&folder)
+                .map_err(anyhow::Error::from)
+                .and_then(|()| self.store.set_folder(place, &folder))
+                .map(|()| self.folder_changed(place, &folder, "Now using")),
+            Change::FolderMove(place, folder) => self
+                .store
+                .folder(place)
+                .and_then(|old| crate::locations::move_contents(&old, &folder))
+                .and_then(|()| self.store.set_folder(place, &folder))
+                .map(|()| self.folder_changed(place, &folder, "Moved to")),
+            Change::OpenFolder(folder) => crate::locations::open_folder(&folder),
             Change::ClearPictureCache => {
                 if self.job.is_some() {
                     Err(anyhow::anyhow!(
@@ -561,6 +585,49 @@ impl Viewer {
         if let Err(error) = saved {
             self.report(error);
         }
+    }
+
+    /// Every folder as it is now, for Preferences → Folders.
+    fn measure_folders(&self) -> Result<crate::folders_ui::FoldersNow> {
+        use crate::locations::Place;
+        let catalogue = self.store.catalogue_file()?;
+        let catalogue_folder = catalogue
+            .parent()
+            .map_or(catalogue.clone(), std::path::Path::to_path_buf);
+        let next_catalogue = crate::locations::home()
+            .and_then(crate::locations::pointer_in)
+            .filter(|pointed| pointed != &catalogue_folder);
+        Ok(crate::folders_ui::FoldersNow {
+            catalogue: catalogue_folder,
+            places: Place::ALL
+                .into_iter()
+                .filter_map(|place| Some((place, self.store.folder(place).ok()?)))
+                .collect(),
+            next_pictures: self.store.next_picture_folder().ok().flatten(),
+            next_catalogue,
+            busy: false,
+        })
+    }
+
+    /// After a folder changed: noted for the run, the lists that read it refreshed.
+    fn folder_changed(
+        &mut self,
+        place: crate::locations::Place,
+        folder: &std::path::Path,
+        done: &str,
+    ) {
+        crate::locations::remember(place, folder);
+        if place == crate::locations::Place::Decks
+            && let Err(error) = self.deck_editor.reload_decks(&self.store)
+        {
+            self.report(error);
+            return;
+        }
+        self.picture_cache_size = None;
+        self.notice = Some((
+            format!("{done} {}.", folder.display()),
+            theme::palette().accent,
+        ));
     }
 
     fn report(&mut self, error: anyhow::Error) {
@@ -799,6 +866,17 @@ impl Viewer {
                 }
                 self.notice = Some((
                     "Image saved on this device.".into(),
+                    theme::palette().accent,
+                ));
+            }
+            Completed::CatalogueMoved(file) => {
+                self.picture_cache_size = None;
+                self.notice = Some((
+                    format!(
+                        "Catalogue copied to {}. Restart the client to use it there; the copy \
+                         in use now is removed then.",
+                        file.display()
+                    ),
                     theme::palette().accent,
                 ));
             }
@@ -1809,11 +1887,7 @@ impl eframe::App for Viewer {
             self.picture_cache_size = None;
         } else if self.picture_cache_size.is_none() && self.job.is_none() {
             self.picture_cache_size = self.store.picture_cache_bytes().ok();
-            self.picture_place = self
-                .store
-                .pictures_file()
-                .ok()
-                .map(|file| (file, self.store.next_picture_folder().ok().flatten()));
+            self.folders_now = self.measure_folders().ok();
         }
         // A game keeps the dark table and its controls in either theme.
         let game = self.screen == Screen::Lobby && self.lobby.in_game();
@@ -1856,11 +1930,13 @@ impl eframe::App for Viewer {
                                     picture_cache_limit: self.picture_cache_limit,
                                     update_check: self.update_check,
                                     picture_cache_size: self.picture_cache_size,
-                                    picture_place: self.picture_place.clone(),
-                                    moving_pictures: self
-                                        .job
-                                        .as_ref()
-                                        .is_some_and(|job| job.label == "Copying pictures"),
+                                    folders: self.folders_now.clone().map(|mut now| {
+                                        now.busy = self
+                                            .job
+                                            .as_ref()
+                                            .is_some_and(|job| job.label.starts_with("Copying"));
+                                        now
+                                    }),
                                     clearing_pictures: self.job.as_ref().is_some_and(|job| {
                                         job.label == "Removing downloaded pictures"
                                     }),
