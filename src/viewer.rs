@@ -7,6 +7,7 @@ use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
 use image::RgbaImage;
 
 use crate::card_images::CardImages;
+use crate::card_search::{CardRow, CardSearch};
 use crate::catalogue::{self, Face, KindFilter, PictureSource, Printing, SearchFilter, Store};
 use crate::deck::Zone;
 use crate::deck_editor::Editor;
@@ -93,6 +94,8 @@ fn run(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<()> {
 
 struct Selected {
     printing: Printing,
+    /// Every printing of the card, newest first, to choose one in the details.
+    printings: Vec<Printing>,
     faces: Vec<Face>,
     face_index: usize,
     texture: Option<TextureHandle>,
@@ -137,7 +140,9 @@ struct Viewer {
     sets: Vec<(String, String)>,
     page: usize,
     has_next: bool,
-    results: Vec<Printing>,
+    /// The search's page: one row per card, with the printing it shows.
+    results: Vec<CardRow>,
+    card_search: CardSearch,
     selected: Option<Selected>,
     image_url: String,
     notice: Option<(String, Color32)>,
@@ -163,7 +168,8 @@ struct Viewer {
 impl Viewer {
     fn new(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<Self> {
         let count = store.count()?;
-        let (results, has_next) = store.search("", &SearchFilter::default(), 0)?;
+        let mut card_search = CardSearch::default();
+        let (results, has_next) = card_search.search(&store, "", &SearchFilter::default(), 0)?;
         let filters_ready = store.has_card_rules()?;
         let sets = store.sets_newest_first()?;
         let deck_editor = Editor::new(&store)?;
@@ -206,6 +212,7 @@ impl Viewer {
             page: 0,
             has_next,
             results,
+            card_search,
             selected: None,
             image_url: String::new(),
             notice: None,
@@ -268,12 +275,15 @@ impl Viewer {
     }
 
     fn refresh_search(&mut self) -> Result<()> {
-        (self.results, self.has_next) = self.store.search(&self.query, &self.filter, self.page)?;
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|card| !self.results.contains(&card.printing))
-        {
+        (self.results, self.has_next) =
+            self.card_search
+                .search(&self.store, &self.query, &self.filter, self.page)?;
+        // The card stays chosen while it is in the results, whichever printing shows.
+        if self.selected.as_ref().is_some_and(|card| {
+            !self.results.iter().any(|row| {
+                row.printing.name == card.printing.name && row.printing.token == card.printing.token
+            })
+        }) {
             self.selected = None;
             self.image_url.clear();
         }
@@ -290,8 +300,18 @@ impl Viewer {
         }
         let faces = self.store.faces(&printing.id)?;
         let image = self.store.image(&printing.id, 0);
+        // Another printing of the same card keeps the list; a new card reads its own.
+        let printings = match self.selected.take() {
+            Some(card)
+                if card.printing.name == printing.name && card.printing.token == printing.token =>
+            {
+                card.printings
+            }
+            _ => self.store.printings_named(&printing.name, printing.token)?,
+        };
         self.selected = Some(Selected {
             printing,
+            printings,
             faces,
             face_index: 0,
             texture: None,
@@ -436,6 +456,7 @@ impl Viewer {
         self.job = None;
         match result? {
             Completed::Synced(imported, hosted) => {
+                self.card_search.reset();
                 self.images.icons.retry_missing();
                 self.count = self.store.count()?;
                 self.filters_ready = self.store.has_card_rules()?;
@@ -721,14 +742,19 @@ impl Viewer {
                 egui::ScrollArea::vertical()
                     .id_salt(("printings", &self.query, self.page, &self.filter))
                     .show(ui, |ui| {
-                        for printing in &self.results {
-                            let selected = self
-                                .selected
-                                .as_ref()
-                                .is_some_and(|card| card.printing.id == printing.id);
+                        for result in &self.results {
+                            let printing = &result.printing;
+                            let selected = self.selected.as_ref().is_some_and(|card| {
+                                card.printing.name == printing.name
+                                    && card.printing.token == printing.token
+                            });
                             let kind = if printing.token { " · Token" } else { "" };
+                            let others = match result.printings {
+                                0 | 1 => String::new(),
+                                count => format!(" · {count} printings"),
+                            };
                             let row = format!(
-                                "{}\n{} · #{}{kind}",
+                                "{}\n{} · #{}{kind}{others}",
                                 printing.name,
                                 printing.set_code.to_uppercase(),
                                 printing.number
@@ -830,7 +856,8 @@ impl Viewer {
         let mut chosen = None;
         for row in self.results.chunks(columns) {
             ui.horizontal(|ui| {
-                for printing in row {
+                for result in row {
+                    let printing = &result.printing;
                     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
                     crate::board::printing_picture(
                         ui,
@@ -839,10 +866,9 @@ impl Viewer {
                         (&printing.set_code, &printing.number, printing.token),
                         &mut self.images,
                     );
-                    let selected = self
-                        .selected
-                        .as_ref()
-                        .is_some_and(|card| card.printing.id == printing.id);
+                    let selected = self.selected.as_ref().is_some_and(|card| {
+                        card.printing.name == printing.name && card.printing.token == printing.token
+                    });
                     if selected || response.hovered() {
                         ui.painter().rect_stroke(
                             rect.expand(2.0),
@@ -928,6 +954,41 @@ impl Viewer {
                 .color(theme::palette().muted),
             );
         });
+        // Every printing of the card, as one row stands for them all in the results.
+        let mut chosen_printing = None;
+        if card.printings.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} printings", card.printings.len()))
+                        .color(theme::palette().muted),
+                );
+                egui::ComboBox::from_id_salt("card-printing")
+                    .selected_text(format!(
+                        "{} ({}) #{}",
+                        card.printing.set_name,
+                        card.printing.set_code.to_uppercase(),
+                        card.printing.number
+                    ))
+                    .width(320.0)
+                    .height(360.0)
+                    .show_ui(ui, |ui| {
+                        for printing in &card.printings {
+                            let label = format!(
+                                "{} ({}) #{}",
+                                printing.set_name,
+                                printing.set_code.to_uppercase(),
+                                printing.number
+                            );
+                            if ui
+                                .selectable_label(printing.id == card.printing.id, label)
+                                .clicked()
+                            {
+                                chosen_printing = Some(printing.clone());
+                            }
+                        }
+                    });
+            });
+        }
         let mut new_face = card.face_index;
         if card.faces.len() > 1 {
             ui.add_space(5.0);
@@ -983,7 +1044,11 @@ impl Viewer {
             });
         });
 
-        if new_face != card.face_index {
+        if let Some(printing) = chosen_printing {
+            if let Err(error) = self.select(context, printing) {
+                self.report(error);
+            }
+        } else if new_face != card.face_index {
             if let Err(error) = self.show_face(context, new_face) {
                 self.report(error);
             }

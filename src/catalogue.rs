@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Cursor, Read};
@@ -1175,6 +1175,9 @@ impl Store {
         Ok(usize::try_from(count)?)
     }
 
+    /// Printings whose search text holds every typed word, as the catalogue first searched;
+    /// the catalogue now searches by card (`card_search`), and tests use this to find printings.
+    #[cfg(test)]
     pub fn search(
         &self,
         query: &str,
@@ -1184,63 +1187,14 @@ impl Store {
         let mut sql = String::from(
             "SELECT id, name, set_code, set_name, number, token FROM printings WHERE 1 = 1",
         );
-        match filter.kind {
-            KindFilter::All => {}
-            KindFilter::Cards => sql.push_str(" AND token = 0"),
-            KindFilter::Tokens => sql.push_str(" AND token = 1"),
-        }
         let mut terms = Vec::new();
         for term in query.split_whitespace() {
             sql.push_str(" AND instr(search_text, ?) > 0");
             terms.push(term.to_lowercase());
         }
-        // Each group as "(this OR that)"; values bound in order.
-        let group = |sql: &mut String, parts: Vec<String>| {
-            if !parts.is_empty() {
-                sql.push_str(&format!(" AND ({})", parts.join(" OR ")));
-            }
-        };
-        let mut colours = Vec::new();
-        for letter in filter.colours.chars() {
-            if letter == 'C' {
-                colours.push("colors = ''".to_owned());
-            } else {
-                colours.push("instr(colors, ?) > 0".to_owned());
-                terms.push(letter.to_string());
-            }
-        }
-        group(&mut sql, colours);
-        let mut types = Vec::new();
-        for kind in &filter.types {
-            types.push("instr(type_line, ?) > 0".to_owned());
-            terms.push((*kind).to_owned());
-        }
-        group(&mut sql, types);
-        let mut rarities = Vec::new();
-        for rarity in &filter.rarities {
-            rarities.push("rarity = ?".to_owned());
-            terms.push((*rarity).to_owned());
-        }
-        group(&mut sql, rarities);
-        let mut values = Vec::new();
-        for value in &filter.mana_values {
-            if *value >= 7 {
-                values.push("mana_value >= 7".to_owned());
-            } else {
-                values.push("CAST(mana_value AS INTEGER) = ?".to_owned());
-                terms.push(value.to_string());
-            }
-        }
-        group(&mut sql, values);
-        if let Some(format) = filter.format {
-            // Rules are kept under XMage's name: the whole name, or a two-faced card's front.
-            sql.push_str(
-                " AND EXISTS (SELECT 1 FROM card_rules WHERE card_rules.name IN (printings.name,
-                     substr(printings.name, 1, instr(printings.name || ' // ', ' // ') - 1))
-                     AND json_extract(card_rules.rules, ?) IN ('legal', 'restricted'))",
-            );
-            terms.push(format!("$.legal.{format}"));
-        }
+        let (conditions, values) = filter_conditions(filter, false);
+        sql.push_str(&conditions);
+        terms.extend(values);
         if let Some(set) = &filter.set {
             sql.push_str(" AND set_code = ?");
             terms.push(set.to_lowercase());
@@ -2527,6 +2481,194 @@ fn picture_link(
             .get(key)
             .map(|(set, number, face)| (set.as_str(), number.as_str(), *face))
     })
+}
+
+/// The filter's conditions on `printings` (kind, colours, types, rarities, mana values,
+/// format and, with `with_set`, the set) as SQL to follow a WHERE clause, and their values.
+fn filter_conditions(filter: &SearchFilter, with_set: bool) -> (String, Vec<String>) {
+    let mut sql = String::new();
+    let mut terms = Vec::new();
+    match filter.kind {
+        KindFilter::All => {}
+        KindFilter::Cards => sql.push_str(" AND token = 0"),
+        KindFilter::Tokens => sql.push_str(" AND token = 1"),
+    }
+    let group = |sql: &mut String, parts: Vec<String>| {
+        if !parts.is_empty() {
+            sql.push_str(&format!(" AND ({})", parts.join(" OR ")));
+        }
+    };
+    let mut colours = Vec::new();
+    for letter in filter.colours.chars() {
+        if letter == 'C' {
+            colours.push("colors = ''".to_owned());
+        } else {
+            colours.push("instr(colors, ?) > 0".to_owned());
+            terms.push(letter.to_string());
+        }
+    }
+    group(&mut sql, colours);
+    let mut types = Vec::new();
+    for kind in &filter.types {
+        types.push("instr(type_line, ?) > 0".to_owned());
+        terms.push((*kind).to_owned());
+    }
+    group(&mut sql, types);
+    let mut rarities = Vec::new();
+    for rarity in &filter.rarities {
+        rarities.push("rarity = ?".to_owned());
+        terms.push((*rarity).to_owned());
+    }
+    group(&mut sql, rarities);
+    let mut values = Vec::new();
+    for value in &filter.mana_values {
+        if *value >= 7 {
+            values.push("mana_value >= 7".to_owned());
+        } else {
+            values.push("CAST(mana_value AS INTEGER) = ?".to_owned());
+            terms.push(value.to_string());
+        }
+    }
+    group(&mut sql, values);
+    if let Some(format) = filter.format {
+        // Rules are kept under XMage's name: the whole name, or a two-faced card's front.
+        sql.push_str(
+            " AND EXISTS (SELECT 1 FROM card_rules WHERE card_rules.name IN (printings.name,
+                 substr(printings.name, 1, instr(printings.name || ' // ', ' // ') - 1))
+                 AND json_extract(card_rules.rules, ?) IN ('legal', 'restricted'))",
+        );
+        terms.push(format!("$.legal.{format}"));
+    }
+    if with_set && let Some(set) = &filter.set {
+        sql.push_str(" AND set_code = ?");
+        terms.push(set.to_lowercase());
+    }
+    (sql, terms)
+}
+
+/// A card in the catalogue for the card search: its name, whether it is a token, a type line,
+/// the codes and names of the sets it is in, and how many printings it has.
+pub struct CardName {
+    pub name: String,
+    pub token: bool,
+    pub type_line: String,
+    pub sets: String,
+    pub printings: usize,
+}
+
+impl Store {
+    /// Every card and token name once, for the card search's index.
+    pub fn card_name_index(&self) -> Result<Vec<CardName>> {
+        let mut statement = self.0.prepare(
+            "SELECT name, token, max(type_line), group_concat(DISTINCT set_code),
+                 group_concat(DISTINCT set_name), count(*)
+             FROM printings GROUP BY name, token",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let codes: Option<String> = row.get(3)?;
+            let names: Option<String> = row.get(4)?;
+            let count: i64 = row.get(5)?;
+            Ok(CardName {
+                name: row.get(0)?,
+                token: row.get(1)?,
+                type_line: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                sets: format!(
+                    "{} {}",
+                    codes.unwrap_or_default().replace(',', " "),
+                    names.unwrap_or_default().replace(',', " ")
+                ),
+                printings: usize::try_from(count).unwrap_or(0),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The names (with whether each is a token) of the printings the filter lets through, with
+    /// the lowest collector number among them for browsing a set in order. None when the filter
+    /// lets everything through.
+    pub fn names_for_filter(
+        &self,
+        filter: &SearchFilter,
+    ) -> Result<Option<HashMap<(String, bool), i64>>> {
+        if !filter.narrows() && filter.kind == KindFilter::All {
+            return Ok(None);
+        }
+        let (conditions, terms) = filter_conditions(filter, true);
+        let sql = format!(
+            "SELECT name, token, min(CAST(number AS INTEGER)) FROM printings WHERE 1 = 1{conditions}
+             GROUP BY name, token"
+        );
+        let mut statement = self.0.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(terms.iter()), |row| {
+            Ok((
+                (row.get(0)?, row.get(1)?),
+                row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
+        })?;
+        Ok(Some(rows.collect::<rusqlite::Result<_>>()?))
+    }
+
+    /// The printing a search row shows for a card: one in the chosen set when browsing a set,
+    /// otherwise the one a deck gets, the newest core set or expansion first.
+    pub fn row_printing(
+        &self,
+        name: &str,
+        token: bool,
+        set: Option<&str>,
+    ) -> Result<Option<Printing>> {
+        let row = |row: &rusqlite::Row<'_>| {
+            Ok(Printing {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                set_code: row.get(2)?,
+                set_name: row.get(3)?,
+                number: row.get(4)?,
+                token: row.get(5)?,
+            })
+        };
+        let found = match set {
+            Some(set) => self
+                .0
+                .prepare_cached(
+                    "SELECT id, name, set_code, set_name, number, token FROM printings
+                     WHERE name = ?1 COLLATE NOCASE AND name = ?1 AND token = ?2 AND set_code = ?3
+                     ORDER BY CAST(number AS INTEGER), number LIMIT 1",
+                )?
+                .query_row(params![name, token, set.to_lowercase()], row)
+                .optional()?,
+            None => self
+                .0
+                .prepare_cached(
+                    "SELECT id, name, set_code, set_name, number, token FROM printings
+                     WHERE name = ?1 COLLATE NOCASE AND name = ?1 AND token = ?2
+                     ORDER BY preference DESC, released DESC, set_code,
+                         CAST(number AS INTEGER), number LIMIT 1",
+                )?
+                .query_row(params![name, token], row)
+                .optional()?,
+        };
+        Ok(found)
+    }
+
+    /// Every printing of a card, newest first, for choosing one in the card's details.
+    pub fn printings_named(&self, name: &str, token: bool) -> Result<Vec<Printing>> {
+        let mut statement = self.0.prepare_cached(
+            "SELECT id, name, set_code, set_name, number, token FROM printings
+             WHERE name = ?1 COLLATE NOCASE AND name = ?1 AND token = ?2
+             ORDER BY released DESC, set_code, CAST(number AS INTEGER), number",
+        )?;
+        let rows = statement.query_map(params![name, token], |row| {
+            Ok(Printing {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                set_code: row.get(2)?,
+                set_name: row.get(3)?,
+                number: row.get(4)?,
+                token: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 /// Adds the columns a table lacks, for catalogues made by earlier versions.

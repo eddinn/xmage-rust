@@ -5,6 +5,7 @@
 mod autopay;
 mod board;
 mod card_images;
+mod card_search;
 mod catalogue;
 mod client;
 mod deck;
