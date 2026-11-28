@@ -167,6 +167,14 @@ pub struct MatchPanel {
     recap: Option<(crate::recap::Recap, std::time::Instant)>,
     /// Who holds priority and since when, for the waiting clock.
     waiting_for: Option<(String, std::time::Instant)>,
+    /// Whether the side panel shows your library (the deck tracker) instead of chat or log.
+    library_open: bool,
+    /// Your deck's cards' type lines by name, read from the catalogue once.
+    library_types: Option<HashMap<String, String>>,
+    /// Passing by yourself when nothing can be played (smart stops), and the prompt it last
+    /// answered, so each is answered once.
+    smart_stops: bool,
+    smart_passed: Option<i64>,
 }
 
 /// How long the recap shows and new permanents glow.
@@ -180,6 +188,8 @@ pub struct MatchSession<'a> {
     pub keymap: &'a Keymap,
     /// Tap lands for every payment they can make, as MTG Arena does, without Auto-pay.
     pub auto_tap: bool,
+    /// Pass by yourself at a stop where nothing can be played, as MTG Arena does.
+    pub smart_stops: bool,
 }
 
 /// A player action that turns a mode on or off.
@@ -324,6 +334,10 @@ impl MatchPanel {
             my_turn: false,
             recap: None,
             waiting_for: None,
+            library_open: false,
+            library_types: None,
+            smart_stops: false,
+            smart_passed: None,
         }
     }
 
@@ -657,8 +671,10 @@ impl MatchPanel {
             full_control,
             keymap,
             auto_tap,
+            smart_stops,
         } = session;
         self.auto_tap = auto_tap;
+        self.smart_stops = smart_stops;
         self.preferences = preferences;
         self.full_control = full_control;
         if self.keymap != *keymap {
@@ -728,6 +744,16 @@ impl MatchPanel {
             self.show_rewind(ui, index, store, images);
         } else if let Some(view) = self.view.clone() {
             self.show_game(ui, &view, busy, &mut action, store, images);
+            if action.is_none()
+                && !busy
+                && let Some(prompt) = self.smart_pass()
+            {
+                self.smart_passed = Some(prompt);
+                action = Some(MatchAction::Answer {
+                    message_id: prompt,
+                    answer: Answer::Boolean(false),
+                });
+            }
         } else {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1611,6 +1637,158 @@ impl MatchPanel {
         }
     }
 
+    /// Smart stops, as XMage Nexus and MTG Arena have them: the priority prompt to pass by
+    /// yourself, when the setting is on and the server offers nothing to play but tapping
+    /// lands for mana (no spell, no land drop, no other ability). Each prompt once, never with
+    /// full control or while holding priority.
+    fn smart_pass(&self) -> Option<i64> {
+        if !self.smart_stops
+            || self.full_control
+            || self.holding
+            || self.ended
+            || self.rewind.is_some()
+            || self.watching()
+        {
+            return None;
+        }
+        let prompt = self.prompt.as_ref()?;
+        if self.smart_passed == Some(prompt.id) {
+            return None;
+        }
+        let GamePrompt::Select {
+            combat: None,
+            special: None,
+            ..
+        } = &prompt.kind
+        else {
+            return None;
+        };
+        let me = self.start.player?;
+        let lands: HashSet<Uuid> = prompt
+            .view
+            .players
+            .iter()
+            .filter(|player| player.id == me)
+            .flat_map(|player| player.battlefield.iter())
+            .filter(|card| card.is_land())
+            .map(|card| card.id)
+            .collect();
+        prompt
+            .view
+            .playable
+            .iter()
+            .all(|id| lands.contains(id))
+            .then_some(prompt.id)
+    }
+
+    /// The deck tracker: the cards of your deck not yet seen in your hand, on your battlefield,
+    /// in your graveyard, exile or command zone, by type, each with the odds of drawing it next.
+    /// Cards that left your library some other way still count, so it is a close guide.
+    fn show_library(&mut self, ui: &mut egui::Ui, store: &Store) {
+        let (Some(deck), Some(view), Some(me)) = (&self.deck, &self.view, self.start.player) else {
+            return;
+        };
+        let Some(mine) = view.players.iter().find(|player| player.id == me) else {
+            return;
+        };
+        let types = self.library_types.get_or_insert_with(|| {
+            deck.section(Zone::Main)
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    let (_, faces) = store
+                        .card_by_printing_full(&entry.set_code, &entry.number)
+                        .ok()
+                        .flatten()?;
+                    Some((
+                        entry.name.to_lowercase(),
+                        faces.first().map(|face| face.type_line.clone())?,
+                    ))
+                })
+                .collect()
+        });
+        let (counted, gone) = library_cards(deck, view, mine);
+        let left: Vec<(String, u64, String)> = counted
+            .into_iter()
+            .map(|(name, count)| {
+                let kind = types.get(&name.to_lowercase()).cloned().unwrap_or_default();
+                (name, count, kind)
+            })
+            .collect();
+        let library = mine.library_count.max(0) as u64;
+        let lands: u64 = left
+            .iter()
+            .filter(|(_, _, kind)| kind.contains("Land"))
+            .map(|(_, count, _)| count)
+            .sum();
+        ui.label(
+            RichText::new(format!(
+                "{library} cards in your library · about {lands} lands"
+            ))
+            .strong(),
+        );
+        let odds = |count: u64| {
+            if library == 0 {
+                String::new()
+            } else {
+                format!(
+                    "{:.0}%",
+                    (count.min(library) as f64 / library as f64) * 100.0
+                )
+            }
+        };
+        egui::ScrollArea::vertical()
+            .id_salt(("library", self.start.game))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (heading, wanted) in [
+                    ("Creatures", "Creature"),
+                    ("Lands", "Land"),
+                    ("Other spells", ""),
+                ] {
+                    let rows: Vec<&(String, u64, String)> = left
+                        .iter()
+                        .filter(|(_, _, kind)| match wanted {
+                            "" => !kind.contains("Creature") && !kind.contains("Land"),
+                            "Land" => kind.contains("Land") && !kind.contains("Creature"),
+                            _ => kind.contains(wanted),
+                        })
+                        .collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let count: u64 = rows.iter().map(|(_, count, _)| count).sum();
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("{} · {count}", heading.to_uppercase()))
+                            .small()
+                            .strong()
+                            .color(theme::MUTED),
+                    );
+                    egui::Grid::new(("library-rows", heading))
+                        .num_columns(3)
+                        .spacing([10.0, 2.0])
+                        .show(ui, |ui| {
+                            for (name, count, _) in rows {
+                                ui.label(format!("{count} ×"));
+                                ui.label(name);
+                                ui.label(RichText::new(odds(*count)).color(theme::MUTED))
+                                    .on_hover_text("The chance it is your next draw");
+                                ui.end_row();
+                            }
+                        });
+                }
+                if !gone.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("Drawn or played: {}", gone.join(", ")))
+                            .small()
+                            .color(theme::MUTED),
+                    );
+                }
+            });
+    }
+
     /// What happened since your last turn, over the top of the table for a while when your
     /// turn starts, as XMage Nexus shows it; × closes it, and the new permanents stop glowing.
     fn show_recap(&mut self, context: &egui::Context, table: egui::Rect) {
@@ -2276,29 +2454,54 @@ impl MatchPanel {
         images: &mut CardImages,
     ) {
         let chat = self.chat_enabled;
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.log_selected, false, "Chat");
-            ui.selectable_value(&mut self.log_selected, true, "Game log");
+        let tracker = self.deck.is_some() && !self.watching();
+        // The tabs, then Emotes, wrapping onto a second line when the column is narrow.
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(!self.log_selected && !self.library_open, "Chat")
+                .clicked()
+            {
+                self.log_selected = false;
+                self.library_open = false;
+            }
+            if ui
+                .selectable_label(self.log_selected && !self.library_open, "Game log")
+                .clicked()
+            {
+                self.log_selected = true;
+                self.library_open = false;
+            }
+            // XMage Nexus's deck tracker: what is left in your library, and the odds of drawing it.
+            if tracker
+                && ui
+                    .selectable_label(self.library_open, "Library")
+                    .on_hover_text("The cards left in your library and your odds of drawing each")
+                    .clicked()
+            {
+                self.library_open = true;
+            }
             // MTG Arena's emotes, sent as ordinary chat so every client shows them, and its
             // mute for this match.
             if chat {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        ui.menu_button("Emotes", |ui| {
-                            for phrase in EMOTES {
-                                if ui.button(phrase).clicked() {
-                                    *action = Some(MatchAction::Chat(phrase.to_owned()));
-                                    ui.close();
-                                }
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.menu_button("Emotes", |ui| {
+                        for phrase in EMOTES {
+                            if ui.button(phrase).clicked() {
+                                *action = Some(MatchAction::Chat(phrase.to_owned()));
+                                ui.close();
                             }
-                            ui.separator();
-                            ui.checkbox(&mut self.muted, "Mute opponents")
-                                .on_hover_text("Hide what the other players say in this match.");
-                        });
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut self.muted, "Mute opponents")
+                            .on_hover_text("Hide what the other players say in this match.");
                     });
                 });
             }
         });
+        if self.library_open && tracker {
+            self.show_library(ui, store);
+            return;
+        }
         // Without the match chat the game log still shows, as in a replay.
         if !self.chat_enabled && !self.log_selected {
             ui.weak("Match chat unavailable.");
@@ -3059,6 +3262,49 @@ struct BoardInteraction<'a> {
     request: Option<PlayerAction>,
     /// Permanents new since your last turn, glowing while the turn recap shows.
     fresh: HashSet<Uuid>,
+}
+
+/// The cards of your deck's main section still to draw, by name with how many, and the names
+/// all drawn or played: the deck less what is in your hand, on your battlefield, in your
+/// graveyard, exile and command zone (tokens aside).
+fn library_cards(
+    deck: &Deck,
+    view: &GameView,
+    mine: &GamePlayer,
+) -> (Vec<(String, u64)>, Vec<String>) {
+    let mut seen: HashMap<String, u64> = HashMap::new();
+    for card in view
+        .hand
+        .iter()
+        .chain(&mine.battlefield)
+        .chain(&mine.graveyard)
+        .chain(&mine.exile)
+        .chain(&mine.command)
+        .filter(|card| !card.token)
+    {
+        *seen.entry(card.name.to_lowercase()).or_default() += 1;
+    }
+    // By card, whatever the printing, in the deck's order.
+    let mut cards: Vec<(String, u64)> = Vec::new();
+    for entry in &deck.section(Zone::Main).entries {
+        match cards
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&entry.name))
+        {
+            Some((_, count)) => *count += u64::from(entry.quantity),
+            None => cards.push((entry.name.clone(), u64::from(entry.quantity))),
+        }
+    }
+    let mut left = Vec::new();
+    let mut gone = Vec::new();
+    for (name, quantity) in cards {
+        let used = seen.get(&name.to_lowercase()).copied().unwrap_or(0);
+        match quantity.saturating_sub(used) {
+            0 => gone.push(name),
+            remaining => left.push((name, remaining)),
+        }
+    }
+    (left, gone)
 }
 
 /// What the seat menus offer.
@@ -4826,6 +5072,92 @@ fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, elapsed: f64
 mod tests {
     use super::*;
     use crate::game::Choice;
+
+    #[test]
+    fn the_library_tracker_counts_and_smart_stops_pass_when_nothing_is_playable() {
+        let me = Uuid::from_u128(1);
+        let mut deck = Deck::new("Burn".into());
+        for (set, number, name, quantity) in [
+            ("M10", "146", "Lightning Bolt", 2),
+            ("M11", "149", "Lightning Bolt", 2),
+            ("M10", "230", "Mountain", 3),
+        ] {
+            deck.add_printing(
+                Zone::Main,
+                crate::deck::Entry {
+                    set_code: set.into(),
+                    number: number.into(),
+                    name: name.into(),
+                    quantity,
+                },
+            )
+            .unwrap();
+        }
+        let card = |id: u128, name: &str, types: &str| GameCard {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            types: types.into(),
+            ..GameCard::default()
+        };
+        let make = || GameView {
+            hand: vec![
+                card(13, "Lightning Bolt", "INSTANT"),
+                card(14, "Lightning Bolt", "INSTANT"),
+            ],
+            players: vec![GamePlayer {
+                id: me,
+                name: "You".into(),
+                battlefield: vec![card(10, "Mountain", "LAND"), card(11, "Mountain", "LAND")],
+                graveyard: vec![card(12, "Lightning Bolt", "INSTANT")],
+                ..GamePlayer::default()
+            }],
+            ..GameView::default()
+        };
+        let view = make();
+        let (left, gone) = library_cards(&deck, &view, &view.players[0]);
+        assert_eq!(
+            left,
+            [("Lightning Bolt".to_owned(), 1), ("Mountain".to_owned(), 1)],
+            "three Bolts seen across two printings"
+        );
+        assert!(gone.is_empty());
+        let mut all_seen = make();
+        all_seen.hand.push(card(15, "Lightning Bolt", "INSTANT"));
+        let (_, gone) = library_cards(&deck, &all_seen, &all_seen.players[0]);
+        assert_eq!(gone, ["Lightning Bolt"]);
+
+        let mut panel = MatchPanel::new(
+            StartedGame {
+                table: Uuid::nil(),
+                parent_table: None,
+                game: Uuid::from_u128(9),
+                player: Some(me),
+            },
+            "Duel".into(),
+            false,
+        );
+        let select = GamePrompt::Select {
+            message: "Play spells".into(),
+            combat: None,
+            special: None,
+        };
+        let with = |playable: &[u128]| {
+            let mut view = make();
+            view.playable = playable.iter().map(|id| Uuid::from_u128(*id)).collect();
+            Arc::new(view)
+        };
+        panel.prompt = Some(Prompt::new(5, select.clone(), with(&[10, 11])));
+        assert_eq!(panel.smart_pass(), None, "the setting is off");
+        panel.smart_stops = true;
+        assert_eq!(panel.smart_pass(), Some(5), "only lands to tap for mana");
+        panel.smart_passed = Some(5);
+        assert_eq!(panel.smart_pass(), None, "each prompt once");
+        panel.prompt = Some(Prompt::new(6, select.clone(), with(&[10, 13])));
+        assert_eq!(panel.smart_pass(), None, "a Bolt to cast");
+        panel.prompt = Some(Prompt::new(7, select, with(&[])));
+        panel.full_control = true;
+        assert_eq!(panel.smart_pass(), None, "full control stops everywhere");
+    }
 
     #[test]
     fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {

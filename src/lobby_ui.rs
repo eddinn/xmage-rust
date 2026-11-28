@@ -70,6 +70,8 @@ pub struct Lobby {
     auto_tap: bool,
     /// The chat filter's level, kept on this device as the stock client keeps it.
     profanity: crate::profanity::Level,
+    /// Passing by yourself when nothing can be played (setting "smart-stops").
+    smart_stops: bool,
     /// The deck Play vs computer uses, by id (setting "play-deck"); none for the deck open in
     /// Decks.
     play_deck: Option<String>,
@@ -667,6 +669,8 @@ const TABLE_FILTERS_SETTING: &str = "table-filters";
 pub const KEYMAP: &str = "keymap";
 /// The setting key of tapping lands for payments without Auto-pay.
 const AUTO_TAP: &str = "auto-tap";
+/// The setting key of passing by yourself when nothing can be played.
+const SMART_STOPS: &str = "smart-stops";
 /// The setting key of the chat filter's level.
 const PROFANITY: &str = "profanity-filter";
 /// The setting key of the deck Play vs computer uses.
@@ -745,6 +749,7 @@ impl Lobby {
             full_control: false,
             keymap: store.setting(KEYMAP)?.unwrap_or_default(),
             auto_tap: store.setting(AUTO_TAP)?.unwrap_or(false),
+            smart_stops: store.setting(SMART_STOPS)?.unwrap_or(false),
             profanity: {
                 let level = store.setting(PROFANITY)?.unwrap_or_default();
                 crate::profanity::configure(level);
@@ -823,6 +828,16 @@ impl Lobby {
     pub fn set_auto_tap(&mut self, store: &Store, on: bool) -> Result<()> {
         store.save_setting(AUTO_TAP, &on)?;
         self.auto_tap = on;
+        Ok(())
+    }
+
+    pub fn smart_stops(&self) -> bool {
+        self.smart_stops
+    }
+
+    pub fn set_smart_stops(&mut self, store: &Store, on: bool) -> Result<()> {
+        store.save_setting(SMART_STOPS, &on)?;
+        self.smart_stops = on;
         Ok(())
     }
 
@@ -1720,6 +1735,7 @@ impl Lobby {
                     full_control: self.full_control,
                     keymap: &self.keymap,
                     auto_tap: self.auto_tap,
+                    smart_stops: self.smart_stops,
                 },
                 store,
                 images,

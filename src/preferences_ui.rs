@@ -21,6 +21,7 @@ pub enum Change {
     Sounds(SoundSettings),
     DraftLog(bool),
     AutoTap(bool),
+    SmartStops(bool),
     /// The chat filter's level.
     Profanity(crate::profanity::Level),
     PictureSource(PictureSource),
@@ -38,6 +39,7 @@ pub struct Current<'a> {
     pub sounds: &'a SoundSettings,
     pub draft_log: bool,
     pub auto_tap: bool,
+    pub smart_stops: bool,
     pub profanity: crate::profanity::Level,
     pub picture_source: &'a PictureSource,
     pub picture_language: &'a str,
@@ -130,6 +132,16 @@ impl PreferencesScreen {
                      off to choose your lands, with Auto-pay or Space when you want them tapped \
                      for you.",
                 );
+                let mut smart_stops = current.smart_stops;
+                ui.checkbox(
+                    &mut smart_stops,
+                    "Pass by myself at a stop where I can't play anything, as MTG Arena does",
+                )
+                .on_hover_text(
+                    "When XMage offers nothing to play but tapping lands for mana, the stop \
+                     passes by itself. Full control (Ctrl+Shift) and holding priority still \
+                     stop everywhere.",
+                );
                 let mut draft_log = current.draft_log;
                 ui.checkbox(
                     &mut draft_log,
@@ -167,6 +179,8 @@ impl PreferencesScreen {
                 });
                 if auto_tap != current.auto_tap {
                     Some(Change::AutoTap(auto_tap))
+                } else if smart_stops != current.smart_stops {
+                    Some(Change::SmartStops(smart_stops))
                 } else if profanity != current.profanity {
                     Some(Change::Profanity(profanity))
                 } else if draft_log != current.draft_log {
