@@ -532,8 +532,8 @@ fn paint_card(
         };
         mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
         painter.add(Shape::mesh(mesh));
-        // The name reads level whether the card is upright or turned.
-        if compact {
+        // The name reads level on a card upright or turned, and waits while it turns.
+        if compact && pose.square() {
             name_bar(
                 painter,
                 if pose.angle == 0.0 {
@@ -541,6 +541,7 @@ fn paint_card(
                 } else {
                     bounds
                 },
+                pose.upright.width() * CORNER_RADIUS,
                 &card.name,
             );
         }
@@ -1073,14 +1074,14 @@ pub fn set_compact(on: bool) {
 }
 
 /// The card's name on a dark bar across the top of a compact card.
-fn name_bar(painter: &egui::Painter, rect: Rect, name: &str) {
+fn name_bar(painter: &egui::Painter, rect: Rect, radius: f32, name: &str) {
     let size = (rect.width() * 0.13).clamp(8.0, 14.0);
     let bar = Rect::from_min_size(rect.min, vec2(rect.width(), size * 1.6));
     painter.rect_filled(
         bar,
         egui::CornerRadius {
-            nw: (rect.width() * CORNER_RADIUS) as u8,
-            ne: (rect.width() * CORNER_RADIUS) as u8,
+            nw: radius as u8,
+            ne: radius as u8,
             sw: 0,
             se: 0,
         },

@@ -395,7 +395,12 @@ impl Prompt {
                             .unwrap_or("This creature");
                         format!(
                             "{blocker} can't block any of the attackers: one with flying, \
-                             menace or protection, say. Cancel and choose another blocker."
+                             menace or protection, say.{}",
+                            if *required {
+                                ""
+                            } else {
+                                " Cancel and choose another blocker."
+                            }
                         )
                     } else {
                         "Nothing can be chosen for this now.".to_owned()
@@ -488,7 +493,15 @@ impl Prompt {
                 // label that only repeats it becomes a short one, and the field sits beside it.
                 let mut shown = range.clone();
                 shown.label = crate::announce::without_object_tags(&range.label);
-                if shown.label.trim() == self.shown_message().trim() {
+                // Compared without spacing, case or a closing colon.
+                let plain = |text: &str| {
+                    text.split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .trim_end_matches(':')
+                        .to_lowercase()
+                };
+                if plain(&shown.label) == plain(&self.shown_message()) {
                     shown.label = "Value".to_owned();
                 }
                 amount_field(ui, &shown, &mut self.amounts[0]);
