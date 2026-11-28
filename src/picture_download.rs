@@ -482,7 +482,7 @@ pub fn show(
             }
         });
         if running.is_some() {
-            ui.weak("Closing this keeps the download going; its progress shows at the top.");
+            ui.weak("Closing this keeps the download going; its progress shows along the bottom.");
         }
     });
     if modal.should_close() && matches!(outcome, Outcome::Open) {

@@ -774,62 +774,116 @@ impl Viewer {
                                 self.report(error);
                             }
                         }
-                        match &self.download {
-                            Some(download) => {
-                                if ui
-                                    .small_button("Stop")
-                                    .on_hover_text("Stop downloading pictures.")
-                                    .clicked()
-                                {
-                                    download.stop();
-                                }
-                                if ui
-                                    .link(
-                                        RichText::new(download.status())
-                                            .color(theme::palette().muted),
-                                    )
-                                    .clicked()
-                                {
-                                    self.download_dialog = Some(DownloadDialog::new(
-                                        self.picture_source.clone(),
-                                        &self.picture_language,
-                                    ));
-                                }
-                            }
-                            None => {
-                                if ui
-                                    .add_enabled(
-                                        self.count > 0,
-                                        egui::Button::new("Download pictures…"),
-                                    )
-                                    .on_hover_text(
-                                        "Download the pictures of a list of cards ahead of time: \
-                                         your decks, a format, a set, tokens or every card.",
-                                    )
-                                    .clicked()
-                                {
-                                    self.download_dialog = Some(DownloadDialog::new(
-                                        self.picture_source.clone(),
-                                        &self.picture_language,
-                                    ));
-                                }
-                            }
+                        // Laid out from the right edge: what doesn't fit beside the tabs is left
+                        // out rather than drawn over them. A download's progress shows in the
+                        // bar at the bottom, or in its own window.
+                        let fits = |ui: &egui::Ui, text: &str, padding: f32| {
+                            let width = ui
+                                .painter()
+                                .layout_no_wrap(
+                                    text.to_owned(),
+                                    egui::TextStyle::Button.resolve(ui.style()),
+                                    Color32::WHITE,
+                                )
+                                .size()
+                                .x;
+                            width + padding <= ui.available_width()
+                        };
+                        let download_label = "Download pictures…";
+                        if fits(ui, download_label, 32.0)
+                            && ui
+                                .add_enabled(self.count > 0, egui::Button::new(download_label))
+                                .on_hover_text(if self.download.is_some() {
+                                    "Shows the download under way."
+                                } else {
+                                    "Download the pictures of a list of cards ahead of time: \
+                                     your decks, a format, a set, tokens or every card."
+                                })
+                                .clicked()
+                        {
+                            self.download_dialog = Some(DownloadDialog::new(
+                                self.picture_source.clone(),
+                                &self.picture_language,
+                            ));
                         }
                         if let Some(job) = &self.job {
-                            ui.label(RichText::new(job.label).color(theme::palette().muted));
-                            ui.spinner();
+                            if fits(ui, job.label, 44.0) {
+                                ui.label(RichText::new(job.label).color(theme::palette().muted));
+                                ui.spinner();
+                            }
                         } else if self.count > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} local printings",
-                                    picture_download::grouped(self.count)
-                                ))
-                                .color(theme::palette().muted),
+                            let printings = format!(
+                                "{} local printings",
+                                picture_download::grouped(self.count)
                             );
+                            if fits(ui, &printings, 16.0) {
+                                ui.label(RichText::new(printings).color(theme::palette().muted));
+                            }
                         }
                     });
                 });
             });
+    }
+
+    /// A picture download's progress along the bottom of the window, with Stop, while its
+    /// window is closed; a click on the progress opens the window again. Left out during a
+    /// game, where the table needs the room.
+    fn download_bar(&mut self, context: &egui::Context) {
+        let in_game = self.screen == Screen::Lobby && self.lobby.in_game();
+        let Some(download) = &self.download else {
+            return;
+        };
+        if self.download_dialog.is_some() || in_game {
+            return;
+        }
+        let total = download
+            .progress
+            .total
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let handled = download
+            .progress
+            .done
+            .load(std::sync::atomic::Ordering::Relaxed)
+            + download
+                .progress
+                .failed
+                .load(std::sync::atomic::Ordering::Relaxed);
+        let mut open = false;
+        egui::TopBottomPanel::bottom("download-progress")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::palette().surface)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::palette().border))
+                    .inner_margin(egui::Margin::symmetric(20, 6)),
+            )
+            .show(context, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("Stop")
+                        .on_hover_text("Stop downloading pictures.")
+                        .clicked()
+                    {
+                        download.stop();
+                    }
+                    open = ui
+                        .link(RichText::new(download.status()).color(theme::palette().muted))
+                        .on_hover_text("Open the download's window.")
+                        .clicked();
+                    if total > 0 {
+                        ui.add(
+                            egui::ProgressBar::new(handled as f32 / total as f32)
+                                .desired_height(6.0)
+                                .fill(theme::palette().accent),
+                        );
+                    }
+                });
+            });
+        if open {
+            self.download_dialog = Some(DownloadDialog::new(
+                self.picture_source.clone(),
+                &self.picture_language,
+            ));
+        }
     }
 
     fn catalogue_panel(&mut self, context: &egui::Context) {
@@ -1554,6 +1608,7 @@ impl eframe::App for Viewer {
             context.request_repaint();
         }
         self.header(context);
+        self.download_bar(context);
         if matches!(self.screen, Screen::Catalogue | Screen::Decks) {
             self.catalogue_panel(context);
         }
