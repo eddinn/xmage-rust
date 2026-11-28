@@ -165,6 +165,10 @@ pub struct MatchPanel {
     my_turn: bool,
     /// What happened since your last turn, told when your turn starts, and when it was.
     recap: Option<(crate::recap::Recap, std::time::Instant)>,
+    /// The permanents on the battlefield in the last view, and the turn each came in, for the
+    /// mark on those that entered this turn.
+    on_battlefield: Option<HashSet<Uuid>>,
+    entered: HashMap<Uuid, i64>,
     /// The latest turn seen, and the banner that announced it.
     seen_turn: i64,
     /// Choices and results from the game log, shown over their player's seat for a moment.
@@ -366,6 +370,8 @@ impl MatchPanel {
             turn_base: None,
             my_turn: false,
             recap: None,
+            on_battlefield: None,
+            entered: HashMap::new(),
             seen_turn: 0,
             announcements: Vec::new(),
             turn_banner: None,
@@ -480,12 +486,13 @@ impl MatchPanel {
         self.start.player.is_none()
     }
 
-    pub fn update(&mut self, event: GameEvent) {
+    pub fn update(&mut self, mut event: GameEvent) {
         if self.start.game != event.game || self.ended {
             return;
         }
         let newest = self.view_id.is_none_or(|latest| event.message_id >= latest);
         if newest {
+            event.view = mark_entered(&event.view, &mut self.on_battlefield, &mut self.entered);
             if let Some(previous) = &self.view {
                 for sound in view_sounds(previous, &event.view) {
                     sounds::play(sound);
@@ -4772,6 +4779,48 @@ fn pass_label(view: &GameView, combat: bool) -> &'static str {
     }
 }
 
+/// The view with the permanents that came onto the battlefield this turn marked, from the
+/// battlefield of the view before: a permanent that wasn't there before entered in this view's
+/// turn. One that changes sides keeps its object and isn't new; one that leaves and comes back
+/// is. The first view marks nothing, so a game joined midway shows no marks for what was
+/// already there.
+fn mark_entered(
+    view: &Arc<GameView>,
+    seen: &mut Option<HashSet<Uuid>>,
+    entered: &mut HashMap<Uuid, i64>,
+) -> Arc<GameView> {
+    let now: HashSet<Uuid> = view
+        .players
+        .iter()
+        .flat_map(|player| player.battlefield.iter().map(|card| card.id))
+        .collect();
+    if let Some(before) = seen.as_ref() {
+        for id in now.difference(before) {
+            entered.insert(*id, view.turn);
+        }
+    }
+    entered.retain(|id, _| now.contains(id));
+    *seen = Some(now);
+    let new_this_turn = |card: &GameCard| entered.get(&card.id) == Some(&view.turn);
+    if !view
+        .players
+        .iter()
+        .flat_map(|player| &player.battlefield)
+        .any(new_this_turn)
+    {
+        return Arc::clone(view);
+    }
+    let mut marked = (**view).clone();
+    for card in marked
+        .players
+        .iter_mut()
+        .flat_map(|player| player.battlefield.iter_mut())
+    {
+        card.entered = entered.get(&card.id) == Some(&view.turn);
+    }
+    Arc::new(marked)
+}
+
 /// The turn's steps in XMage's order, as the game view names them.
 const TURN_STEPS: [&str; 13] = [
     "UNTAP",
@@ -6164,6 +6213,47 @@ mod phase_strip_tests {
             "a copy"
         );
         Ok(())
+    }
+
+    #[test]
+    fn permanents_that_entered_this_turn_are_marked() {
+        let card = |id: u128| GameCard {
+            id: Uuid::from_u128(id),
+            ..GameCard::default()
+        };
+        let view = |turn: i64, mine: &[u128], theirs: &[u128]| {
+            let seat = |id: u128, cards: &[u128]| GamePlayer {
+                id: Uuid::from_u128(id),
+                battlefield: cards.iter().map(|id| card(*id)).collect(),
+                ..GamePlayer::default()
+            };
+            Arc::new(GameView {
+                turn,
+                players: vec![seat(1, mine), seat(2, theirs)],
+                ..GameView::default()
+            })
+        };
+        let marks = |view: &GameView| -> Vec<(u128, bool)> {
+            view.players
+                .iter()
+                .flat_map(|player| &player.battlefield)
+                .map(|card| (card.id.as_u128(), card.entered))
+                .collect()
+        };
+        let (mut seen, mut entered) = (None, HashMap::new());
+        // Joined midway: what is there already isn't new.
+        let first = mark_entered(&view(3, &[10], &[20]), &mut seen, &mut entered);
+        assert_eq!(marks(&first), [(10, false), (20, false)]);
+        // A land played this turn, and the other player's creature taken over.
+        let played = mark_entered(&view(3, &[10, 11, 20], &[]), &mut seen, &mut entered);
+        assert_eq!(marks(&played), [(10, false), (11, true), (20, false)]);
+        // Next turn, nothing is new any more.
+        let next = mark_entered(&view(4, &[10, 11, 20], &[]), &mut seen, &mut entered);
+        assert_eq!(marks(&next), [(10, false), (11, false), (20, false)]);
+        // Bounced and played again in the same turn: it entered again.
+        mark_entered(&view(4, &[10, 20], &[]), &mut seen, &mut entered);
+        let again = mark_entered(&view(4, &[10, 11, 20], &[]), &mut seen, &mut entered);
+        assert_eq!(marks(&again), [(10, false), (11, true), (20, false)]);
     }
 
     #[test]

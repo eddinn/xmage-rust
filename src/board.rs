@@ -518,6 +518,17 @@ fn paint_card(
     if look.battlefield && !card.face_down {
         keyword_row(painter, pose, &keywords::of_card(card));
     }
+    // Came onto the battlefield this turn, as XMage Nexus marks it: a tag on the top edge.
+    if look.battlefield && card.entered {
+        badge(
+            painter,
+            point(0.5, 0.0),
+            Align2::CENTER_CENTER,
+            "New",
+            theme::ACCENT.gamma_multiply(0.9),
+            font * 0.85,
+        );
+    }
     let loyalty = card.stats.ends_with("loyalty");
     for (index, (name, count)) in card
         .counters
@@ -1125,6 +1136,9 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
             _ => facts.push(card.stats.clone()),
         }
     }
+    if card.entered {
+        facts.push("Entered this turn".into());
+    }
     if card.tapped {
         facts.push("Tapped".into());
     }
@@ -1248,6 +1262,7 @@ fn same_pile(first: &GameCard, card: &GameCard, role: &impl Fn(Uuid) -> u8) -> b
         && first.damage == card.damage
         && first.counters == card.counters
         && first.summoning_sickness == card.summoning_sickness
+        && first.entered == card.entered
         && first.targets.is_empty()
         && card.targets.is_empty()
         && role(first.id) == role(card.id)

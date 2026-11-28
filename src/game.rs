@@ -615,6 +615,9 @@ pub struct GameCard {
     pub original_stats: Option<String>,
     pub tapped: bool,
     pub summoning_sickness: bool,
+    /// A permanent that came onto the battlefield this turn, as the client saw it (XMage
+    /// sends no such mark); set by the match view, not decoded.
+    pub entered: bool,
     pub stats: String,
     pub attached_to: Option<Uuid>,
     pub damage: i64,
@@ -1147,6 +1150,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         original_stats,
         tapped: field_bool(card, "tapped"),
         summoning_sickness: field_bool(card, "summoningSickness"),
+        entered: false,
         stats,
         attached_to: field_uuid(card, "attachedTo"),
         damage: field_number(card, "damage"),
