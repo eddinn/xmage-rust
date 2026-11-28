@@ -284,3 +284,33 @@ fn a_library_search_stacks_in_columns_of_titles_as_the_stock_dialog() {
         "triggers keep their Order buttons"
     );
 }
+
+#[test]
+fn all_attack_is_the_main_button_until_attackers_are_chosen() {
+    let select = GamePrompt::Select {
+        message: "Select attackers".into(),
+        combat: Some(vec![Uuid::from_u128(5)]),
+        special: Some("All attack".into()),
+    };
+    let mut view = GameView {
+        step: "DECLARE_ATTACKERS".into(),
+        ..GameView::default()
+    };
+    let prompt = Prompt::new(1, select.clone(), Arc::new(view.clone()));
+    assert_eq!(prompt.all_attack(), Some("All attack"));
+    assert!(matches!(
+        prompt.confirm_key(),
+        Some(Answer::Text(Some(ref text))) if text == "special"
+    ));
+    // Once XMage has declared them, Space confirms the attack.
+    view.combat = vec![crate::game::CombatGroup {
+        attackers: vec![GameCard {
+            id: Uuid::from_u128(5),
+            ..GameCard::default()
+        }],
+        ..crate::game::CombatGroup::default()
+    }];
+    let prompt = Prompt::new(2, select, Arc::new(view));
+    assert_eq!(prompt.all_attack(), None);
+    assert!(matches!(prompt.confirm_key(), Some(Answer::Boolean(false))));
+}

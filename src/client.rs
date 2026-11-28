@@ -601,6 +601,9 @@ impl Client {
     }
 
     pub fn answer_game(&mut self, game: Uuid, player: Uuid, answer: Answer) -> Result<()> {
+        if crate::wire::trace() {
+            eprintln!("[trace] out {answer:?}");
+        }
         let session = self.rpc.session_id.clone();
         let game = (UUID, jwrite::uuid(game));
         if let Answer::Mana(color) = answer {
@@ -637,6 +640,9 @@ impl Client {
     }
 
     pub fn game_action(&mut self, game: Uuid, action: PlayerAction) -> Result<()> {
+        if crate::wire::trace() {
+            eprintln!("[trace] out action {action:?}");
+        }
         let session = self.rpc.session_id.clone();
         let data = match action {
             PlayerAction::Rollback(turns) => jwrite::integer(turns),

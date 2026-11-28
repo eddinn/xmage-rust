@@ -238,7 +238,11 @@ mod tests {
         }
         let store = Store::open(data.path())?;
         assert_eq!(store.picture_cache_bytes()?, 5, "moved over");
-        assert_eq!(store.pictures_file()?, data.path().join(PICTURES_FILE));
+        // As SQLite names the file: resolved, so macOS's /var reads as /private/var.
+        assert!(same_path(
+            &store.pictures_file()?,
+            &data.path().join(PICTURES_FILE)
+        ));
         let in_catalogue: bool = store.0.query_row(
             "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE name = 'picture_cache')",
             [],
@@ -258,7 +262,10 @@ mod tests {
         assert!(store.move_pictures(other.path()).is_err(), "one move a run");
         // Another connection of the same run keeps the file in use.
         let loader = Store::open(data.path())?;
-        assert_eq!(loader.pictures_file()?, data.path().join(PICTURES_FILE));
+        assert!(same_path(
+            &loader.pictures_file()?,
+            &data.path().join(PICTURES_FILE)
+        ));
         assert!(
             data.path().join(PICTURES_FILE).exists(),
             "not removed while in use"

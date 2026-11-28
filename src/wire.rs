@@ -334,12 +334,26 @@ fn first_parameter(invocation: &Value) -> Result<&Value> {
         .context("callback invocation has no parameter")
 }
 
+/// Whether callbacks and replies are written to stderr, for tracking down a protocol problem
+/// (`XMAGE_RUST_TRACE=1`).
+pub(crate) fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("XMAGE_RUST_TRACE").is_some())
+}
+
 pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
     ensure!(
         callback.class_name() == "mage.interfaces.callback.ClientCallback",
         "unexpected XMage callback type"
     );
     let method = callback.field("method")?.text()?;
+    if trace() {
+        let id = callback
+            .field("messageId")
+            .and_then(Value::integer)
+            .unwrap_or(-1);
+        eprintln!("[trace] in  {method} #{id}");
+    }
     let is_game_view = matches!(
         method,
         "GAME_INIT"

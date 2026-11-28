@@ -34,7 +34,7 @@ type Index = HashMap<String, Entry>;
 
 /// A folder's or zip's index with what it was read from: the stock client adds pictures as it
 /// downloads, and an index from before that is read again. Checked at most every few seconds,
-/// as the download dialog looks up every card in turn.
+/// as the download dialog looks up every card in turn; a folder is listed again then.
 struct Indexed {
     checked: Instant,
     length: u64,
@@ -200,7 +200,12 @@ fn index_of(path: &Path) -> Option<Arc<Index>> {
     let changed = metadata
         .as_ref()
         .and_then(|metadata| metadata.modified().ok());
+    // A zip is read again when its length or change time moved. A set folder's few hundred
+    // names are listed again each time: Windows can be slow to update a folder's change time
+    // when the stock client saves a picture into it.
+    let folder = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
     if let Some(kept) = lock().get_or_insert_with(HashMap::new).get_mut(path)
+        && !folder
         && kept.length == length
         && kept.changed == changed
     {

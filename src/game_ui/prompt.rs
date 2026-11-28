@@ -109,6 +109,9 @@ impl Prompt {
     }
 
     pub(super) fn confirm_key(&self) -> Option<Answer> {
+        if self.all_attack().is_some() {
+            return Some(Answer::Text(Some("special".into())));
+        }
         match &self.kind {
             GamePrompt::Select { .. } => Some(Answer::Boolean(false)),
             GamePrompt::Mulligan(_) => Some(Answer::Boolean(false)),
@@ -126,6 +129,28 @@ impl Prompt {
                 Some(Answer::Boolean(true))
             }
             GamePrompt::Mana { confirm: true, .. } => Some(Answer::Boolean(true)),
+            _ => None,
+        }
+    }
+
+    /// XMage's All attack (its special button when you declare attackers), the main button while
+    /// no attacker is chosen yet: attacking with everything is the usual choice, and No attacks
+    /// sits beside it.
+    pub(super) fn all_attack(&self) -> Option<&str> {
+        match &self.kind {
+            GamePrompt::Select {
+                special: Some(label),
+                combat: Some(_),
+                ..
+            } if self.view.step == "DECLARE_ATTACKERS"
+                && !self
+                    .view
+                    .combat
+                    .iter()
+                    .any(|group| !group.attackers.is_empty()) =>
+            {
+                Some(label)
+            }
             _ => None,
         }
     }
@@ -489,6 +514,20 @@ impl Prompt {
                         main(ui, "Done", Answer::Boolean(false), answer);
                     }
                 }
+            }
+            GamePrompt::Select { .. } if self.all_attack().is_some() => {
+                let label = self.all_attack().unwrap_or("All attack").to_owned();
+                ui.horizontal_wrapped(|ui| {
+                    primary_answer(
+                        ui,
+                        &label,
+                        None,
+                        hint,
+                        Answer::Text(Some("special".into())),
+                        answer,
+                    );
+                    respond(ui, "No attacks", Answer::Boolean(false), answer);
+                });
             }
             GamePrompt::Select {
                 special, combat, ..

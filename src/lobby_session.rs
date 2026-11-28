@@ -486,6 +486,12 @@ impl ActiveGame {
                     .last_prompt
                     .is_some_and(|latest| event.message_id <= latest)
                 {
+                    if crate::wire::trace() {
+                        eprintln!(
+                            "[trace] prompt #{} passed over: #{:?} seen",
+                            event.message_id, self.last_prompt
+                        );
+                    }
                     return;
                 }
                 self.last_prompt = Some(event.message_id);
@@ -506,6 +512,12 @@ impl ActiveGame {
             .start
             .player
             .context("spectators cannot answer game prompts")?;
+        if crate::wire::trace() {
+            eprintln!(
+                "[trace] answer #{message_id} {answer:?}; open: {:?}",
+                self.prompt.as_ref().map(|(id, _, _)| *id)
+            );
+        }
         let (current_id, prompt, view) = self
             .prompt
             .as_ref()
