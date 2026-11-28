@@ -115,6 +115,8 @@ pub struct MatchPanel {
     log_selected: bool,
     /// MTG Arena's mute: other players' talk in this match is hidden.
     muted: bool,
+    /// Whether the list of keyboard shortcuts is open (F1).
+    shortcuts_open: bool,
     /// The objects each game log line names, by message, for the card on hover.
     log_links: HashMap<i64, Vec<LogPiece>>,
     keymap: Keymap,
@@ -260,6 +262,7 @@ impl MatchPanel {
             log: VecDeque::new(),
             log_selected: false,
             muted: false,
+            shortcuts_open: false,
             log_links: HashMap::new(),
             keymap: Keymap::default(),
             chord: Chord::default(),
@@ -1157,6 +1160,13 @@ impl MatchPanel {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
+        // F1 lists the keys, as a help key does, whenever you aren't typing.
+        if !self.typing
+            && !ui.ctx().wants_keyboard_input()
+            && ui.input(|input| input.key_pressed(Key::F1))
+        {
+            self.shortcuts_open = !self.shortcuts_open;
+        }
         // Keys: the stock function keys and MTG Arena's, unless you're typing or a menu or a
         // window of choices has the keyboard.
         let (command, chord) = ui.input(|input| {
@@ -1329,6 +1339,14 @@ impl MatchPanel {
         }
         if ui.button(PlayerAction::Concede.label()).clicked() {
             self.confirmation = Some(PlayerAction::Concede);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))
+            .clicked()
+        {
+            self.shortcuts_open = true;
             ui.close();
         }
     }
@@ -1922,6 +1940,51 @@ impl MatchPanel {
     }
 
     fn show_dialogs(&mut self, context: &egui::Context, action: &mut Option<MatchAction>) {
+        if self.shortcuts_open {
+            let modal = egui::Modal::new(egui::Id::new("game-shortcuts")).show(context, |ui| {
+                ui.heading("Keyboard shortcuts");
+                ui.label(
+                    RichText::new("Change them on the Preferences screen's Keys tab.")
+                        .small()
+                        .color(theme::MUTED),
+                );
+                ui.add_space(6.0);
+                egui::Grid::new("game-shortcuts-grid")
+                    .num_columns(2)
+                    .spacing([24.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for command in Command::ALL {
+                            ui.label(command.label());
+                            let keys = self.keymap.hint(command);
+                            ui.label(
+                                RichText::new(if keys.is_empty() { "—".into() } else { keys })
+                                    .strong(),
+                            );
+                            ui.end_row();
+                        }
+                        for (what, keys) in [
+                            (
+                                "Keep priority after casting",
+                                "Ctrl+click (Cmd+click on a Mac)",
+                            ),
+                            ("Inspect a card, or the table's menu", "Right-click"),
+                            ("Write in the chat", "F12"),
+                            ("Interface size", "Ctrl and + or −, Ctrl+0"),
+                            ("This list", "F1"),
+                        ] {
+                            ui.label(what);
+                            ui.label(RichText::new(keys).strong());
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.button("Close").clicked()
+            });
+            if modal.inner || modal.should_close() {
+                self.shortcuts_open = false;
+            }
+        }
         if let Some(settings) = &mut self.settings {
             let response = egui::Modal::new(egui::Id::new("phase-stops")).show(context, |ui| {
                 ui.heading("Phase stops and priority");
