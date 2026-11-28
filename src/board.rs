@@ -849,6 +849,27 @@ fn show_preview(
         });
 }
 
+/// The printed card's rules lines a permanent no longer has, as after "loses all abilities" or
+/// "loses flying"; a long line is cut short.
+pub fn lost_rules(card: &GameCard) -> Vec<String> {
+    let Some(printed) = &card.original_rules else {
+        return Vec::new();
+    };
+    let now: Vec<&str> = card.rules.lines().map(str::trim).collect();
+    printed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !now.contains(line))
+        .map(|line| {
+            if line.chars().count() > 70 {
+                format!("{}…", line.chars().take(69).collect::<String>())
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
 /// How a permanent's power and toughness compare with the printed card's, each Greater, Less
 /// or Equal; none when either isn't a plain number (such as */*) or nothing printed came.
 pub fn stat_changes(card: &GameCard) -> Option<(std::cmp::Ordering, std::cmp::Ordering)> {
@@ -1194,6 +1215,10 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     }
     if card.entered {
         facts.push("Entered this turn".into());
+    }
+    // What the permanent lost from its printed card, as XMage Nexus's inspector shows changes.
+    for line in lost_rules(card) {
+        facts.push(format!("Lost: {line}"));
     }
     if card.tapped {
         facts.push("Tapped".into());
@@ -1551,6 +1576,26 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_abilities_are_listed() {
+        let card = GameCard {
+            rules: "Vigilance".into(),
+            original_rules: Some("Flying\nVigilance".into()),
+            ..GameCard::default()
+        };
+        assert_eq!(lost_rules(&card), ["Flying"]);
+        let unchanged = GameCard {
+            rules: "Flying".into(),
+            original_rules: Some("Flying".into()),
+            ..GameCard::default()
+        };
+        assert!(lost_rules(&unchanged).is_empty());
+        assert!(
+            lost_rules(&GameCard::default()).is_empty(),
+            "no printed card came"
+        );
+    }
 
     #[test]
     fn power_and_toughness_compare_with_the_printed_card() {

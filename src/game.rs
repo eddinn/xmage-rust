@@ -1110,6 +1110,8 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         .field("original")
         .ok()
         .filter(|original| !hidden && !matches!(original, Value::Null))
+        // Only the same card compares; a transformed face or a copy has its own rules.
+        .filter(|original| field_text(original, "name") == field_text(card, "name"))
         .map(|original| rules_text(&text_list(original, "rules", "\n"), this));
     // Only the same card's printed values compare: a transformed face or a copy has its own.
     let original_stats = card
