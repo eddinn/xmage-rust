@@ -2834,7 +2834,7 @@ pub fn xmage_line(
     let palette = theme::palette();
     if missing.is_empty() {
         ui.label(
-            RichText::new("✓ XMage has every printing")
+            RichText::new("XMage has every printing")
                 .small()
                 .color(palette.muted),
         )

@@ -1614,7 +1614,24 @@ impl Lobby {
     }
 
     fn run_action(&mut self, request: Request) -> bool {
-        match &request {
+        self.remember_deck(&request);
+        match self.request(request) {
+            Ok(()) => {
+                self.busy = true;
+                self.notice = None;
+                true
+            }
+            Err(error) => {
+                self.report(error);
+                false
+            }
+        }
+    }
+
+    /// Keeps the deck a request sits down or submits with, so the game it opens knows your
+    /// deck (your cards first in choices, the Library tracker, your record's deck).
+    fn remember_deck(&mut self, request: &Request) {
+        match request {
             Request::Create(_, deck) | Request::CreateTournament(_, Some(deck)) => {
                 self.last_deck = Some(deck.clone());
             }
@@ -1635,17 +1652,6 @@ impl Lobby {
                 self.last_deck = Some(deck.clone());
             }
             _ => {}
-        }
-        match self.request(request) {
-            Ok(()) => {
-                self.busy = true;
-                self.notice = None;
-                true
-            }
-            Err(error) => {
-                self.report(error);
-                false
-            }
         }
     }
 
@@ -3318,7 +3324,11 @@ impl Lobby {
                     }
                 }
             };
-            match request.and_then(|request| self.request(request)) {
+            let sent = request.and_then(|request| {
+                self.remember_deck(&request);
+                self.request(request)
+            });
+            match sent {
                 Ok(()) => {
                     self.notice = None;
                     self.busy = true;
