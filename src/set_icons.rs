@@ -94,7 +94,9 @@ impl SetIcons {
         number: Option<&str>,
     ) {
         let set = set.to_ascii_lowercase();
-        if set.is_empty() {
+        // Only what is on screen: a long list, such as the set filter's, would otherwise ask
+        // for every set's symbol at once and keep the ones in view waiting.
+        if set.is_empty() || !ui.is_rect_visible(rect) {
             return;
         }
         let rarity = number.and_then(|number| {
