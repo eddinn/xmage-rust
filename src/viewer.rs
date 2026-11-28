@@ -286,6 +286,8 @@ impl Viewer {
         }) {
             self.selected = None;
             self.image_url.clear();
+            // With nothing chosen, the page of results shows as pictures again.
+            self.pictures = true;
         }
         Ok(())
     }
