@@ -173,6 +173,8 @@ From about 15:20 the same day, the operator's Arch Linux VM archvillain (KDE Pla
 
 At about 16:10 a duel on archvillain checked the entered-this-turn mark. On the computer's first turn its Swamp, tapped, carried the **New** tag on its top edge (the right side, as the land lay sideways); on your turn 2 the tag was gone from the Swamp and from Typhoid Rats, and the Forest you played showed it, with "Entered this turn" in its hover text. XMage sends no such flag, so the client marks a permanent whose object wasn't on the battlefield in the view before; a unit test covers a game joined midway (nothing marked), a creature that changes sides (not new) and a card bounced and played again in the same turn (new again).
 
+In the same session's next game, passing from your upkeep showed the drawn Swamp large at the right of the table while it joined the hand; a unit test covers that a bounced permanent and a mulligan's new hand aren't shown as draws. With ten cards at the end of your turn, "Select a card to discard" floated in the middle of the table, and on turn 8 "Select attackers" did, while the dock kept **No attacks** and **All attack**. A payment question wasn't seen in the middle of the table, as auto-pay paid Centaur Courser.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.

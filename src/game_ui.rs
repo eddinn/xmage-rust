@@ -143,6 +143,9 @@ pub struct MatchPanel {
     /// Another player's spell to show large for a moment, as MTG Arena shows what an opponent
     /// casts: the object the log names, its name, and when the line arrived.
     reveal: Option<(Option<Uuid>, String, Option<String>, std::time::Instant)>,
+    /// Cards you just drew, shown large at the right of the table for a moment, as MTG Arena
+    /// shows a drawn card before it joins the hand.
+    drawn: Option<(Vec<GameCard>, std::time::Instant)>,
     /// Your hand's order as you arranged it.
     hand_order: Vec<Uuid>,
     /// The view last drawn and when it arrived, so clocks count down between views.
@@ -169,6 +172,8 @@ pub struct MatchPanel {
     /// mark on those that entered this turn.
     on_battlefield: Option<HashSet<Uuid>>,
     entered: HashMap<Uuid, i64>,
+    /// The question shown in the middle of the table, and when it came.
+    instruction_since: Option<(i64, f64)>,
     /// The latest turn seen, and the banner that announced it.
     seen_turn: i64,
     /// Choices and results from the game log, shown over their player's seat for a moment.
@@ -202,6 +207,8 @@ const RECAP_SECONDS: u64 = 20;
 const TURN_BANNER_SECONDS: f32 = 1.8;
 /// How long an announcement stays over a seat, the last part fading.
 const ANNOUNCE_SECONDS: f32 = 5.0;
+/// How long cards you drew show large before they join the hand.
+const DRAWN_SECONDS: f32 = 1.6;
 /// How long a new question's glow breathes and new arrows flow before they hold still.
 const GLOW_SECONDS: f32 = 4.0;
 
@@ -359,6 +366,7 @@ impl MatchPanel {
             attention: false,
             banner_since: None,
             reveal: None,
+            drawn: None,
             hand_order: Vec::new(),
             drawn_view: None,
             view_at: 0.0,
@@ -372,6 +380,7 @@ impl MatchPanel {
             recap: None,
             on_battlefield: None,
             entered: HashMap::new(),
+            instruction_since: None,
             seen_turn: 0,
             announcements: Vec::new(),
             turn_banner: None,
@@ -493,6 +502,12 @@ impl MatchPanel {
         let newest = self.view_id.is_none_or(|latest| event.message_id >= latest);
         if newest {
             event.view = mark_entered(&event.view, &mut self.on_battlefield, &mut self.entered);
+            if let Some(previous) = &self.view {
+                let cards = drawn_cards(previous, &event.view);
+                if !cards.is_empty() {
+                    self.drawn = Some((cards, std::time::Instant::now()));
+                }
+            }
             if let Some(previous) = &self.view {
                 for sound in view_sounds(previous, &event.view) {
                     sounds::play(sound);
@@ -1824,6 +1839,101 @@ impl MatchPanel {
                         .request_repaint_after(std::time::Duration::from_millis(33));
                 }
             }
+        }
+        // Cards you just drew, large at the right of the table, then into the hand.
+        if let Some((cards, since)) = &self.drawn {
+            let age = since.elapsed().as_secs_f32();
+            if age > DRAWN_SECONDS || self.rewind.is_some() {
+                self.drawn = None;
+            } else {
+                let opacity = (age / 0.2).min(1.0) * ((DRAWN_SECONDS - age) / 0.4).min(1.0);
+                let width = (seats_area.height() * 0.42).clamp(130.0, 220.0);
+                let size = egui::vec2(width, width * board::CARD_ASPECT);
+                let shown = cards.len().min(3);
+                let row = size.x * shown as f32 + 12.0 * (shown as f32 - 1.0);
+                let at = egui::pos2(
+                    seats_area.right() - seats_area.width() * 0.04 - row,
+                    seats_area.center().y - size.y / 2.0,
+                );
+                egui::Area::new(egui::Id::new(("drawn-cards", self.start.game)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(at)
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_opacity(opacity);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            for card in cards.iter().take(shown) {
+                                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                                ui.painter().rect_filled(
+                                    rect.expand(6.0),
+                                    width * 0.06,
+                                    Color32::from_black_alpha(150),
+                                );
+                                board::printing_picture(
+                                    ui,
+                                    rect,
+                                    &card.name,
+                                    (&card.set, &card.number, card.token),
+                                    images,
+                                );
+                            }
+                        });
+                    });
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
+        // What XMage asks you to do on the table floats in its middle, as MTG Arena's "Choose
+        // attackers." does: attackers and blockers, targets you click on the table, and paying
+        // mana with your lands. The dock keeps the answers; this takes no clicks.
+        if enabled
+            && self.rewind.is_none()
+            && let Some(prompt) = &self.prompt
+            && !prompt.opens_window()
+            && !prompt.has_card_choices()
+            && matches!(
+                prompt.kind,
+                GamePrompt::Select {
+                    combat: Some(_),
+                    ..
+                } | GamePrompt::Target { .. }
+                    | GamePrompt::Mana { .. }
+            )
+            && !prompt.message().trim().is_empty()
+        {
+            // It fades in over a quarter of a second when the question comes.
+            let since = match self.instruction_since {
+                Some((id, at)) if id == prompt.id => at,
+                _ => {
+                    self.instruction_since = Some((prompt.id, now));
+                    now
+                }
+            };
+            let opacity = ((now - since) / 0.25).clamp(0.0, 1.0) as f32;
+            if opacity < 1.0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            }
+            let message = prompt.message().to_owned();
+            egui::Area::new(egui::Id::new(("table-instruction", self.start.game)))
+                .order(egui::Order::Middle)
+                .interactable(false)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(seats_area.center())
+                .show(ui.ctx(), |ui| {
+                    ui.set_opacity(opacity * 0.92);
+                    egui::Frame::new()
+                        .fill(Color32::from_black_alpha(190))
+                        .corner_radius(18.0_f32)
+                        .inner_margin(egui::Margin::symmetric(18, 8))
+                        .show(ui, |ui| {
+                            ui.set_max_width(seats_area.width() * 0.6);
+                            mana::label(ui, &message, |text| {
+                                RichText::new(text).size(17.0).strong().color(theme::TEXT)
+                            });
+                        });
+                });
         }
         // A new turn's banner slides in across the middle of the table and fades; it takes
         // no clicks. Not over a game looked back on or one that has ended.
@@ -4821,6 +4931,35 @@ fn mark_entered(
     Arc::new(marked)
 }
 
+/// The cards that came into your hand from your library between two views: new in the hand
+/// and seen nowhere else before (a card returned from the table or a graveyard keeps its object
+/// and isn't one). Only while the game is under way, so the opening hand and mulligans, which
+/// show large already, aren't.
+fn drawn_cards(before: &GameView, after: &GameView) -> Vec<GameCard> {
+    if before.step.is_empty() || after.step.is_empty() {
+        return Vec::new();
+    }
+    let known: HashSet<Uuid> = before
+        .hand
+        .iter()
+        .chain(&before.stack)
+        .chain(before.players.iter().flat_map(|player| {
+            player
+                .battlefield
+                .iter()
+                .chain(&player.graveyard)
+                .chain(&player.exile)
+        }))
+        .map(|card| card.id)
+        .collect();
+    after
+        .hand
+        .iter()
+        .filter(|card| !known.contains(&card.id) && !card.face_down)
+        .cloned()
+        .collect()
+}
+
 /// The turn's steps in XMage's order, as the game view names them.
 const TURN_STEPS: [&str; 13] = [
     "UNTAP",
@@ -6254,6 +6393,44 @@ mod phase_strip_tests {
         mark_entered(&view(4, &[10, 20], &[]), &mut seen, &mut entered);
         let again = mark_entered(&view(4, &[10, 11, 20], &[]), &mut seen, &mut entered);
         assert_eq!(marks(&again), [(10, false), (11, true), (20, false)]);
+    }
+
+    #[test]
+    fn drawn_cards_come_from_the_library_only() {
+        let card = |id: u128| GameCard {
+            id: Uuid::from_u128(id),
+            ..GameCard::default()
+        };
+        let view = |step: &str, hand: &[u128], battlefield: &[u128]| GameView {
+            step: step.into(),
+            hand: hand.iter().map(|id| card(*id)).collect(),
+            players: vec![GamePlayer {
+                battlefield: battlefield.iter().map(|id| card(*id)).collect(),
+                ..GamePlayer::default()
+            }],
+            ..GameView::default()
+        };
+        let ids = |cards: Vec<GameCard>| -> Vec<u128> {
+            cards.iter().map(|card| card.id.as_u128()).collect()
+        };
+        let before = view("UPKEEP", &[1, 2], &[5]);
+        assert_eq!(
+            ids(drawn_cards(&before, &view("DRAW", &[1, 2, 3], &[5]))),
+            [3]
+        );
+        assert_eq!(
+            ids(drawn_cards(&before, &view("UPKEEP", &[1, 2, 5], &[]))),
+            Vec::<u128>::new(),
+            "a bounced permanent isn't drawn"
+        );
+        assert_eq!(
+            ids(drawn_cards(
+                &view("", &[1], &[]),
+                &view("", &[7, 8, 9], &[])
+            )),
+            Vec::<u128>::new(),
+            "mulligans show large already"
+        );
     }
 
     #[test]
