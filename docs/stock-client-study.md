@@ -335,6 +335,7 @@ Deck editor (the parity work in progress):
 13. ~~Legality badges with problem lists.~~ Done for ten formats, with Arena's per-deck format and red cards.
 14. ~~Basic land dialog with **Suggest lands**.~~ Done, the stock algorithm.
 15. ~~Search filters (colour, type, rarity, format)~~ done, with mana value; ~~image views, charts~~ done as MTG Arena's mana curve and a card view by mana value; ~~the generator~~ done with the stock options, curves and shares.
+16. Generator: besides a generated deck, offer a complete deck from the 20 most popular decks in each format, such as Standard, Modern and Historic, as sites like [MTGGoldfish](https://www.mtggoldfish.com/metagame) and [MTGDecks](https://mtgdecks.net/) rank them (his request, 2026-11-28). Not built. Before building it: read each site's terms and robots rules, and look for a deck list export or feed a client may fetch (his rule: terms before any scripted download); then run a fetched list through the existing Arena and MTGO import, with printings from the catalogue, and show the format and the deck's rank and share where the site gives them.
 
 Preferences and comfort (selected earlier): ~~interface size, theme, sounds, hotkey rebinding, plus tooltip delay, auto-target and graveyard-order settings~~ done on the Preferences screen (2026-11-27); the avatar remains.
 
