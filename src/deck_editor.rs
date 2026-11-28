@@ -135,6 +135,8 @@ struct GenerateDialog {
     popular: bool,
     /// The popular deck shown, by its place in `popular_decks::all`.
     chosen: usize,
+    /// The format the popular decks are narrowed to; none for all.
+    format_filter: Option<String>,
     options: deck_generator::Options,
     /// The format the cards must be legal in, by its place in [`FORMATS`]; none for any.
     format: Option<usize>,
@@ -732,6 +734,7 @@ impl Editor {
                 self.dialog = Some(Dialog::Generate(Box::new(GenerateDialog {
                     popular: true,
                     chosen: 0,
+                    format_filter: None,
                     options: deck_generator::Options::default(),
                     format: None,
                     error: None,
@@ -1577,7 +1580,8 @@ impl Editor {
                 if let Some(error) = &dialog.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                let (used, cancel) = popular_picker(ui, &mut dialog.chosen);
+                let (used, cancel) =
+                    popular_picker(ui, &mut dialog.chosen, &mut dialog.format_filter);
                 use_popular = used;
                 return cancel;
             }
@@ -1732,12 +1736,10 @@ impl Editor {
         let mut deck = resolved.deck;
         deck.name = self.unused_name(&popular.name);
         let mut message = format!(
-            "{}: {}, {} at {} on {}. Save it to keep it.",
+            "{}: {}, {} Save it to keep it.",
             deck.name,
             popular.format,
-            popular.placing().to_lowercase(),
-            popular.event,
-            popular.date,
+            popular.origin(),
         );
         if !resolved.problems.is_empty() {
             message.push_str(&format!(" Not found: {}", resolved.problems.join("; ")));
@@ -2274,18 +2276,46 @@ fn deck_format(store: &Store, deck: &Deck) -> Option<String> {
 
 /// The popular decks: a list, most played first, beside the chosen deck's plan, source and
 /// cards. Returns whether **Use this deck** and **Cancel** were pressed.
-fn popular_picker(ui: &mut egui::Ui, chosen: &mut usize) -> (bool, bool) {
+fn popular_picker(
+    ui: &mut egui::Ui,
+    chosen: &mut usize,
+    filter: &mut Option<String>,
+) -> (bool, bool) {
     let popular = popular_decks::all();
-    let Some(last) = popular.decks.len().checked_sub(1) else {
+    if popular.decks.is_empty() {
         ui.colored_label(ui.visuals().error_fg_color, &popular.note);
         return (false, ui.button("Cancel").clicked());
-    };
-    *chosen = (*chosen).min(last);
+    }
     ui.weak(format!(
-        "The most played decks in tournaments, across formats, as MTGTop8 counted them on {}. \
-         Every card is one XMage has. Choose one to see how it plays, then open it as a new deck.",
+        "Decks to start from: the most played tournament decks across formats and Wizards' \
+         Commander precons, read on {}. Every card is one XMage has. Choose one to see how it \
+         plays, then open it as a new deck.",
         popular.measured
     ));
+    ui.add_space(4.0);
+    // The formats in the order the decks first name them.
+    let mut formats: Vec<&str> = Vec::new();
+    for deck in &popular.decks {
+        if !formats.contains(&deck.format.as_str()) {
+            formats.push(&deck.format);
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(filter, None, "All");
+        for format in formats {
+            ui.selectable_value(filter, Some(format.to_owned()), format);
+        }
+    });
+    let shown: Vec<usize> = (0..popular.decks.len())
+        .filter(|index| {
+            filter
+                .as_deref()
+                .is_none_or(|format| popular.decks[*index].format == format)
+        })
+        .collect();
+    if !shown.contains(chosen) {
+        *chosen = shown.first().copied().unwrap_or(0);
+    }
     ui.add_space(6.0);
     // Heights that leave the heading and buttons in view in a short window.
     let room = ui.ctx().content_rect().height();
@@ -2295,15 +2325,24 @@ fn popular_picker(ui: &mut egui::Ui, chosen: &mut usize) -> (bool, bool) {
             ui.set_width(300.0);
             egui::ScrollArea::vertical()
                 .id_salt("popular-decks")
-                .max_height((room - 280.0).clamp(160.0, 420.0))
+                .max_height((room - 310.0).clamp(160.0, 420.0))
                 .show(ui, |ui| {
-                    for (index, deck) in popular.decks.iter().enumerate() {
+                    let mut group = None;
+                    for &index in &shown {
+                        let deck = &popular.decks[index];
+                        if group != Some(deck.kind) {
+                            group = Some(deck.kind);
+                            ui.label(
+                                RichText::new(match deck.kind {
+                                    popular_decks::Kind::Tournament => "Most played in tournaments",
+                                    popular_decks::Kind::Precon => "Commander precons",
+                                })
+                                .strong(),
+                            );
+                        }
                         ui.horizontal(|ui| {
                             colour_pips(ui, &deck.colours, 14.0, 5);
-                            let text = format!(
-                                "{}\n{} · {} · {} %",
-                                deck.name, deck.format, deck.style, deck.share
-                            );
+                            let text = format!("{}\n{}", deck.name, deck.label());
                             let response = ui.selectable_label(*chosen == index, text);
                             if response.clicked() {
                                 *chosen = index;
@@ -2331,48 +2370,36 @@ fn popular_picker(ui: &mut egui::Ui, chosen: &mut usize) -> (bool, bool) {
     (used, cancel)
 }
 
-/// A popular deck's name, standing, plan, source and main deck.
+/// A popular deck's name, standing, plan, source and cards.
 fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
     ui.horizontal(|ui| {
         colour_pips(ui, &deck.colours, 20.0, deck.colours.len());
         ui.heading(&deck.name);
     });
-    ui.label(format!(
-        "{} · {} · {} % of {}'s tournament decks{}",
-        deck.format,
-        deck.style,
-        deck.share,
-        deck.format,
-        if deck.archetype == deck.name {
-            String::new()
-        } else {
-            format!(", counted as {}", deck.archetype)
-        }
-    ));
+    ui.label(deck.standing());
     ui.add_space(4.0);
     ui.label(&deck.about);
     ui.weak(popular_decks::style_hint(&deck.style));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        ui.weak(format!(
-            "{}, {}, {}.",
-            deck.placing(),
-            deck.event,
-            deck.date
-        ));
-        ui.hyperlink_to("The list on MTGTop8", &deck.source);
+        ui.weak(deck.origin());
+        ui.hyperlink_to(format!("The list on {}", deck.source_name), &deck.source);
     });
     ui.add_space(4.0);
+    let commander = deck.style == "Commander" || deck.kind == popular_decks::Kind::Precon;
     egui::ScrollArea::vertical()
         .id_salt(("popular-list", &deck.name))
-        .max_height((room - 520.0).clamp(100.0, 240.0))
+        .max_height((room - 540.0).clamp(100.0, 240.0))
         .show(ui, |ui| {
             ui.columns(2, |columns| {
                 let mut column = 0;
                 for line in &deck.list {
                     if line == "Sideboard" {
                         column = 1;
-                        columns[1].label(RichText::new("Sideboard").strong());
+                        columns[1].label(
+                            RichText::new(if commander { "Commander" } else { "Sideboard" })
+                                .strong(),
+                        );
                     } else {
                         columns[column].label(line);
                     }

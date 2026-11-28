@@ -7,7 +7,7 @@ ScryfallImageSupportCards maps the cards whose picture Scryfall keeps elsewhere 
 such as a card's back face or a variant). This keeps the Scryfall set, collector number and face
 of each, so the client can find the picture in its catalogue.
 
-Usage: extract.py COMMIT OUTPUT
+Usage: extract.py COMMIT OUTPUT [GRABBAG_OUTPUT]
 """
 import re
 import subprocess
@@ -29,8 +29,29 @@ def source(commit, name):
         check=True, capture_output=True, text=True).stdout
 
 
+GRABBAG = re.compile(r'^\s*singleLinks\.put\("([^"]+)",\s*"([^"]+)"\);', re.M)
+
+
+def grabbag(commit, output):
+    """The GrabBag source's own pictures (XMage's Star Wars set and Arena tutorial cards),
+    which Scryfall doesn't have: XMage's key and the picture's address on imgur."""
+    rows = {}
+    for key, link in GRABBAG.findall(source(commit, "GrabbagImageSource.java")):
+        if not link.startswith("http"):
+            link = "https://i.imgur.com/" + link
+        rows[key] = link
+    with open(output, "w", encoding="utf-8") as out:
+        out.write(f"# From magefree/mage {commit} (GrabbagImageSource.java), MIT licence.\n")
+        out.write("# xmage key\tpicture address\n")
+        for key in sorted(rows):
+            out.write(f"{key}\t{rows[key]}\n")
+    print(f"{len(rows)} GrabBag pictures written")
+
+
 def main():
     commit, output = sys.argv[1:3]
+    if len(sys.argv) > 3:
+        grabbag(commit, sys.argv[3])
     rows, skipped = {}, []
     for name in FILES:
         for key, link in PUT.findall(source(commit, name)):
