@@ -1748,6 +1748,10 @@ impl MatchPanel {
         let Some(mine) = view.players.iter().find(|player| player.id == me) else {
             return;
         };
+        if self.ended {
+            ui.weak("The game is over.");
+            return;
+        }
         let types = self.library_types.get_or_insert_with(|| {
             deck.section(Zone::Main)
                 .entries
@@ -2541,21 +2545,6 @@ impl MatchPanel {
             }
             // MTG Arena's emotes, sent as ordinary chat so every client shows them, and its
             // mute for this match.
-            if chat {
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.menu_button("Emotes", |ui| {
-                        for phrase in EMOTES {
-                            if ui.button(phrase).clicked() {
-                                *action = Some(MatchAction::Chat(phrase.to_owned()));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        ui.checkbox(&mut self.muted, "Mute opponents")
-                            .on_hover_text("Hide what the other players say in this match.");
-                    });
-                });
-            }
         });
         if self.library_open && tracker {
             self.show_library(ui, store);
@@ -2579,12 +2568,36 @@ impl MatchPanel {
             if ui.input(|state| state.key_pressed(Key::F12)) {
                 input.request_focus();
             }
+            // Send, and MTG Arena's emotes (sent as ordinary chat so every client shows them)
+            // with its mute for this match, beside it.
             let send = ui
-                .add_enabled(
-                    !busy && !self.chat_input.trim().is_empty(),
-                    egui::Button::new("Send"),
-                )
-                .clicked();
+                .horizontal(|ui| {
+                    let send = ui
+                        .add_enabled(
+                            !busy && !self.chat_input.trim().is_empty(),
+                            egui::Button::new("Send"),
+                        )
+                        .clicked();
+                    if chat {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.menu_button("Emotes", |ui| {
+                                for phrase in EMOTES {
+                                    if ui.button(phrase).clicked() {
+                                        *action = Some(MatchAction::Chat(phrase.to_owned()));
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                                ui.checkbox(&mut self.muted, "Mute opponents")
+                                    .on_hover_text(
+                                        "Hide what the other players say in this match.",
+                                    );
+                            });
+                        });
+                    }
+                    send
+                })
+                .inner;
             let enter = input.lost_focus() && ui.input(|state| state.key_pressed(Key::Enter));
             if (send || enter) && !self.chat_input.trim().is_empty() && !busy {
                 *action = Some(MatchAction::Chat(self.chat_input.clone()));
