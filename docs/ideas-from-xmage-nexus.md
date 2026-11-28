@@ -29,6 +29,28 @@ without copying its code.
 | Commander damage matrix | Damage dealt by each commander to each player, with warnings from 12 and 18 | Not shown | Show it in the seat sidebar of Commander games, if the view carries it (to check in a recorded game) |
 | Rank tiers from ratings | Arena-style tiers in the player list and a leaderboard of the room | Ratings as numbers | A tier badge beside the rating, derived from it, explained on hover |
 
+## Hand, battlefield, stack and animations (read 2026-11-28)
+
+From Nexus's `docs/specs/hand.md`, `board.md`, `fx.md`, `buenas_animaciones.md` and the readme's
+GIFs. Ideas to build in our own style, not its look. Some go against rules set earlier for this
+client (marked **rule**), so they wait for a decision.
+
+| Area | What Nexus does | What we do now | Our way |
+| --- | --- | --- | --- |
+| Hand | A fan over the bottom edge of the table that takes no room: cards arc, half shown at rest; pointing lifts the fan, and the card under the pointer straightens and grows in place, its neighbours sliding aside, with no separate preview; playable cards sit higher and glow; printed costs as small bubbles above each card's corner; fan, column or row as a setting | A fanned hand in the dock beside the prompt, always whole; hover shows a large preview beside it | **rule** (hand in the dock under the boards): an overlay fan as an option, grow-in-place on hover, playable cards raised |
+| Opponent's hand | One back per card, with the cards you know face up among them | A count on the seat; known hands in a list | Backs along the seat's edge, known cards face up |
+| Stack | A deck of cards: the top one whole, a tab per object below; the top card pulses and a thin bar fills while you can respond; several spells leaving at once resolve one by one | A list of cards in the right column, foldable | The top object large with the rest as tabs; resolving one at a time on screen |
+| Casting | The spell rises to the centre, holds, and flies to the stack; another player's the same | Another player's spell shows large for about two seconds | The same flight for every spell, ending on the stack |
+| Zones | Cards fly between zones: draws slide from the library, permanents drop onto the table from the stack, the dead burn to the graveyard, exiled ones flash to exile, bounced ones swirl to the hand | Cards glide when they move on the table | Flights from zone to zone, the card itself moving, the board still |
+| Combat | Attackers lunge; at damage each attacker strikes in turn, and life and damage change as each hit lands | Arrows; numbers change at once | A lunge and one strike at a time, the number changing with the hit |
+| Numbers | `-3` and `+2` float off creatures and players; counters, loyalty and power and toughness pop when they change | Numbers change in place | Small floating changes, the badge pulsing once |
+| Targets | An orb flies from the spell to each target when it resolves | Arrows while on the stack | The same arrow turning into a bolt that lands |
+| Turn | A banner with the turn number and player; the priority mark flies to whoever gets priority | Phase bar and seat rings | A short banner, and the priority ring moving across |
+| Low life | The edges of the screen pulse red at 5 life or less | Nothing | **rule** (static board): a faint edge glow, or nothing |
+| Settings | Effects on or off, reduced motion (fades only), and a speed setting, half to 1.5× | Effects always on | All three, with fades only when the system asks for reduced motion |
+| Compact cards | Battlefield cards as art crops with name, type and power and toughness, as an option | Whole card pictures | An option for crowded boards |
+| Card inspector | The battlefield state beside the card: changed power and toughness, damage, counters, attachments, controller, both faces | The card with its text and gained keywords | Add what changed from the printed card |
+
 ## Considered and left out
 
 - **Animations of every event** (spell slams, sequential combat strikes, screen shake, shattering
