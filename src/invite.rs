@@ -227,7 +227,10 @@ fn register_program(program: &std::path::Path) -> Result<String> {
 
 #[cfg(target_os = "macos")]
 fn register_program(_program: &std::path::Path) -> Result<String> {
-    anyhow::bail!("macOS opens links only with an app bundle; paste the link into Join from invite")
+    anyhow::bail!(
+        "macOS hands links to an app as a system event this client can't take yet; paste the \
+         link into Join from invite"
+    )
 }
 
 /// The desktop entry that opens `xmage:` links with `program`, its path quoted as the Desktop

@@ -36,6 +36,8 @@ pub enum Change {
     ClearPictureCache,
     /// Set the system to open xmage: invite links with this client.
     RegisterInvites,
+    /// Whether to ask GitHub for a newer version at start.
+    UpdateCheck(bool),
 }
 
 /// The settings as they are now.
@@ -54,6 +56,8 @@ pub struct Current<'a> {
     pub catalogue_address: &'a str,
     /// The most megabytes downloaded pictures may take, 0 for no limit.
     pub picture_cache_limit: u32,
+    /// Whether the client asks GitHub for a newer version at start.
+    pub update_check: bool,
     /// How many bytes downloaded pictures take now, once measured.
     pub picture_cache_size: Option<u64>,
     /// Whether the downloaded pictures are being removed.
@@ -223,13 +227,21 @@ impl PreferencesScreen {
                              points the links at its new place.",
                         )
                         .on_disabled_hover_text(
-                            "macOS opens links only with an app bundle; paste a link into Join \
-                             from invite in the lobby instead.",
+                            "macOS hands links to an app as a system event this client can't \
+                             take yet; paste a link into Join from invite in the lobby instead.",
                         )
                         .clicked();
                 });
+                let mut update_check = current.update_check;
+                ui.checkbox(&mut update_check, "Tell me when a new version is out")
+                    .on_hover_text(
+                        "At start, the client asks GitHub for the project's releases and links \
+                         a newer one in the header. Nothing downloads by itself.",
+                    );
                 if register {
                     Some(Change::RegisterInvites)
+                } else if update_check != current.update_check {
+                    Some(Change::UpdateCheck(update_check))
                 } else if auto_tap != current.auto_tap {
                     Some(Change::AutoTap(auto_tap))
                 } else if smart_stops != current.smart_stops {

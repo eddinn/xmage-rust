@@ -47,6 +47,7 @@ mod sounds;
 mod theme;
 mod tournament;
 mod tournament_ui;
+mod update;
 mod viewer;
 mod wire;
 

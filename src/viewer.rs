@@ -111,6 +111,18 @@ fn run(
         Box::new(move |creation| {
             theme::apply(&creation.egui_ctx, &app.appearance);
             app.invites = crate::invite::listen(creation.egui_ctx.clone());
+            if app.update_check {
+                let (sender, receiver) = mpsc::channel();
+                let context = creation.egui_ctx.clone();
+                // A failed check is only a check not made.
+                let _ = thread::Builder::new()
+                    .name("update-check".into())
+                    .spawn(move || {
+                        let _ = sender.send(crate::update::check().ok().flatten());
+                        context.request_repaint();
+                    });
+                app.update_answer = Some(receiver);
+            }
             Ok(Box::new(app))
         }),
     )
@@ -196,6 +208,12 @@ struct Viewer {
     focused: bool,
     /// Invite links handed over by clients started after this one.
     invites: Option<Receiver<crate::invite::Invite>>,
+    /// Whether to ask GitHub for a newer version at start.
+    update_check: bool,
+    /// The answer, while it is on its way.
+    update_answer: Option<Receiver<Option<crate::update::Release>>>,
+    /// A newer version, until dismissed.
+    update: Option<crate::update::Release>,
     /// How many bytes downloaded pictures take, measured when Preferences shows and again
     /// after they change there.
     picture_cache_size: Option<u64>,
@@ -223,6 +241,7 @@ impl Viewer {
             .setting(PICTURE_LANGUAGE)?
             .unwrap_or_else(|| "en".to_owned());
         let picture_cache_limit: u32 = store.setting(PICTURE_CACHE_LIMIT)?.unwrap_or(0);
+        let update_check: bool = store.setting(crate::update::SETTING)?.unwrap_or(true);
         sounds::configure(&sounds);
         let screen = if start_in_lobby {
             Screen::Lobby
@@ -272,6 +291,9 @@ impl Viewer {
             picture_cache_limit,
             focused: true,
             invites: None,
+            update_check,
+            update_answer: None,
+            update: None,
             picture_cache_size: None,
             download_dialog: None,
             download: None,
@@ -324,6 +346,13 @@ impl Viewer {
                         store.clear_picture_cache().map(Completed::PicturesCleared)
                     })
                 }
+            }
+            Change::UpdateCheck(on) => {
+                self.update_check = on;
+                if !on {
+                    self.update = None;
+                }
+                self.store.save_setting(crate::update::SETTING, &on)
             }
             Change::RegisterInvites => crate::invite::register().map(|done| {
                 self.notice = Some((done, theme::palette().accent));
@@ -675,6 +704,22 @@ impl Viewer {
                             2.0_f32,
                             theme::palette().accent,
                         );
+                    }
+                    if let Some(release) = &self.update {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.hyperlink_to(
+                            RichText::new(format!("Version {} is out", release.version))
+                                .color(theme::palette().accent),
+                            &release.page,
+                        )
+                        .on_hover_text("Opens its page on GitHub, with the downloads.");
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Hide until the next start")
+                            .clicked()
+                        {
+                            self.update = None;
+                        }
                     }
                     if self.screen == Screen::Lobby {
                         return;
@@ -1441,6 +1486,16 @@ impl eframe::App for Viewer {
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }
+        if let Some(answer) = &self.update_answer {
+            match answer.try_recv() {
+                Ok(release) => {
+                    self.update = release;
+                    self.update_answer = None;
+                }
+                Err(TryRecvError::Disconnected) => self.update_answer = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         // An invite opened from another program goes to the lobby, and the window comes
         // forward.
         if let Some(invite) = self
@@ -1534,6 +1589,7 @@ impl eframe::App for Viewer {
                                     catalogue_address: &self.catalogue_address,
                                     picture_language: &self.picture_language,
                                     picture_cache_limit: self.picture_cache_limit,
+                                    update_check: self.update_check,
                                     picture_cache_size: self.picture_cache_size,
                                     clearing_pictures: self.job.as_ref().is_some_and(|job| {
                                         job.label == "Removing downloaded pictures"
