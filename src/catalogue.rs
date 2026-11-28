@@ -284,6 +284,22 @@ mod tests {
     }
 
     #[test]
+    fn verbatim_drive_paths_read_plainly() {
+        assert_eq!(
+            plain_path(PathBuf::from(r"\\?\D:\Stuff\xmage\images")),
+            PathBuf::from(r"D:\Stuff\xmage\images")
+        );
+        assert_eq!(
+            plain_path(PathBuf::from(r"\\?\UNC\server\share")),
+            PathBuf::from(r"\\?\UNC\server\share")
+        );
+        assert_eq!(
+            plain_path(PathBuf::from("/home/player")),
+            PathBuf::from("/home/player")
+        );
+    }
+
+    #[test]
     fn network_folders_are_told_apart() {
         assert!(is_network_folder(Path::new(r"\\server\share\pictures")));
         assert!(is_network_folder(Path::new(r"\\?\UNC\server\share")));
@@ -1466,7 +1482,7 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        Ok(PathBuf::from(file))
+        Ok(plain_path(PathBuf::from(file)))
     }
 
     /// The folder chosen for downloaded pictures, when it differs from where they are now: they
@@ -1479,7 +1495,8 @@ impl Store {
             .setting::<String>(PICTURE_FOLDER)?
             .map(PathBuf::from)
             .filter(|folder| folder.is_dir())
-            .filter(|folder| !same_path(&folder.join(PICTURES_FILE), &now)))
+            .filter(|folder| !same_path(&folder.join(PICTURES_FILE), &now))
+            .map(plain_path))
     }
 
     /// Copies the downloaded pictures into `folder` and keeps them there from the next start;
@@ -1515,7 +1532,9 @@ impl Store {
             return Err(anyhow::Error::new(error)
                 .context(format!("copying the pictures to {}", folder.display())));
         }
-        let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+        let folder = fs::canonicalize(folder)
+            .map(plain_path)
+            .unwrap_or_else(|_| folder.to_owned());
         self.save_setting(PICTURE_FOLDER, &folder.to_string_lossy())?;
         self.save_setting(PICTURES_LEFT_BEHIND, &current.to_string_lossy())?;
         Ok(target)
@@ -3697,6 +3716,16 @@ fn remove_left_behind(connection: &Connection, file: &Path, old: Option<String>)
         connection.execute("DELETE FROM settings WHERE key = ?", [PICTURES_LEFT_BEHIND])?;
     }
     Ok(())
+}
+
+/// A resolved Windows path as people write it: `D:\\Stuff` rather than the verbatim
+/// `\\\\?\\D:\\Stuff` that resolving gives; a share's verbatim form stays as it is.
+fn plain_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.get(1..2) == Some(":") => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 /// Whether two paths name the same file or folder, as resolved paths when both exist.
