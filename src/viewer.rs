@@ -27,6 +27,8 @@ const PICTURE_SOURCE: &str = "picture-source";
 const CATALOGUE_ADDRESS: &str = "catalogue-address";
 /// The setting key of the language card pictures are shown in.
 const PICTURE_LANGUAGE: &str = "picture-language";
+/// The most megabytes downloaded pictures may take, 0 for no limit.
+const PICTURE_CACHE_LIMIT: &str = "picture-cache-limit";
 
 enum Launch {
     Viewer,
@@ -111,6 +113,8 @@ enum Completed {
         face: usize,
         image: RgbaImage,
     },
+    /// The bytes of downloaded pictures removed.
+    PicturesCleared(u64),
 }
 
 struct Job {
@@ -165,6 +169,11 @@ struct Viewer {
     catalogue_address: String,
     /// The language card pictures are shown in, by Scryfall's code.
     picture_language: String,
+    /// The most megabytes downloaded pictures may take, 0 for no limit.
+    picture_cache_limit: u32,
+    /// How many bytes downloaded pictures take, measured when Preferences shows and again
+    /// after they change there.
+    picture_cache_size: Option<u64>,
     download_dialog: Option<DownloadDialog>,
     download: Option<Download>,
 }
@@ -188,6 +197,7 @@ impl Viewer {
         let picture_language: String = store
             .setting(PICTURE_LANGUAGE)?
             .unwrap_or_else(|| "en".to_owned());
+        let picture_cache_limit: u32 = store.setting(PICTURE_CACHE_LIMIT)?.unwrap_or(0);
         sounds::configure(&sounds);
         let screen = if start_in_lobby {
             Screen::Lobby
@@ -205,6 +215,7 @@ impl Viewer {
                 images.set_download(appearance.download_pictures);
                 images.set_source(picture_source.clone());
                 images.set_language(&picture_language);
+                images.set_cache_limit(u64::from(picture_cache_limit) * 1_000_000);
                 images
             },
             directory,
@@ -233,6 +244,8 @@ impl Viewer {
             picture_source,
             catalogue_address,
             picture_language,
+            picture_cache_limit,
+            picture_cache_size: None,
             download_dialog: None,
             download: None,
         })
@@ -266,6 +279,24 @@ impl Viewer {
                 self.picture_language = language;
                 self.store
                     .save_setting(PICTURE_LANGUAGE, &self.picture_language)
+            }
+            Change::PictureCacheLimit(megabytes) => {
+                self.picture_cache_limit = megabytes;
+                self.images
+                    .set_cache_limit(u64::from(megabytes) * 1_000_000);
+                self.picture_cache_size = None;
+                self.store.save_setting(PICTURE_CACHE_LIMIT, &megabytes)
+            }
+            Change::ClearPictureCache => {
+                if self.job.is_some() {
+                    Err(anyhow::anyhow!(
+                        "wait for the catalogue to finish what it is doing first"
+                    ))
+                } else {
+                    self.start_job(context, "Removing downloaded pictures", |store| {
+                        store.clear_picture_cache().map(Completed::PicturesCleared)
+                    })
+                }
             }
             Change::CatalogueAddress(address) => {
                 self.catalogue_address = address;
@@ -524,6 +555,16 @@ impl Viewer {
                 }
                 self.notice = Some((
                     "Image saved on this device.".into(),
+                    theme::palette().accent,
+                ));
+            }
+            Completed::PicturesCleared(bytes) => {
+                self.picture_cache_size = None;
+                self.notice = Some((
+                    format!(
+                        "Removed {:.0} MB of downloaded pictures.",
+                        bytes as f64 / 1_000_000.0
+                    ),
                     theme::palette().accent,
                 ));
             }
@@ -1402,6 +1443,12 @@ impl eframe::App for Viewer {
         if matches!(self.screen, Screen::Catalogue | Screen::Decks) {
             self.catalogue_panel(context);
         }
+        // Downloaded pictures are measured as Preferences shows, so the size is fresh each time.
+        if self.screen != Screen::Preferences {
+            self.picture_cache_size = None;
+        } else if self.picture_cache_size.is_none() && self.job.is_none() {
+            self.picture_cache_size = self.store.picture_cache_bytes().ok();
+        }
         // A game keeps the dark table and its controls in either theme.
         let game = self.screen == Screen::Lobby && self.lobby.in_game();
         egui::CentralPanel::default()
@@ -1440,6 +1487,11 @@ impl eframe::App for Viewer {
                                     picture_source: &self.picture_source,
                                     catalogue_address: &self.catalogue_address,
                                     picture_language: &self.picture_language,
+                                    picture_cache_limit: self.picture_cache_limit,
+                                    picture_cache_size: self.picture_cache_size,
+                                    clearing_pictures: self.job.as_ref().is_some_and(|job| {
+                                        job.label == "Removing downloaded pictures"
+                                    }),
                                     draft_logs: self
                                         .store
                                         .directory()

@@ -30,6 +30,10 @@ pub enum Change {
     PictureLanguage(String),
     /// Where Refresh catalogue reads the catalogue from; empty for Scryfall.
     CatalogueAddress(String),
+    /// The most megabytes downloaded pictures may take, 0 for no limit.
+    PictureCacheLimit(u32),
+    /// Remove every downloaded picture.
+    ClearPictureCache,
 }
 
 /// The settings as they are now.
@@ -46,6 +50,12 @@ pub struct Current<'a> {
     pub picture_source: &'a PictureSource,
     pub picture_language: &'a str,
     pub catalogue_address: &'a str,
+    /// The most megabytes downloaded pictures may take, 0 for no limit.
+    pub picture_cache_limit: u32,
+    /// How many bytes downloaded pictures take now, once measured.
+    pub picture_cache_size: Option<u64>,
+    /// Whether the downloaded pictures are being removed.
+    pub clearing_pictures: bool,
     /// Where draft logs go, when the data folder is known.
     pub draft_logs: Option<PathBuf>,
 }
@@ -104,12 +114,19 @@ impl PreferencesScreen {
             Tab::Appearance => {
                 let changed = appearance(ui, current.appearance);
                 ui.separator();
-                changed.or(card_sources(
-                    ui,
-                    current.picture_source,
-                    current.picture_language,
-                    current.catalogue_address,
-                ))
+                changed
+                    .or(card_sources(
+                        ui,
+                        current.picture_source,
+                        current.picture_language,
+                        current.catalogue_address,
+                    ))
+                    .or(picture_cache(
+                        ui,
+                        current.picture_cache_limit,
+                        current.picture_cache_size,
+                        current.clearing_pictures,
+                    ))
             }
             Tab::Game => {
                 let mut game = current.game;
@@ -474,6 +491,80 @@ fn card_sources(
         )
         .color(theme::palette().muted),
     );
+    change
+}
+
+/// The size limits offered for downloaded pictures, in megabytes; 0 is no limit.
+const PICTURE_LIMITS: [u32; 7] = [0, 500, 1_000, 2_000, 5_000, 10_000, 20_000];
+
+/// A size in bytes as people read it: "340 MB", "1.2 GB".
+fn size_text(bytes: u64) -> String {
+    let megabytes = bytes as f64 / 1_000_000.0;
+    if megabytes >= 1_000.0 {
+        format!("{:.1} GB", megabytes / 1_000.0)
+    } else {
+        format!("{megabytes:.0} MB")
+    }
+}
+
+/// How much disk downloaded pictures may take, how much they take, and a button to remove them.
+fn picture_cache(
+    ui: &mut egui::Ui,
+    limit: u32,
+    size: Option<u64>,
+    clearing: bool,
+) -> Option<Change> {
+    let mut change = None;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Keep downloaded pictures up to");
+        let label = |megabytes: u32| {
+            if megabytes == 0 {
+                "No limit".to_owned()
+            } else {
+                size_text(u64::from(megabytes) * 1_000_000)
+            }
+        };
+        let mut chosen = limit;
+        egui::ComboBox::from_id_salt("picture-cache-limit")
+            .selected_text(label(chosen))
+            .show_ui(ui, |ui| {
+                for option in PICTURE_LIMITS {
+                    ui.selectable_value(&mut chosen, option, label(option));
+                }
+            })
+            .response
+            .on_hover_text(
+                "Past the limit, the pictures shown longest ago are removed as new ones come, \
+                 and downloaded again when they are needed. Pictures you saved by hand always \
+                 stay. Keep no limit to hold a whole list from Download pictures….",
+            );
+        if chosen != limit {
+            change = Some(Change::PictureCacheLimit(chosen));
+        }
+    });
+    ui.horizontal(|ui| {
+        let taken = size.map_or_else(|| "measuring…".to_owned(), size_text);
+        ui.label(
+            RichText::new(format!("Downloaded pictures take {taken}."))
+                .color(theme::palette().muted),
+        );
+        if clearing {
+            ui.spinner();
+            ui.label("Removing…");
+        } else if ui
+            .add_enabled(
+                size.is_some_and(|size| size > 0),
+                egui::Button::new("Remove downloaded pictures"),
+            )
+            .on_hover_text(
+                "Pictures you saved by hand stay; the rest download again as cards show.",
+            )
+            .clicked()
+        {
+            change = Some(Change::ClearPictureCache);
+        }
+    });
     change
 }
 

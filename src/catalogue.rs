@@ -226,6 +226,41 @@ mod tests {
     }
 
     #[test]
+    fn a_size_limit_removes_the_pictures_shown_longest_ago() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let ackbar = store
+            .card_art("SWS", "1", "Admiral Ackbar", false, 0)?
+            .unwrap();
+        let mut other = ackbar.clone();
+        other.link = Some("https://example.com/other.jpg".to_owned());
+        store.cache_art(&ackbar, &[1; 600])?;
+        store.cache_art(&other, &[2; 600])?;
+        assert_eq!(store.picture_cache_bytes()?, 1_200);
+        // Ackbar was shown long ago, the other just now.
+        store.0.execute(
+            "UPDATE picture_cache SET used = 1 WHERE address = ?",
+            [ackbar.link.as_deref().unwrap()],
+        )?;
+        store.touch_picture(&other, "en")?;
+        assert_eq!(store.trim_picture_cache(0)?, 0, "no limit");
+        assert_eq!(store.trim_picture_cache(2_000)?, 0, "under the limit");
+        assert_eq!(store.trim_picture_cache(1_000)?, 600);
+        assert!(
+            store
+                .card_art("SWS", "1", "Admiral Ackbar", false, 0)?
+                .unwrap()
+                .bytes
+                .is_none(),
+            "the one shown longest ago went"
+        );
+        assert_eq!(store.picture_cache_bytes()?, 600);
+        assert_eq!(store.clear_picture_cache()?, 600);
+        assert_eq!(store.picture_cache_bytes()?, 0);
+        Ok(())
+    }
+
+    #[test]
     fn finished_games_make_a_record() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
@@ -1358,6 +1393,15 @@ impl Store {
                 ("multiverse_id", "INTEGER"),
             ],
         )?;
+        // When each downloaded picture was last shown, so a size limit removes the pictures
+        // shown longest ago first.
+        for table in ["image_cache", "picture_cache", "localized_pictures"] {
+            ensure_columns(
+                &connection,
+                table,
+                &[("used", "INTEGER NOT NULL DEFAULT 0")],
+            )?;
+        }
         Ok(Self(connection))
     }
 
@@ -2202,15 +2246,17 @@ impl Store {
         match (&art.printing, &art.link) {
             (Some(printing), _) => {
                 self.0.execute(
-                    "INSERT INTO image_cache (printing_id, face, bytes) VALUES (?, ?, ?)
-                     ON CONFLICT (printing_id, face) DO UPDATE SET bytes = excluded.bytes",
+                    "INSERT INTO image_cache (printing_id, face, bytes, used)
+                     VALUES (?, ?, ?, CAST(strftime('%s', 'now') AS INTEGER))
+                     ON CONFLICT (printing_id, face)
+                     DO UPDATE SET bytes = excluded.bytes, used = excluded.used",
                     params![printing, i64::try_from(art.face)?, bytes],
                 )?;
             }
             (None, Some(address)) => {
                 self.0.execute(
-                    "INSERT INTO picture_cache (address, bytes) VALUES (?, ?)
-                     ON CONFLICT (address) DO UPDATE SET bytes = excluded.bytes",
+                    "INSERT INTO picture_cache (address, bytes, used) VALUES (?, ?, CAST(strftime('%s', 'now') AS INTEGER))
+                     ON CONFLICT (address) DO UPDATE SET bytes = excluded.bytes, used = excluded.used",
                     params![address, bytes],
                 )?;
             }
@@ -2287,11 +2333,114 @@ impl Store {
             return Ok(());
         };
         self.0.execute(
-            "INSERT INTO localized_pictures (printing_id, face, lang, bytes) VALUES (?, ?, ?, ?)
-             ON CONFLICT (printing_id, face, lang) DO UPDATE SET bytes = excluded.bytes",
+            "INSERT INTO localized_pictures (printing_id, face, lang, bytes, used)
+             VALUES (?, ?, ?, ?, CAST(strftime('%s', 'now') AS INTEGER))
+             ON CONFLICT (printing_id, face, lang)
+             DO UPDATE SET bytes = excluded.bytes, used = excluded.used",
             params![printing, i64::try_from(art.face)?, language, bytes],
         )?;
         Ok(())
+    }
+
+    /// Notes that the art's downloaded picture was shown now, in English and in `language`.
+    pub fn touch_picture(&self, art: &CardArt, language: &str) -> Result<()> {
+        match (&art.printing, &art.link) {
+            (Some(printing), _) => {
+                let face = i64::try_from(art.face)?;
+                self.0
+                    .prepare_cached(
+                        "UPDATE image_cache SET used = CAST(strftime('%s', 'now') AS INTEGER)
+                         WHERE printing_id = ? AND face = ?",
+                    )?
+                    .execute(params![printing, face])?;
+                self.0
+                    .prepare_cached(
+                        "UPDATE localized_pictures SET used = CAST(strftime('%s', 'now') AS INTEGER)
+                         WHERE printing_id = ? AND face = ? AND lang = ?",
+                    )?
+                    .execute(params![printing, face, language])?;
+            }
+            (None, Some(address)) => {
+                self.0
+                    .prepare_cached("UPDATE picture_cache SET used = CAST(strftime('%s', 'now') AS INTEGER) WHERE address = ?")?
+                    .execute([address])?;
+            }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    /// How many bytes the downloaded pictures take; pictures saved by hand don't count.
+    pub fn picture_cache_bytes(&self) -> Result<u64> {
+        let total: i64 = self.0.query_row(
+            "SELECT (SELECT COALESCE(SUM(length(bytes)), 0) FROM image_cache)
+                  + (SELECT COALESCE(SUM(length(bytes)), 0) FROM picture_cache)
+                  + (SELECT COALESCE(SUM(length(bytes)), 0) FROM localized_pictures)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(total).unwrap_or(0))
+    }
+
+    /// Removes the downloaded pictures shown longest ago until they take no more than nine
+    /// tenths of `limit` bytes, once they take more than `limit`. Pictures saved by hand stay.
+    /// Returns the bytes removed.
+    pub fn trim_picture_cache(&mut self, limit: u64) -> Result<u64> {
+        let total = self.picture_cache_bytes()?;
+        if limit == 0 || total <= limit {
+            return Ok(0);
+        }
+        let goal = total - limit / 10 * 9;
+        let transaction = self.0.transaction()?;
+        let mut removed = 0_u64;
+        {
+            let mut oldest = transaction.prepare(
+                "SELECT 'card', printing_id, face, '', length(bytes), used FROM image_cache
+                 UNION ALL
+                 SELECT 'address', address, 0, '', length(bytes), used FROM picture_cache
+                 UNION ALL
+                 SELECT 'language', printing_id, face, lang, length(bytes), used
+                   FROM localized_pictures WHERE bytes IS NOT NULL
+                 ORDER BY used",
+            )?;
+            let mut rows = oldest.query([])?;
+            let mut card = transaction
+                .prepare("DELETE FROM image_cache WHERE printing_id = ? AND face = ?")?;
+            let mut address = transaction.prepare("DELETE FROM picture_cache WHERE address = ?")?;
+            let mut language = transaction.prepare(
+                "DELETE FROM localized_pictures WHERE printing_id = ? AND face = ? AND lang = ?",
+            )?;
+            while removed < goal {
+                let Some(row) = rows.next()? else { break };
+                let kind: String = row.get(0)?;
+                let key: String = row.get(1)?;
+                let face: i64 = row.get(2)?;
+                let lang: String = row.get(3)?;
+                let size: i64 = row.get(4)?;
+                match kind.as_str() {
+                    "card" => card.execute(params![key, face])?,
+                    "address" => address.execute([&key])?,
+                    _ => language.execute(params![key, face, lang])?,
+                };
+                removed += u64::try_from(size).unwrap_or(0);
+            }
+        }
+        transaction.commit()?;
+        Ok(removed)
+    }
+
+    /// Removes every downloaded picture, keeping those saved by hand, and gives the space back
+    /// to the disk where it can. Returns the bytes removed.
+    pub fn clear_picture_cache(&self) -> Result<u64> {
+        let total = self.picture_cache_bytes()?;
+        self.0.execute_batch(
+            "DELETE FROM image_cache; DELETE FROM picture_cache;
+             DELETE FROM localized_pictures;",
+        )?;
+        // Another window reading the catalogue can keep the file from shrinking now; the
+        // space is then reused by later downloads.
+        let _ = self.0.execute_batch("VACUUM");
+        Ok(total)
     }
 
     /// The pictures to download for a list and source, as the stock client's Download images

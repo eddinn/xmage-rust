@@ -82,6 +82,8 @@ struct Wanted {
     source: PictureSource,
     /// The language pictures are shown in, by Scryfall's code.
     language: String,
+    /// The most bytes downloaded pictures may take; none for no limit.
+    cache_limit: u64,
 }
 
 impl Default for Wanted {
@@ -92,6 +94,7 @@ impl Default for Wanted {
             download: true,
             source: PictureSource::default(),
             language: "en".to_owned(),
+            cache_limit: 0,
         }
     }
 }
@@ -197,6 +200,14 @@ impl CardImages {
         }
     }
 
+    /// Sets the most bytes downloaded pictures may take, 0 for no limit. Past it, the pictures
+    /// shown longest ago are removed as new ones come.
+    pub fn set_cache_limit(&mut self, bytes: u64) {
+        if let Ok(mut wanted) = self.wanted.lock() {
+            wanted.cache_limit = bytes;
+        }
+    }
+
     /// Chooses where pictures not kept yet are downloaded from.
     pub fn set_source(&mut self, source: PictureSource) {
         if let Ok(mut wanted) = self.wanted.lock() {
@@ -287,9 +298,20 @@ fn work(
     context: &egui::Context,
     wanted: &Mutex<Wanted>,
 ) {
-    let store = Store::open(directory).ok();
+    let mut store = Store::open(directory).ok();
     let mut last_fetch: Option<Instant> = None;
+    let mut loaded = 0_usize;
     while let Ok(key) = queue.recv() {
+        // The size limit is kept at the first picture and every 40 after it; a failed trim only
+        // means it is tried again.
+        let limit = wanted.lock().map_or(0, |wanted| wanted.cache_limit);
+        if loaded.is_multiple_of(40)
+            && limit > 0
+            && let Some(store) = &mut store
+        {
+            let _ = store.trim_picture_cache(limit);
+        }
+        loaded += 1;
         let shown = || wanted.lock().is_ok_and(|wanted| wanted.shown(&key));
         let (download, source, language) = wanted
             .lock()
@@ -345,6 +367,11 @@ fn load(
     };
     // A failed lookup only means the English picture shows.
     let _ = store.localize(&mut art, settings.source, settings.language);
+    // A kept picture shown now stays longest under the size limit; failing only means it may
+    // go sooner.
+    if art.bytes.is_some() {
+        let _ = store.touch_picture(&art, settings.language);
+    }
     let fetching = art.localized.is_some() || (art.bytes.is_none() && art.link.is_some());
     if fetching && !settings.download {
         return Outcome::Image(art.bytes.as_deref().and_then(texture_image));
