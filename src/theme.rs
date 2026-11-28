@@ -191,7 +191,7 @@ pub struct Appearance {
     /// Seconds the pointer rests before a card's text or another tooltip shows.
     pub tooltip_delay: f32,
     pub table: TableColour,
-    /// Whether card pictures are downloaded from Scryfall's image host; off, only pictures
+    /// Whether card pictures are downloaded from the picture source; off, only pictures
     /// already cached or saved show, and the rest keep their text tiles.
     pub download_pictures: bool,
 }

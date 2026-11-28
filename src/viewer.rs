@@ -7,11 +7,12 @@ use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
 use image::RgbaImage;
 
 use crate::card_images::CardImages;
-use crate::catalogue::{self, Face, KindFilter, Printing, SearchFilter, Store};
+use crate::catalogue::{self, Face, KindFilter, PictureSource, Printing, SearchFilter, Store};
 use crate::deck::Zone;
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
 use crate::native_file;
+use crate::picture_download::{self, Download, DownloadDialog};
 use crate::preferences_ui::{Change, Current, PreferencesScreen};
 use crate::sounds::{self, SoundSettings};
 use crate::theme::{self, Appearance};
@@ -20,6 +21,9 @@ pub const USAGE: &str = "xmage-rust catalogue [--data-dir DIRECTORY] [--sync | -
 pub const DESKTOP_USAGE: &str = "xmage-rust desktop [--data-dir DIRECTORY]";
 /// How long a screen takes to fade in when it changes.
 const SCREEN_FADE_SECONDS: f64 = 0.22;
+/// The setting keys of where card pictures and the catalogue come from.
+const PICTURE_SOURCE: &str = "picture-source";
+const CATALOGUE_ADDRESS: &str = "catalogue-address";
 
 enum Launch {
     Viewer,
@@ -95,7 +99,8 @@ struct Selected {
 }
 
 enum Completed {
-    Synced(usize),
+    /// Printings imported, and the hosted picture index's size or why it couldn't be fetched.
+    Synced(usize, std::result::Result<usize, String>),
     Saved {
         printing: String,
         face: usize,
@@ -148,6 +153,11 @@ struct Viewer {
     /// Whether the catalogue screen shows the page as pictures.
     pictures: bool,
     draft_log: bool,
+    picture_source: PictureSource,
+    /// Where Refresh catalogue reads the catalogue from; empty for Scryfall.
+    catalogue_address: String,
+    download_dialog: Option<DownloadDialog>,
+    download: Option<Download>,
 }
 
 impl Viewer {
@@ -163,6 +173,8 @@ impl Viewer {
             .unwrap_or_default();
         let sounds: SoundSettings = store.setting(sounds::SETTING)?.unwrap_or_default();
         let draft_log = store.setting(crate::draft_log::SETTING)?.unwrap_or(true);
+        let picture_source: PictureSource = store.setting(PICTURE_SOURCE)?.unwrap_or_default();
+        let catalogue_address: String = store.setting(CATALOGUE_ADDRESS)?.unwrap_or_default();
         sounds::configure(&sounds);
         let screen = if start_in_lobby {
             Screen::Lobby
@@ -178,6 +190,7 @@ impl Viewer {
             images: {
                 let mut images = CardImages::new(directory.clone());
                 images.set_download(appearance.download_pictures);
+                images.set_source(picture_source.clone());
                 images
             },
             directory,
@@ -202,6 +215,10 @@ impl Viewer {
             preferences: PreferencesScreen::default(),
             pictures: true,
             draft_log,
+            picture_source,
+            catalogue_address,
+            download_dialog: None,
+            download: None,
         })
     }
 
@@ -218,6 +235,18 @@ impl Viewer {
             Change::Game(preferences) => self.lobby.set_game_preferences(&self.store, preferences),
             Change::Keymap(keymap) => self.lobby.set_keymap(&self.store, keymap),
             Change::AutoTap(on) => self.lobby.set_auto_tap(&self.store, on),
+            Change::PictureSource(source) => {
+                self.images.set_source(source.clone());
+                self.images.retry_missing();
+                self.picture_source = source;
+                self.store
+                    .save_setting(PICTURE_SOURCE, &self.picture_source)
+            }
+            Change::CatalogueAddress(address) => {
+                self.catalogue_address = address;
+                self.store
+                    .save_setting(CATALOGUE_ADDRESS, &self.catalogue_address)
+            }
             Change::DraftLog(on) => {
                 self.draft_log = on;
                 self.store.save_setting(crate::draft_log::SETTING, &on)
@@ -321,6 +350,79 @@ impl Viewer {
         Ok(())
     }
 
+    /// Shows the download dialog, starts or stops a download, and reports one that finished.
+    fn poll_download(&mut self, context: &egui::Context) {
+        if let Some(mut dialog) = self.download_dialog.take() {
+            match picture_download::show(
+                context,
+                &mut dialog,
+                &self.store,
+                &self.sets,
+                self.download.as_ref(),
+            ) {
+                picture_download::Outcome::Open => self.download_dialog = Some(dialog),
+                picture_download::Outcome::Close => {}
+                picture_download::Outcome::Stop => {
+                    if let Some(download) = &self.download {
+                        download.stop();
+                    }
+                    self.download_dialog = Some(dialog);
+                }
+                picture_download::Outcome::Start {
+                    list,
+                    source,
+                    missing_only,
+                } => {
+                    match Download::start(
+                        self.directory.clone(),
+                        list,
+                        source,
+                        missing_only,
+                        context,
+                    ) {
+                        Ok(download) => self.download = Some(download),
+                        Err(error) => self.report(error),
+                    }
+                    self.download_dialog = Some(dialog);
+                }
+            }
+        }
+        if self.download.as_ref().is_some_and(Download::finished) {
+            let Some(download) = self.download.take() else {
+                return;
+            };
+            let done = download
+                .progress
+                .done
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let failed = download
+                .progress
+                .failed
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let error = download
+                .progress
+                .error
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone());
+            self.images.retry_missing();
+            self.notice = Some(match error {
+                Some(error) => (
+                    format!("Downloading pictures failed: {error}"),
+                    theme::palette().danger,
+                ),
+                None if failed > 0 => (
+                    format!("Downloaded {done} pictures; {failed} could not be downloaded."),
+                    theme::palette().warning,
+                ),
+                None => (
+                    format!("Downloaded {done} pictures."),
+                    theme::palette().accent,
+                ),
+            });
+        }
+    }
+
     fn poll_job(&mut self, context: &egui::Context) -> Result<()> {
         let Some(job) = &self.job else { return Ok(()) };
         let result = match job.receiver.try_recv() {
@@ -332,17 +434,30 @@ impl Viewer {
         };
         self.job = None;
         match result? {
-            Completed::Synced(imported) => {
+            Completed::Synced(imported, hosted) => {
                 self.count = self.store.count()?;
                 self.filters_ready = self.store.has_card_rules()?;
                 self.sets = self.store.sets_newest_first()?;
                 self.page = 0;
                 self.refresh_search()?;
                 self.deck_editor.refresh_catalogue_matches(&self.store)?;
-                self.notice = Some((
-                    format!("Imported {imported} printings."),
-                    theme::palette().accent,
-                ));
+                self.images.retry_missing();
+                self.notice = Some(match hosted {
+                    Ok(pictures) => (
+                        format!(
+                            "Imported {imported} printings, and the picture index of \
+                             {pictures} XMage cards and tokens from mtg.eddinn.net."
+                        ),
+                        theme::palette().accent,
+                    ),
+                    Err(error) => (
+                        format!(
+                            "Imported {imported} printings. The picture index from \
+                             mtg.eddinn.net couldn't be fetched: {error}"
+                        ),
+                        theme::palette().warning,
+                    ),
+                });
             }
             Completed::Saved {
                 printing,
@@ -448,14 +563,66 @@ impl Viewer {
                         };
                         if ui
                             .add_enabled(self.job.is_none(), egui::Button::new(button))
-                            .on_hover_text("Download card and token metadata from Scryfall")
+                            .on_hover_text(if self.catalogue_address.trim().is_empty() {
+                                "Download card and token data from Scryfall, and the picture \
+                                 index from mtg.eddinn.net"
+                            } else {
+                                "Download card and token data from the address set in \
+                                 Preferences, and the picture index from mtg.eddinn.net"
+                            })
                             .clicked()
-                            && let Err(error) =
-                                self.start_job(context, "Downloading catalogue", |mut store| {
-                                    Ok(Completed::Synced(store.sync()?))
-                                })
                         {
-                            self.report(error);
+                            let address = self.catalogue_address.clone();
+                            if let Err(error) = self.start_job(
+                                context,
+                                "Downloading catalogue",
+                                move |mut store| {
+                                    let imported = store.sync_from(&address)?;
+                                    let hosted = store
+                                        .sync_hosted_pictures()
+                                        .map_err(|error| format!("{error:#}"));
+                                    Ok(Completed::Synced(imported, hosted))
+                                },
+                            ) {
+                                self.report(error);
+                            }
+                        }
+                        match &self.download {
+                            Some(download) => {
+                                if ui
+                                    .small_button("Stop")
+                                    .on_hover_text("Stop downloading pictures.")
+                                    .clicked()
+                                {
+                                    download.stop();
+                                }
+                                if ui
+                                    .link(
+                                        RichText::new(download.status())
+                                            .color(theme::palette().muted),
+                                    )
+                                    .clicked()
+                                {
+                                    self.download_dialog =
+                                        Some(DownloadDialog::new(self.picture_source.clone()));
+                                }
+                            }
+                            None => {
+                                if ui
+                                    .add_enabled(
+                                        self.count > 0,
+                                        egui::Button::new("Download pictures…"),
+                                    )
+                                    .on_hover_text(
+                                        "Download the pictures of a list of cards ahead of time: \
+                                         your decks, a format, a set, tokens or every card.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.download_dialog =
+                                        Some(DownloadDialog::new(self.picture_source.clone()));
+                                }
+                            }
                         }
                         if let Some(job) = &self.job {
                             ui.label(RichText::new(job.label).color(theme::palette().muted));
@@ -1063,6 +1230,7 @@ impl eframe::App for Viewer {
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }
+        self.poll_download(context);
         self.images.poll(context);
         let active = self.lobby.in_game() || self.lobby.in_tournament();
         self.lobby.poll(context, &self.store);
@@ -1126,6 +1294,8 @@ impl eframe::App for Viewer {
                                     sounds: &self.sounds,
                                     draft_log: self.draft_log,
                                     auto_tap: self.lobby.auto_tap(),
+                                    picture_source: &self.picture_source,
+                                    catalogue_address: &self.catalogue_address,
                                     draft_logs: self
                                         .store
                                         .directory()

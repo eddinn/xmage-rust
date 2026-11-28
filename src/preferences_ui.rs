@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Key, Modifiers, RichText};
 
+use crate::catalogue::PictureSource;
 use crate::game::GamePreferences;
 use crate::game_ui::game_preferences_form;
 use crate::keys::{Binding, Command, Keymap};
@@ -20,6 +21,9 @@ pub enum Change {
     Sounds(SoundSettings),
     DraftLog(bool),
     AutoTap(bool),
+    PictureSource(PictureSource),
+    /// Where Refresh catalogue reads the catalogue from; empty for Scryfall.
+    CatalogueAddress(String),
 }
 
 /// The settings as they are now.
@@ -30,6 +34,8 @@ pub struct Current<'a> {
     pub sounds: &'a SoundSettings,
     pub draft_log: bool,
     pub auto_tap: bool,
+    pub picture_source: &'a PictureSource,
+    pub catalogue_address: &'a str,
     /// Where draft logs go, when the data folder is known.
     pub draft_logs: Option<PathBuf>,
 }
@@ -85,7 +91,15 @@ impl PreferencesScreen {
         });
         ui.separator();
         match self.tab {
-            Tab::Appearance => appearance(ui, current.appearance),
+            Tab::Appearance => {
+                let changed = appearance(ui, current.appearance);
+                ui.separator();
+                changed.or(card_sources(
+                    ui,
+                    current.picture_source,
+                    current.catalogue_address,
+                ))
+            }
             Tab::Game => {
                 let mut game = current.game;
                 ui.label(
@@ -304,6 +318,82 @@ fn sounds_folder(folder: PathBuf) -> PathBuf {
     .unwrap_or(folder)
 }
 
+/// Where card pictures and the card catalogue come from, as the stock client's download
+/// sources offer them, with an address of your own for either.
+fn card_sources(ui: &mut egui::Ui, source: &PictureSource, address: &str) -> Option<Change> {
+    let mut change = None;
+    ui.label(RichText::new("Card pictures and catalogue").strong());
+    egui::Grid::new("card-sources")
+        .num_columns(2)
+        .spacing([18.0, 10.0])
+        .show(ui, |ui| {
+            ui.label("Pictures from");
+            let mut chosen = source.clone();
+            egui::ComboBox::from_id_salt("picture-source")
+                .selected_text(chosen.label())
+                .width(330.0)
+                .show_ui(ui, |ui| {
+                    for option in [
+                        PictureSource::ScryfallNormal,
+                        PictureSource::ScryfallLarge,
+                        PictureSource::ScryfallSmall,
+                        PictureSource::Gatherer,
+                        PictureSource::Custom(String::new()),
+                    ] {
+                        let selected =
+                            std::mem::discriminant(&option) == std::mem::discriminant(&chosen);
+                        if ui.selectable_label(selected, option.label()).clicked() && !selected {
+                            chosen = option;
+                        }
+                    }
+                });
+            ui.end_row();
+            if let PictureSource::Custom(pattern) = &mut chosen {
+                ui.label("Picture address");
+                ui.add(
+                    egui::TextEdit::singleline(pattern)
+                        .hint_text("https://example.com/{set}/{number}.jpg")
+                        .desired_width(330.0)
+                        .char_limit(512),
+                )
+                .on_hover_text(
+                    "{set} is the set code, {number} the collector number, {name} the card's \
+                     name and {id} Scryfall's ID of the printing.",
+                );
+                ui.end_row();
+            }
+            if &chosen != source {
+                change = Some(Change::PictureSource(chosen));
+            }
+            ui.label("Catalogue from");
+            let mut typed = address.to_owned();
+            ui.add(
+                egui::TextEdit::singleline(&mut typed)
+                    .hint_text("Scryfall (leave empty)")
+                    .desired_width(330.0)
+                    .char_limit(512),
+            )
+            .on_hover_text(
+                "Empty, Refresh catalogue reads Scryfall's card list. Or give the address of a \
+                 file of Scryfall card objects, one a line, plain or gzipped, as Scryfall's bulk \
+                 files are.",
+            );
+            ui.end_row();
+            if typed != address {
+                change = Some(Change::CatalogueAddress(typed));
+            }
+        });
+    ui.label(
+        RichText::new(
+            "Pictures are kept once downloaded, whatever their source; Download pictures… in the \
+             card catalogue fetches a whole list of them ahead of time. XMage's Star Wars set and \
+             Arena tutorial cards come from the stock client's GrabBag pictures.",
+        )
+        .color(theme::palette().muted),
+    );
+    change
+}
+
 fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
     let mut appearance = current;
     egui::Grid::new("appearance")
@@ -352,10 +442,10 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             ui.label("Card pictures");
             ui.checkbox(
                 &mut appearance.download_pictures,
-                "Download card pictures from Scryfall",
+                "Download card pictures",
             )
             .on_hover_text(
-                "Pictures come from Scryfall's image host, one at a time, and are kept in the \
+                "Pictures come from the source chosen below, one at a time, and are kept in the \
                  catalogue. Off, only pictures already kept or saved by you show, and other \
                  cards keep their text tiles.",
             );

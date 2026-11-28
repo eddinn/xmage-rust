@@ -16,6 +16,8 @@ use crate::deck::{Deck, Entry, xmage_card_name};
 use crate::game::GamePreferences;
 
 const BULK_ENDPOINT: &str = "https://api.scryfall.com/bulk-data/default_cards";
+/// The picture index built by `tools/picture-links/build-index.py` and hosted on web1.
+const HOSTED_PICTURES: &str = "https://mtg.eddinn.net/xmage-rust/xmage-pictures.tsv.gz";
 const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 // Scryfall serves card images from this host without rate limits; anything else is refused.
 const CARD_IMAGE_HOST: &str = "cards.scryfall.io";
@@ -112,11 +114,153 @@ mod tests {
             .card_art("XQA", "", "Saproling Token", true, 9)?
             .unwrap();
         assert_eq!(
-            (first.printing.as_str(), second.printing.as_str()),
-            ("token", "token-b")
+            (first.printing.as_deref(), second.printing.as_deref()),
+            (Some("token"), Some("token-b"))
         );
-        assert_eq!(beyond.printing, "token-b");
+        assert_eq!(beyond.printing.as_deref(), Some("token-b"));
         assert!(store.card_art("XQA", "", "Front", false, 1)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn picture_sources_build_their_addresses() {
+        let facts = PictureFacts {
+            id: "abc".into(),
+            set: "m10".into(),
+            number: "146".into(),
+            name: "Lightning Bolt".into(),
+            multiverse_id: Some(191089),
+        };
+        let link = "https://cards.scryfall.io/normal/front/a/b/abc.jpg?1";
+        let address = |source: PictureSource| picture_address(&source, Some(link), &facts);
+        assert_eq!(
+            address(PictureSource::ScryfallNormal).as_deref(),
+            Some(link)
+        );
+        assert_eq!(
+            address(PictureSource::ScryfallLarge).as_deref(),
+            Some("https://cards.scryfall.io/large/front/a/b/abc.jpg?1")
+        );
+        assert_eq!(
+            address(PictureSource::ScryfallSmall).as_deref(),
+            Some("https://cards.scryfall.io/small/front/a/b/abc.jpg?1")
+        );
+        assert_eq!(
+            address(PictureSource::Gatherer).as_deref(),
+            Some("https://gatherer.wizards.com/Handlers/Image.ashx?multiverseid=191089&type=card")
+        );
+        assert_eq!(
+            address(PictureSource::Custom(
+                "https://pics.example/{set}/{number}-{name}.jpg".into()
+            ))
+            .as_deref(),
+            Some("https://pics.example/m10/146-Lightning%20Bolt.jpg")
+        );
+        assert_eq!(
+            address(PictureSource::Custom("file:///{set}.jpg".into())),
+            None,
+            "only web addresses"
+        );
+        let no_gatherer = PictureFacts {
+            multiverse_id: None,
+            ..facts.clone()
+        };
+        let art = CardArt {
+            printing: Some("abc".into()),
+            face: 0,
+            bytes: None,
+            link: Some(link.into()),
+            facts: no_gatherer,
+        };
+        assert_eq!(
+            art_address(&art, &PictureSource::Gatherer),
+            Some((link.to_owned(), false)),
+            "a printing Gatherer lacks, such as a token, comes from Scryfall"
+        );
+    }
+
+    #[test]
+    fn grabbag_pictures_and_the_hosted_index_fill_what_scryfall_lacks() -> Result<()> {
+        assert!(
+            grabbag_link("SWS", "Admiral Ackbar", 0)
+                .is_some_and(|link| link.starts_with("https://i.imgur.com/"))
+        );
+        assert_ne!(
+            grabbag_link("SWS", "Forest", 1),
+            grabbag_link("SWS", "Forest", 2),
+            "a basic land's arts by variant"
+        );
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let ackbar = store
+            .card_art("SWS", "1", "Admiral Ackbar", false, 0)?
+            .unwrap();
+        assert!(ackbar.printing.is_none());
+        let address = ackbar.link.clone().unwrap();
+        assert_eq!(
+            art_address(&ackbar, &PictureSource::ScryfallLarge),
+            Some((address.clone(), false))
+        );
+        store.cache_art(&ackbar, b"ackbar")?;
+        let cached = store
+            .card_art("SWS", "1", "Admiral Ackbar", false, 0)?
+            .unwrap();
+        assert_eq!(cached.bytes.as_deref(), Some(&b"ackbar"[..]));
+        // The hosted index, as a refresh keeps it: one card no local rule finds.
+        let index = "# header\ncard\tXYZ\t7\tOdd Card\thttps://cards.scryfall.io/normal/front/o/d/odd.jpg\t\t0\n";
+        assert_eq!(store.import_hosted_pictures(Cursor::new(index))?, 1);
+        let odd = store.card_art("XYZ", "7", "Odd Card", false, 0)?.unwrap();
+        assert_eq!(
+            odd.link.as_deref(),
+            Some("https://cards.scryfall.io/normal/front/o/d/odd.jpg")
+        );
+        assert!(store.card_art("XYZ", "8", "Odd Card", false, 0)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn picture_lists_leave_out_what_is_kept() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let image = |id: &str| format!("https://cards.scryfall.io/normal/front/a/b/{id}.jpg");
+        let lines = [
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000001", "name": "Plains", "set": "dom",
+                "set_name": "Dominaria", "collector_number": "250", "layout": "normal",
+                "type_line": "Basic Land — Plains", "multiverse_ids": [443285],
+                "image_uris": { "normal": image("1") },
+            }),
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000002", "name": "Soldier", "set": "tdom",
+                "set_name": "Dominaria Tokens", "collector_number": "1", "layout": "token",
+                "type_line": "Token Creature — Soldier",
+                "image_uris": { "normal": image("2") },
+            }),
+        ]
+        .map(|line| line.to_string())
+        .join("\n");
+        store.import_lines(Cursor::new(lines))?;
+        let basics = store.picture_list(&PictureList::BasicLands, true)?;
+        assert_eq!(basics.len(), 1);
+        assert_eq!(basics[0].facts.multiverse_id, Some(443285));
+        assert_eq!(store.picture_list(&PictureList::Tokens, true)?.len(), 1);
+        assert_eq!(
+            store
+                .picture_list(&PictureList::Set("DOM".into()), true)?
+                .len(),
+            1
+        );
+        store.cache_art(&basics[0], b"plains")?;
+        assert!(
+            store
+                .picture_list(&PictureList::BasicLands, true)?
+                .is_empty()
+        );
+        assert_eq!(
+            store.picture_list(&PictureList::BasicLands, false)?.len(),
+            1,
+            "downloading again includes it"
+        );
         Ok(())
     }
 
@@ -201,17 +345,24 @@ mod tests {
         let plains = store.card_art("DOM", "250", "Plains", false, 1)?.unwrap();
         assert_eq!(plains.link, Some(image("1")));
         let night = store.card_art("XQA", "7", "Night", false, 1)?.unwrap();
-        assert_eq!((night.face, night.link), (1, Some(image("2b"))));
+        assert_eq!((night.face, night.link.clone()), (1, Some(image("2b"))));
         let elsewhere = store.card_art("XQA", "8", "Elsewhere", false, 1)?.unwrap();
         assert!(
             elsewhere.link.is_none(),
             "links off Scryfall's image host are dropped"
         );
+        assert!(
+            matches!(
+                fetch_picture("https://example.com/elsewhere.jpg", false),
+                Err(ImageFetchError::Failed(_))
+            ),
+            "only Scryfall, Gatherer and imgur, unless the player typed the address"
+        );
         assert!(matches!(
-            fetch_card_image("https://example.com/elsewhere.jpg"),
+            fetch_picture("http://cards.scryfall.io/normal/a.jpg", false),
             Err(ImageFetchError::Failed(_))
         ));
-        store.cache_image(&night.printing, night.face, b"cached")?;
+        store.cache_art(&night, b"cached")?;
         let cached = store.card_art("XQA", "7", "Night", false, 1)?.unwrap();
         assert_eq!(cached.bytes.as_deref(), Some(&b"cached"[..]));
         Ok(())
@@ -523,6 +674,8 @@ struct SourcePrinting {
     legalities: BTreeMap<String, String>,
     #[serde(default)]
     cmc: f64,
+    #[serde(default)]
+    multiverse_ids: Vec<u32>,
 }
 
 /// What a card allows in a deck, from Scryfall's legality data and the card's own text. It is
@@ -551,6 +704,7 @@ struct PrintingDetails {
     colors: String,
     mana_value: f64,
     type_line: String,
+    multiverse_id: Option<u32>,
 }
 
 /// Colour letters in WUBRG order.
@@ -607,11 +761,15 @@ fn copies_rule(type_line: &str, rules: &str) -> Option<u16> {
 }
 
 /// Where the board can get a card's picture: a saved or cached image, or Scryfall's link for it.
+#[derive(Clone, Debug)]
 pub struct CardArt {
-    pub printing: String,
+    /// The catalogue's printing, or none for a picture known only by its address (`link`).
+    pub printing: Option<String>,
     pub face: usize,
     pub bytes: Option<Vec<u8>>,
     pub link: Option<String>,
+    /// What another picture source's address is built from.
+    pub facts: PictureFacts,
 }
 
 pub enum ImageFetchError {
@@ -679,6 +837,7 @@ impl SourcePrinting {
             colors,
             mana_value: self.cmc,
             type_line,
+            multiverse_id: self.multiverse_ids.first().copied(),
         };
         let legal = self
             .legalities
@@ -830,6 +989,23 @@ impl Store {
                 server TEXT PRIMARY KEY COLLATE NOCASE,
                 username TEXT NOT NULL,
                 last_used INTEGER NOT NULL
+            );
+            -- Pictures known only by their address, such as the stock GrabBag source's.
+            CREATE TABLE IF NOT EXISTS picture_cache (
+                address TEXT PRIMARY KEY,
+                bytes BLOB NOT NULL
+            );
+            -- The picture index hosted at mtg.eddinn.net: XMage's cards and tokens with the
+            -- address of their pictures, refreshed with the catalogue.
+            CREATE TABLE IF NOT EXISTS hosted_pictures (
+                kind TEXT NOT NULL,
+                set_code TEXT NOT NULL,
+                number TEXT NOT NULL,
+                name TEXT NOT NULL,
+                picture TEXT NOT NULL,
+                printing_id TEXT NOT NULL,
+                face INTEGER NOT NULL,
+                PRIMARY KEY (kind, set_code, number, name)
             );",
         )?;
         // Columns added after the first release; a catalogue refresh fills them.
@@ -843,6 +1019,8 @@ impl Store {
                 ("colors", "TEXT NOT NULL DEFAULT ''"),
                 ("mana_value", "REAL NOT NULL DEFAULT 0"),
                 ("type_line", "TEXT NOT NULL DEFAULT ''"),
+                // Gatherer's ID for the printing, for pictures from Wizards' Gatherer.
+                ("multiverse_id", "INTEGER"),
             ],
         )?;
         Ok(Self(connection))
@@ -1382,12 +1560,93 @@ impl Store {
         {
             return Ok(Some(art));
         }
-        match picture_link(set, number, name, token, variant) {
-            Some((scryfall_set, scryfall_number, face)) => {
-                self.art_at(scryfall_set, scryfall_number, face)
-            }
+        if let Some((scryfall_set, scryfall_number, face)) =
+            picture_link(set, number, name, token, variant)
+            && let Some(art) = self.art_at(scryfall_set, scryfall_number, face)?
+        {
+            return Ok(Some(art));
+        }
+        if let Some(art) = self.hosted_art(set, number, name, token, variant)? {
+            return Ok(Some(art));
+        }
+        match grabbag_link(set, name, variant) {
+            Some(address) => self.art_by_address(address, set, number, name).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// The hosted picture index's entry for the card, when a refresh has fetched the index.
+    fn hosted_art(
+        &self,
+        set: &str,
+        number: &str,
+        name: &str,
+        token: bool,
+        variant: usize,
+    ) -> Result<Option<CardArt>> {
+        let (kinds, number) = if token {
+            ("'token', 'emblem', 'plane', 'dungeon'", variant.to_string())
+        } else {
+            ("'card'", number.to_owned())
+        };
+        let names: Vec<String> = std::iter::once(name)
+            .chain(token.then(|| name.strip_suffix(" Token")).flatten())
+            .map(plain_name)
+            .collect();
+        for wanted in names {
+            let found: Option<(String, String, i64)> = self
+                .0
+                .prepare_cached(&format!(
+                    "SELECT picture, printing_id, face FROM hosted_pictures
+                     WHERE kind IN ({kinds}) AND set_code = ?1 AND number = ?2 AND name = ?3"
+                ))?
+                .query_row(params![set.to_ascii_uppercase(), number, wanted], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()?;
+            let Some((picture, printing, face)) = found else {
+                continue;
+            };
+            let known: bool = self
+                .0
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM printings WHERE id = ?)")?
+                .query_row([&printing], |row| row.get(0))?;
+            return if known {
+                self.art_of(printing, usize::try_from(face).unwrap_or(0))
+                    .map(Some)
+            } else {
+                self.art_by_address(&picture, set, &number, name).map(Some)
+            };
+        }
+        Ok(None)
+    }
+
+    /// A picture known only by its address, with its cached bytes.
+    fn art_by_address(
+        &self,
+        address: &str,
+        set: &str,
+        number: &str,
+        name: &str,
+    ) -> Result<CardArt> {
+        let bytes = self
+            .0
+            .prepare_cached("SELECT bytes FROM picture_cache WHERE address = ?")?
+            .query_row([address], |row| row.get(0))
+            .optional()?;
+        Ok(CardArt {
+            printing: None,
+            face: 0,
+            bytes,
+            link: Some(address.to_owned()),
+            facts: PictureFacts {
+                id: String::new(),
+                set: set.to_ascii_lowercase(),
+                number: number.to_owned(),
+                name: name.to_owned(),
+                multiverse_id: None,
+            },
+        })
     }
 
     fn art_by_name(
@@ -1495,21 +1754,149 @@ impl Store {
             .prepare_cached("SELECT uri FROM image_links WHERE printing_id = ? AND face = ?")?
             .query_row(params![printing, index], |row| row.get(0))
             .optional()?;
+        let facts = self
+            .0
+            .prepare_cached(
+                "SELECT set_code, number, name, multiverse_id FROM printings WHERE id = ?",
+            )?
+            .query_row([&printing], |row| {
+                Ok(PictureFacts {
+                    id: printing.clone(),
+                    set: row.get(0)?,
+                    number: row.get(1)?,
+                    name: row.get(2)?,
+                    multiverse_id: row.get(3)?,
+                })
+            })?;
         Ok(CardArt {
-            printing,
+            printing: Some(printing),
             face,
             bytes,
             link,
+            facts,
         })
     }
 
-    pub fn cache_image(&self, printing: &str, face: usize, bytes: &[u8]) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO image_cache (printing_id, face, bytes) VALUES (?, ?, ?)
-             ON CONFLICT (printing_id, face) DO UPDATE SET bytes = excluded.bytes",
-            params![printing, i64::try_from(face)?, bytes],
-        )?;
+    /// Keeps a downloaded picture: under its printing face, or its address for a picture known
+    /// only by that.
+    pub fn cache_art(&self, art: &CardArt, bytes: &[u8]) -> Result<()> {
+        match (&art.printing, &art.link) {
+            (Some(printing), _) => {
+                self.0.execute(
+                    "INSERT INTO image_cache (printing_id, face, bytes) VALUES (?, ?, ?)
+                     ON CONFLICT (printing_id, face) DO UPDATE SET bytes = excluded.bytes",
+                    params![printing, i64::try_from(art.face)?, bytes],
+                )?;
+            }
+            (None, Some(address)) => {
+                self.0.execute(
+                    "INSERT INTO picture_cache (address, bytes) VALUES (?, ?)
+                     ON CONFLICT (address) DO UPDATE SET bytes = excluded.bytes",
+                    params![address, bytes],
+                )?;
+            }
+            (None, None) => {}
+        }
         Ok(())
+    }
+
+    /// The pictures of a download list, with their links, optionally only those not kept yet.
+    pub fn picture_list(&self, list: &PictureList, missing_only: bool) -> Result<Vec<CardArt>> {
+        let mut arts = Vec::new();
+        if let PictureList::Decks = list {
+            let mut seen = HashSet::new();
+            for summary in self.decks()? {
+                let (deck, _) = self.open_deck(&summary.id)?;
+                for zone in [crate::deck::Zone::Main, crate::deck::Zone::Sideboard] {
+                    for entry in &deck.section(zone).entries {
+                        let key = (
+                            entry.set_code.clone(),
+                            entry.number.clone(),
+                            entry.name.clone(),
+                        );
+                        if !seen.insert(key) {
+                            continue;
+                        }
+                        if let Some(art) =
+                            self.card_art(&entry.set_code, &entry.number, &entry.name, false, 0)?
+                            && art.link.is_some()
+                            && !(missing_only && art.bytes.is_some())
+                        {
+                            arts.push(art);
+                        }
+                    }
+                }
+            }
+            return Ok(arts);
+        }
+        let mut terms: Vec<String> = Vec::new();
+        let condition = match list {
+            PictureList::All => "p.token = 0".to_owned(),
+            PictureList::Format(format) => {
+                terms.push(format!("$.legal.{format}"));
+                "p.token = 0 AND EXISTS (SELECT 1 FROM card_rules WHERE card_rules.name IN (p.name,
+                     substr(p.name, 1, instr(p.name || ' // ', ' // ') - 1))
+                     AND json_extract(card_rules.rules, ?1) IN ('legal', 'restricted'))"
+                    .to_owned()
+            }
+            PictureList::BasicLands => "p.token = 0 AND p.type_line LIKE 'Basic Land%'".to_owned(),
+            PictureList::Tokens => "p.token = 1".to_owned(),
+            PictureList::Set(code) => {
+                terms.push(code.to_ascii_lowercase());
+                "p.set_code = ?1".to_owned()
+            }
+            PictureList::Decks => unreachable!("handled above"),
+        };
+        let missing = if missing_only {
+            " AND NOT EXISTS (SELECT 1 FROM image_cache c WHERE c.printing_id = p.id AND c.face = l.face)
+              AND NOT EXISTS (SELECT 1 FROM artwork a WHERE a.printing_id = p.id AND a.face = l.face)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT p.id, l.face, l.uri, p.set_code, p.number, p.name, p.multiverse_id
+             FROM printings p JOIN image_links l ON l.printing_id = p.id
+             WHERE {condition}{missing} ORDER BY p.released DESC, p.set_code, p.number, l.face"
+        );
+        let mut statement = self.0.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(terms.iter()), |row| {
+            let face: i64 = row.get(1)?;
+            Ok(CardArt {
+                printing: Some(row.get(0)?),
+                face: usize::try_from(face).unwrap_or(0),
+                bytes: None,
+                link: Some(row.get(2)?),
+                facts: PictureFacts {
+                    id: row.get(0)?,
+                    set: row.get(3)?,
+                    number: row.get(4)?,
+                    name: row.get(5)?,
+                    multiverse_id: row.get(6)?,
+                },
+            })
+        })?;
+        for art in rows {
+            arts.push(art?);
+        }
+        // XMage's own sets that only the stock GrabBag source has pictures of.
+        let grabbag_set = match list {
+            PictureList::All => None,
+            PictureList::Set(code) => Some(code.to_ascii_uppercase()),
+            _ => return Ok(arts),
+        };
+        for (key, address) in grabbag_links() {
+            let Some((set, name)) = key.split_once('/') else {
+                continue;
+            };
+            if grabbag_set.as_deref().is_some_and(|wanted| wanted != set) {
+                continue;
+            }
+            let art = self.art_by_address(address, set, "", name)?;
+            if !(missing_only && art.bytes.is_some()) {
+                arts.push(art);
+            }
+        }
+        Ok(arts)
     }
 
     pub fn save_image(&self, printing: &str, face: usize, url: &str) -> Result<RgbaImage> {
@@ -1563,6 +1950,75 @@ impl Store {
         }
     }
 
+    /// Refreshes the catalogue from Scryfall, or from `address` when the player gave one: a
+    /// file of Scryfall card objects, one a line, plain or gzipped, as Scryfall's bulk files are.
+    pub fn sync_from(&mut self, address: &str) -> Result<usize> {
+        let address = address.trim();
+        if address.is_empty() {
+            return self.sync();
+        }
+        let response = http(Duration::from_secs(600), false)
+            .get(address)
+            .call()
+            .with_context(|| format!("downloading the catalogue from {address}"))?;
+        let mut input = BufReader::new(response.into_body().into_reader());
+        if input.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
+            self.import_lines(BufReader::new(MultiGzDecoder::new(input)))
+        } else {
+            self.import_lines(input)
+        }
+    }
+
+    /// Fetches the picture index hosted at mtg.eddinn.net and keeps it, replacing the last one.
+    /// Returns how many pictures it lists.
+    pub fn sync_hosted_pictures(&mut self) -> Result<usize> {
+        let response = http(Duration::from_secs(120), true)
+            .get(HOSTED_PICTURES)
+            .call()
+            .context("downloading the picture index from mtg.eddinn.net")?;
+        let reader = BufReader::new(MultiGzDecoder::new(response.into_body().into_reader()));
+        self.import_hosted_pictures(reader)
+    }
+
+    fn import_hosted_pictures(&mut self, reader: impl BufRead) -> Result<usize> {
+        let transaction = self.0.transaction()?;
+        transaction.execute("DELETE FROM hosted_pictures", [])?;
+        let mut count = 0;
+        {
+            let mut insert = transaction.prepare(
+                "INSERT OR REPLACE INTO hosted_pictures
+                     (kind, set_code, number, name, picture, printing_id, face)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )?;
+            for line in reader.lines() {
+                let line = line?;
+                if line.starts_with('#') || line.is_empty() {
+                    continue;
+                }
+                let fields: Vec<&str> = line.split('\t').collect();
+                let [kind, set, number, name, picture, printing, face] = fields[..] else {
+                    continue;
+                };
+                if !picture.starts_with("https://") {
+                    continue;
+                }
+                insert.execute(params![
+                    kind,
+                    set.to_ascii_uppercase(),
+                    number,
+                    plain_name(name),
+                    picture,
+                    printing,
+                    face.parse::<i64>().unwrap_or(0),
+                ])?;
+                count += 1;
+            }
+        }
+        ensure!(count > 0, "the picture index lists no pictures");
+        transaction.commit()?;
+        Ok(count)
+    }
+
     pub fn sync(&mut self) -> Result<usize> {
         #[derive(Deserialize)]
         struct BulkFeed {
@@ -1595,15 +2051,17 @@ impl Store {
                 .prepare("INSERT INTO image_links (printing_id, face, uri) VALUES (?, ?, ?)")?;
             let mut upsert = transaction.prepare(
                 "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text,
-                     faces, released, preference, rarity, colors, mana_value, type_line)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     faces, released, preference, rarity, colors, mana_value, type_line,
+                     multiverse_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name,
                      set_code = excluded.set_code, set_name = excluded.set_name,
                      number = excluded.number, token = excluded.token,
                      search_text = excluded.search_text, faces = excluded.faces,
                      released = excluded.released, preference = excluded.preference,
                      rarity = excluded.rarity, colors = excluded.colors,
-                     mana_value = excluded.mana_value, type_line = excluded.type_line",
+                     mana_value = excluded.mana_value, type_line = excluded.type_line,
+                     multiverse_id = excluded.multiverse_id",
             )?;
             let mut keep_rules = transaction.prepare(
                 "INSERT INTO card_rules (name, rules) VALUES (?, ?)
@@ -1679,6 +2137,7 @@ impl Store {
                     details.colors,
                     details.mana_value,
                     details.type_line,
+                    details.multiverse_id,
                 ])?;
                 if let Some((name, rules)) = rules {
                     keep_rules.execute(params![name, serde_json::to_string(&rules)?])?;
@@ -1730,6 +2189,64 @@ fn picture_links() -> &'static std::collections::HashMap<String, (String, String
             })
             .collect()
     })
+}
+
+/// What a picture download covers, as the stock client's download lists do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PictureList {
+    All,
+    /// Cards legal in a format, by Scryfall's legality key.
+    Format(&'static str),
+    /// The cards of every saved deck.
+    Decks,
+    BasicLands,
+    /// Tokens, emblems, planes and dungeons.
+    Tokens,
+    /// One set, by its code.
+    Set(String),
+}
+
+/// The stock GrabBag source's pictures (XMage's Star Wars set and Arena tutorial cards), by
+/// XMage's key: "SET/Name", and "SET/Name-a" to "-d" for the basic lands' four arts.
+fn grabbag_links() -> &'static std::collections::BTreeMap<String, String> {
+    static LINKS: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINKS.get_or_init(|| {
+        include_str!("../data/xmage-grabbag-links.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let (key, address) = line.split_once('\t')?;
+                Some((key.to_owned(), address.to_owned()))
+            })
+            .collect()
+    })
+}
+
+/// The GrabBag picture of a card, by set and name, a basic land's art by its variant.
+fn grabbag_link(set: &str, name: &str, variant: usize) -> Option<&'static str> {
+    let set = set.to_ascii_uppercase();
+    let links = grabbag_links();
+    let lettered = (1..=4)
+        .contains(&variant)
+        .then(|| format!("{set}/{name}-{}", char::from(b'a' + (variant - 1) as u8)));
+    lettered
+        .into_iter()
+        .chain([format!("{set}/{name}"), format!("{set}/{name}-a")])
+        .find_map(|key| links.get(&key).map(String::as_str))
+}
+
+/// The address to fetch a picture from with this source, and whether it may be on any host
+/// (an address pattern the player typed). A picture known only by its address, or one the
+/// source has none of (Gatherer has no tokens), comes from its own link.
+pub fn art_address(art: &CardArt, source: &PictureSource) -> Option<(String, bool)> {
+    if art.printing.is_none() {
+        return art.link.clone().map(|link| (link, false));
+    }
+    match picture_address(source, art.link.as_deref(), &art.facts) {
+        Some(address) => Some((address, matches!(source, PictureSource::Custom(_)))),
+        None => art.link.clone().map(|link| (link, false)),
+    }
 }
 
 /// The Scryfall set, collector number and face the stock client downloads for this card.
@@ -1802,14 +2319,120 @@ fn is_card_image_link(link: &str) -> bool {
         .is_ok_and(|uri| uri.scheme_str() == Some("https") && uri.host() == Some(CARD_IMAGE_HOST))
 }
 
-/// Downloads one card image from Scryfall's image host, the only host the board fetches from.
-pub fn fetch_card_image(link: &str) -> std::result::Result<Vec<u8>, ImageFetchError> {
-    if !is_card_image_link(link) {
+/// Where card pictures come from, as the stock client's download sources offer them:
+/// Scryfall in three sizes, Wizards' Gatherer, or an address pattern of the player's own.
+/// XMage's Star Wars set and Arena tutorial cards always come from the stock GrabBag source.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureSource {
+    /// Scryfall's normal size, 488 pixels wide: good quality (about 10 GB for every card).
+    #[default]
+    ScryfallNormal,
+    /// Scryfall's large size, 672 pixels wide: high quality (about 15 GB).
+    ScryfallLarge,
+    /// Scryfall's small size, 146 pixels wide: small files, text hard to read (about 1.5 GB).
+    ScryfallSmall,
+    /// Wizards' Gatherer, by the printing's multiverse ID: low quality, cards only.
+    Gatherer,
+    /// An address with `{set}`, `{number}`, `{name}` and `{id}` (Scryfall's printing ID) in it.
+    Custom(String),
+}
+
+impl PictureSource {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ScryfallNormal => "Scryfall, normal: good quality",
+            Self::ScryfallLarge => "Scryfall, large: high quality",
+            Self::ScryfallSmall => "Scryfall, small: low quality, text hard to read",
+            Self::Gatherer => "Wizards' Gatherer: low quality, cards only",
+            Self::Custom(_) => "My own address",
+        }
+    }
+}
+
+/// Hosts the picture sources fetch from, besides Scryfall's: Gatherer and where it redirects
+/// to, and imgur for the GrabBag pictures.
+const PICTURE_HOSTS: [&str; 3] = [
+    "gatherer.wizards.com",
+    "gatherer-static.wizards.com",
+    "i.imgur.com",
+];
+
+/// The address to fetch a printing face's picture from with this source: Scryfall's link in
+/// another size, Gatherer's by multiverse ID, or the player's pattern filled in. None when the
+/// source has no picture for it.
+pub fn picture_address(
+    source: &PictureSource,
+    scryfall_link: Option<&str>,
+    printing: &PictureFacts,
+) -> Option<String> {
+    match source {
+        PictureSource::ScryfallNormal => scryfall_link.map(str::to_owned),
+        PictureSource::ScryfallLarge => {
+            scryfall_link.map(|link| link.replacen("/normal/", "/large/", 1))
+        }
+        PictureSource::ScryfallSmall => {
+            scryfall_link.map(|link| link.replacen("/normal/", "/small/", 1))
+        }
+        PictureSource::Gatherer => printing.multiverse_id.map(|id| {
+            format!("https://gatherer.wizards.com/Handlers/Image.ashx?multiverseid={id}&type=card")
+        }),
+        PictureSource::Custom(pattern) => {
+            let encode = |text: &str| -> String {
+                text.bytes()
+                    .map(|byte| match byte {
+                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                            (byte as char).to_string()
+                        }
+                        _ => format!("%{byte:02X}"),
+                    })
+                    .collect()
+            };
+            let address = pattern
+                .replace("{set}", &encode(&printing.set))
+                .replace("{number}", &encode(&printing.number))
+                .replace("{name}", &encode(&printing.name))
+                .replace("{id}", &encode(&printing.id));
+            address
+                .parse::<ureq::http::Uri>()
+                .is_ok_and(|uri| matches!(uri.scheme_str(), Some("http" | "https")))
+                .then_some(address)
+        }
+    }
+}
+
+/// What a picture address may be built from.
+#[derive(Clone, Debug, Default)]
+pub struct PictureFacts {
+    pub id: String,
+    pub set: String,
+    pub number: String,
+    pub name: String,
+    pub multiverse_id: Option<u32>,
+}
+
+/// Downloads one card picture. Scryfall's image host, Gatherer and imgur are always allowed;
+/// `any_host` allows the host of an address the player typed.
+pub fn fetch_picture(link: &str, any_host: bool) -> std::result::Result<Vec<u8>, ImageFetchError> {
+    let allowed = link.parse::<ureq::http::Uri>().is_ok_and(|uri| {
+        let https = uri.scheme_str() == Some("https");
+        let host = uri.host().unwrap_or_default();
+        (https && (host == CARD_IMAGE_HOST || PICTURE_HOSTS.contains(&host)))
+            || (any_host && matches!(uri.scheme_str(), Some("http" | "https")))
+    });
+    if !allowed {
         return Err(ImageFetchError::Failed(anyhow!(
-            "card images are only fetched over HTTPS from {CARD_IMAGE_HOST}"
+            "card pictures are fetched over HTTPS from Scryfall, Gatherer or imgur, or from \
+             your own address"
         )));
     }
-    let response = match http(Duration::from_secs(30), true)
+    fetch_image_bytes(link, !any_host)
+}
+
+fn fetch_image_bytes(
+    link: &str,
+    https_only: bool,
+) -> std::result::Result<Vec<u8>, ImageFetchError> {
+    let response = match http(Duration::from_secs(30), https_only)
         .get(link)
         .header("Accept", "image/*")
         .call()

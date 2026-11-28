@@ -29,6 +29,7 @@ mod lobby_ui;
 mod mana;
 mod motion;
 mod native_file;
+mod picture_download;
 mod popular_decks;
 mod preferences_ui;
 mod sounds;

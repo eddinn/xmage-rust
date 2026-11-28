@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use image::imageops::FilterType;
 
-use crate::catalogue::{self, ImageFetchError, Store};
+use crate::catalogue::{self, ImageFetchError, PictureSource, Store};
 use crate::game::GameCard;
 
 /// Textures stay sharp on high-density screens at the largest board size without using
@@ -78,6 +78,8 @@ struct Wanted {
     cards: HashMap<ArtKey, u64>,
     /// Whether pictures may be downloaded at all.
     download: bool,
+    /// Where pictures are downloaded from.
+    source: PictureSource,
 }
 
 impl Default for Wanted {
@@ -86,6 +88,7 @@ impl Default for Wanted {
             frame: 0,
             cards: HashMap::new(),
             download: true,
+            source: PictureSource::default(),
         }
     }
 }
@@ -187,6 +190,19 @@ impl CardImages {
         }
     }
 
+    /// Chooses where pictures not kept yet are downloaded from.
+    pub fn set_source(&mut self, source: PictureSource) {
+        if let Ok(mut wanted) = self.wanted.lock() {
+            wanted.source = source;
+        }
+    }
+
+    /// Lets cards without a picture look again, as after a download of pictures.
+    pub fn retry_missing(&mut self) {
+        self.slots
+            .retain(|_, slot| !matches!(slot, Slot::Missing(_)));
+    }
+
     /// The card's picture once it is loaded. The first call queues it.
     pub fn texture(&mut self, card: &GameCard) -> Option<TextureHandle> {
         let key = ArtKey::of(card)?;
@@ -254,9 +270,12 @@ fn work(
     let mut last_fetch: Option<Instant> = None;
     while let Ok(key) = queue.recv() {
         let shown = || wanted.lock().is_ok_and(|wanted| wanted.shown(&key));
-        let download = wanted.lock().is_ok_and(|wanted| wanted.download);
+        let (download, source) = wanted
+            .lock()
+            .map(|wanted| (wanted.download, wanted.source.clone()))
+            .unwrap_or((false, PictureSource::default()));
         let outcome = match &store {
-            Some(store) => load(store, &key, &mut last_fetch, shown, download),
+            Some(store) => load(store, &key, &mut last_fetch, shown, download, &source),
             None => Outcome::Image(None),
         };
         if finished.send((key, outcome)).is_err() {
@@ -274,6 +293,7 @@ fn load(
     last_fetch: &mut Option<Instant>,
     shown: impl Fn() -> bool,
     download: bool,
+    source: &PictureSource,
 ) -> Outcome {
     let Some(art) = store
         .card_art(&key.set, &key.number, &key.name, key.token, key.variant)
@@ -289,7 +309,7 @@ fn load(
         return Outcome::Skipped;
     }
     let download = art.bytes.is_none() && art.link.is_some();
-    match picture(store, art, last_fetch) {
+    match picture(store, art, source, last_fetch) {
         None if download => Outcome::Failed,
         image => Outcome::Image(image),
     }
@@ -298,15 +318,16 @@ fn load(
 fn picture(
     store: &Store,
     art: catalogue::CardArt,
+    source: &PictureSource,
     last_fetch: &mut Option<Instant>,
 ) -> Option<ColorImage> {
-    let bytes = match art.bytes {
-        Some(bytes) => bytes,
+    let bytes = match &art.bytes {
+        Some(bytes) => bytes.clone(),
         None => {
-            let link = art.link?;
-            let bytes = fetch(&link, last_fetch)?;
+            let (address, any_host) = catalogue::art_address(&art, source)?;
+            let bytes = fetch(&address, any_host, last_fetch)?;
             // A failed cache write only means the image is fetched again next session.
-            let _ = store.cache_image(&art.printing, art.face, &bytes);
+            let _ = store.cache_art(&art, &bytes);
             bytes
         }
     };
@@ -322,13 +343,14 @@ fn picture(
     Some(ColorImage::from_rgba_unmultiplied(size, image.as_raw()))
 }
 
-fn fetch(link: &str, last_fetch: &mut Option<Instant>) -> Option<Vec<u8>> {
+/// Downloads one picture, a polite pause after the last, waiting out Scryfall's rate limit once.
+pub fn fetch(link: &str, any_host: bool, last_fetch: &mut Option<Instant>) -> Option<Vec<u8>> {
     for attempt in 0..2 {
         if let Some(previous) = *last_fetch {
             thread::sleep(FETCH_SPACING.saturating_sub(previous.elapsed()));
         }
         *last_fetch = Some(Instant::now());
-        match catalogue::fetch_card_image(link) {
+        match catalogue::fetch_picture(link, any_host) {
             Ok(bytes) => return Some(bytes),
             Err(ImageFetchError::RateLimited) if attempt == 0 => thread::sleep(RATE_LIMIT_PAUSE),
             Err(ImageFetchError::RateLimited) => {
