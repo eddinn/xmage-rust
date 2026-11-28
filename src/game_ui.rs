@@ -121,6 +121,9 @@ pub struct MatchPanel {
     /// land of the plan, once per prompt, until another kind of prompt comes.
     auto_paying: bool,
     auto_paid: Option<i64>,
+    /// The payment message last answered by Auto-pay. The same message again means the payment
+    /// didn't move on, as when XMage turned a land down, so Auto-pay stops rather than repeat.
+    auto_paid_message: Option<String>,
     /// Tapping for every payment without Auto-pay, from the session.
     auto_tap: bool,
     /// The objects each game log line names, by message, for the card on hover.
@@ -275,6 +278,7 @@ impl MatchPanel {
             shortcuts_open: false,
             auto_paying: false,
             auto_paid: None,
+            auto_paid_message: None,
             auto_tap: false,
             log_links: HashMap::new(),
             keymap: Keymap::default(),
@@ -927,6 +931,7 @@ impl MatchPanel {
                         if std::mem::take(&mut prompt.auto_pay_clicked) {
                             self.auto_paying = true;
                             self.auto_paid = Some(prompt.id);
+                            self.auto_paid_message = Some(prompt.message().to_owned());
                         }
                         if prompt.has_card_choices() {
                             ui.weak("Choose from the cards shown over the table.");
@@ -1211,6 +1216,7 @@ impl MatchPanel {
                     answer = Some(Answer::Choose(land));
                     self.auto_paying = true;
                     self.auto_paid = Some(prompt.id);
+                    self.auto_paid_message = Some(prompt.message().to_owned());
                 }
             }
             Some(Command::CancelSkip) => {
@@ -1231,11 +1237,18 @@ impl MatchPanel {
         }
         // Auto-pay carries on: each new payment prompt gets the plan's next land, once, and
         // any other prompt ends it. With tapping for you on, every payment starts it.
+        // A prompt besides a payment ends the payment, so the next cost may start afresh.
+        if let Some(prompt) = &self.prompt
+            && !matches!(prompt.kind, GamePrompt::Mana { .. })
+        {
+            self.auto_paid_message = None;
+        }
         if self.auto_tap
             && !self.auto_paying
             && let Some(prompt) = &self.prompt
             && let Some(player_id) = player
             && self.auto_paid != Some(prompt.id)
+            && self.auto_paid_message.as_deref() != Some(prompt.message())
             && prompt.auto_pay(player_id).is_some()
         {
             self.auto_paying = true;
@@ -1245,11 +1258,17 @@ impl MatchPanel {
                 (Some(prompt), Some(player_id))
                     if matches!(prompt.kind, GamePrompt::Mana { .. }) =>
                 {
-                    if self.auto_paid != Some(prompt.id) {
+                    if self.auto_paid_message.as_deref() == Some(prompt.message())
+                        && self.auto_paid != Some(prompt.id)
+                    {
+                        // Asked the same again: the last land didn't pay, so leave it to you.
+                        self.auto_paying = false;
+                    } else if self.auto_paid != Some(prompt.id) {
                         match prompt.auto_pay(player_id) {
                             Some(land) => {
                                 answer = Some(Answer::Choose(land));
                                 self.auto_paid = Some(prompt.id);
+                                self.auto_paid_message = Some(prompt.message().to_owned());
                             }
                             None => self.auto_paying = false,
                         }
