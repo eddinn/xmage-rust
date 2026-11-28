@@ -203,7 +203,10 @@ impl eframe::App for Shell {
                 }
             }
         }
-        if let Some(chosen) = screen.show(context) {
+        let chosen = screen.show(context);
+        // The screen's folder pickers open from here, as the main screen's do.
+        native_file::show(context, frame);
+        if let Some(chosen) = chosen {
             let (sender, receiver) = mpsc::channel();
             let job = chosen.clone();
             let context = context.clone();

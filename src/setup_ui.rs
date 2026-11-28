@@ -191,13 +191,16 @@ impl SetupScreen {
                 }),
             ));
         }
-        choices.push((
-            Home::User,
-            "In my user folder".to_owned(),
-            locations::user_folder()
-                .ok()
-                .map(|folder| folder.display().to_string()),
-        ));
+        // The user folder is offered unless the files are there now (then it is the first
+        // choice already).
+        let user = locations::user_folder().ok();
+        if self.existing.is_none() || self.existing != user {
+            choices.push((
+                Home::User,
+                "In my user folder".to_owned(),
+                user.map(|folder| folder.display().to_string()),
+            ));
+        }
         choices.push((
             Home::Other,
             "Somewhere else…".to_owned(),

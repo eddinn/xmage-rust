@@ -172,9 +172,19 @@ pub fn home() -> Option<&'static Path> {
 
 /// A kept path made whole: a relative one is under the home folder.
 pub fn resolve(kept: &str) -> PathBuf {
-    let path = PathBuf::from(kept);
+    let path = plain(PathBuf::from(kept));
     match home() {
         Some(home) if path.is_relative() => home.join(path),
+        _ => path,
+    }
+}
+
+/// A Windows path without the `\\?\` an earlier client kept from resolving it (`\\?\D:\…`), as
+/// Explorer shows it; other paths as they are.
+pub fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.get(1..2) == Some(":") => PathBuf::from(rest),
         _ => path,
     }
 }
@@ -544,6 +554,19 @@ pub fn move_back(old: &Path, layout: &Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_verbatim_drive_path_reads_plain() {
+        assert_eq!(
+            resolve(r"\\?\D:\Stuff\xmage\images"),
+            PathBuf::from(r"D:\Stuff\xmage\images")
+        );
+        assert_eq!(
+            plain(PathBuf::from(r"\\?\UNC\server\share")),
+            PathBuf::from(r"\\?\UNC\server\share"),
+            "a share's verbatim form stays"
+        );
+    }
 
     #[test]
     fn a_pointer_names_its_catalogue_relative_to_itself() -> Result<()> {

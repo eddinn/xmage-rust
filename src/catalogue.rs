@@ -4217,11 +4217,7 @@ fn remove_left_behind(connection: &Connection, file: &Path, old: Option<String>)
 /// A resolved Windows path as people write it: `D:\\Stuff` rather than the verbatim
 /// `\\\\?\\D:\\Stuff` that resolving gives; a share's verbatim form stays as it is.
 fn plain_path(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.get(1..2) == Some(":") => PathBuf::from(rest),
-        _ => path,
-    }
+    crate::locations::plain(path)
 }
 
 /// Whether two paths name the same file or folder, as resolved paths when both exist.
