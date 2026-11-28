@@ -5,6 +5,7 @@
 //! catalogue or a draft shows the new page's pictures first.
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -380,7 +381,7 @@ fn load(
         return Outcome::Skipped;
     }
     let download = art.bytes.is_none() && art.link.is_some();
-    match fetch_art(store, &art, settings.source, last_fetch)
+    match fetch_art(store, &art, settings.source, last_fetch, &NEVER_STOPPED)
         .and_then(|bytes| texture_image(&bytes))
     {
         None if download => Outcome::Failed,
@@ -395,10 +396,11 @@ pub fn fetch_art(
     art: &catalogue::CardArt,
     source: &PictureSource,
     last_fetch: &mut Option<Instant>,
+    stop: &AtomicBool,
 ) -> Option<Vec<u8>> {
     // Failed cache writes only mean a picture is fetched again next session.
     if let Some(address) = catalogue::localized_address(art, source) {
-        match fetch(&address, false, last_fetch) {
+        match fetch(&address, false, last_fetch, stop) {
             Fetched::Bytes(bytes) => {
                 let _ = store.cache_localized(art, Some(&bytes));
                 return Some(bytes);
@@ -418,8 +420,9 @@ pub fn fetch_art(
         return Some(bytes);
     }
     let (address, any_host) = catalogue::art_address(art, source)?;
-    let bytes = fetch(&address, any_host, last_fetch).bytes()?;
-    let _ = store.cache_art(art, &bytes);
+    let bytes = fetch(&address, any_host, last_fetch, stop).bytes()?;
+    // A picture not kept is only fetched again next time; it still shows now.
+    keep(store, art, &bytes);
     Some(bytes)
 }
 
@@ -458,24 +461,60 @@ impl Fetched {
 /// by all, so several downloads at once don't each wait and then all ask again together.
 static PAUSED_UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
-/// Waits out a shared pause, if one is set.
-fn wait_out_pause() {
+/// Waits out a shared pause, if one is set, in short steps so `stop` ends the wait; false when
+/// stopped.
+fn wait_out_pause(stop: &AtomicBool) -> bool {
     let until = *PAUSED_UNTIL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(until) = until {
-        thread::sleep(until.saturating_duration_since(Instant::now()));
+        while Instant::now() < until {
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return false;
+            }
+            thread::sleep(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(250)),
+            );
+        }
     }
+    !stop.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// For fetches nothing stops, as the table's own picture loading.
+pub static NEVER_STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps a downloaded picture, trying again twice when the catalogue is busy with another
+/// writer; a picture that still can't be kept is logged.
+pub fn keep(store: &Store, art: &catalogue::CardArt, bytes: &[u8]) -> bool {
+    for attempt in 0..3_u64 {
+        match store.cache_art(art, bytes) {
+            Ok(()) => return true,
+            Err(error) if attempt == 2 => {
+                eprintln!("A downloaded picture couldn't be kept: {error:#}");
+            }
+            Err(_) => thread::sleep(Duration::from_millis(200 * (attempt + 1))),
+        }
+    }
+    false
 }
 
 /// Downloads one picture, waiting out a rate limit up to twice, each time longer. A picture
 /// from Scryfall's file hosts, which have no rate limit, comes at once; from anywhere else
 /// (Scryfall's API for other languages, Gatherer, imgur, your own address) after a polite
 /// pause since the last.
-pub fn fetch(link: &str, any_host: bool, last_fetch: &mut Option<Instant>) -> Fetched {
+pub fn fetch(
+    link: &str,
+    any_host: bool,
+    last_fetch: &mut Option<Instant>,
+    stop: &AtomicBool,
+) -> Fetched {
     let unlimited = catalogue::is_unlimited_picture_host(link);
     for attempt in 0..3_u32 {
-        wait_out_pause();
+        if !wait_out_pause(stop) {
+            return Fetched::Failed;
+        }
         if !unlimited {
             if let Some(previous) = *last_fetch {
                 thread::sleep(FETCH_SPACING.saturating_sub(previous.elapsed()));

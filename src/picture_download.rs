@@ -228,7 +228,13 @@ fn run(
     // Each worker keeps its own connection to the catalogue, opened here one after another so
     // the openings don't race; writes take turns. With none, the main connection does it all.
     let worker_stores: Vec<Store> = (0..PARALLEL_DOWNLOADS.min(fast.len()))
-        .map_while(|_| Store::open(directory).ok())
+        .map_while(|_| {
+            Store::open(directory)
+                .map_err(|error| {
+                    eprintln!("A download worker couldn't open the catalogue: {error:#}")
+                })
+                .ok()
+        })
         .collect();
     let (fast, slow) = if worker_stores.is_empty() {
         (Vec::new(), fast.into_iter().chain(slow).collect())
@@ -244,7 +250,7 @@ fn run(
                     let Some(art) = fast.get(next.fetch_add(1, Ordering::Relaxed)) else {
                         return;
                     };
-                    counted(fetch_and_keep(&store, art, source, &mut last_fetch));
+                    counted(fetch_and_keep(&store, art, source, &mut last_fetch, stop));
                 }
             });
         }
@@ -253,7 +259,7 @@ fn run(
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            counted(fetch_and_keep(&store, art, source, &mut last_fetch));
+            counted(fetch_and_keep(&store, art, source, &mut last_fetch, stop));
         }
     });
     context.request_repaint();
@@ -267,33 +273,17 @@ fn fetch_and_keep(
     art: &catalogue::CardArt,
     source: &PictureSource,
     last_fetch: &mut Option<Instant>,
+    stop: &AtomicBool,
 ) -> bool {
     if art.localized.is_some() {
-        card_images::fetch_art(store, art, source, last_fetch).is_some()
+        card_images::fetch_art(store, art, source, last_fetch, stop).is_some()
     } else {
         catalogue::art_address(art, source)
             .and_then(|(address, any_host)| {
-                card_images::fetch(&address, any_host, last_fetch).bytes()
+                card_images::fetch(&address, any_host, last_fetch, stop).bytes()
             })
-            .is_some_and(|bytes| keep(store, art, &bytes))
+            .is_some_and(|bytes| card_images::keep(store, art, &bytes))
     }
-}
-
-/// Keeps a downloaded picture, trying again twice when the catalogue is busy with another
-/// writer; a picture that still can't be kept is logged.
-fn keep(store: &Store, art: &catalogue::CardArt, bytes: &[u8]) -> bool {
-    let mut last_error = None;
-    for attempt in 0..3_u64 {
-        match store.cache_art(art, bytes) {
-            Ok(()) => return true,
-            Err(error) => last_error = Some(error),
-        }
-        thread::sleep(std::time::Duration::from_millis(200 * (attempt + 1)));
-    }
-    if let Some(error) = last_error {
-        eprintln!("A downloaded picture couldn't be kept: {error:#}");
-    }
-    false
 }
 
 /// The dialog, as the stock one: the source, the sets to download, re-downloading, the missing
