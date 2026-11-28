@@ -262,12 +262,27 @@ impl CardDraw<'_> {
         if visible {
             let context = ui.ctx().clone();
             // Pictures turn smoothly; text tiles snap, since egui can't turn text.
-            let turn = if texture.is_some() && !card.face_down {
-                context.animate_bool_with_time(id.with("tap"), tapped, 0.22)
+            // Both follow the Animations setting: no movement leaves a card upright or turned
+            // at once, and unlifted.
+            let moves = crate::effects::moves();
+            let turn = if moves && texture.is_some() && !card.face_down {
+                context.animate_bool_with_time(
+                    id.with("tap"),
+                    tapped,
+                    crate::effects::seconds_f32(0.22),
+                )
             } else {
                 f32::from(u8::from(tapped))
             };
-            let lift = context.animate_bool_with_time(id.with("lift"), hovered, 0.12);
+            let lift = if moves {
+                context.animate_bool_with_time(
+                    id.with("lift"),
+                    hovered,
+                    crate::effects::seconds_f32(0.12),
+                )
+            } else {
+                0.0
+            };
             let pose = Pose::new(rect, tapped, turn).translate(vec2(0.0, -6.0 * lift));
             let mut painter = ui.painter().clone();
             painter.multiply_opacity(placed.opacity);
@@ -402,8 +417,6 @@ pub fn fit_width(available: Vec2, measure: impl Fn(f32, f32) -> f32) -> f32 {
     width
 }
 
-/// The largest upright card width, up to `largest`, at which titled sections holding these
-/// numbers of cards all fit `area`, each section taking `title` points above its cards.
 /// The stack as a pile of `count` cards in an area: the cards' width and how far each older card
 /// shows above the next. The top card is as wide as fits, up to a readable size; older cards
 /// show their name strip, closer together when the pile is tall.
@@ -420,6 +433,8 @@ pub fn pile_layout(area: Vec2, count: usize) -> (f32, f32) {
     (width, width * CARD_ASPECT * peek)
 }
 
+/// The largest upright card width, up to `largest`, at which titled sections holding these
+/// numbers of cards all fit `area`, each section taking `title` points above its cards.
 pub fn fit_sections(area: Vec2, counts: &[usize], title: f32, largest: f32) -> f32 {
     fit_width(area, |width, area_width| {
         if width > largest {

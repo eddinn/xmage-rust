@@ -1,8 +1,8 @@
 //! How much the table moves, set under Preferences → Appearance, as XMage Nexus offers effects
 //! on or off, reduced motion and a speed: every animation asks here. **Full** moves cards and
-//! plays every effect; **Fades only** keeps fades (cards appear and go, banners and floating
-//! numbers come and go in place) but nothing glides, slides, rises or flashes; **Off** draws
-//! every change at once and leaves out what is only an effect. The speed scales every duration,
+//! plays every effect; **Fades only** keeps fades (cards appear and go, banners, announcements
+//! and floating numbers come and go in place) but nothing glides, slides, turns, lifts, rises or
+//! bursts; **Off** draws every change at once and leaves out what is only an effect. The speed scales every duration,
 //! from half speed to one and a half times.
 use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 

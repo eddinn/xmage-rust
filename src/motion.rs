@@ -18,6 +18,8 @@ struct Track {
     start: f64,
     appeared: f64,
     seen: f64,
+    /// The frame it was last drawn in.
+    seen_frame: u64,
 }
 
 /// How long a glide takes at the chosen speed; none while animations don't move.
@@ -66,20 +68,28 @@ pub struct Placed {
 #[derive(Default)]
 pub struct Motion {
     cards: HashMap<Uuid, Track>,
-    arrows: HashMap<(Uuid, Uuid), (f64, f64)>,
+    arrows: HashMap<(Uuid, Uuid), (f64, f64, u64)>,
     now: f64,
     moving: bool,
+    /// Frames drawn so far, so a card is forgotten after frames without it, not after a pause
+    /// in which nothing was drawn at all.
+    frame: u64,
 }
 
 impl Motion {
     pub fn begin(&mut self, now: f64) {
         self.now = now;
         self.moving = false;
+        self.frame += 1;
+        let frame = self.frame;
+        // A card is forgotten once it has been off the screen for a while and for a few frames:
+        // a pause in which nothing is drawn (the client waiting for you) forgets nothing.
         self.cards
-            .retain(|_, track| now - track.seen < FORGET_SECONDS);
+            .retain(|_, track| now - track.seen < FORGET_SECONDS || frame - track.seen_frame < 3);
         // Arrows that weren't drawn for half a second draw in again when they come back. The
         // gap allows for slow frames under software rendering.
-        self.arrows.retain(|_, (_, seen)| now - *seen < 0.5);
+        self.arrows
+            .retain(|_, (_, seen, seen_frame)| now - *seen < 0.5 || frame - *seen_frame < 3);
     }
 
     /// Where to draw a card whose layout puts it at `target` this frame.
@@ -92,6 +102,7 @@ impl Motion {
             start: now - MOVE_SECONDS,
             appeared: now,
             seen: now - 1.0,
+            seen_frame: self.frame,
         });
         let opacity = progress(now - track.appeared, appear_seconds());
         // The same card can show in two places at once, such as a player's exile and a revealed
@@ -113,6 +124,7 @@ impl Motion {
             };
         }
         track.seen = now;
+        track.seen_frame = self.frame;
         let rect = track.current(now);
         self.moving |= now - track.start < move_seconds() || opacity < 1.0;
         Placed { rect, opacity }
@@ -130,6 +142,7 @@ impl Motion {
                 start: long_ago,
                 appeared: long_ago,
                 seen: self.now - 1.0,
+                seen_frame: self.frame,
             },
         );
     }
@@ -142,8 +155,10 @@ impl Motion {
     /// Seconds since an arrow between these two objects first appeared.
     pub fn arrow_age(&mut self, from: Uuid, to: Uuid) -> f64 {
         let now = self.now;
-        let (born, seen) = self.arrows.entry((from, to)).or_insert((now, now));
+        let frame = self.frame;
+        let (born, seen, seen_frame) = self.arrows.entry((from, to)).or_insert((now, now, frame));
         *seen = now;
+        *seen_frame = frame;
         now - *born
     }
 
@@ -160,6 +175,25 @@ mod tests {
 
     fn at(x: f32) -> Rect {
         Rect::from_min_size(Pos2::new(x, 0.0), Vec2::new(100.0, 139.0))
+    }
+
+    #[test]
+    fn a_pause_without_frames_forgets_nothing() {
+        let mut motion = Motion::default();
+        let id = Uuid::from_u128(5);
+        motion.begin(10.0);
+        motion.place(id, at(0.0));
+        motion.begin(10.0 + APPEAR_SECONDS);
+        motion.place(id, at(0.0));
+        // Twenty seconds without a frame, as while the client waits for you.
+        motion.begin(30.0);
+        assert!(motion.last_rect(id).is_some(), "still remembered");
+        assert_eq!(motion.place(id, at(0.0)).opacity, 1.0, "no fade-in again");
+        // Gone from the screen for a few frames and a while: forgotten.
+        for step in 1..=4 {
+            motion.begin(30.0 + f64::from(step));
+        }
+        assert!(motion.last_rect(id).is_none());
     }
 
     #[test]
@@ -224,6 +258,10 @@ mod tests {
         let mut motion = Motion::default();
         motion.begin(1.0);
         motion.place(id, at(0.0));
+        // Frames without it, for longer than it is remembered.
+        for frame in 1..=3 {
+            motion.begin(1.0 + f64::from(frame) * 0.1);
+        }
         motion.begin(1.0 + FORGET_SECONDS + 0.1);
         let back = motion.place(id, at(500.0));
         assert_eq!((back.rect, back.opacity), (at(500.0), 0.0));
@@ -237,6 +275,10 @@ mod tests {
         assert_eq!(motion.arrow_age(a, b), 0.0);
         motion.begin(5.05);
         assert!((motion.arrow_age(a, b) - 0.05).abs() < 1e-9);
+        // Frames without it for over half a second: it draws in again.
+        for frame in 1..=3 {
+            motion.begin(5.05 + f64::from(frame) * 0.2);
+        }
         motion.begin(6.0);
         assert_eq!(motion.arrow_age(a, b), 0.0);
     }

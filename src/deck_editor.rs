@@ -250,7 +250,7 @@ fn group_of(
     group: CardGroup,
     value: Option<u32>,
     type_line: &str,
-    cost: &str,
+    colours: &str,
     rarity: &str,
 ) -> (u32, String) {
     match group {
@@ -286,7 +286,9 @@ fn group_of(
                 })
         }
         CardGroup::Colour => {
-            let colours = crate::autopay::colours_in(cost);
+            // The card's own colours (WUBRG letters), not its mana cost: Ancestral Vision is
+            // blue without a cost, and a devoid card is colourless with one.
+            let colours: Vec<char> = "WUBRG".chars().filter(|c| colours.contains(*c)).collect();
             let land = value.is_none();
             match colours.as_slice() {
                 _ if land => (8, "Lands".into()),
@@ -1167,7 +1169,14 @@ impl Editor {
                     .ok()
                     .flatten()
                     .unwrap_or_default();
-                kinds.push((type_line.clone(), cost.clone(), rarity));
+                // The card's colours from its printing; from its cost when the catalogue
+                // doesn't know the printing.
+                let colours = store
+                    .colours_of(&entry.set_code, &entry.number)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| crate::autopay::colours_in(&cost).into_iter().collect());
+                kinds.push((type_line.clone(), colours, rarity));
                 costs.insert((entry.set_code.clone(), entry.number.clone()), cost.clone());
                 cards.push(StatCard {
                     cost,
@@ -1254,8 +1263,8 @@ impl Editor {
         // One column per group, in the group's order: by default 0 to 6, 7 and more, then lands.
         let mut groups: Vec<(u32, String, Vec<usize>)> = Vec::new();
         for (index, value) in values.iter().enumerate() {
-            let (type_line, cost, rarity) = kinds.get(index).cloned().unwrap_or_default();
-            let (order, title) = group_of(group, *value, &type_line, &cost, &rarity);
+            let (type_line, colours, rarity) = kinds.get(index).cloned().unwrap_or_default();
+            let (order, title) = group_of(group, *value, &type_line, &colours, &rarity);
             match groups.iter_mut().find(|(known, _, _)| *known == order) {
                 Some((_, _, members)) => members.push(index),
                 None => groups.push((order, title, vec![index])),
@@ -3088,8 +3097,8 @@ mod tests {
 
     #[test]
     fn cards_group_by_value_type_colour_and_rarity() {
-        let group = |by, value, type_line: &str, cost: &str, rarity: &str| {
-            group_of(by, value, type_line, cost, rarity).1
+        let group = |by, value, type_line: &str, colours: &str, rarity: &str| {
+            group_of(by, value, type_line, colours, rarity).1
         };
         assert_eq!(
             group(CardGroup::ManaValue, Some(3), "Creature", "{2}{G}", ""),
@@ -3119,15 +3128,15 @@ mod tests {
             "Sorceries"
         );
         assert_eq!(
-            group(CardGroup::Colour, Some(2), "Creature", "{1}{R}", ""),
+            group(CardGroup::Colour, Some(2), "Creature", "R", ""),
             "Red"
         );
         assert_eq!(
-            group(CardGroup::Colour, Some(2), "Creature", "{W}{U}", ""),
+            group(CardGroup::Colour, Some(2), "Creature", "WU", ""),
             "Multicolour"
         );
         assert_eq!(
-            group(CardGroup::Colour, Some(2), "Artifact", "{2}", ""),
+            group(CardGroup::Colour, Some(2), "Artifact", "", ""),
             "Colourless"
         );
         assert_eq!(group(CardGroup::Colour, None, "Land", "", ""), "Lands");

@@ -77,17 +77,23 @@ pub fn reasons(card: &Facts, picks: &[Facts]) -> Vec<String> {
         _ => {}
     }
     let rules = card.rules.to_lowercase();
-    let removal = [
-        "destroy target",
-        "exile target",
-        "to target creature",
-        "fights target",
-        "damage to any target",
-    ]
-    .iter()
-    .any(|phrase| rules.contains(phrase))
-        || (rules.contains("damage to target") && rules.contains("creature"))
-        || (rules.contains("target creature") && rules.contains("gets -"));
+    // Removal destroys, exiles, damages, fights or shrinks a target, in one sentence; one that
+    // prevents damage protects instead.
+    let removal = rules
+        .split(['.', '\n'])
+        .filter(|sentence| !sentence.contains("prevent"))
+        .any(|sentence| {
+            [
+                "destroy target",
+                "exile target",
+                "fights target",
+                "damage to any target",
+            ]
+            .iter()
+            .any(|phrase| sentence.contains(phrase))
+                || (sentence.contains("damage to target") && sentence.contains("creature"))
+                || (sentence.contains("target creature") && sentence.contains("gets -"))
+        });
     if removal {
         reasons.push("Removal".to_owned());
     }
@@ -186,6 +192,16 @@ mod tests {
             "common",
         );
         assert!(reasons(&reproach, &[]).contains(&"Removal".to_owned()));
+        let shield = card(
+            "{W}",
+            "Instant",
+            "Prevent the next 4 damage that would be dealt to target creature this turn.",
+            "common",
+        );
+        assert!(
+            !reasons(&shield, &[]).contains(&"Removal".to_owned()),
+            "prevention protects"
+        );
         // White, blue and red two symbols each: no lean to name.
         let even = vec![
             sorcery("{1}{W}{W}"),

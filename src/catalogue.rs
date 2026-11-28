@@ -2570,6 +2570,19 @@ impl Store {
             .optional()?)
     }
 
+    /// The colours of the printing with this set and collector number, as WUBRG letters ("UR"),
+    /// empty for a colourless card: the card's own colours, so a colour indicator or devoid
+    /// counts where the mana cost alone would mislead.
+    pub fn colours_of(&self, set: &str, number: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT colors FROM printings WHERE set_code = ? AND number = ? LIMIT 1",
+            )?
+            .query_row(params![set.to_ascii_lowercase(), number], |row| row.get(0))
+            .optional()?)
+    }
+
     /// Fetches the picture index hosted at mtg.eddinn.net and keeps it, replacing the last one.
     /// Returns how many pictures it lists.
     pub fn sync_hosted_pictures(&mut self) -> Result<usize> {
