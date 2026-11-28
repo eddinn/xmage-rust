@@ -30,6 +30,8 @@ pub struct SetupScreen {
     home: Home,
     /// The chosen folder for Other.
     other: Option<PathBuf>,
+    /// The catalogue of XMage Rust's files already in the Other folder, used as they are.
+    adopt: Option<PathBuf>,
     layout: Layout,
     /// A folder picker open for the home (None) or one of the folders.
     picking: Option<(Option<Place>, Pending)>,
@@ -42,6 +44,8 @@ pub struct Chosen {
     pub layout: Layout,
     /// An install from before to move into the layout.
     pub move_from: Option<PathBuf>,
+    /// The layout's home holds XMage Rust's files already, used as they are.
+    pub adopt: bool,
 }
 
 impl SetupScreen {
@@ -68,6 +72,7 @@ impl SetupScreen {
             program_writable,
             home,
             other: None,
+            adopt: None,
             layout,
             picking: None,
             error: None,
@@ -135,18 +140,32 @@ impl SetupScreen {
                     ui.add_space(12.0);
                     self.home_choices(ui);
                     ui.add_space(14.0);
-                    ui.label(RichText::new("The folders").strong());
-                    ui.weak("Each can be changed now, and later in Preferences, under Folders.");
-                    ui.add_space(4.0);
-                    self.folder_rows(ui);
+                    if self.home == Home::Other && self.adopt.is_some() {
+                        ui.colored_label(
+                            theme::palette().accent,
+                            "XMage Rust's files are there already: the client uses them as \
+                             they are, with their folders, settings and decks. Change any \
+                             folder later in Preferences, under Folders.",
+                        );
+                    } else {
+                        ui.label(RichText::new("The folders").strong());
+                        ui.weak(
+                            "Each can be changed now, and later in Preferences, under Folders.",
+                        );
+                        ui.add_space(4.0);
+                        self.folder_rows(ui);
+                    }
                     ui.add_space(16.0);
                     if let Some(error) = &self.error {
                         ui.colored_label(theme::palette().danger, error);
                         ui.add_space(6.0);
                     }
                     let ready = self.picking.is_none() && self.home_folder(self.home).is_some();
-                    let moving = self.existing.is_some() && self.home != Home::Keep;
-                    let label = if moving {
+                    let adopting = self.home == Home::Other && self.adopt.is_some();
+                    let moving = self.existing.is_some() && self.home != Home::Keep && !adopting;
+                    let label = if adopting {
+                        "Use them and continue"
+                    } else if moving {
                         "Move my files there and continue"
                     } else {
                         "Continue"
@@ -154,7 +173,8 @@ impl SetupScreen {
                     if ui.add_enabled(ready, theme::primary(label)).clicked() {
                         chosen = Some(Chosen {
                             layout: self.layout.clone(),
-                            move_from: self.existing.clone().filter(|_| moving),
+                            move_from: self.existing.clone().filter(|_| moving && !adopting),
+                            adopt: adopting,
                         });
                     }
                     if moving {
@@ -275,8 +295,15 @@ impl SetupScreen {
             Answer::Chosen(folder) => {
                 match place {
                     None => {
+                        // A folder holding XMage Rust's files already (a pointer file with its
+                        // catalogue) is used as it is.
+                        self.adopt = locations::pointer_in(&folder)
+                            .filter(|catalogue| catalogue.join("catalogue.sqlite3").is_file());
                         self.other = Some(folder);
                         self.choose_home(Home::Other);
+                        if let Some(catalogue) = &self.adopt {
+                            self.layout.catalogue.clone_from(catalogue);
+                        }
                     }
                     Some(place) => *self.layout.folder_mut(*place) = folder,
                 }
@@ -303,6 +330,11 @@ fn existing_layout(existing: &std::path::Path, mut layout: Layout) -> Layout {
 /// catalogue's folder.
 pub fn apply(chosen: &Chosen) -> anyhow::Result<PathBuf> {
     let layout = &chosen.layout;
+    if chosen.adopt {
+        locations::adopt(&layout.home, &layout.catalogue)?;
+        locations::set_home(&layout.home);
+        return Ok(layout.catalogue.clone());
+    }
     anyhow::ensure!(
         locations::writable(&layout.catalogue),
         "the client can't write in {}; choose another place",

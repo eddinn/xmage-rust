@@ -114,6 +114,7 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
                 let chosen = crate::setup_ui::Chosen {
                     layout: locations::Layout::under(&home),
                     move_from: None,
+                    adopt: false,
                 };
                 crate::setup_ui::apply(&chosen)?
             }

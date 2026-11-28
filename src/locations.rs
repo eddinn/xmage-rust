@@ -73,6 +73,11 @@ impl Place {
 struct Pointer {
     /// The catalogue's folder, relative to the pointer file's when it lies under it.
     catalogue: String,
+    /// In the user's folder, for files kept somewhere else: the folder holding them and their
+    /// own pointer file, which the start follows. (The start looks only beside the program and
+    /// in the user's folder.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<String>,
 }
 
 /// The folders chosen on the first start, before the catalogue exists.
@@ -256,23 +261,40 @@ pub enum Found {
 
 /// The catalogue folder a pointer file in `folder` names; none without a readable one.
 pub fn pointer_in(folder: &Path) -> Option<PathBuf> {
+    read_pointer(folder).map(|pointer| catalogue_of(folder, &pointer))
+}
+
+fn read_pointer(folder: &Path) -> Option<Pointer> {
     let file = folder.join(POINTER);
     let text = std::fs::read_to_string(&file).ok()?;
-    match serde_json::from_str::<Pointer>(&text) {
-        Ok(pointer) => {
-            let catalogue = PathBuf::from(&pointer.catalogue);
-            Some(if catalogue.is_relative() {
-                folder.join(catalogue)
-            } else {
-                catalogue
-            })
-        }
+    serde_json::from_str::<Pointer>(&text)
         // An unreadable pointer is passed over, as if it weren't there.
-        Err(error) => {
-            eprintln!("Passing over {}: {error}", file.display());
-            None
-        }
+        .map_err(|error| eprintln!("Passing over {}: {error}", file.display()))
+        .ok()
+}
+
+fn catalogue_of(folder: &Path, pointer: &Pointer) -> PathBuf {
+    let catalogue = plain(PathBuf::from(&pointer.catalogue));
+    if catalogue.is_relative() {
+        folder.join(catalogue)
+    } else {
+        catalogue
     }
+}
+
+/// The client's home and catalogue as a pointer file in `folder` names them: its own, or,
+/// for files kept somewhere else, those of the pointer file in the folder it leads to.
+fn followed(folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    let pointer = read_pointer(folder)?;
+    Some(match &pointer.home {
+        Some(home) => {
+            let home = plain(PathBuf::from(home));
+            // A drive that isn't there now still names the catalogue it held.
+            let catalogue = pointer_in(&home).unwrap_or_else(|| catalogue_of(&home, &pointer));
+            (home, catalogue)
+        }
+        None => (folder.to_owned(), catalogue_of(folder, &pointer)),
+    })
 }
 
 /// Looks for the client's files: a pointer beside the program, then one in the user's folder,
@@ -280,12 +302,9 @@ pub fn pointer_in(folder: &Path) -> Option<PathBuf> {
 pub fn find() -> Result<Found> {
     let user = user_folder()?;
     for folder in program_folder().into_iter().chain(Some(user.clone())) {
-        if let Some(catalogue) = pointer_in(&folder) {
+        if let Some((home, catalogue)) = followed(&folder) {
             return Ok(if catalogue.join("catalogue.sqlite3").is_file() {
-                Found::Pointer {
-                    home: folder,
-                    catalogue,
-                }
+                Found::Pointer { home, catalogue }
             } else {
                 Found::Missing { catalogue }
             });
@@ -317,10 +336,53 @@ pub fn write_pointer(layout: &Layout) -> Result<()> {
         Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
         _ => layout.catalogue.display().to_string(),
     };
-    let text = serde_json::to_string_pretty(&Pointer { catalogue })?;
+    let text = serde_json::to_string_pretty(&Pointer {
+        catalogue,
+        home: None,
+    })?;
     std::fs::create_dir_all(&layout.home)?;
     std::fs::write(layout.home.join(POINTER), text + "\n")
-        .with_context(|| format!("writing {}", layout.home.join(POINTER).display()))
+        .with_context(|| format!("writing {}", layout.home.join(POINTER).display()))?;
+    // Files kept neither beside the program nor in the user's folder are found from a pointer
+    // in the user's folder that leads to them.
+    let elsewhere = !program_folder().is_some_and(|folder| same_folder(&folder, &layout.home))
+        && !user_folder().is_ok_and(|folder| same_folder(&folder, &layout.home));
+    if elsewhere {
+        lead_to(&layout.home, &layout.catalogue)?;
+    }
+    Ok(())
+}
+
+/// Uses files already kept in `home` (a pointer file there naming `catalogue`) as they are:
+/// they're found from the next start on, with a pointer in the user's folder when they're
+/// neither there nor beside the program.
+pub fn adopt(home: &Path, catalogue: &Path) -> Result<()> {
+    let elsewhere = !program_folder().is_some_and(|folder| same_folder(&folder, home))
+        && !user_folder().is_ok_and(|folder| same_folder(&folder, home));
+    if elsewhere {
+        lead_to(home, catalogue)?;
+    }
+    Ok(())
+}
+
+/// Writes the pointer in the user's folder that leads to files kept in `home`.
+fn lead_to(home: &Path, catalogue: &Path) -> Result<()> {
+    let user = user_folder()?;
+    let text = serde_json::to_string_pretty(&Pointer {
+        catalogue: catalogue.display().to_string(),
+        home: Some(home.display().to_string()),
+    })?;
+    std::fs::create_dir_all(&user)?;
+    std::fs::write(user.join(POINTER), text + "\n")
+        .with_context(|| format!("writing {}", user.join(POINTER).display()))
+}
+
+/// Whether two paths name the same folder, resolved when both are there.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Files moved so far, to put back if a later step fails.
@@ -473,9 +535,23 @@ pub fn point_to(catalogue: &Path) -> Result<bool> {
         Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
         _ => catalogue.display().to_string(),
     };
-    let text = serde_json::to_string_pretty(&Pointer { catalogue: kept })?;
+    let text = serde_json::to_string_pretty(&Pointer {
+        catalogue: kept,
+        home: None,
+    })?;
     std::fs::write(home.join(POINTER), text + "\n")
         .with_context(|| format!("writing {}", home.join(POINTER).display()))?;
+    // A pointer in the user's folder leading here names the catalogue too, for a drive that
+    // isn't there; it follows this home's pointer first anyway.
+    if let Ok(user) = user_folder()
+        && read_pointer(&user).is_some_and(|pointer| {
+            pointer
+                .home
+                .is_some_and(|led| same_folder(&PathBuf::from(led), home))
+        })
+    {
+        lead_to(home, catalogue)?;
+    }
     Ok(true)
 }
 
@@ -554,6 +630,43 @@ pub fn move_back(old: &Path, layout: &Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pointer_in_the_user_folder_leads_to_files_kept_elsewhere() -> Result<()> {
+        let user = tempfile::tempdir()?;
+        let home = tempfile::tempdir()?;
+        std::fs::write(
+            home.path().join(POINTER),
+            serde_json::to_string(&Pointer {
+                catalogue: "catalogue".into(),
+                home: None,
+            })?,
+        )?;
+        std::fs::write(
+            user.path().join(POINTER),
+            serde_json::to_string(&Pointer {
+                catalogue: home.path().join("old").display().to_string(),
+                home: Some(home.path().display().to_string()),
+            })?,
+        )?;
+        // The home's own pointer wins over the catalogue the user folder's pointer names.
+        assert_eq!(
+            followed(user.path()),
+            Some((home.path().to_owned(), home.path().join("catalogue")))
+        );
+        // A home's own pointer is read as before.
+        assert_eq!(
+            followed(home.path()),
+            Some((home.path().to_owned(), home.path().join("catalogue")))
+        );
+        // A pointer from before the home field still reads.
+        std::fs::write(user.path().join(POINTER), r#"{"catalogue": "catalogue"}"#)?;
+        assert_eq!(
+            followed(user.path()),
+            Some((user.path().to_owned(), user.path().join("catalogue")))
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_kept_verbatim_drive_path_reads_plain() {
