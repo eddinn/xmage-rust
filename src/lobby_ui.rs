@@ -3969,6 +3969,8 @@ fn pool_fields(
         .max_height(180.0)
         .id_salt("pool-sets")
         .show(ui, |ui| {
+            // Rows wrap short of the scroll bar, so no set is cut off at the edge.
+            ui.set_max_width(ui.available_width() - 14.0);
             ui.horizontal_wrapped(|ui| {
                 for (code, name) in all.iter().filter(|(code, name)| {
                     query.is_empty()
