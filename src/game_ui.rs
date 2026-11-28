@@ -167,6 +167,8 @@ pub struct MatchPanel {
     recap: Option<(crate::recap::Recap, std::time::Instant)>,
     /// The latest turn seen, and the banner that announced it.
     seen_turn: i64,
+    /// Choices and results from the game log, shown over their player's seat for a moment.
+    announcements: Vec<(Uuid, String, std::time::Instant)>,
     turn_banner: Option<TurnBanner>,
     /// Who holds priority and since when, for the waiting clock.
     waiting_for: Option<(String, std::time::Instant)>,
@@ -188,6 +190,10 @@ pub struct MatchPanel {
 const RECAP_SECONDS: u64 = 20;
 /// How long a new turn's banner shows, the last part fading.
 const TURN_BANNER_SECONDS: f32 = 1.8;
+/// How long an announcement stays over a seat, the last part fading.
+const ANNOUNCE_SECONDS: f32 = 5.0;
+/// How long a new question's glow breathes and new arrows flow before they hold still.
+const GLOW_SECONDS: f32 = 4.0;
 
 /// A new turn as the banner across the table announces it.
 struct TurnBanner {
@@ -225,6 +231,8 @@ const SKIPS: [(PlayerAction, Command); 7] = [
 
 struct Prompt {
     id: i64,
+    /// When the question came, so its glow breathes only for a moment.
+    since: std::time::Instant,
     kind: GamePrompt,
     view: Arc<GameView>,
     amounts: Vec<i32>,
@@ -351,6 +359,7 @@ impl MatchPanel {
             my_turn: false,
             recap: None,
             seen_turn: 0,
+            announcements: Vec::new(),
             turn_banner: None,
             waiting_for: None,
             library_open: false,
@@ -693,6 +702,49 @@ impl MatchPanel {
         })
     }
 
+    /// A choice or result the log line tells, kept to show over its player's seat.
+    fn announce(&mut self, pieces: &[LogPiece]) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let line: String = pieces
+            .iter()
+            .map(|piece| match piece {
+                LogPiece::Text(text) => text.as_str(),
+                LogPiece::Object { name, .. } => name.as_str(),
+            })
+            .collect();
+        let players: Vec<(Uuid, &str)> = view
+            .players
+            .iter()
+            .map(|player| (player.id, player.name.as_str()))
+            .collect();
+        let Some((player, text)) = crate::announce::announcement(&line, &players) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        self.announcements
+            .retain(|(_, _, at)| at.elapsed().as_secs_f32() < ANNOUNCE_SECONDS);
+        // XMage tells a mulligan twice ("decides to take mulligan", then "mulligans down to 6
+        // cards"); the second says it all.
+        let follows = text.starts_with("Mulligan to") || text == "Free mulligan";
+        if follows
+            && let Some(last) = self
+                .announcements
+                .iter_mut()
+                .rev()
+                .find(|(id, _, _)| *id == player)
+            && last.1 == "Mulligan"
+        {
+            *last = (player, text, now);
+            return;
+        }
+        self.announcements.push((player, text, now));
+        if self.announcements.len() > 12 {
+            self.announcements.remove(0);
+        }
+    }
+
     pub fn receive_chat(&mut self, mut event: ChatEvent) {
         let game = event.kind == "GAME";
         let known = if game { &self.log } else { &self.chat };
@@ -710,6 +762,7 @@ impl MatchPanel {
             if let Some(reveal) = self.cast_by_another(&pieces) {
                 self.reveal = Some(reveal);
             }
+            self.announce(&pieces);
             if pieces
                 .iter()
                 .any(|piece| matches!(piece, LogPiece::Object { .. }))
@@ -921,6 +974,77 @@ impl MatchPanel {
             self.turn_base = Some((Arc::clone(view), self.recording.steps.len()));
         }
         self.my_turn = mine;
+    }
+
+    /// The latest announcements, up to three a seat, beside each player's name and life as a
+    /// bubble that takes no clicks; each line fades on its own.
+    /// While another player's spell shows large (its right edge `reveal_right`), the bubbles
+    /// move beside it, so neither covers the other.
+    fn show_announcements(
+        &mut self,
+        context: &egui::Context,
+        positions: &Positions,
+        reveal_right: Option<f32>,
+    ) {
+        self.announcements
+            .retain(|(_, _, at)| at.elapsed().as_secs_f32() < ANNOUNCE_SECONDS);
+        if self.announcements.is_empty() {
+            return;
+        }
+        let mut seats: Vec<Uuid> = Vec::new();
+        for (player, _, _) in &self.announcements {
+            if !seats.contains(player) {
+                seats.push(*player);
+            }
+        }
+        for player in seats {
+            let Some(seat) = positions.players.get(&player) else {
+                continue;
+            };
+            let lines: Vec<(&str, f32)> = self
+                .announcements
+                .iter()
+                .filter(|(id, _, _)| *id == player)
+                .map(|(_, text, at)| {
+                    let age = at.elapsed().as_secs_f32();
+                    let opacity =
+                        (age / 0.15).min(1.0) * ((ANNOUNCE_SECONDS - age) / 0.8).clamp(0.0, 1.0);
+                    (text.as_str(), opacity)
+                })
+                .collect();
+            let shown = &lines[lines.len().saturating_sub(3)..];
+            let bubble = shown
+                .iter()
+                .map(|(_, opacity)| *opacity)
+                .fold(0.0, f32::max);
+            let left = reveal_right.map_or(seat.right(), |right| right.max(seat.right())) + 10.0;
+            egui::Area::new(egui::Id::new(("announce", self.start.game, player)))
+                .order(egui::Order::Middle)
+                .fixed_pos(egui::pos2(left, seat.top()))
+                .interactable(false)
+                .show(context, |ui| {
+                    ui.set_opacity(bubble);
+                    egui::Frame::new()
+                        .fill(Color32::from_black_alpha(220))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            theme::ACCENT.gamma_multiply(0.6),
+                        ))
+                        .corner_radius(10.0_f32)
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_max_width(240.0);
+                            for (text, opacity) in shown {
+                                ui.label(
+                                    RichText::new(*text).color(
+                                        theme::TEXT.gamma_multiply(opacity / bubble.max(0.01)),
+                                    ),
+                                );
+                            }
+                        });
+                });
+        }
+        context.request_repaint_after(std::time::Duration::from_millis(50));
     }
 
     /// The recap while it shows.
@@ -1311,9 +1435,11 @@ impl MatchPanel {
             );
             prompt_ui.set_clip_rect(panel.expand(4.0).intersect(ui.clip_rect()));
             let clock = self.waiting_clock(view);
-            if clock.is_some() {
+            if clock.is_some()
+                && let Some((_, since)) = &self.waiting_for
+            {
                 ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(500));
+                    .request_repaint_after(until_next_second(since.elapsed().as_secs_f64()));
             }
             // Where passing leads: the object that resolves next, or the next step you stop at.
             let stops = if self.full_control {
@@ -1530,8 +1656,10 @@ impl MatchPanel {
                 );
             }
         }
+        let mut youngest_arrow = f64::MAX;
         for arrow in &arrows {
             let age = self.motion.arrow_age(arrow.from_id, arrow.to_id);
+            youngest_arrow = youngest_arrow.min(age);
             board::paint_arrow(painter, arrow, now, age);
         }
         // MTG Arena's aiming arrow: while you choose a target on the table, an arrow runs from
@@ -1641,6 +1769,10 @@ impl MatchPanel {
                 self.turn_banner = None;
             }
         }
+        // Choices and results over each player's seat, as MTG Arena announces them.
+        if self.rewind.is_none() {
+            self.show_announcements(ui.ctx(), &positions, reveal_right);
+        }
         // The result's banner holds for a few seconds and fades, leaving the final board.
         if self.ended
             && let Some(result) = &self.result
@@ -1660,13 +1792,20 @@ impl MatchPanel {
             .life
             .values()
             .any(|mark| now - mark.at < LIFE_FLASH_SECONDS);
-        let breathing = enabled && self.prompt.is_some();
-        // Movement runs at up to 60 frames a second; the steady glow of arrows and choices at
-        // 30, which keeps software rendering (as under WSLg) affordable.
+        // A question's glow breathes and new arrows flow for a few seconds, then hold still,
+        // so a game waiting for you doesn't redraw: under software rendering (as in WSLg) each
+        // frame costs tens of milliseconds of CPU.
+        let breathing = enabled
+            && self
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.since.elapsed().as_secs_f32() < GLOW_SECONDS);
+        let flowing = youngest_arrow < f64::from(GLOW_SECONDS);
+        // Movement runs at up to 60 frames a second; the glow of arrows and choices at 30.
         if self.motion.animating() || flashing {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
-        } else if !arrows.is_empty() || breathing {
+        } else if flowing || breathing {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -3088,6 +3227,7 @@ impl Prompt {
             special: false,
             order: None,
             auto_pay_clicked: false,
+            since: std::time::Instant::now(),
         }
     }
 
@@ -5407,6 +5547,12 @@ fn graveyard_types(cards: &[GameCard]) -> String {
 /// A player's time left, priority time and buffer together as the stock timer shows it,
 /// counted down for the player with priority since the view arrived, buffer first as XMage
 /// spends it; and whether buffer time remains. None without a timer.
+/// How long until a clock counting whole seconds from `elapsed` shows its next value, so it
+/// redraws once a second and not more.
+fn until_next_second(elapsed: f64) -> std::time::Duration {
+    std::time::Duration::from_secs_f64((1.0 - elapsed.max(0.0).fract()).max(0.02))
+}
+
 fn clock(seat: &GamePlayer, elapsed: f64) -> Option<(i64, bool)> {
     if seat.clock <= 0 && seat.buffer <= 0 {
         return None;
@@ -5453,8 +5599,7 @@ fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, elapsed: f64
         let (state, tone) = match clock(seat, elapsed) {
             Some((seconds, buffer)) => {
                 if seat.priority {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(500));
+                    ui.ctx().request_repaint_after(until_next_second(elapsed));
                 }
                 // The stock timer's colours: green while the buffer lasts, red under five
                 // minutes.
@@ -5878,6 +6023,14 @@ mod phase_strip_tests {
         assert_eq!(to(&three, &stops).as_deref(), Some("To Computer 2's turn"));
         three.players[2].left = true;
         assert_eq!(to(&three, &stops).as_deref(), Some("To your turn"));
+    }
+
+    #[test]
+    fn clocks_redraw_when_their_second_turns() {
+        let after = |elapsed: f64| until_next_second(elapsed).as_secs_f64();
+        assert!((after(2.25) - 0.75).abs() < 1e-9);
+        assert!((after(0.0) - 1.0).abs() < 1e-9);
+        assert!((after(4.999) - 0.02).abs() < 1e-9, "never a busy loop");
     }
 
     #[test]

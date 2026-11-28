@@ -81,7 +81,7 @@ playable cards marked.
 | Main button with the next step | "Next · To Combat", "Pass · End turn" | Built 2026-11-28: a small line under **Pass** ("To attack", "End turn") and under **Resolve** (what resolves) |
 | Instructions on the table | "Choose attackers." in the middle of the table | Our dock says it; the table could too |
 | Turn banner | A short banner when the turn passes | Built 2026-11-28: "Your turn" or "Computer 1's turn" with the turn's number, beside another player's revealed spell when one shows |
-| Announcements over portraits | Scry results, choices, mulligans as a bubble over the player's seat | From the game log lines XMage sends |
+| Announcements over portraits | Scry results, choices, mulligans as a bubble over the player's seat | Built 2026-11-28 from XMage's log lines (`src/announce.rs`): a bubble beside the player's name and life for five seconds |
 | Scry and surveil as top and bottom | Two labelled areas to drag between, the cause beside, a way to peek at the table | Needs XMage's prompt for those orders |
 | Drawn card shown large briefly | The new card enlarged at the side before joining the hand | |
 | Resolution drop | A short glow where a permanent lands | Card-level, fits the static board |

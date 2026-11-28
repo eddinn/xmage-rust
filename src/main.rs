@@ -2,6 +2,7 @@
 // console they were started from.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod announce;
 mod autopay;
 mod avatars;
 mod board;
