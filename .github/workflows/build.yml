@@ -76,6 +76,24 @@ jobs:
           tar -czf xmage-rust-linux-x86_64.tar.gz --transform 's/xmage-rust-256.png/xmage-rust.png/' \
             -C target/dist xmage-rust -C ../.. README.md LICENSE \
             -C packaging/linux xmage-rust.desktop -C ../icons xmage-rust-256.png
+      # The packaged program itself, started headless on its own system: it makes a catalogue
+      # (SQLite there), imports a card into it and prints the protocol schema. The macOS step
+      # runs the universal binary in the app bundle, on the runner's Apple silicon.
+      - name: Start the packaged program
+        shell: bash
+        run: |
+          case "${{ matrix.package }}" in
+            windows) program=dist/xmage-rust.exe ;;
+            macos) program="XMage Rust.app/Contents/MacOS/xmage-rust"; lipo -archs "$program" ;;
+            linux) program=target/dist/xmage-rust ;;
+          esac
+          home="$RUNNER_TEMP/xmage-rust-start"
+          mkdir -p "$home"
+          printf '%s\n' '{"id":"00000000-0000-0000-0000-000000000001","name":"Lightning Bolt","set":"m10","set_name":"Magic 2010","collector_number":"146","layout":"normal","image_uris":{"normal":"https://cards.scryfall.io/normal/front/a.jpg"}}' > "$home/card.jsonl"
+          "$program" catalogue --data-dir "$home/data" --import "$home/card.jsonl" | tee "$home/out.txt"
+          grep -q "Imported 1 printings" "$home/out.txt"
+          test -f "$home/data/catalogue.sqlite3"
+          "$program" protocol-schema | head -c 300
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
