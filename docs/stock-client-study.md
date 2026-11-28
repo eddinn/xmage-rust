@@ -244,7 +244,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 
 ### 3.3 Players and chat
 
-`table/PlayersChatPanel.java`: online players with flag, name, constructed rating, limited rating, matches, match quit % (MQP), tournaments, tournament quit % (TQP), and current games. Chat colours whispers. Rust client: players list with ratings. Done in the Rust client: the ignore list, and quit and rating limits on table rows; flags, chosen on the Preferences screen from the stock list (`CountryComboBox`) and sent as `UserData.flagName`, and shown for others as the code with the name on hover in the player list, waiting room seats (`SeatView.flagName`) and game seats (`PlayerView.userData`). The stock flag pictures are not bundled.
+`table/PlayersChatPanel.java`: online players with flag, name, constructed rating, limited rating, matches, match quit % (MQP), tournaments, tournament quit % (TQP), and current games. Chat colours whispers. Rust client: players list with ratings. Done in the Rust client: the ignore list, and quit and rating limits on table rows; flags, chosen on the Preferences screen from the stock list (`CountryComboBox`) and sent as `UserData.flagName`, and shown for others as the stock flag picture with the name on hover in the player list, waiting room seats (`SeatView.flagName`) and game seats (`PlayerView.userData`). The 264 stock pictures (`Mage.Client/src/main/resources/flags`, 16 × 11 PNGs) are built in since 2026-11-28, on his choice; before that the client showed the code.
 
 ### 3.4 Draft
 
@@ -326,7 +326,7 @@ Game play first, since every game depends on it:
 7. ~~Right-click menu on the empty battlefield.~~ Done, with the stock items and MTG Arena's full control.
 8. ~~Mouse-wheel enlarged card~~ done as MTG Arena's hover: the picture enlarged beside the text; ~~reordering the hand by dragging~~ done, with MTG Arena's drag onto the table to play.
 9. ~~Multi-amount header, title and running total.~~ Done, with Cancel only when the server allows it (`canCancel`).
-10. Player sidebar: ~~graveyard card-type count, timer colours~~ done, with the clock counting down between views; ~~top-of-library window~~ done in the right column; ~~flags~~ done as codes; avatars remain.
+10. Player sidebar: ~~graveyard card-type count, timer colours~~ done, with the clock counting down between views; ~~top-of-library window~~ done in the right column; ~~flags~~ done with the stock pictures; avatars remain.
 
 Deck editor (the parity work in progress):
 

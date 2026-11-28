@@ -1,7 +1,8 @@
 //! The stock client's user flags (`CountryComboBox`): countries by ISO code, a few regions,
 //! and identity flags. XMage sends each player's choice as `flagName`, and the stock client
-//! shows its picture from `/flags/<code>.png`. This client shows the code, or the name for a
-//! flag without a two-letter code, with the full name on hover.
+//! shows its picture from `/flags/<code>.png`. This client shows the same pictures, copied from
+//! the stock client (XMage, MIT licence) to `data/flags` and built in, with the full name on
+//! hover; a code without a picture shows as text.
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Every flag the stock client offers, as its name and code, in the stock order.
@@ -333,9 +334,66 @@ pub fn badge(code: &str) -> Option<(String, &'static str)> {
     Some((label, flag.name()))
 }
 
-/// A player's flag as a small pill beside their name, with the full name on hover.
+/// The stock flag pictures by code, built in from `data/flags` (see `build.rs`).
+const PICTURES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/flag_pngs.rs"));
+
+/// The stock picture of a flag, a 16 × 11 PNG.
+pub fn picture(code: &str) -> Option<&'static [u8]> {
+    let code = code.trim().trim_end_matches(".png");
+    PICTURES
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(code))
+        .map(|(_, bytes)| *bytes)
+}
+
+/// The flag's picture as a texture, decoded once and kept for the session.
+fn texture(context: &eframe::egui::Context, code: &str) -> Option<eframe::egui::TextureHandle> {
+    use eframe::egui;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    type Textures = Arc<Mutex<HashMap<String, Option<egui::TextureHandle>>>>;
+    let code = code.trim().trim_end_matches(".png").to_ascii_lowercase();
+    let textures: Textures = context.data_mut(|data| {
+        data.get_temp_mut_or_default::<Textures>(egui::Id::new("flag-pictures"))
+            .clone()
+    });
+    let mut textures = textures.lock().ok()?;
+    textures
+        .entry(code.clone())
+        .or_insert_with(|| {
+            let image =
+                image::load_from_memory_with_format(picture(&code)?, image::ImageFormat::Png)
+                    .ok()?
+                    .to_rgba8();
+            let size = [image.width() as usize, image.height() as usize];
+            Some(context.load_texture(
+                format!("flag {code}"),
+                egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+                egui::TextureOptions::LINEAR,
+            ))
+        })
+        .clone()
+}
+
+/// A flag's picture at the stock size, 16 × 11, with the full name on hover; none when there
+/// is no picture.
+pub fn picture_ui(ui: &mut eframe::egui::Ui, code: &str) -> Option<eframe::egui::Response> {
+    use eframe::egui;
+    let flag = Flag::from_code(code)?;
+    let texture = texture(ui.ctx(), flag.code())?;
+    Some(
+        ui.add(egui::Image::new((texture.id(), egui::vec2(16.0, 11.0))))
+            .on_hover_text(flag.name()),
+    )
+}
+
+/// A player's flag beside their name: its stock picture with the full name on hover, or, for a
+/// code without one, a small pill with the code.
 pub fn show(ui: &mut eframe::egui::Ui, code: &str) {
     use eframe::egui;
+    if picture_ui(ui, code).is_some() {
+        return;
+    }
     let Some((label, name)) = badge(code) else {
         return;
     };
@@ -364,6 +422,13 @@ mod tests {
         assert_eq!(badge("se"), Some(("SE".to_owned(), "Sweden")));
         assert_eq!(badge("england"), Some(("England".to_owned(), "England")));
         assert_eq!(badge("world.png"), None, "no badge without a country");
+        for (name, code) in FLAGS {
+            assert!(
+                picture(code).is_some(),
+                "{name} ({code}) has its stock picture"
+            );
+        }
+        assert!(picture("SE.png").is_some_and(|bytes| bytes.starts_with(b"\x89PNG")));
         let saved = serde_json::to_string(&Flag::from_code("de").unwrap()).unwrap();
         assert_eq!(saved, "\"de\"");
         assert_eq!(

@@ -559,6 +559,7 @@ fn unbound(bindings: Vec<Binding>, binding: Binding) -> Vec<Binding> {
 fn flag_choice(ui: &mut egui::Ui, flag: &mut crate::flags::Flag) {
     ui.horizontal(|ui| {
         ui.label("Your flag");
+        let _ = crate::flags::picture_ui(ui, flag.code());
         egui::ComboBox::from_id_salt("preferences-flag")
             .selected_text(flag.name())
             .height(320.0)
@@ -584,7 +585,10 @@ fn flag_choice(ui: &mut egui::Ui, flag: &mut crate::flags::Flag) {
                         continue;
                     }
                     if let Some(choice) = crate::flags::Flag::from_code(code) {
-                        ui.selectable_value(flag, choice, name);
+                        ui.horizontal(|ui| {
+                            let _ = crate::flags::picture_ui(ui, code);
+                            ui.selectable_value(flag, choice, name);
+                        });
                     }
                 }
                 if *flag != before {
