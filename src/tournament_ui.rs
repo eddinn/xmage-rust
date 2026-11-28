@@ -198,6 +198,25 @@ pub(crate) struct CardDetails(HashMap<PrintingRef, Detail>);
 struct Detail {
     name: String,
     faces: Vec<Face>,
+    rarity: String,
+}
+
+impl Detail {
+    /// What the draft reasons need to know about the card.
+    fn facts(&self) -> crate::draft_reasons::Facts {
+        let face = self.faces.first();
+        crate::draft_reasons::Facts {
+            cost: face.map(|face| face.mana_cost.clone()).unwrap_or_default(),
+            type_line: face.map(|face| face.type_line.clone()).unwrap_or_default(),
+            rules: self
+                .faces
+                .iter()
+                .map(|face| face.rules.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            rarity: self.rarity.clone(),
+        }
+    }
 }
 
 impl CardDetails {
@@ -208,7 +227,16 @@ impl CardDetails {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| (printing.label(), Vec::new()));
-            Detail { name, faces }
+            let rarity = store
+                .rarity_of(&printing.set, &printing.number)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            Detail {
+                name,
+                faces,
+                rarity,
+            }
         })
     }
 
@@ -449,6 +477,13 @@ impl DraftScreen {
                     ui.label("Waiting for the next pack…");
                     return;
                 }
+                // Our reasons beside the server's suggestions, from the picks you've shown.
+                let pick_facts: Vec<crate::draft_reasons::Facts> = self
+                    .picks
+                    .iter()
+                    .filter(|card| !self.hidden.contains(&card.id))
+                    .map(|card| details.get(&card.printing, store).facts())
+                    .collect();
                 let width = 146.0;
                 let size = egui::vec2(width, width * board::CARD_ASPECT);
                 let columns = ((ui.available_width() + 10.0) / (size.x + 10.0))
@@ -494,6 +529,14 @@ impl DraftScreen {
                             if let Some(best) = suggested.iter().map(|s| s.rank).min() {
                                 suggestion_badge(ui, rect, best);
                             }
+                            let reasons = crate::draft_reasons::reasons(
+                                &details.get(&card.printing, store).facts(),
+                                &pick_facts,
+                            );
+                            // The first reason on a strip along the card's foot.
+                            if let Some(first) = reasons.first() {
+                                reason_strip(ui, rect, first, reasons.len());
+                            }
                             if response.double_clicked() {
                                 picked = Some(pick(card.id));
                             } else if response.clicked() {
@@ -509,6 +552,9 @@ impl DraftScreen {
                                         theme::palette().accent,
                                         suggestion_hint(suggestion),
                                     );
+                                }
+                                for reason in &reasons {
+                                    ui.colored_label(theme::palette().info, format!("• {reason}"));
                                 }
                                 details.show(ui, &card.printing, store);
                             });
@@ -656,6 +702,25 @@ fn pick_row(
         })
         .response;
     response.on_hover_ui(|ui| details.show(ui, &card.printing, store))
+}
+
+/// A pack card's first reason on a dark strip along its foot, with "+n" for the others.
+fn reason_strip(ui: &egui::Ui, rect: egui::Rect, reason: &str, count: usize) {
+    let text = if count > 1 {
+        format!("{reason} +{}", count - 1)
+    } else {
+        reason.to_owned()
+    };
+    let strip = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 18.0), rect.max);
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(strip, 0.0_f32, egui::Color32::from_black_alpha(200));
+    painter.text(
+        strip.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(11.0),
+        theme::palette().text,
+    );
 }
 
 /// The stock draft's hint for a suggested card.

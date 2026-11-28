@@ -191,6 +191,8 @@ Later on archvillain, **Battlefield cards** set to art and name showed your Swam
 
 In the deck editor on archvillain, **Group by** in the Cards view regrouped the Four player check deck by type (Creatures 14, Instants 2, Sorceries 9, Artifacts 3, Enchantments 3, Lands 29; the first try wrote "Sorcerys") and by colour (White 7, Blue 3, Black 11, Red 7, Colourless 3, Lands 29), and back by mana value.
 
+A four-seat Dominaria Booster Draft against three MAD computers on archvillain checked the draft reasons. Pick 1 showed "Removal" on Eviscerate and Pierce the Sky; Gideon's Reproach ("4 damage to target attacking or blocking creature") was missed, and damage to a target creature now counts. By pick 7, with six picks, the cards read "In your colours (W/U)", "Outside your colours (W/U)" and "Colourless: fits any deck", and the tooltip listed the reason under XMage's own suggestion ("deck colors WU"). The picks were two symbols each of white, blue and red, so naming W/U was a guess; a tie now names no colours. Both fixes are unit-tested, not seen in a second draft. Double-clicks sent from pve1 didn't register as double-clicks, so picks went through **Pick**.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.
