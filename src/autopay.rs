@@ -102,8 +102,8 @@ pub fn single_mana(type_line: &str, rules: &str) -> Option<char> {
 
 /// The lands to tap for the whole cost, in order, or none when these sources can't pay it
 /// plainly. Coloured symbols take the sources of their colour first, hybrids the colour there
-/// is more of, and generic mana what is left, colourless first and then the colour least
-/// common among the sources left.
+/// is more of, and generic mana what is left, colourless first and then the colour there is
+/// most of, keeping scarce colours for later.
 pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
     let mut left: Vec<Source> = sources.to_vec();
     let mut chosen = Vec::new();
@@ -145,8 +145,8 @@ pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
                     .iter()
                     .filter(|other| other.makes == source.makes)
                     .count();
-                // Colourless first, then the kind there is least of, keeping colours apart.
-                (source.makes != 'C', same)
+                // Colourless first, then the colour there is most of.
+                (source.makes != 'C', std::cmp::Reverse(same))
             })
             .map(|(index, _)| index)?;
         chosen.push(left.remove(index).id);
@@ -222,13 +222,21 @@ mod tests {
             Some(vec![Uuid::from_u128(1), Uuid::from_u128(4)]),
             "white from the Plains, the generic from the colourless land"
         );
+        let more = [
+            source(1, 'W'),
+            source(2, 'B'),
+            source(3, 'B'),
+            source(5, 'B'),
+            source(4, 'C'),
+        ];
         assert_eq!(
-            plan(&[Symbol::Generic(2), Symbol::Colour('B')], &lands),
+            plan(&[Symbol::Generic(2), Symbol::Colour('W')], &more),
             Some(vec![
-                Uuid::from_u128(2),
+                Uuid::from_u128(1),
                 Uuid::from_u128(4),
-                Uuid::from_u128(1)
-            ])
+                Uuid::from_u128(2)
+            ]),
+            "generic from the colourless land, then from black, the colour there is most of"
         );
         assert_eq!(
             plan(&[Symbol::Colour('G')], &lands),
