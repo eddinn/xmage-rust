@@ -454,13 +454,18 @@ impl Fetched {
     }
 }
 
-/// Downloads one picture, a polite pause after the last, waiting out Scryfall's rate limit once.
+/// Downloads one picture, waiting out Scryfall's rate limit once. A picture from Scryfall's file
+/// hosts, which have no rate limit, comes at once; from anywhere else (Scryfall's API for other
+/// languages, Gatherer, imgur, your own address) after a polite pause since the last.
 pub fn fetch(link: &str, any_host: bool, last_fetch: &mut Option<Instant>) -> Fetched {
+    let unlimited = catalogue::is_unlimited_picture_host(link);
     for attempt in 0..2 {
-        if let Some(previous) = *last_fetch {
-            thread::sleep(FETCH_SPACING.saturating_sub(previous.elapsed()));
+        if !unlimited {
+            if let Some(previous) = *last_fetch {
+                thread::sleep(FETCH_SPACING.saturating_sub(previous.elapsed()));
+            }
+            *last_fetch = Some(Instant::now());
         }
-        *last_fetch = Some(Instant::now());
         match catalogue::fetch_picture(link, any_host) {
             Ok(bytes) => return Fetched::Bytes(bytes),
             Err(ImageFetchError::RateLimited) if attempt == 0 => thread::sleep(RATE_LIMIT_PAUSE),

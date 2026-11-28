@@ -226,6 +226,21 @@ mod tests {
     }
 
     #[test]
+    fn only_scryfalls_file_hosts_go_without_a_pause() {
+        assert!(is_unlimited_picture_host(
+            "https://cards.scryfall.io/normal/front/a/b/ab.jpg"
+        ));
+        assert!(!is_unlimited_picture_host(
+            "https://api.scryfall.com/cards/m10/146/de"
+        ));
+        assert!(!is_unlimited_picture_host(
+            "http://cards.scryfall.io/normal/a.jpg"
+        ));
+        assert!(!is_unlimited_picture_host("https://evilscryfall.io/a.jpg"));
+        assert!(!is_unlimited_picture_host("https://i.imgur.com/a.jpg"));
+    }
+
+    #[test]
     fn a_size_limit_removes_the_pictures_shown_longest_ago() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -3634,11 +3649,32 @@ pub fn fetch_picture(link: &str, any_host: bool) -> std::result::Result<Vec<u8>,
     fetch_image_bytes(link, !any_host)
 }
 
+/// Whether a picture's address is on Scryfall's file hosts (`*.scryfall.io`), which Scryfall
+/// keeps free of the rate limits of its API: pictures from there need no pause between them
+/// and may come several at once.
+pub fn is_unlimited_picture_host(link: &str) -> bool {
+    link.parse::<ureq::http::Uri>().is_ok_and(|uri| {
+        uri.scheme_str() == Some("https")
+            && uri
+                .host()
+                .is_some_and(|host| host == "scryfall.io" || host.ends_with(".scryfall.io"))
+    })
+}
+
+/// The connections pictures are fetched over, kept open from one picture to the next: a new
+/// connection for each picture spent most of its time on the TLS handshake.
+fn picture_agent(https_only: bool) -> &'static ureq::Agent {
+    static HTTPS: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    static ANY: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let slot = if https_only { &HTTPS } else { &ANY };
+    slot.get_or_init(|| http(Duration::from_secs(30), https_only))
+}
+
 fn fetch_image_bytes(
     link: &str,
     https_only: bool,
 ) -> std::result::Result<Vec<u8>, ImageFetchError> {
-    let response = match http(Duration::from_secs(30), https_only)
+    let response = match picture_agent(https_only)
         .get(link)
         .header("Accept", "image/*")
         .call()

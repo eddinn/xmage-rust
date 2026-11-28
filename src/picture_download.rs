@@ -181,6 +181,9 @@ impl Download {
     }
 }
 
+/// Pictures fetched at once from Scryfall's file hosts during a download.
+const PARALLEL_DOWNLOADS: usize = 6;
+
 /// What to download: the list, the source, the language and whether kept pictures come again.
 struct Order<'a> {
     list: &'a PictureList,
@@ -203,32 +206,70 @@ fn run(
         .arts;
     progress.total.store(arts.len(), Ordering::Relaxed);
     context.request_repaint();
-    let mut last_fetch = None;
-    for (index, art) in arts.iter().enumerate() {
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-        // In another language, the language's picture, or the English one (kept or fetched)
-        // where Scryfall has none in it.
-        let fetched = if art.localized.is_some() {
-            card_images::fetch_art(&store, art, source, &mut last_fetch).is_some()
+    // English pictures from Scryfall's file hosts, which have no rate limit, come several at
+    // once over kept-open connections; the rest (other languages through Scryfall's API, other
+    // sources) one at a time with a pause between them, alongside.
+    let (fast, slow): (Vec<_>, Vec<_>) = arts.into_iter().partition(|art| {
+        art.localized.is_none()
+            && catalogue::art_address(art, source)
+                .is_some_and(|(address, _)| catalogue::is_unlimited_picture_host(&address))
+    });
+    let next = AtomicUsize::new(0);
+    let counted = |fetched: bool| {
+        let counter = if fetched {
+            &progress.done
         } else {
-            catalogue::art_address(art, source)
-                .and_then(|(address, any_host)| {
-                    card_images::fetch(&address, any_host, &mut last_fetch).bytes()
-                })
-                .is_some_and(|bytes| store.cache_art(art, &bytes).is_ok())
+            &progress.failed
         };
-        if fetched {
-            progress.done.fetch_add(1, Ordering::Relaxed);
-        } else {
-            progress.failed.fetch_add(1, Ordering::Relaxed);
-        }
-        if index % 5 == 0 {
+        if counter.fetch_add(1, Ordering::Relaxed) % 5 == 0 {
             context.request_repaint();
         }
-    }
+    };
+    thread::scope(|scope| {
+        for _ in 0..PARALLEL_DOWNLOADS.min(fast.len()) {
+            scope.spawn(|| {
+                // Each worker keeps its own connection to the catalogue; writes take turns.
+                let Ok(store) = Store::open(directory) else {
+                    return;
+                };
+                let mut last_fetch = None;
+                while !stop.load(Ordering::Acquire) {
+                    let Some(art) = fast.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                        return;
+                    };
+                    counted(fetch_and_keep(&store, art, source, &mut last_fetch));
+                }
+            });
+        }
+        let mut last_fetch = None;
+        for art in &slow {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            counted(fetch_and_keep(&store, art, source, &mut last_fetch));
+        }
+    });
+    context.request_repaint();
     Ok(())
+}
+
+/// Fetches one picture and keeps it: in another language, the language's picture, or the
+/// English one (kept or fetched) where Scryfall has none in it. True when it was kept.
+fn fetch_and_keep(
+    store: &Store,
+    art: &catalogue::CardArt,
+    source: &PictureSource,
+    last_fetch: &mut Option<Instant>,
+) -> bool {
+    if art.localized.is_some() {
+        card_images::fetch_art(store, art, source, last_fetch).is_some()
+    } else {
+        catalogue::art_address(art, source)
+            .and_then(|(address, any_host)| {
+                card_images::fetch(&address, any_host, last_fetch).bytes()
+            })
+            .is_some_and(|bytes| store.cache_art(art, &bytes).is_ok())
+    }
 }
 
 /// The dialog, as the stock one: the source, the sets to download, re-downloading, the missing
@@ -428,10 +469,21 @@ pub fn show(
                                 ),
                             ));
                             if images > 2_000 {
+                                // English pictures from Scryfall come six at once (about 100 a
+                                // second measured on 2026-11-28; half that is assumed here for
+                                // slower connections); the rest one at a time, four a second.
+                                let parallel =
+                                    dialog.source.is_scryfall() && dialog.language == "en";
+                                let (how, seconds) = if parallel {
+                                    ("Six at a time", 0.02)
+                                } else {
+                                    ("One at a time", 0.25)
+                                };
                                 ui.weak(format!(
-                                    "One at a time, that takes about {} minutes; you can go on \
-                                     using the client, and stop it whenever you like.",
-                                    grouped((images as f64 * 0.25 / 60.0).ceil() as usize)
+                                    "{how}, that takes about {} minutes, depending on your \
+                                     connection; you can go on using the client, and stop it \
+                                     whenever you like.",
+                                    grouped((images as f64 * seconds / 60.0).ceil() as usize)
                                 ));
                             }
                         }
