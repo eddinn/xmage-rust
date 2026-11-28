@@ -224,6 +224,14 @@ pub struct MatchRules {
     pub maximum_quit_ratio: i32,
     pub minimum_rating: i32,
     pub commander_power: i32,
+    /// The stock "Emblem Cards (Experimental)": saved decks, by name, whose main cards XMage
+    /// gives every player, and the starting player, as emblems; empty for none.
+    pub emblem_decks: [String; 2],
+    /// Those decks' cards, read when the match is created.
+    pub emblem_cards: [Vec<crate::deck::Entry>; 2],
+    /// The players you ignore on the server, whom XMage keeps off your table, as the stock
+    /// client sends them; filled when the match is created.
+    pub banned: Vec<String>,
 }
 
 impl Default for MatchRules {
@@ -241,6 +249,9 @@ impl Default for MatchRules {
             maximum_quit_ratio: 100,
             minimum_rating: 0,
             commander_power: 0,
+            emblem_decks: Default::default(),
+            emblem_cards: Default::default(),
+            banned: Vec::new(),
         }
     }
 }
@@ -299,6 +310,8 @@ pub struct MatchDraft {
     pub maximum_quit_ratio: i32,
     pub minimum_rating: i32,
     pub commander_power: i32,
+    /// The saved decks giving emblems to every player and to the starting player.
+    pub emblem_decks: [String; 2],
     /// Computer seats as their kind, skill and the saved deck's name.
     pub computers: Vec<(String, i32, String)>,
 }
@@ -328,6 +341,7 @@ impl MatchDraft {
             maximum_quit_ratio: rules.maximum_quit_ratio,
             minimum_rating: rules.minimum_rating,
             commander_power: rules.commander_power,
+            emblem_decks: rules.emblem_decks.clone(),
             computers,
         }
     }
@@ -379,6 +393,8 @@ impl MatchDraft {
                 maximum_quit_ratio: self.maximum_quit_ratio,
                 minimum_rating: self.minimum_rating,
                 commander_power: self.commander_power,
+                emblem_decks: self.emblem_decks.clone(),
+                ..MatchRules::default()
             },
             computers: Vec::new(),
         })

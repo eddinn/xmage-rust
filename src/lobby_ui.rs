@@ -830,6 +830,11 @@ impl Lobby {
         }
     }
 
+    /// The players you ignore on this server, whom the stock client bans from your tables.
+    fn banned(&self) -> Vec<String> {
+        self.ignore.names(self.server.trim()).cloned().collect()
+    }
+
     fn report(&mut self, error: anyhow::Error) {
         self.notice = Some((format!("{error:#}"), true));
     }
@@ -2430,7 +2435,7 @@ impl Lobby {
             return;
         }
         if quick {
-            match quick_match(snapshot, store, self.play_deck.as_deref()) {
+            match quick_match(snapshot, store, self.play_deck.as_deref(), self.banned()) {
                 Ok(request) => {
                     if self.run_action(request) {
                         self.quick_start = true;
@@ -2850,7 +2855,7 @@ impl Lobby {
                     egui::ScrollArea::vertical()
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
-                            create_fields(ui, snapshot, options);
+                            create_fields(ui, snapshot, options, &decks.decks);
                             ui.label("Saved deck");
                             decks.show_for_format(ui, store, &options.deck_format);
                             computer_fields(ui, snapshot, options.seats, decks, computers);
@@ -3000,6 +3005,7 @@ impl Lobby {
             return;
         }
         if modal.inner.0 {
+            let banned = self.banned();
             let request = match &dialog {
                 Dialog::Create {
                     options,
@@ -3011,7 +3017,7 @@ impl Lobby {
                     if let Err(error) = store.save_setting(MATCH_DRAFT, &draft) {
                         eprintln!("Could not save the match form: {error:#}");
                     }
-                    create_request(options, computers, decks, store)
+                    create_request(options, computers, decks, store, banned)
                 }
                 Dialog::CreateTournament { options, decks, .. } => (|| {
                     // Remember the form for the next tournament; a failed save only loses that.
@@ -3021,6 +3027,7 @@ impl Lobby {
                         eprintln!("Could not save the tournament form: {error:#}");
                     }
                     let mut options = options.clone();
+                    table_extras(&mut options.match_rules.rules, store, banned)?;
                     let deck = if options.mode.limited {
                         options.match_rules.game_mode = "Two Player Duel".into();
                         options.match_rules.deck_format = "Limited".into();
@@ -3079,7 +3086,12 @@ impl Lobby {
 
 /// MTG Arena's Play: your last match's settings, or the defaults, with every other seat a
 /// computer, started as soon as the table is ready.
-fn quick_match(snapshot: &LobbySnapshot, store: &Store, deck: Option<&str>) -> Result<Request> {
+fn quick_match(
+    snapshot: &LobbySnapshot,
+    store: &Store,
+    deck: Option<&str>,
+    banned: Vec<String>,
+) -> Result<Request> {
     let mut decks = DeckPicker::new(store)?;
     anyhow::ensure!(!decks.decks.is_empty(), "save a deck first, in Decks");
     // The deck chosen beside the button, while it is still saved.
@@ -3121,7 +3133,27 @@ fn quick_match(snapshot: &LobbySnapshot, store: &Store, deck: Option<&str>) -> R
     if options.name.trim().is_empty() {
         options.name = "Quick match".into();
     }
-    create_request(&options, &computers, &decks, store)
+    create_request(&options, &computers, &decks, store, banned)
+}
+
+/// What the stock dialogs add to a new table's rules: your ignore list as the table's banned
+/// users, and the main cards of the emblem decks.
+fn table_extras(rules: &mut MatchRules, store: &Store, banned: Vec<String>) -> Result<()> {
+    rules.banned = banned;
+    let saved = store.decks()?;
+    for (name, cards) in rules.emblem_decks.iter().zip(rules.emblem_cards.iter_mut()) {
+        cards.clear();
+        if name.is_empty() {
+            continue;
+        }
+        let summary = saved
+            .iter()
+            .find(|deck| deck.name == *name)
+            .with_context(|| format!("the emblem deck \"{name}\" isn't among your saved decks"))?;
+        let (deck, _) = store.load_deck(&summary.id)?;
+        cards.clone_from(&deck.section(Zone::Main).entries);
+    }
+    Ok(())
 }
 
 /// The request that creates a match with its computer seats and your deck.
@@ -3130,8 +3162,10 @@ fn create_request(
     computers: &[ComputerDraft],
     decks: &DeckPicker,
     store: &Store,
+    banned: Vec<String>,
 ) -> Result<Request> {
     let mut options = options.clone();
+    table_extras(&mut options.rules, store, banned)?;
     options.computers = computers
         .iter()
         .map(|computer| {
@@ -3495,6 +3529,7 @@ fn tournament_fields(
             "Allow rollbacks by agreement",
         );
         match_rule_fields(ui, &mut options.match_rules.rules, false);
+        emblem_fields(ui, &mut options.match_rules.rules, &decks.decks);
     });
 }
 
@@ -3553,7 +3588,12 @@ fn tournament_computer_fields(
     });
 }
 
-fn create_fields(ui: &mut egui::Ui, snapshot: &LobbySnapshot, options: &mut MatchOptions) {
+fn create_fields(
+    ui: &mut egui::Ui,
+    snapshot: &LobbySnapshot,
+    options: &mut MatchOptions,
+    saved: &[DeckSummary],
+) {
     ui.label("Table name");
     ui.add(
         egui::TextEdit::singleline(&mut options.name)
@@ -3636,7 +3676,63 @@ fn create_fields(ui: &mut egui::Ui, snapshot: &LobbySnapshot, options: &mut Matc
             &mut options.rules,
             options.game_mode.contains("Commander"),
         );
+        emblem_fields(ui, &mut options.rules, saved);
     });
+}
+
+/// The stock custom options' "Emblem Cards (Experimental)": saved decks whose main cards XMage
+/// gives every player, and the starting player, as emblems in the command zone.
+fn emblem_fields(ui: &mut egui::Ui, rules: &mut MatchRules, saved: &[DeckSummary]) {
+    // Ticked while you choose, and whenever a deck is chosen.
+    let open_id = ui.make_persistent_id("emblem-cards-open");
+    let mut open = ui.data_mut(|data| data.get_temp::<bool>(open_id).unwrap_or(false))
+        || rules.emblem_decks.iter().any(|deck| !deck.is_empty());
+    if ui
+        .checkbox(&mut open, "Emblem cards (experimental)")
+        .on_hover_text(
+            "Give players emblems with the abilities of cards, as the stock client's custom \
+             options do. Some abilities may not work from the command zone.",
+        )
+        .changed()
+        && !open
+    {
+        rules.emblem_decks = Default::default();
+    }
+    ui.data_mut(|data| data.insert_temp(open_id, open));
+    if !open {
+        return;
+    }
+    egui::Grid::new("emblem-decks")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            for (index, label) in ["Every player", "The starting player"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.label(label);
+                let chosen = &mut rules.emblem_decks[index];
+                egui::ComboBox::from_id_salt(("emblem-deck", index))
+                    .selected_text(if chosen.is_empty() {
+                        "No emblems"
+                    } else {
+                        chosen.as_str()
+                    })
+                    .width(240.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(chosen, String::new(), "No emblems");
+                        for deck in saved {
+                            ui.selectable_value(chosen, deck.name.clone(), &deck.name);
+                        }
+                    });
+                ui.end_row();
+            }
+        });
+    ui.label(
+        RichText::new("The deck's main cards become emblems; its sideboard isn't used.")
+            .small()
+            .color(theme::palette().muted),
+    );
 }
 
 fn computer_fields(

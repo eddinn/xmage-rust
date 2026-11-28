@@ -706,6 +706,44 @@ pub fn uuid_set(ids: &[uuid::Uuid]) -> Out<'static> {
     Out::Record(&HASH_SET, Vec::new(), custom)
 }
 
+/// A `java.util.HashSet` of text, as `uuid_set` writes IDs.
+pub fn text_set(values: &[String]) -> Out<'_> {
+    if values.is_empty() {
+        return empty_set();
+    }
+    let size = values.len() as u32;
+    let mut header = Vec::new();
+    header.extend(size.max(16).to_be_bytes());
+    header.extend(0.75_f32.to_be_bytes());
+    header.extend(size.to_be_bytes());
+    let mut custom = vec![Out::Block(header)];
+    custom.extend(values.iter().map(|value| Text(value)));
+    Out::Record(&HASH_SET, Vec::new(), custom)
+}
+
+/// Emblem cards as the stock client sends them: one `DeckCardInfo` of amount 1 for each copy,
+/// in a list (`Deck.prepareCardsOnlyDeck`); none as the empty set `MatchOptions` starts with.
+fn emblem_cards(entries: &[crate::deck::Entry]) -> Out<'_> {
+    if entries.is_empty() {
+        return empty_set();
+    }
+    let mut cards = Vec::new();
+    for entry in entries {
+        for _ in 0..entry.quantity {
+            cards.push(record(
+                &DECK_CARD,
+                vec![
+                    ("amount", Int(1)),
+                    ("cardName", Text(&entry.name)),
+                    ("cardNumber", Text(&entry.number)),
+                    ("setCode", Text(&entry.set_code)),
+                ],
+            ));
+        }
+    }
+    array_list(cards)
+}
+
 pub fn computer_seat(kind: ComputerKind) -> Out<'static> {
     Out::Enum(&PLAYER_TYPE, kind.protocol_name())
 }
@@ -775,16 +813,16 @@ fn match_options_record(options: &MatchOptions, use_seats: bool) -> Out<'_> {
                 "attackOption",
                 Out::Enum(&ATTACK, options.attack.protocol_name()),
             ),
-            ("bannedUsers", empty_set()),
+            ("bannedUsers", text_set(&rules.banned)),
             ("deckType", Text(&options.deck_format)),
             ("gameType", Text(&options.game_mode)),
-            ("globalEmblemCards", empty_set()),
+            ("globalEmblemCards", emblem_cards(&rules.emblem_cards[1])),
             ("matchBufferTime", Out::Enum(&BUFFER_TIME, buffer)),
             ("matchTimeLimit", Out::Enum(&TIME_LIMIT, clock)),
             ("mulliganType", Out::Enum(&MULLIGAN, mulligan)),
             ("name", Text(options.name.trim())),
             ("password", Text(&options.password)),
-            ("perPlayerEmblemCards", empty_set()),
+            ("perPlayerEmblemCards", emblem_cards(&rules.emblem_cards[0])),
             ("playerTypes", array_list(seats)),
             ("range", Out::Enum(&RANGE, options.range.protocol_name())),
             ("skillLevel", Out::Enum(&SKILL, skill)),
@@ -1149,6 +1187,16 @@ mod tests {
                 clock_minutes: 5,
                 buffer_seconds: 3,
                 start_life: Some(35),
+                banned: vec!["eve".into(), "mallory".into()],
+                emblem_cards: [
+                    vec![crate::deck::Entry {
+                        set_code: "M21".into(),
+                        number: "263".into(),
+                        name: "Island".into(),
+                        quantity: 2,
+                    }],
+                    Vec::new(),
+                ],
                 ..MatchRules::default()
             },
             computers: Vec::new(),
@@ -1182,6 +1230,31 @@ mod tests {
             .map(Value::text)
             .collect::<Result<Vec<_>>>()?;
         assert_eq!(seats, ["HUMAN", "COMPUTER_MAD", "HUMAN", "HUMAN"]);
+        let banned = options.field("bannedUsers")?;
+        assert_eq!(banned.class_name(), "java.util.HashSet");
+        let Value::Object { custom, .. } = banned else {
+            panic!("expected a set");
+        };
+        let names: Vec<&str> = custom
+            .iter()
+            .filter_map(|value| value.text().ok())
+            .collect();
+        assert_eq!(names, ["eve", "mallory"], "the ignored players");
+        let emblems = options
+            .field("perPlayerEmblemCards")?
+            .list_items()?
+            .map(|card| {
+                Ok((
+                    card.field("cardName")?.text()?,
+                    card.field("amount")?.integer()?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(emblems, [("Island", 1), ("Island", 1)], "one entry a copy");
+        assert_eq!(
+            options.field("globalEmblemCards")?.class_name(),
+            "java.util.Collections$EmptySet"
+        );
 
         let deck = reader.read_object()?;
         for (field, copies, number) in [("cards", 60, "263"), ("sideboard", 2, "59")] {

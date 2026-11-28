@@ -61,7 +61,7 @@ The table list refreshes automatically. Search by table, format, game mode, or h
 
 The form starts from your last match. Its **Settings** menu, as in the stock client, saves the form to config 1 or 2 and loads from last time, either config, or the defaults.
 
-Under **Match options**, choose a clock, priority buffer, mulligan rule, starting life or hand size, eligibility limits, and other table settings. The default clock is 25 minutes with no buffer. If the server advertises computer opponents for matches, expand **Computer opponents** to give each computer seat a saved deck and skill level.
+Under **Match options**, choose a clock, priority buffer, mulligan rule, starting life or hand size, eligibility limits, and other table settings. The default clock is 25 minutes with no buffer. **Emblem cards (experimental)** is the stock custom option: choose a saved deck whose main cards XMage gives every player as emblems, and one for the starting player, in place of the stock client's .dck files; tournaments have it under **Pairing options**. As in the stock client, the players on your ignore list for the server are sent as the table's banned users, so XMage keeps them from joining your matches and tournaments, Play vs computer included. If the server advertises computer opponents for matches, expand **Computer opponents** to give each computer seat a saved deck and skill level.
 
 ## Tournaments
 
