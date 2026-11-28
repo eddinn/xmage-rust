@@ -44,7 +44,11 @@ pub struct Lobby {
     reconnect: Option<Reconnect>,
     session: Option<Session>,
     snapshot: Option<LobbySnapshot>,
-    waiting: Option<Waiting>,
+    /// Every table you wait at, each with its own waiting room, as the stock client opens a
+    /// waiting window for each.
+    waiting: Vec<Waiting>,
+    /// The waiting room on screen, by table; none for the lobby.
+    shown_table: Option<Uuid>,
     /// The decks you sent to play with, by table, and the last one, so a game's choices can put
     /// your own cards first.
     decks: HashMap<Uuid, Deck>,
@@ -697,7 +701,8 @@ impl Lobby {
             feedback: None,
             session: None,
             snapshot: None,
-            waiting: None,
+            waiting: Vec::new(),
+            shown_table: None,
             decks: HashMap::new(),
             last_deck: None,
             games: Vec::new(),
@@ -874,7 +879,8 @@ impl Lobby {
         self.history = None;
         self.lobby_chat = RoomChat::default();
         self.page = LobbyPage::Tables;
-        self.waiting = None;
+        self.waiting.clear();
+        self.shown_table = None;
         self.games.clear();
         self.current = None;
         self.tournament = None;
@@ -991,17 +997,27 @@ impl Lobby {
                     self.busy = false;
                     self.lobby_chat.input.clear();
                 }
-                Ok(Some(Event::TableChat(event))) => {
+                Ok(Some(Event::TableChat(table, event))) => {
                     if self.heard(store, &event)
-                        && let Some(waiting) = &mut self.waiting
+                        && let Some(waiting) = self.waiting_at(table)
                     {
                         waiting.chat.receive(event);
                     }
                 }
-                Ok(Some(Event::TableChatSent)) => {
+                Ok(Some(Event::TableChatSent(table))) => {
                     self.busy = false;
-                    if let Some(waiting) = &mut self.waiting {
+                    if let Some(waiting) = self.waiting_at(table) {
                         waiting.chat.input.clear();
+                    }
+                }
+                Ok(Some(Event::LeftTable { table, message })) => {
+                    self.waiting.retain(|waiting| waiting.joined.table != table);
+                    if self.shown_table == Some(table) {
+                        self.shown_table = None;
+                    }
+                    self.busy = false;
+                    if let Some(message) = message {
+                        self.notice = Some((message, false));
                     }
                 }
                 Ok(Some(Event::SeatsReordered)) => self.busy = false,
@@ -1022,7 +1038,8 @@ impl Lobby {
                     self.dialog = None;
                     self.submitted = None;
                     self.notice = None;
-                    self.waiting = Some(Waiting {
+                    let table = seat.table;
+                    let waiting = Waiting {
                         joined: seat,
                         owner,
                         details: None,
@@ -1030,12 +1047,23 @@ impl Lobby {
                             ready: chat_enabled,
                             ..RoomChat::default()
                         },
-                    });
+                    };
+                    match self
+                        .waiting
+                        .iter()
+                        .position(|known| known.joined.table == table)
+                    {
+                        Some(index) => self.waiting[index] = waiting,
+                        None => self.waiting.push(waiting),
+                    }
+                    // The new waiting room comes to the front.
+                    self.shown_table = Some(table);
+                    self.current = None;
+                    self.show_tournament = false;
                 }
                 Ok(Some(Event::Seats(details))) => {
-                    if let Some(waiting) = &mut self.waiting
-                        && waiting.joined.table == details.table.id
-                    {
+                    let quick_start = self.quick_start;
+                    if let Some(waiting) = self.waiting_at(details.table.id) {
                         let taken = |table: &WaitingTable| {
                             table.players.iter().filter(|seat| seat.is_some()).count()
                         };
@@ -1048,10 +1076,11 @@ impl Lobby {
                             crate::sounds::play(sound);
                         }
                         let ready = details.table.state == "READY TO START";
+                        let table = details.table.id;
                         waiting.details = Some(details);
-                        if self.quick_start && waiting.owner && ready {
+                        if quick_start && waiting.owner && ready {
                             self.quick_start = false;
-                            self.run_action(Request::StartMatch);
+                            self.run_action(Request::StartMatch(table));
                         }
                     }
                 }
@@ -1060,7 +1089,11 @@ impl Lobby {
                     chat_enabled,
                 })) => {
                     crate::sounds::play(crate::sounds::Sound::TournamentStarted);
-                    self.waiting = None;
+                    self.waiting
+                        .retain(|waiting| waiting.joined.table != start.table);
+                    if self.shown_table == Some(start.table) {
+                        self.shown_table = None;
+                    }
                     if self
                         .tournament
                         .as_ref()
@@ -1214,10 +1247,15 @@ impl Lobby {
                     let previous = self.games.iter().position(|panel| {
                         panel.table() == start.table && panel.watching() == start.player.is_none()
                     });
-                    let title = self
+                    let left = self
                         .waiting
-                        .take()
-                        .filter(|waiting| waiting.joined.table == start.table)
+                        .iter()
+                        .position(|waiting| waiting.joined.table == start.table)
+                        .map(|index| self.waiting.remove(index));
+                    if self.shown_table == Some(start.table) {
+                        self.shown_table = None;
+                    }
+                    let title = left
                         .and_then(|waiting| waiting.details)
                         .map(|details| details.table.display_name().to_owned())
                         .or(title)
@@ -1343,8 +1381,8 @@ impl Lobby {
                     }
                 }
                 Ok(Some(Event::Returned(message))) => {
-                    // Back in the lobby from a waiting room or a tournament; open games stay.
-                    self.waiting = None;
+                    // Back in the lobby from a tournament or a spectator view; open games and
+                    // the tables you wait at stay.
                     self.tournament = None;
                     self.tournament_chat = RoomChat::default();
                     self.show_tournament = false;
@@ -1376,8 +1414,23 @@ impl Lobby {
         }
     }
 
+    /// Whether a waiting room is on screen.
     pub fn waiting(&self) -> bool {
-        self.waiting.is_some()
+        self.shown_waiting().is_some()
+    }
+
+    /// The waiting room on screen, by its place in the list.
+    fn shown_waiting(&self) -> Option<usize> {
+        let table = self.shown_table?;
+        self.waiting
+            .iter()
+            .position(|waiting| waiting.joined.table == table)
+    }
+
+    fn waiting_at(&mut self, table: Uuid) -> Option<&mut Waiting> {
+        self.waiting
+            .iter_mut()
+            .find(|waiting| waiting.joined.table == table)
     }
 
     pub fn in_game(&self) -> bool {
@@ -1392,21 +1445,48 @@ impl Lobby {
     /// is marked, so a prompt in a game you aren't looking at isn't missed.
     fn game_tabs(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
+        let mut room = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let home = if self.tournament.is_some() {
                 "Tournament"
-            } else if self.waiting() {
-                "Waiting room"
             } else {
                 "Lobby"
             };
-            let on_home = self.current.is_none() || self.show_tournament;
+            let shown_room = self.current.is_none() && !self.show_tournament && self.waiting();
+            let on_home = (self.current.is_none() || self.show_tournament) && !shown_room;
             if ui
                 .add(egui::Button::new(home).selected(on_home).corner_radius(99))
                 .clicked()
             {
                 chosen = Some(None);
+            }
+            // A tab for each table you wait at.
+            for waiting in &self.waiting {
+                let table = waiting.joined.table;
+                let label = waiting.details.as_ref().map_or_else(
+                    || "Table".to_owned(),
+                    |details| {
+                        format!(
+                            "{} · {}/{}",
+                            details.table.display_name(),
+                            details.table.occupied_seats,
+                            details.table.total_seats
+                        )
+                    },
+                );
+                let selected = shown_room && self.shown_table == Some(table);
+                if ui
+                    .add(
+                        egui::Button::new(format!("⏳ {label}"))
+                            .selected(selected)
+                            .corner_radius(99),
+                    )
+                    .on_hover_text("The waiting room of a table you sit at")
+                    .clicked()
+                {
+                    room = Some(table);
+                }
             }
             for panel in &self.games {
                 let mut label = panel.title().to_owned();
@@ -1430,9 +1510,15 @@ impl Lobby {
             }
         });
         ui.add_space(6.0);
+        if let Some(table) = room {
+            self.current = None;
+            self.show_tournament = false;
+            self.shown_table = Some(table);
+        }
         match chosen {
             Some(None) => {
                 self.current = None;
+                self.shown_table = None;
                 self.show_tournament = self.tournament.is_some();
             }
             Some(Some(game)) => {
@@ -1544,7 +1630,7 @@ impl Lobby {
             }
             return;
         }
-        if !self.games.is_empty() {
+        if !self.games.is_empty() || !self.waiting.is_empty() {
             self.game_tabs(ui);
         }
         if self.tournament.is_some()
@@ -1740,8 +1826,8 @@ impl Lobby {
             return;
         }
         ui.add_space(15.0);
-        if self.waiting.is_some() {
-            self.show_waiting(ui);
+        if let Some(index) = self.shown_waiting() {
+            self.show_waiting(ui, index);
         } else {
             let previous = self.page;
             ui.horizontal_wrapped(|ui| {
@@ -2291,7 +2377,6 @@ impl Lobby {
             quick = ui
                 .add_enabled(
                     !self.busy
-                        && self.waiting.is_none()
                         && !snapshot.game_modes.is_empty()
                         && !snapshot.computer_kinds.is_empty(),
                     theme::primary("Play vs computer"),
@@ -2550,12 +2635,10 @@ impl Lobby {
         }
     }
 
-    fn show_waiting(&mut self, ui: &mut egui::Ui) {
+    fn show_waiting(&mut self, ui: &mut egui::Ui, index: usize) {
         let mut swap = None;
-        let waiting = self
-            .waiting
-            .as_mut()
-            .expect("waiting screen has a confirmed table");
+        let waiting = &mut self.waiting[index];
+        let table_id = waiting.joined.table;
         if let Some(details) = &waiting.details {
             let table = &details.table;
             ui.label(RichText::new(table.display_name()).size(22.0).strong());
@@ -2599,6 +2682,7 @@ impl Lobby {
                                     && let Some(neighbor) = neighbor
                                 {
                                     swap = Some(Request::SwapSeats {
+                                        table: table_id,
                                         first: index as i32,
                                         second: neighbor as i32,
                                     });
@@ -2649,12 +2733,12 @@ impl Lobby {
                         )
                         .clicked()
                 {
-                    Some(Request::StartMatch)
+                    Some(Request::StartMatch(table_id))
                 } else if ui
                     .add_enabled(!self.busy && can_leave, egui::Button::new("Leave table"))
                     .clicked()
                 {
-                    Some(Request::Leave)
+                    Some(Request::Leave(table_id))
                 } else {
                     None
                 }
@@ -2673,7 +2757,7 @@ impl Lobby {
                     waiting.chat.reply(reply);
                     None
                 }
-                Some((None, text)) => Some(Request::TableChat(text)),
+                Some((None, text)) => Some(Request::TableChat(table_id, text)),
                 None => None,
             }
         } else {
