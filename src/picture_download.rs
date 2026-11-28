@@ -99,6 +99,19 @@ fn picture_bytes(source: &PictureSource) -> u64 {
     }
 }
 
+/// A count with thousands apart: 20,525.
+pub fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 fn size_text(bytes: u64) -> String {
     match bytes {
         0..1_000_000 => format!("{} kB", bytes.div_ceil(1_000)),
@@ -118,6 +131,8 @@ pub struct DownloadDialog {
     missing_only: bool,
     /// How many pictures the choice above covers, and for which choice it was counted.
     counted: Option<Counted>,
+    /// What the last download did, shown until the next one starts.
+    last: Option<String>,
 }
 
 impl DownloadDialog {
@@ -129,7 +144,14 @@ impl DownloadDialog {
             set_search: String::new(),
             missing_only: true,
             counted: None,
+            last: None,
         }
+    }
+
+    /// A download ended: say how it went, and count the list again.
+    pub fn finished(&mut self, summary: String) {
+        self.last = Some(summary);
+        self.counted = None;
     }
 }
 
@@ -206,13 +228,18 @@ impl Download {
         self.progress.finished.load(Ordering::Acquire)
     }
 
+    /// Whether it ended because Stop was pressed.
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
     /// "1,234 of 5,678 pictures" with the time left at the pace so far.
     pub fn status(&self) -> String {
         let total = self.progress.total.load(Ordering::Relaxed);
         let done = self.progress.done.load(Ordering::Relaxed);
         let failed = self.progress.failed.load(Ordering::Relaxed);
         let handled = done + failed;
-        let mut text = format!("Pictures: {handled} of {total}");
+        let mut text = format!("Pictures: {} of {}", grouped(handled), grouped(total));
         if handled > 20 && total > handled {
             let each = self.started.elapsed().as_secs_f64() / handled as f64;
             let left = (each * (total - handled) as f64 / 60.0).ceil();
@@ -381,13 +408,18 @@ pub fn show(
                     ui.weak(format!("{failed} could not be downloaded so far."));
                 }
             }
-            None => match dialog.counted.as_ref().map(|counted| &counted.3) {
+            None => {
+                if let Some(last) = &dialog.last {
+                    ui.colored_label(theme::palette().accent, last);
+                }
+                match dialog.counted.as_ref().map(|counted| &counted.3) {
                 Some(Ok(0)) if list.is_some() => {
                     ui.label("Every picture of this list is kept already.");
                 }
                 Some(Ok(count)) if list.is_some() => {
                     ui.label(format!(
-                        "{count} pictures to download, about {} at {} each.",
+                        "{} pictures to download, about {} at {} each.",
+                        grouped(*count),
                         size_text(*count as u64 * picture_bytes(&dialog.source)),
                         size_text(picture_bytes(&dialog.source)),
                     ));
@@ -405,7 +437,8 @@ pub fn show(
                 _ => {
                     ui.weak("Choose a set.");
                 }
-            },
+            }
+            }
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -423,6 +456,7 @@ pub fn show(
                         .clicked()
                         && let Some(list) = list.clone()
                     {
+                        dialog.last = None;
                         outcome = Outcome::Start {
                             list,
                             source: dialog.source.clone(),
@@ -443,4 +477,20 @@ pub fn show(
         outcome = Outcome::Close;
     }
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_sizes_read_easily() {
+        assert_eq!(grouped(7), "7");
+        assert_eq!(grouped(20_525), "20,525");
+        assert_eq!(grouped(115_271), "115,271");
+        assert_eq!(grouped(1_000_000), "1,000,000");
+        assert_eq!(size_text(95_000), "95 kB");
+        assert_eq!(size_text(1_140_000), "2 MB");
+        assert_eq!(size_text(1_949_875_000), "1.9 GB");
+    }
 }

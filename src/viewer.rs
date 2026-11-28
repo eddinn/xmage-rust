@@ -406,20 +406,31 @@ impl Viewer {
                 .ok()
                 .and_then(|slot| slot.clone());
             self.images.retry_missing();
-            self.notice = Some(match error {
+            let ended = if download.stopped() {
+                "Stopped: downloaded"
+            } else {
+                "Downloaded"
+            };
+            let any_failed = failed > 0;
+            let (done, failed) = (
+                picture_download::grouped(done),
+                picture_download::grouped(failed),
+            );
+            let (summary, colour) = match error {
                 Some(error) => (
                     format!("Downloading pictures failed: {error}"),
                     theme::palette().danger,
                 ),
-                None if failed > 0 => (
-                    format!("Downloaded {done} pictures; {failed} could not be downloaded."),
+                None if any_failed => (
+                    format!("{ended} {done} pictures; {failed} could not be downloaded."),
                     theme::palette().warning,
                 ),
-                None => (
-                    format!("Downloaded {done} pictures."),
-                    theme::palette().accent,
-                ),
-            });
+                None => (format!("{ended} {done} pictures."), theme::palette().accent),
+            };
+            if let Some(dialog) = &mut self.download_dialog {
+                dialog.finished(summary.clone());
+            }
+            self.notice = Some((summary, colour));
         }
     }
 

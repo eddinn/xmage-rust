@@ -2293,8 +2293,24 @@ fn popular_picker(
         popular.measured
     ));
     ui.add_space(4.0);
-    // The formats in the order the decks first name them.
-    let mut formats: Vec<&str> = Vec::new();
+    // The formats in their usual order, any other after them.
+    const ORDER: [&str; 11] = [
+        "Standard",
+        "Pioneer",
+        "Modern",
+        "Legacy",
+        "Vintage",
+        "Pauper",
+        "Premodern",
+        "Historic",
+        "Duel Commander",
+        "cEDH",
+        "Commander",
+    ];
+    let mut formats: Vec<&str> = ORDER
+        .into_iter()
+        .filter(|format| popular.decks.iter().any(|deck| deck.format == *format))
+        .collect();
     for deck in &popular.decks {
         if !formats.contains(&deck.format.as_str()) {
             formats.push(&deck.format);
@@ -2325,7 +2341,7 @@ fn popular_picker(
             ui.set_width(300.0);
             egui::ScrollArea::vertical()
                 .id_salt("popular-decks")
-                .max_height((room - 310.0).clamp(160.0, 420.0))
+                .max_height((room - 370.0).clamp(140.0, 400.0))
                 .show(ui, |ui| {
                     let mut group = None;
                     for &index in &shown {
@@ -2389,7 +2405,7 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
     let commander = deck.style == "Commander" || deck.kind == popular_decks::Kind::Precon;
     egui::ScrollArea::vertical()
         .id_salt(("popular-list", &deck.name))
-        .max_height((room - 540.0).clamp(100.0, 240.0))
+        .max_height((room - 600.0).clamp(80.0, 240.0))
         .show(ui, |ui| {
             ui.columns(2, |columns| {
                 let mut column = 0;
@@ -2401,7 +2417,8 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
                                 .strong(),
                         );
                     } else {
-                        columns[column].label(line);
+                        // One line each; a long name is cut short, whole on hover.
+                        columns[column].add(egui::Label::new(line).truncate());
                     }
                 }
             });
