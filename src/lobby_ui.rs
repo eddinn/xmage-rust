@@ -2602,6 +2602,10 @@ impl Lobby {
             {
                 self.invite_entry = Some(String::new());
             }
+        });
+        // Finding a table on a line of its own: a combo box's width isn't known before it is
+        // drawn, so egui can't wrap it onto the next line and it ran off a narrow window.
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.only_open, "Open seats only");
             let label = if self.table_filter.is_default() {
                 "Filters".to_owned()
@@ -2712,7 +2716,8 @@ impl Lobby {
             let width = ui.available_width();
             let format_width = (width * 0.22).clamp(125.0, 245.0);
             let mode_width = (width * 0.22).clamp(140.0, 260.0);
-            let name_width = (width - format_width - mode_width - 330.0).max(120.0);
+            // Seats, status and the Join button take about 400 points with the row's margins.
+            let name_width = (width - format_width - mode_width - 400.0).max(120.0);
             for table in tables {
                 if let Some(chosen) =
                     table_row(ui, table, [name_width, format_width, mode_width], self.busy)
@@ -2742,6 +2747,10 @@ impl Lobby {
                             .desired_width(420.0)
                             .char_limit(512),
                     );
+                    // Ready for Ctrl+V as it opens.
+                    if entry.is_empty() && ui.memory(|memory| memory.focused().is_none()) {
+                        field.request_focus();
+                    }
                     let parsed = crate::invite::parse(entry);
                     if !entry.trim().is_empty() && parsed.is_none() {
                         ui.colored_label(theme::palette().warning, "That isn't an invite link.");
@@ -2768,7 +2777,16 @@ impl Lobby {
             && watch.is_none()
             && let Some(invite) = self.invite.take()
         {
-            if !invite.is_on(&self.server) {
+            if self
+                .waiting
+                .iter()
+                .any(|waiting| waiting.joined.table == invite.table)
+            {
+                self.notice = Some((
+                    "You're already at the table you're invited to.".to_owned(),
+                    false,
+                ));
+            } else if !invite.is_on(&self.server) {
                 self.notice = Some((
                     format!(
                         "The invite is to a table on {}; you're connected to {}. Disconnect \
