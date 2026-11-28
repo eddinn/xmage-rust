@@ -35,6 +35,8 @@ const SIDEBAR_WIDTH: f32 = 168.0;
 const STACK_MIN_WIDTH: f32 = 96.0;
 /// How long a life total glows and shows its change after it moves.
 const LIFE_FLASH_SECONDS: f64 = 1.4;
+/// How long a change floats up off a card.
+const FLOAT_SECONDS: f32 = 1.6;
 /// How long the Victory or Defeat banner holds before it fades over a second.
 const BANNER_SECONDS: f64 = 4.0;
 
@@ -44,6 +46,50 @@ struct LifeMark {
     value: i64,
     change: i64,
     at: f64,
+}
+
+/// What a permanent showed last, to float what changed off it: damage marked, power and
+/// toughness, and counters.
+#[derive(Clone, PartialEq)]
+struct CardNumbers {
+    damage: i64,
+    stats: String,
+    counters: Vec<(String, i64)>,
+}
+
+/// The changes worth floating off a card between two of its states, in words a player reads
+/// at a glance: "-3" for damage (as damage is life lost), "+2/+2" or "-1/-1" for power and
+/// toughness, and "+1 +1/+1" for a counter added. Damage that wears off at the end of the turn
+/// and counters removed float nothing.
+fn number_changes(before: &CardNumbers, after: &CardNumbers) -> Vec<(String, bool)> {
+    let mut changes = Vec::new();
+    if after.damage > before.damage {
+        changes.push((format!("-{}", after.damage - before.damage), false));
+    }
+    let numbers = |stats: &str| {
+        let (power, toughness) = stats.split_once('/')?;
+        Some((
+            power.trim().parse::<i64>().ok()?,
+            toughness.trim().parse::<i64>().ok()?,
+        ))
+    };
+    if let (Some(old), Some(new)) = (numbers(&before.stats), numbers(&after.stats))
+        && old != new
+    {
+        let (power, toughness) = (new.0 - old.0, new.1 - old.1);
+        changes.push((format!("{power:+}/{toughness:+}"), power + toughness >= 0));
+    }
+    for (name, count) in &after.counters {
+        let old = before
+            .counters
+            .iter()
+            .find(|(known, _)| known == name)
+            .map_or(0, |(_, count)| *count);
+        if *count > old {
+            changes.push((format!("+{} {name}", count - old), true));
+        }
+    }
+    changes
 }
 
 /// Whether Arena's mute hides a chat line: talk from another player. Your own lines, server
@@ -176,6 +222,10 @@ pub struct MatchPanel {
     landed: HashMap<Uuid, std::time::Instant>,
     /// The question shown in the middle of the table, and when it came.
     instruction_since: Option<(i64, f64)>,
+    /// Each permanent's numbers last seen, and the changes floating off cards: the card, the
+    /// words, whether it's good for the card, and when.
+    card_numbers: HashMap<Uuid, CardNumbers>,
+    floating: Vec<(Uuid, String, bool, f64)>,
     /// The latest turn seen, and the banner that announced it.
     seen_turn: i64,
     /// Choices and results from the game log, shown over their player's seat for a moment.
@@ -384,6 +434,8 @@ impl MatchPanel {
             entered: HashMap::new(),
             landed: HashMap::new(),
             instruction_since: None,
+            card_numbers: HashMap::new(),
+            floating: Vec::new(),
             seen_turn: 0,
             announcements: Vec::new(),
             turn_banner: None,
@@ -1422,6 +1474,28 @@ impl MatchPanel {
                 };
             }
         }
+        // What changed on each permanent since the last view floats off it for a moment.
+        let mut still_here = HashSet::new();
+        for card in view.players.iter().flat_map(|seat| &seat.battlefield) {
+            still_here.insert(card.id);
+            let numbers = CardNumbers {
+                damage: card.damage,
+                stats: card.stats.clone(),
+                counters: card.counters.clone(),
+            };
+            match self.card_numbers.get(&card.id) {
+                Some(before) if *before != numbers => {
+                    for (text, good) in number_changes(before, &numbers) {
+                        self.floating.push((card.id, text, good, now));
+                    }
+                }
+                _ => {}
+            }
+            self.card_numbers.insert(card.id, numbers);
+        }
+        self.card_numbers.retain(|id, _| still_here.contains(id));
+        self.floating
+            .retain(|(_, _, _, at)| now - at < f64::from(FLOAT_SECONDS));
         let mut positions = Positions::default();
         let attackers: HashSet<Uuid> = view
             .combat
@@ -1827,6 +1901,40 @@ impl MatchPanel {
             *action = Some(MatchAction::Player(request));
         }
         self.hand_edges(ui, view, player, seats_area, images);
+        // Changes float up off their cards and fade, several on one card one above another.
+        if self.rewind.is_none() && !self.floating.is_empty() {
+            let painter = ui
+                .ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new(("floating-numbers", self.start.game)),
+                ))
+                .with_clip_rect(seats_area);
+            let mut stacked: HashMap<Uuid, usize> = HashMap::new();
+            for (id, text, good, at) in &self.floating {
+                let Some(rect) = positions.cards.get(id) else {
+                    continue;
+                };
+                let age = ((now - at) as f32 / FLOAT_SECONDS).clamp(0.0, 1.0);
+                let line = stacked.entry(*id).or_default();
+                let at = rect.center()
+                    - egui::vec2(0.0, 26.0 * age + 18.0 * *line as f32 + rect.height() * 0.1);
+                *line += 1;
+                let color = if *good { theme::ACCENT } else { theme::DANGER };
+                let fade = 1.0 - age * age;
+                let font = egui::FontId::proportional((rect.width() * 0.2).clamp(13.0, 22.0));
+                let galley = painter.layout_no_wrap(text.clone(), font, color);
+                let plate = egui::Rect::from_center_size(at, galley.size() + egui::vec2(10.0, 4.0));
+                painter.rect_filled(plate, 6.0, Color32::from_black_alpha((170.0 * fade) as u8));
+                painter.galley(
+                    plate.min + egui::vec2(5.0, 2.0),
+                    galley,
+                    color.gamma_multiply(fade),
+                );
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
         felt.context_menu(|ui| self.table_menu(ui, view, local, enabled, action));
         if enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
@@ -6559,6 +6667,45 @@ mod phase_strip_tests {
             )),
             Vec::<u128>::new(),
             "mulligans show large already"
+        );
+    }
+
+    #[test]
+    fn changes_float_in_words_a_player_reads() {
+        let numbers = |damage: i64, stats: &str, counters: &[(&str, i64)]| CardNumbers {
+            damage,
+            stats: stats.into(),
+            counters: counters
+                .iter()
+                .map(|(name, count)| ((*name).to_owned(), *count))
+                .collect(),
+        };
+        let before = numbers(0, "2/2", &[]);
+        assert_eq!(
+            number_changes(&before, &numbers(3, "2/2", &[])),
+            [("-3".to_owned(), false)]
+        );
+        assert_eq!(
+            number_changes(&before, &numbers(0, "5/5", &[])),
+            [("+3/+3".to_owned(), true)]
+        );
+        assert_eq!(
+            number_changes(&before, &numbers(0, "0/0", &[])),
+            [("-2/-2".to_owned(), false)]
+        );
+        assert_eq!(
+            number_changes(&before, &numbers(0, "3/3", &[("+1/+1", 1)])),
+            [("+1/+1".to_owned(), true), ("+1 +1/+1".to_owned(), true)]
+        );
+        assert_eq!(
+            number_changes(&numbers(3, "2/2", &[]), &numbers(0, "2/2", &[])),
+            Vec::<(String, bool)>::new(),
+            "damage wearing off floats nothing"
+        );
+        assert_eq!(
+            number_changes(&numbers(0, "*/*", &[]), &numbers(0, "4/4", &[])),
+            Vec::<(String, bool)>::new(),
+            "no number to compare"
         );
     }
 

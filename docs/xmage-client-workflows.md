@@ -179,6 +179,8 @@ At about 16:30 the operator asked that the card inspector open only on a right-c
 
 The computer's hand then showed as a row of card backs peeking in from the top of its seat, five while its seat said "Hand 5". The first try drew them too small to notice; they are now about a third of a battlefield card wide. **Ask to see their hand** in the seat's menu (the computer agrees at once) turned all seven of a later hand face up in that row, showing their tops (two Mountains, two Swamps, a creature and two red spells, told apart by their frames), while the right column listed them as before.
 
+To check the floating numbers, a mono-black test deck (Swamps, Vampire Nighthawk, Disfigure) went to turn 8 on archvillain: Disfigure on your own Vampire Nighthawk floated a red "-2/-2" up off it while its badge turned to a red 0/1. Damage, a gain and counters are covered by a unit test from the numbers in two views.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.
