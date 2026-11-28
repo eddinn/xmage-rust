@@ -2248,8 +2248,13 @@ impl Prompt {
             .iter()
             .filter(|card| card.is_land() && !card.tapped && self.view.playable.contains(&card.id))
             .filter_map(|card| {
-                crate::autopay::single_mana(&card.type_line, &card.rules)
-                    .map(|makes| crate::autopay::Source { id: card.id, makes })
+                crate::autopay::land_mana(&card.type_line, &card.rules).map(|(makes, also)| {
+                    crate::autopay::Source {
+                        id: card.id,
+                        makes,
+                        also,
+                    }
+                })
             })
             .collect();
         crate::autopay::plan(&cost, &sources)?.first().copied()

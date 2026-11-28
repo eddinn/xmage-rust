@@ -1140,10 +1140,25 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
     }
 }
 
+/// XMage's card hint icons (`HintUtils.HINT_ICON_*`), longest first, with the symbol shown.
+const HINT_ICONS: [(&str, &str); 6] = [
+    ("ICON_DUNGEON_ROOM_CURRENT", "▶ "),
+    ("ICON_DUNGEON_ROOM_NEXT", "→ "),
+    ("ICON_RESTRICT", "⛔ "),
+    ("ICON_REQUIRE", "❗ "),
+    ("ICON_GOOD", "✔ "),
+    ("ICON_BAD", "✖ "),
+];
+
 /// Plain rules text. XMage writes {this} where a card refers to itself, and the stock client
-/// shows the card's name there.
+/// shows the card's name there. Card hints start with an icon token (`HintUtils`), which the
+/// stock client draws as a picture; here a symbol stands in.
 fn rules_text(html: &str, name: &str) -> String {
-    plain_text(html).replace("{this}", name)
+    let mut text = plain_text(html).replace("{this}", name);
+    for (token, symbol) in HINT_ICONS {
+        text = text.replace(token, symbol);
+    }
+    text
 }
 
 /// Formats XMage's type enums as a printed type line, such as "Legendary Creature — Elf Druid".
@@ -1687,6 +1702,18 @@ fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_hints_show_symbols_for_their_icons() {
+        assert_eq!(
+            rules_text(
+                "ICON_BADYou control a Mountain or a Forest",
+                "Rootbound Crag"
+            ),
+            "✖ You control a Mountain or a Forest"
+        );
+        assert_eq!(rules_text("ICON_GOODReady", "x"), "✔ Ready");
+    }
 
     #[test]
     fn log_lines_keep_the_objects_they_name() {

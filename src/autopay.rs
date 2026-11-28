@@ -1,7 +1,10 @@
 //! Paying mana costs with your lands, as MTG Arena taps them for you. XMage asks for a cost one
 //! source at a time ("Pay {1}{W} Healer's Hawk") and lets the player pick each land; this plans
-//! the whole payment from lands that make exactly one kind of mana and gives up on anything it
-//! can't decide plainly, such as Phyrexian or snow symbols or a land with a choice of colours.
+//! the whole payment from lands that make one kind of mana, or one of two colours, and gives up
+//! on anything it can't decide plainly, such as Phyrexian or snow symbols. XMage picks a
+//! two-colour land's ability itself when only one of its colours is still owed
+//! (`ManaUtil.tryToAutoPay`), so those lands pay coloured symbols after the one-colour lands,
+//! and generic mana last; when XMage asks which ability anyway, the player chooses.
 //! The client then chooses the planned lands one prompt at a time, as a click on each would.
 use uuid::Uuid;
 
@@ -18,11 +21,19 @@ pub enum Symbol {
     Hybrid(char, char),
 }
 
-/// A mana source you may tap: its object and the one kind of mana it makes (W, U, B, R, G or C).
+/// A mana source you may tap: its object and the kind of mana it makes (W, U, B, R, G or C),
+/// or one of two colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
     pub id: Uuid,
     pub makes: char,
+    pub also: Option<char>,
+}
+
+impl Source {
+    fn makes(&self, kind: char) -> bool {
+        self.makes == kind || self.also == Some(kind)
+    }
 }
 
 const COLOURS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
@@ -63,9 +74,10 @@ pub fn remaining_cost(message: &str) -> Option<Vec<Symbol>> {
     (!symbols.is_empty()).then_some(symbols)
 }
 
-/// The one kind of mana a land makes, from its type line or a single "{T}: Add {X}." ability;
-/// none for a land with a choice of mana, a cost besides tapping, or more than one ability.
-pub fn single_mana(type_line: &str, rules: &str) -> Option<char> {
+/// The mana a land makes, from its basic land types or a single "{T}: Add {X}." or "{T}: Add
+/// {X} or {Y}." ability: one kind, or one of two colours. None for a cost besides tapping,
+/// more than one ability, or anything else.
+pub fn land_mana(type_line: &str, rules: &str) -> Option<(char, Option<char>)> {
     let basic = [
         ("Plains", 'W'),
         ("Island", 'U'),
@@ -83,18 +95,48 @@ pub fn single_mana(type_line: &str, rules: &str) -> Option<char> {
         .flat_map(|line| line.split(". "))
         .filter(|part| part.contains("Add {"))
         .collect();
-    match (types.as_slice(), abilities.as_slice()) {
-        ([colour], []) => Some(*colour),
-        ([colour], [ability]) if ability.contains(&format!("Add {{{colour}}}")) => Some(*colour),
-        ([], [ability]) => {
-            let ability = ability.trim().trim_end_matches('.');
-            let produced = ability.strip_prefix("{T}: Add ")?;
-            let symbol = produced.strip_prefix('{')?.strip_suffix('}')?;
-            let mut chars = symbol.chars();
-            match (chars.next(), chars.next()) {
-                (Some(kind), None) if COLOURS.contains(&kind) || kind == 'C' => Some(kind),
-                _ => None,
+    let kind = |symbol: &str| {
+        let inner = symbol.trim().strip_prefix('{')?.strip_suffix('}')?;
+        let mut chars = inner.chars();
+        match (chars.next(), chars.next()) {
+            (Some(kind), None) if COLOURS.contains(&kind) || kind == 'C' => Some(kind),
+            _ => None,
+        }
+    };
+    // A reminder in parentheses, as basic lands carry, is the same ability.
+    let ability = |text: &str| {
+        let text = text.trim().trim_start_matches('(').trim_end_matches(')');
+        let produced = text.trim_end_matches('.').strip_prefix("{T}: Add ")?;
+        match produced.split_once(" or ") {
+            Some((first, second)) => {
+                let (first, second) = (kind(first)?, kind(second)?);
+                (first != 'C' && second != 'C').then_some((first, Some(second)))
             }
+            None => kind(produced).map(|kind| (kind, None)),
+        }
+    };
+    match (types.as_slice(), abilities.as_slice()) {
+        ([colour], []) => Some((*colour, None)),
+        ([first, second], []) => Some((*first, Some(*second))),
+        // XMage lists a dual land's mana as two abilities, "{T}: Add {R}." and "{T}: Add {G}.".
+        ([], [first, second]) => match (ability(first)?, ability(second)?) {
+            ((first, None), (second, None)) if first != second && first != 'C' && second != 'C' => {
+                Some((first, Some(second)))
+            }
+            _ => None,
+        },
+        (_, [text]) => {
+            let found = ability(text)?;
+            // A basic type must agree with the ability it brings.
+            let agrees = match types.as_slice() {
+                [] => true,
+                [colour] => found == (*colour, None),
+                [first, second] => {
+                    found == (*first, Some(*second)) || found == (*second, Some(*first))
+                }
+                _ => false,
+            };
+            agrees.then_some(found)
         }
         _ => None,
     }
@@ -107,8 +149,12 @@ pub fn single_mana(type_line: &str, rules: &str) -> Option<char> {
 pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
     let mut left: Vec<Source> = sources.to_vec();
     let mut chosen = Vec::new();
+    // A one-kind source of this kind, or else a two-colour one that makes it.
     let take = |left: &mut Vec<Source>, kind: char| -> Option<Uuid> {
-        let index = left.iter().position(|source| source.makes == kind)?;
+        let index = left
+            .iter()
+            .position(|source| source.makes == kind && source.also.is_none())
+            .or_else(|| left.iter().position(|source| source.makes(kind)))?;
         Some(left.remove(index).id)
     };
     for symbol in cost {
@@ -120,7 +166,7 @@ pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
     }
     for symbol in cost {
         if let Symbol::Hybrid(first, second) = symbol {
-            let count = |kind: char| left.iter().filter(|source| source.makes == kind).count();
+            let count = |kind: char| left.iter().filter(|source| source.makes(kind)).count();
             let colour = if count(*first) >= count(*second) {
                 *first
             } else {
@@ -143,10 +189,15 @@ pub fn plan(cost: &[Symbol], sources: &[Source]) -> Option<Vec<Uuid>> {
             .min_by_key(|(_, source)| {
                 let same = left
                     .iter()
-                    .filter(|other| other.makes == source.makes)
+                    .filter(|other| other.makes == source.makes && other.also.is_none())
                     .count();
-                // Colourless first, then the colour there is most of.
-                (source.makes != 'C', std::cmp::Reverse(same))
+                // One-kind sources first, colourless before colours, then the colour there is
+                // most of; two-colour lands last, as XMage may ask which colour they give.
+                (
+                    source.also.is_some(),
+                    source.makes != 'C',
+                    std::cmp::Reverse(same),
+                )
             })
             .map(|(index, _)| index)?;
         chosen.push(left.remove(index).id);
@@ -162,6 +213,7 @@ mod tests {
         Source {
             id: Uuid::from_u128(id),
             makes,
+            also: None,
         }
     }
 
@@ -185,27 +237,56 @@ mod tests {
     }
 
     #[test]
-    fn lands_that_make_one_kind_of_mana() {
+    fn lands_and_the_mana_they_make() {
         assert_eq!(
-            single_mana("Basic Land — Plains", "({T}: Add {W}.)"),
-            Some('W')
+            land_mana("Basic Land — Plains", "({T}: Add {W}.)"),
+            Some(('W', None))
         );
-        assert_eq!(single_mana("Basic Land — Swamp", ""), Some('B'));
-        assert_eq!(single_mana("Land", "{T}: Add {C}."), Some('C'));
+        assert_eq!(land_mana("Basic Land — Swamp", ""), Some(('B', None)));
+        assert_eq!(land_mana("Land", "{T}: Add {C}."), Some(('C', None)));
         assert_eq!(
-            single_mana("Land", "{T}: Add {R} or {G}."),
-            None,
-            "a choice of colours is left to you"
-        );
-        assert_eq!(
-            single_mana("Land — Forest Plains", ""),
-            None,
-            "two basic types"
+            land_mana("Land", "{T}: Add {R} or {G}."),
+            Some(('R', Some('G'))),
+            "a land with a choice of two colours"
         );
         assert_eq!(
-            single_mana("Land", "{T}: Add {C}.\n{1}, {T}: Add {B}."),
+            land_mana("Land — Forest Plains", ""),
+            Some(('W', Some('G'))),
+            "two basic types, in WUBRG order"
+        );
+        assert_eq!(
+            land_mana("Land", "{T}: Add {C}.\n{1}, {T}: Add {B}."),
             None,
             "more than one ability"
+        );
+        assert_eq!(land_mana("Land", "{T}: Add one mana of any color."), None);
+        assert_eq!(
+            land_mana(
+                "Land",
+                "Rootbound Crag enters tapped unless you control a Mountain or a Forest.\n{T}: Add {R}.\n{T}: Add {G}."
+            ),
+            Some(('R', Some('G'))),
+            "a dual land as XMage lists it: two abilities"
+        );
+    }
+
+    #[test]
+    fn two_colour_lands_come_after_one_colour_lands() {
+        let dual = |id: u128, first: char, second: char| Source {
+            id: Uuid::from_u128(id),
+            makes: first,
+            also: Some(second),
+        };
+        let lands = [dual(1, 'R', 'G'), source(2, 'R'), dual(3, 'R', 'G')];
+        assert_eq!(
+            plan(&[Symbol::Colour('R'), Symbol::Colour('G')], &lands),
+            Some(vec![Uuid::from_u128(2), Uuid::from_u128(1)]),
+            "red from the Mountain, green from a dual"
+        );
+        assert_eq!(
+            plan(&[Symbol::Generic(1), Symbol::Colour('G')], &lands),
+            Some(vec![Uuid::from_u128(1), Uuid::from_u128(2)]),
+            "generic from the Mountain before the other dual"
         );
     }
 
