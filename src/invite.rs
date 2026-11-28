@@ -9,8 +9,9 @@
 //! over a socket on this computer only, and exits.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use eframe::egui;
@@ -105,33 +106,59 @@ pub fn listen(context: egui::Context) -> Option<Receiver<Invite>> {
                     continue;
                 };
                 // Each caller on a thread of its own, so one that connects and says nothing
-                // keeps no other waiting.
+                // keeps no other waiting; a few at a time, each for a second at most, so
+                // callers that trickle bytes can't pile threads up.
+                if HANDLERS.fetch_add(1, Ordering::AcqRel) >= MAX_HANDLERS {
+                    HANDLERS.fetch_sub(1, Ordering::AcqRel);
+                    continue;
+                }
                 let sender = sender.clone();
                 let context = context.clone();
-                let _ = std::thread::Builder::new()
+                let spawned = std::thread::Builder::new()
                     .name("invite-link".into())
                     .spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-                        let mut line = String::new();
-                        // A line no longer than a link can be; anything else is ignored.
-                        let read = BufReader::new(&stream)
-                            .take(512)
-                            .read_line(&mut line)
-                            .is_ok();
-                        let Some(invite) =
-                            line.strip_prefix(GREETING).filter(|_| read).and_then(parse)
-                        else {
-                            return;
-                        };
-                        if sender.send(invite).is_ok() {
+                        let line = read_line_by(&stream, Instant::now() + Duration::from_secs(1));
+                        if let Some(invite) = line
+                            .as_deref()
+                            .and_then(|line| line.strip_prefix(GREETING))
+                            .and_then(parse)
+                            && sender.send(invite).is_ok()
+                        {
                             let _ = writeln!(&stream, "{TAKEN}");
                             context.request_repaint();
                         }
+                        HANDLERS.fetch_sub(1, Ordering::AcqRel);
                     });
+                if spawned.is_err() {
+                    HANDLERS.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         })
         .ok()?;
     Some(receiver)
+}
+
+/// Callers being read now, and the most read at once.
+static HANDLERS: AtomicUsize = AtomicUsize::new(0);
+const MAX_HANDLERS: usize = 8;
+
+/// One line from the stream, read by `deadline` and no longer than a link can be; none when it
+/// doesn't come whole in time.
+fn read_line_by(mut stream: &TcpStream, deadline: Instant) -> Option<String> {
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    while line.len() < 512 {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        match stream.read(&mut byte) {
+            Ok(1) if byte[0] == b'\n' => return String::from_utf8(line).ok(),
+            Ok(1) => line.push(byte[0]),
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Whether this system can be set to open `xmage:` links with the client.

@@ -50,8 +50,15 @@ static SYSTEM_REDUCES: AtomicBool = AtomicBool::new(false);
 /// The speed in percent, 50 to 150.
 static SPEED: AtomicU16 = AtomicU16::new(100);
 
+/// Held while the chosen level and the level in force change together, so a late reading of
+/// the system can't overwrite a level just chosen.
+static CHOOSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Sets the level and speed (in percent) every animation follows from now on.
 pub fn set(level: Effects, speed: u16) {
+    let _choosing = CHOOSING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     FOLLOWS_SYSTEM.store(level == Effects::System, Ordering::Relaxed);
     if level == Effects::System {
         SYSTEM_REDUCES.store(system_reduces_motion(), Ordering::Relaxed);
@@ -76,7 +83,11 @@ pub fn follow_system() {
     let _ = std::thread::Builder::new()
         .name("reduced-motion".into())
         .spawn(|| {
-            SYSTEM_REDUCES.store(system_reduces_motion(), Ordering::Relaxed);
+            let reduces = system_reduces_motion();
+            let _choosing = CHOOSING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            SYSTEM_REDUCES.store(reduces, Ordering::Relaxed);
             if FOLLOWS_SYSTEM.load(Ordering::Relaxed) {
                 store_level(Effects::System);
             }

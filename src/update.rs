@@ -59,7 +59,7 @@ fn newest(listed: &[Listed], current: &str) -> Option<Release> {
     listed
         .iter()
         .filter(|release| !release.draft && release.html_url.starts_with(PAGES))
-        .filter(|release| testing || !release.prerelease)
+        .filter(|release| testing || !(release.prerelease || release.tag_name.contains('-')))
         .filter_map(|release| {
             let version = release.tag_name.trim_start_matches('v');
             let parsed = parse(version)?;

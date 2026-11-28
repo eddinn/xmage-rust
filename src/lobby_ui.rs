@@ -2820,7 +2820,9 @@ impl Lobby {
                         .invite_missed
                         .is_none_or(|since| since.elapsed() < Duration::from_secs(8)) =>
                     {
-                        if self.invite_missed.is_none() {
+                        // The refresh goes out only when nothing else is asked this frame; the
+                        // wait starts once it has.
+                        if self.invite_missed.is_none() && !(create || create_tournament || quick) {
                             self.invite_missed = Some(std::time::Instant::now());
                             refresh = true;
                         }
