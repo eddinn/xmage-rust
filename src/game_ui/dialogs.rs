@@ -305,7 +305,7 @@ impl MatchPanel {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(200.0);
                     ui.set_max_width(340.0);
-                    mana::label(ui, message, |text| {
+                    mana::label(ui, &crate::announce::without_object_tags(message), |text| {
                         RichText::new(text).small().color(theme::MUTED)
                     });
                     ui.add_space(4.0);

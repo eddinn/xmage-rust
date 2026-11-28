@@ -526,14 +526,23 @@ fn paint_card(
         // Compact battlefield cards show the art, the name over it, as XMage Nexus offers.
         let compact = look.battlefield && COMPACT.load(std::sync::atomic::Ordering::Relaxed);
         let mut mesh = if compact {
-            picture_part_mesh(texture.id(), pose.upright, ART_WINDOW)
+            picture_part_mesh(texture.id(), pose.upright, art_cover(pose.upright))
         } else {
             picture_mesh(texture.id(), pose.upright)
         };
         mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
         painter.add(Shape::mesh(mesh));
-        if compact && pose.angle == 0.0 {
-            name_bar(painter, pose.upright, &card.name);
+        // The name reads level whether the card is upright or turned.
+        if compact {
+            name_bar(
+                painter,
+                if pose.angle == 0.0 {
+                    pose.upright
+                } else {
+                    bounds
+                },
+                &card.name,
+            );
         }
     } else {
         paint_text_card(painter, bounds, card);
@@ -1040,6 +1049,23 @@ const ART_WINDOW: Rect = Rect {
     min: pos2(0.08, 0.105),
     max: pos2(0.92, 0.56),
 };
+
+/// The middle of the art window with the shape of `rect`, so the art fills a compact card
+/// without being stretched: on an upright card a slice of the art's width, as the art is wider
+/// than a card.
+fn art_cover(rect: Rect) -> Rect {
+    // The art's width over its height, in the picture's own proportions.
+    let art = ART_WINDOW.width() / (ART_WINDOW.height() * CARD_ASPECT);
+    let wanted = rect.width() / rect.height().max(1.0);
+    let centre = ART_WINDOW.center();
+    if wanted < art {
+        let width = ART_WINDOW.width() * wanted / art;
+        Rect::from_center_size(centre, vec2(width, ART_WINDOW.height()))
+    } else {
+        let height = ART_WINDOW.height() * art / wanted;
+        Rect::from_center_size(centre, vec2(ART_WINDOW.width(), height))
+    }
+}
 
 /// Sets whether battlefield cards are drawn compact, as their art with the name.
 pub fn set_compact(on: bool) {
@@ -1726,6 +1752,25 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_art_keeps_its_proportions() {
+        for (width, height) in [(100.0, 100.0 * CARD_ASPECT), (100.0 * CARD_ASPECT, 100.0)] {
+            let card = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+            let part = art_cover(card);
+            // Drawn into the card, the part of the picture has the card's own shape.
+            let shape = part.width() / (part.height() * CARD_ASPECT);
+            assert!(
+                (shape - width / height).abs() < 1e-4,
+                "{shape} vs {}",
+                width / height
+            );
+            assert!(
+                ART_WINDOW.expand(1e-5).contains_rect(part),
+                "{part:?} inside the art"
+            );
+        }
+    }
 
     #[test]
     fn lost_abilities_are_listed() {

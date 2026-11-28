@@ -382,7 +382,26 @@ impl Prompt {
                     .players
                     .iter()
                     .any(|seat| targets.contains(&seat.id));
-                if seats || cards.len() < targets.len() {
+                // XMage can ask with nothing to choose, as for the attacker a blocker should
+                // block when it can block none of them; say why instead of leaving only Cancel.
+                if targets.is_empty() && chosen.is_empty() {
+                    let message = self.shown_message();
+                    let text = if message.starts_with("Select attacker to block") {
+                        let blocker = message
+                            .lines()
+                            .nth(1)
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or("This creature");
+                        format!(
+                            "{blocker} can't block any of the attackers: one with flying, \
+                             menace or protection, say. Cancel and choose another blocker."
+                        )
+                    } else {
+                        "Nothing can be chosen for this now.".to_owned()
+                    };
+                    ui.colored_label(theme::WARNING, text);
+                } else if seats || cards.len() < targets.len() {
                     ui.weak(if seats {
                         "Click a highlighted player or card."
                     } else {
@@ -465,7 +484,14 @@ impl Prompt {
             }
             GamePrompt::Pile { .. } => {}
             GamePrompt::Amount { range, .. } => {
-                amount_field(ui, range, &mut self.amounts[0]);
+                // The question shows above already; XMage repeats it as the field's label, so a
+                // label that only repeats it becomes a short one, and the field sits beside it.
+                let mut shown = range.clone();
+                shown.label = crate::announce::without_object_tags(&range.label);
+                if shown.label.trim() == self.shown_message().trim() {
+                    shown.label = "Value".to_owned();
+                }
+                amount_field(ui, &shown, &mut self.amounts[0]);
                 main(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
                 respond(ui, "Cancel", Answer::Boolean(false), answer);
             }
