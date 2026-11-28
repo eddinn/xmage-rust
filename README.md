@@ -2,6 +2,14 @@
 
 Rust client for XMage **1.4.63-V2** servers. The headless commands read live tables, server capabilities, and lobby chat as a guest. The desktop client supports guest and registered sessions, matches, and Constructed, Draft, Sealed, and Jumpstart tournaments. It also searches printings, displays card and token artwork, and edits local decks. The client requires no Java runtime.
 
+![A game against the computer: each player's seat with life, clock and zones, the stack as a pile in the right column with the computer's Vampire Nighthawk in front, and your hand in the dock below](docs/screenshots/game.jpg)
+
+| Deck editor | Card catalogue | A surveil choice |
+| --- | --- | --- |
+| ![The deck editor's Cards view: the main deck as card pictures in mana-value columns, lands last, under the deck's mana curve, card types and format badges](docs/screenshots/deck-editor.jpg) | ![The card catalogue searching "dragon": matching cards as pictures, with the result list on the left](docs/screenshots/catalogue.jpg) | ![Consider's surveil: the looked-at card in Stay on top, with Into your graveyard beside it, and Consider on the stack](docs/screenshots/surveil.jpg) |
+
+Screenshots taken on 2026-11-28 in the archvillain test VM (Arch Linux, KDE Plasma on Wayland) against a stock 1.4.63-V2 server. Card pictures are Scryfall's.
+
 ## Install
 
 The client runs on Windows, macOS, and Linux. The [Build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/build.yml) on the GitHub mirror packages each platform when a `v*` tag is pushed or the workflow is started by hand. Open a finished run while signed in to GitHub and download its artifact. No tagged release has been published yet. Once one is, the client links a newer release in its header (**Preferences** → **Game** can turn the check off). Each package holds one ready executable, with nothing else to install: no Rust, and no Java (only an XMage server needs Java). The packages are built with the `dist` profile, the whole program optimized as one unit and without debug symbols: the Linux executable is 20.6 MB (10.1 MB packed) and the Windows one about 15 MB.
