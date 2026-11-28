@@ -198,6 +198,8 @@ pub struct Appearance {
     pub effects: crate::effects::Effects,
     /// Animation speed in percent, 50 to 150.
     pub effects_speed: u16,
+    /// Battlefield cards as their art with the name, for crowded boards.
+    pub compact_cards: bool,
 }
 
 impl Default for Appearance {
@@ -210,6 +212,7 @@ impl Default for Appearance {
             download_pictures: true,
             effects: crate::effects::Effects::Full,
             effects_speed: 100,
+            compact_cards: false,
         }
     }
 }
@@ -351,6 +354,7 @@ fn style(palette: &Palette, appearance: &Appearance) -> egui::Style {
 pub fn apply(context: &egui::Context, appearance: &Appearance) {
     TABLE_COLOUR.store(appearance.table.index(), Ordering::Relaxed);
     crate::effects::set(appearance.effects, appearance.effects_speed);
+    crate::board::set_compact(appearance.compact_cards);
     context.set_style_of(egui::Theme::Dark, style(&DARK, appearance));
     context.set_style_of(egui::Theme::Light, style(&LIGHT, appearance));
     context.set_theme(match appearance.theme {

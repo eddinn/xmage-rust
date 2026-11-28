@@ -187,6 +187,8 @@ In the card catalogue on archvillain, typing "draw a card" listed Card Draw (a p
 
 The new **Animations** setting was checked on archvillain: with **Off** chosen the speed slider greyed out, keeping the opening hand showed no turn banner, and a screen dump 0.3 seconds after playing an Island showed it in place with no landing flash, where **Full** had shown the gold ring. The profile was set back to **Full**.
 
+Later on archvillain, **Battlefield cards** set to art and name showed your Swamps as their art with "Swamp" across the top and the computer's Plague Stinger as "Plague S…"; tapped cards show the art alone, as text can't turn with them. The same game's Plague Stinger gave you a poison counter, and **Mechanics · 1** listed "Poison counters · archtest30 (1)" with what poison does.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.

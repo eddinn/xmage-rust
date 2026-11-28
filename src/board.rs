@@ -502,9 +502,18 @@ fn paint_card(
     if card.face_down {
         paint_back(painter, bounds);
     } else if let Some(texture) = texture {
-        let mut mesh = picture_mesh(texture.id(), pose.upright);
+        // Compact battlefield cards show the art, the name over it, as XMage Nexus offers.
+        let compact = look.battlefield && COMPACT.load(std::sync::atomic::Ordering::Relaxed);
+        let mut mesh = if compact {
+            picture_part_mesh(texture.id(), pose.upright, ART_WINDOW)
+        } else {
+            picture_mesh(texture.id(), pose.upright)
+        };
         mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
         painter.add(Shape::mesh(mesh));
+        if compact && pose.angle == 0.0 {
+            name_bar(painter, pose.upright, &card.name);
+        }
     } else {
         paint_text_card(painter, bounds, card);
     }
@@ -751,12 +760,22 @@ fn keyword_row(painter: &egui::Painter, pose: &Pose, found: &[keywords::Found]) 
 /// A card picture as a rounded rectangle, so the corners of the scanned card don't show. The
 /// mesh turns with the card, which egui's rounded image shapes can't.
 fn picture_mesh(texture: egui::TextureId, rect: Rect) -> Mesh {
+    picture_part_mesh(
+        texture,
+        rect,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+    )
+}
+
+/// The part of a card picture (`part`, in the picture's 0 to 1 coordinates) stretched over
+/// `rect` with rounded corners.
+fn picture_part_mesh(texture: egui::TextureId, rect: Rect, part: Rect) -> Mesh {
     const STEPS: usize = 5;
     let radius = rect.width() * CORNER_RADIUS;
     let uv = |point: Pos2| {
         pos2(
-            (point.x - rect.left()) / rect.width(),
-            (point.y - rect.top()) / rect.height(),
+            part.left() + part.width() * (point.x - rect.left()) / rect.width(),
+            part.top() + part.height() * (point.y - rect.top()) / rect.height(),
         )
     };
     let mut mesh = Mesh::with_texture(texture);
@@ -931,6 +950,47 @@ fn badge_job(
         StrokeKind::Inside,
     );
     painter.galley(rect.min + padding, galley, Color32::WHITE);
+}
+
+/// Whether battlefield cards show as their art with the name (a setting under Appearance).
+static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The art of a modern card picture, in the picture's 0 to 1 coordinates.
+const ART_WINDOW: Rect = Rect {
+    min: pos2(0.08, 0.105),
+    max: pos2(0.92, 0.56),
+};
+
+/// Sets whether battlefield cards are drawn compact, as their art with the name.
+pub fn set_compact(on: bool) {
+    COMPACT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The card's name on a dark bar across the top of a compact card.
+fn name_bar(painter: &egui::Painter, rect: Rect, name: &str) {
+    let size = (rect.width() * 0.13).clamp(8.0, 14.0);
+    let bar = Rect::from_min_size(rect.min, vec2(rect.width(), size * 1.6));
+    painter.rect_filled(
+        bar,
+        egui::CornerRadius {
+            nw: (rect.width() * CORNER_RADIUS) as u8,
+            ne: (rect.width() * CORNER_RADIUS) as u8,
+            sw: 0,
+            se: 0,
+        },
+        Color32::from_black_alpha(185),
+    );
+    let mut job =
+        LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(size), Color32::WHITE);
+    job.wrap.max_width = bar.width() - 6.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = painter.layout_job(job);
+    painter.galley(
+        pos2(bar.left() + 3.0, bar.center().y - galley.size().y / 2.0),
+        galley,
+        Color32::WHITE,
+    );
 }
 
 /// A plain card back, as for another player's hand: no words, since only its edge shows.

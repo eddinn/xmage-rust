@@ -543,6 +543,18 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             );
             ui.end_row();
 
+            ui.label("Battlefield cards");
+            ui.checkbox(
+                &mut appearance.compact_cards,
+                "Show only their art and name, for crowded boards",
+            )
+            .on_hover_text(
+                "As XMage Nexus offers: each permanent shows its art with its name across the \
+                 top, and its power and toughness, counters and keywords as usual. Point at a \
+                 card for the whole picture and text.",
+            );
+            ui.end_row();
+
             ui.label("Card pictures");
             ui.checkbox(
                 &mut appearance.download_pictures,
