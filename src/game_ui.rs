@@ -37,6 +37,8 @@ const STACK_MIN_WIDTH: f32 = 96.0;
 const LIFE_FLASH_SECONDS: f64 = 1.4;
 /// How long a change floats up off a card.
 const FLOAT_SECONDS: f32 = 1.6;
+/// How long the priority ring takes to travel from one seat to the next.
+const PRIORITY_MOVE_SECONDS: f32 = 0.45;
 /// How long the Victory or Defeat banner holds before it fades over a second.
 const BANNER_SECONDS: f64 = 4.0;
 
@@ -237,6 +239,8 @@ pub struct MatchPanel {
     library_open: bool,
     /// Whether the side panel shows the mechanics in play.
     mechanics_open: bool,
+    /// Priority passing between two seats, and when, for the ring that travels between them.
+    priority_move: Option<(Uuid, Uuid, std::time::Instant)>,
     /// Your deck's cards' type lines by name, read from the catalogue once.
     library_types: Option<HashMap<String, String>>,
     /// Passing by yourself when nothing can be played (smart stops), and the prompt it last
@@ -444,6 +448,7 @@ impl MatchPanel {
             waiting_for: None,
             library_open: false,
             mechanics_open: false,
+            priority_move: None,
             library_types: None,
             smart_stops: false,
             smart_passed: None,
@@ -1175,6 +1180,19 @@ impl MatchPanel {
             .as_ref()
             .is_none_or(|(name, _)| name != holder)
         {
+            // Priority passing from one player to another: a ring travels between their seats.
+            let seat_of = |name: &str| {
+                view.players
+                    .iter()
+                    .find(|player| player.name == name)
+                    .map(|player| player.id)
+            };
+            if let (Some((before, _)), Some(to)) = (&self.waiting_for, seat_of(holder))
+                && let Some(from) = seat_of(before)
+                && from != to
+            {
+                self.priority_move = Some((from, to, std::time::Instant::now()));
+            }
             self.waiting_for = Some((holder.clone(), std::time::Instant::now()));
         }
         // A new turn is announced across the table, as MTG Arena does.
@@ -1906,6 +1924,44 @@ impl MatchPanel {
             *action = Some(MatchAction::Player(request));
         }
         self.hand_edges(ui, view, player, seats_area, images);
+        // The priority ring travels from the seat that had priority to the one that has it.
+        if let Some((from, to, at)) = self.priority_move {
+            let length = crate::effects::seconds_f32(PRIORITY_MOVE_SECONDS);
+            let age = at.elapsed().as_secs_f32();
+            match (positions.players.get(&from), positions.players.get(&to)) {
+                (Some(start), Some(end)) if age < length && crate::effects::moves() => {
+                    let t = egui::emath::easing::cubic_in_out(age / length);
+                    let rect = egui::Rect::from_min_max(
+                        start.min.lerp(end.min, t),
+                        start.max.lerp(end.max, t),
+                    )
+                    .expand(6.0);
+                    let fade = 1.0 - t * t;
+                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::new(("priority-ring", self.start.game)),
+                    ));
+                    painter.rect_stroke(
+                        rect.expand(3.0),
+                        12.0_f32,
+                        egui::Stroke::new(
+                            6.0_f32,
+                            theme::WARNING.gamma_multiply(0.18 * fade + 0.1),
+                        ),
+                        egui::StrokeKind::Outside,
+                    );
+                    painter.rect_stroke(
+                        rect,
+                        10.0_f32,
+                        egui::Stroke::new(2.0_f32, theme::WARNING.gamma_multiply(0.5 + 0.5 * fade)),
+                        egui::StrokeKind::Outside,
+                    );
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(16));
+                }
+                _ => self.priority_move = None,
+            }
+        }
         // Changes float up off their cards and fade, several on one card one above another.
         if self.rewind.is_none() && !self.floating.is_empty() {
             let painter = ui
