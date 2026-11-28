@@ -8,7 +8,7 @@ use image::RgbaImage;
 
 use crate::card_images::CardImages;
 use crate::card_search::{CardRow, CardSearch};
-use crate::catalogue::{self, Face, KindFilter, PictureSource, Printing, SearchFilter, Store};
+use crate::catalogue::{Face, KindFilter, PictureSource, Printing, SearchFilter, Store};
 use crate::deck::Zone;
 use crate::deck_editor::Editor;
 use crate::lobby_ui::Lobby;
@@ -72,13 +72,41 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
     if invite.as_ref().is_some_and(crate::invite::hand_off) {
         return Ok(());
     }
+    let launch = launch.unwrap_or(Launch::Viewer);
+    // Where the files are: --data-dir keeps everything in one folder, as before; else the
+    // pointer file says, and the window's first start asks.
     let directory = match directory {
-        Some(directory) => directory,
-        None => catalogue::default_directory()?,
+        Some(directory) => {
+            crate::locations::set_home(&directory);
+            directory
+        }
+        None => match crate::locations::find()? {
+            crate::locations::Found::Pointer { home, catalogue } => {
+                crate::locations::set_home(&home);
+                catalogue
+            }
+            found if matches!(launch, Launch::Viewer) => {
+                let existing = match found {
+                    crate::locations::Found::OneFolder(folder) => Some(folder),
+                    _ => None,
+                };
+                return run(Start::Setup(existing), start_in_lobby, invite);
+            }
+            // A terminal command before any first start uses the user's folder.
+            crate::locations::Found::OneFolder(folder) => {
+                crate::locations::set_home(&folder);
+                folder
+            }
+            crate::locations::Found::Nothing => {
+                let folder = crate::locations::user_folder()?;
+                crate::locations::set_home(&folder);
+                folder
+            }
+        },
     };
     let mut store = Store::open(&directory)?;
-    let imported = match launch.unwrap_or(Launch::Viewer) {
-        Launch::Viewer => return run(directory, store, start_in_lobby, invite),
+    let imported = match launch {
+        Launch::Viewer => return run(Start::Ready(directory, store), start_in_lobby, invite),
         Launch::Sync => store.sync()?,
         Launch::Import(path) => store.import_file(&path)?,
     };
@@ -86,16 +114,99 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
     Ok(())
 }
 
-fn run(
-    directory: PathBuf,
-    store: Store,
-    start_in_lobby: bool,
-    invite: Option<crate::invite::Invite>,
-) -> Result<()> {
-    let mut app = Viewer::new(directory, store, start_in_lobby)?;
-    if let Some(invite) = invite {
-        app.lobby.invite(invite);
+/// How the window starts: with the catalogue open, or with the first start's question.
+enum Start {
+    Ready(PathBuf, Store),
+    /// The first start; an install from before is in this folder.
+    Setup(Option<PathBuf>),
+}
+
+/// The window: the first start's question until it is answered, then the client.
+enum Shell {
+    Setup {
+        screen: Box<crate::setup_ui::SetupScreen>,
+        start_in_lobby: bool,
+        invite: Option<crate::invite::Invite>,
+        /// The chosen folders while files move into them on a thread of their own.
+        working: Option<Box<(crate::setup_ui::Chosen, Receiver<Result<PathBuf>>)>>,
+    },
+    Main(Box<Viewer>),
+}
+
+impl eframe::App for Shell {
+    fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        let Shell::Setup {
+            screen,
+            start_in_lobby,
+            invite,
+            working,
+        } = self
+        else {
+            if let Shell::Main(viewer) = self {
+                viewer.update(context, frame);
+            }
+            return;
+        };
+        if let Some(job) = working {
+            let (chosen, receiver) = &**job;
+            match receiver.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    egui::CentralPanel::default().show(context, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Moving your files…");
+                            });
+                        });
+                    });
+                    context.request_repaint_after(std::time::Duration::from_millis(200));
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    screen.error = Some("moving the files stopped early".into());
+                    *working = None;
+                }
+                Ok(Err(error)) => {
+                    screen.error = Some(format!("{error:#}"));
+                    *working = None;
+                }
+                Ok(Ok(directory)) => {
+                    let opened = Store::open(&directory).and_then(|store| {
+                        crate::setup_ui::keep_folders(&store, &chosen.layout)?;
+                        let mut viewer = Viewer::new(directory, store, *start_in_lobby)?;
+                        viewer.started(context, invite.take());
+                        Ok(viewer)
+                    });
+                    match opened {
+                        Ok(viewer) => *self = Shell::Main(Box::new(viewer)),
+                        Err(error) => {
+                            screen.error = Some(format!("{error:#}"));
+                            *working = None;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        if let Some(chosen) = screen.show(context) {
+            let (sender, receiver) = mpsc::channel();
+            let job = chosen.clone();
+            let context = context.clone();
+            let started = thread::Builder::new()
+                .name("first-start".into())
+                .spawn(move || {
+                    let _ = sender.send(crate::setup_ui::apply(&job));
+                    context.request_repaint();
+                });
+            match started {
+                Ok(_) => *working = Some(Box::new((chosen, receiver))),
+                Err(error) => screen.error = Some(error.to_string()),
+            }
+        }
     }
+}
+
+fn run(start: Start, start_in_lobby: bool, invite: Option<crate::invite::Invite>) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("XMage Rust")
@@ -105,27 +216,33 @@ fn run(
             .with_min_inner_size([760.0, 560.0]),
         ..Default::default()
     };
+    let shell = match start {
+        Start::Ready(directory, store) => {
+            Shell::Main(Box::new(Viewer::new(directory, store, start_in_lobby)?))
+        }
+        Start::Setup(existing) => Shell::Setup {
+            screen: Box::new(crate::setup_ui::SetupScreen::new(existing)),
+            start_in_lobby,
+            invite: None,
+            working: None,
+        },
+    };
+    let mut invite = invite;
     eframe::run_native(
         "XMage Rust",
         options,
         Box::new(move |creation| {
-            theme::apply(&creation.egui_ctx, &app.appearance);
-            app.invites = crate::invite::listen(creation.egui_ctx.clone());
-            // The system's motion setting, read once for Preferences whatever is chosen.
-            crate::effects::follow_system();
-            if app.update_check {
-                let (sender, receiver) = mpsc::channel();
-                let context = creation.egui_ctx.clone();
-                // A failed check is only a check not made.
-                let _ = thread::Builder::new()
-                    .name("update-check".into())
-                    .spawn(move || {
-                        let _ = sender.send(crate::update::check().ok().flatten());
-                        context.request_repaint();
-                    });
-                app.update_answer = Some(receiver);
+            let mut shell = shell;
+            match &mut shell {
+                Shell::Main(viewer) => viewer.started(&creation.egui_ctx, invite.take()),
+                Shell::Setup {
+                    invite: waiting, ..
+                } => {
+                    theme::apply(&creation.egui_ctx, &Appearance::default());
+                    *waiting = invite.take();
+                }
             }
-            Ok(Box::new(app))
+            Ok(Box::new(shell))
         }),
     )
     .map_err(|error| anyhow::anyhow!("could not open the XMage window: {error}"))
@@ -228,6 +345,30 @@ struct Viewer {
 }
 
 impl Viewer {
+    /// What starts with the window: the theme, the invite listener, the system's motion
+    /// setting, the update check and an invite the client was started with.
+    fn started(&mut self, context: &egui::Context, invite: Option<crate::invite::Invite>) {
+        theme::apply(context, &self.appearance);
+        self.invites = crate::invite::listen(context.clone());
+        // The system's motion setting, read once for Preferences whatever is chosen.
+        crate::effects::follow_system();
+        if self.update_check {
+            let (sender, receiver) = mpsc::channel();
+            let context = context.clone();
+            // A failed check is only a check not made.
+            let _ = thread::Builder::new()
+                .name("update-check".into())
+                .spawn(move || {
+                    let _ = sender.send(crate::update::check().ok().flatten());
+                    context.request_repaint();
+                });
+            self.update_answer = Some(receiver);
+        }
+        if let Some(invite) = invite {
+            self.lobby.invite(invite);
+        }
+    }
+
     fn new(directory: PathBuf, store: Store, start_in_lobby: bool) -> Result<Self> {
         let count = store.count()?;
         let mut card_search = CardSearch::default();
@@ -1705,8 +1846,8 @@ impl eframe::App for Viewer {
                                     }),
                                     draft_logs: self
                                         .store
-                                        .directory()
-                                        .map(|folder| folder.join(crate::draft_log::FOLDER)),
+                                        .folder(crate::locations::Place::Logs)
+                                        .ok(),
                                 },
                             )
                         })

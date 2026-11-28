@@ -1467,7 +1467,7 @@ impl MatchPanel {
             );
             if ui
                 .add_enabled(chosen < last, egui::Button::new("▶"))
-                .on_hover_text("The step after (→)")
+                .on_hover_text("The step after (Right arrow key)")
                 .clicked()
             {
                 chosen += 1;

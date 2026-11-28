@@ -3116,7 +3116,7 @@ pub fn xmage_line(
                 for card in &fixable {
                     if let Some((set, number)) = &card.replacement {
                         ui.label(format!(
-                            "{} ({} {}) → {set} {number}",
+                            "{} ({} {}) becomes {set} {number}",
                             card.name, card.set, card.number
                         ));
                     }

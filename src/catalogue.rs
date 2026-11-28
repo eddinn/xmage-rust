@@ -1485,6 +1485,32 @@ impl Store {
         Ok(plain_path(PathBuf::from(file)))
     }
 
+    /// The folder for decks, draft logs or replays: the one chosen, else the client's own
+    /// beside the catalogue's home (`draft-logs` in an install from before the folders).
+    pub fn folder(&self, place: crate::locations::Place) -> Result<PathBuf> {
+        use crate::locations::Place;
+        if place == Place::Pictures {
+            let file = self.pictures_file()?;
+            return Ok(file.parent().map_or(file.clone(), Path::to_path_buf));
+        }
+        if let Some(kept) = self.setting::<String>(place.setting())? {
+            return Ok(crate::locations::resolve(&kept));
+        }
+        let directory = self.directory().context("the catalogue has no folder")?;
+        let home = crate::locations::home().map_or(directory.clone(), Path::to_path_buf);
+        Ok(match place {
+            Place::Logs if directory.join(crate::draft_log::FOLDER).is_dir() => {
+                directory.join(crate::draft_log::FOLDER)
+            }
+            _ => home.join(place.folder_name()),
+        })
+    }
+
+    /// Keeps a folder for decks, draft logs or replays (pictures move with `move_pictures`).
+    pub fn set_folder(&self, place: crate::locations::Place, folder: &Path) -> Result<()> {
+        self.save_setting(place.setting(), &crate::locations::to_kept(folder))
+    }
+
     /// The folder chosen for downloaded pictures, when it differs from where they are now: they
     /// are kept there from the next start.
     pub fn next_picture_folder(&self) -> Result<Option<PathBuf>> {
@@ -1493,7 +1519,7 @@ impl Store {
         // as the same; a chosen folder that isn't there now waits for nothing.
         Ok(self
             .setting::<String>(PICTURE_FOLDER)?
-            .map(PathBuf::from)
+            .map(|kept| crate::locations::resolve(&kept))
             .filter(|folder| folder.is_dir())
             .filter(|folder| !same_path(&folder.join(PICTURES_FILE), &now))
             .map(plain_path))
@@ -1535,7 +1561,7 @@ impl Store {
         let folder = fs::canonicalize(folder)
             .map(plain_path)
             .unwrap_or_else(|_| folder.to_owned());
-        self.save_setting(PICTURE_FOLDER, &folder.to_string_lossy())?;
+        self.save_setting(PICTURE_FOLDER, &crate::locations::to_kept(&folder))?;
         self.save_setting(PICTURES_LEFT_BEHIND, &current.to_string_lossy())?;
         Ok(target)
     }
@@ -3520,8 +3546,48 @@ const PICTURES_LEFT_BEHIND: &str = "pictures-left-behind";
 /// connection: later connections (the picture loader, downloads, jobs) attach the same file, so
 /// a folder chosen during the run takes effect only at the next start, and only the first
 /// connection moves old pictures out or removes a file left behind.
-static PICTURES_IN_USE: std::sync::Mutex<Option<HashMap<PathBuf, PathBuf>>> =
+static PICTURES_IN_USE: std::sync::Mutex<Option<HashMap<PathBuf, PictureChoice>>> =
     std::sync::Mutex::new(None);
+
+/// A data folder's pictures file for the run, and whether its first open has run.
+#[derive(Clone)]
+struct PictureChoice {
+    file: PathBuf,
+    opened: bool,
+}
+
+/// Sets the run's pictures folder for a catalogue before its first open, as the first start
+/// does for the folder chosen there.
+pub fn use_pictures_in(directory: &Path, folder: &Path) {
+    if let Ok(mut chosen) = PICTURES_IN_USE.lock() {
+        chosen.get_or_insert_with(HashMap::new).insert(
+            directory.to_owned(),
+            PictureChoice {
+                file: folder.join(PICTURES_FILE),
+                opened: false,
+            },
+        );
+    }
+}
+
+/// The pictures folder a catalogue's settings name, read without opening it for use; none
+/// when there is no catalogue or no folder chosen.
+pub fn peek_picture_folder(directory: &Path) -> Option<PathBuf> {
+    let connection = Connection::open_with_flags(
+        directory.join("catalogue.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let kept: String = connection
+        .query_row(
+            "SELECT contents FROM settings WHERE key = ?",
+            [PICTURE_FOLDER],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let kept: String = serde_json::from_str(&kept).ok()?;
+    Some(crate::locations::resolve(&kept))
+}
 
 /// Forgets the run's choice for a data folder, as a new start of the client would.
 #[cfg(test)]
@@ -3550,13 +3616,13 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let chosen = chosen.get_or_insert_with(HashMap::new);
-    let first = !chosen.contains_key(directory);
+    let first = chosen.get(directory).is_none_or(|choice| !choice.opened);
     let (file, fell_back) = match chosen.get(directory) {
-        Some(file) => (file.clone(), false),
+        Some(choice) => (choice.file.clone(), false),
         None => {
             // A chosen folder that isn't there now (a drive unplugged) falls back to the data
             // folder for this run.
-            let wanted = setting(PICTURE_FOLDER)?.map(PathBuf::from);
+            let wanted = setting(PICTURE_FOLDER)?.map(|kept| crate::locations::resolve(&kept));
             let folder = wanted
                 .clone()
                 .filter(|folder| folder.is_dir())
@@ -3603,7 +3669,7 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
         if !fell_back {
             remove_left_behind(connection, &file, setting(PICTURES_LEFT_BEHIND)?)?;
         }
-        chosen.insert(directory.to_owned(), file);
+        chosen.insert(directory.to_owned(), PictureChoice { file, opened: true });
     }
     Ok(())
 }

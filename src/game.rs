@@ -1201,7 +1201,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
 /// XMage's card hint icons (`HintUtils.HINT_ICON_*`), longest first, with the symbol shown.
 const HINT_ICONS: [(&str, &str); 6] = [
     ("ICON_DUNGEON_ROOM_CURRENT", "▶ "),
-    ("ICON_DUNGEON_ROOM_NEXT", "→ "),
+    ("ICON_DUNGEON_ROOM_NEXT", "⏵ "),
     ("ICON_RESTRICT", "⛔ "),
     ("ICON_REQUIRE", "❗ "),
     ("ICON_GOOD", "✔ "),

@@ -1254,11 +1254,11 @@ impl Lobby {
                             .ok()
                             .flatten()
                             .unwrap_or(true)
-                            .then(|| store.directory())
+                            .then(|| store.folder(crate::locations::Place::Logs).ok())
                             .flatten()
                             .map(|folder| {
                                 crate::draft_log::DraftLog::new(
-                                    &folder.join(crate::draft_log::FOLDER),
+                                    &folder,
                                     start.id,
                                     std::time::SystemTime::now(),
                                 )
