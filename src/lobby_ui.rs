@@ -60,6 +60,8 @@ pub struct Lobby {
     /// MTG Arena's full control: every stop on until it's turned off, never saved.
     full_control: bool,
     keymap: Keymap,
+    /// Whether lands are tapped for payments without Auto-pay (setting "auto-tap").
+    auto_tap: bool,
     sideboard: Option<Sideboard>,
     leave_match: Option<LeaveMatch>,
     /// What the match form's settings menu last said.
@@ -618,6 +620,8 @@ const MATCH_DRAFT: &str = "last-match";
 const TABLE_FILTERS_SETTING: &str = "table-filters";
 /// The saved keymap for games, as `keys::Keymap`.
 pub const KEYMAP: &str = "keymap";
+/// The setting key of tapping lands for payments without Auto-pay.
+const AUTO_TAP: &str = "auto-tap";
 
 /// A deck format list with a search field, since servers offer dozens of formats.
 fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[String]) {
@@ -689,6 +693,7 @@ impl Lobby {
             preferences: store.game_preferences()?,
             full_control: false,
             keymap: store.setting(KEYMAP)?.unwrap_or_default(),
+            auto_tap: store.setting(AUTO_TAP)?.unwrap_or(false),
             sideboard: None,
             leave_match: None,
             form_notice: None,
@@ -750,6 +755,16 @@ impl Lobby {
         if self.session.is_some() {
             self.run_action(Request::GamePreferences(self.sent_preferences()));
         }
+        Ok(())
+    }
+
+    pub fn auto_tap(&self) -> bool {
+        self.auto_tap
+    }
+
+    pub fn set_auto_tap(&mut self, store: &Store, on: bool) -> Result<()> {
+        store.save_setting(AUTO_TAP, &on)?;
+        self.auto_tap = on;
         Ok(())
     }
 
@@ -1541,6 +1556,7 @@ impl Lobby {
                     preferences: self.preferences,
                     full_control: self.full_control,
                     keymap: &self.keymap,
+                    auto_tap: self.auto_tap,
                 },
                 store,
                 images,

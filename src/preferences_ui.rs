@@ -19,6 +19,7 @@ pub enum Change {
     Keymap(Keymap),
     Sounds(SoundSettings),
     DraftLog(bool),
+    AutoTap(bool),
 }
 
 /// The settings as they are now.
@@ -28,6 +29,7 @@ pub struct Current<'a> {
     pub keymap: &'a Keymap,
     pub sounds: &'a SoundSettings,
     pub draft_log: bool,
+    pub auto_tap: bool,
     /// Where draft logs go, when the data folder is known.
     pub draft_logs: Option<PathBuf>,
 }
@@ -96,6 +98,16 @@ impl PreferencesScreen {
                 game_preferences_form(ui, &mut game);
                 ui.separator();
                 ui.label(RichText::new("On this device").strong());
+                let mut auto_tap = current.auto_tap;
+                ui.checkbox(
+                    &mut auto_tap,
+                    "Tap my lands for a cost as soon as they can pay it, as MTG Arena does",
+                )
+                .on_hover_text(
+                    "Lands that make one kind of mana pay without pressing Auto-pay. Leave it \
+                     off to choose your lands, with Auto-pay or Space when you want them tapped \
+                     for you.",
+                );
                 let mut draft_log = current.draft_log;
                 ui.checkbox(
                     &mut draft_log,
@@ -112,7 +124,9 @@ impl PreferencesScreen {
                             .color(theme::palette().muted),
                     );
                 }
-                if draft_log != current.draft_log {
+                if auto_tap != current.auto_tap {
+                    Some(Change::AutoTap(auto_tap))
+                } else if draft_log != current.draft_log {
                     Some(Change::DraftLog(draft_log))
                 } else {
                     (game != current.game).then_some(Change::Game(game))

@@ -217,6 +217,7 @@ impl Viewer {
             }
             Change::Game(preferences) => self.lobby.set_game_preferences(&self.store, preferences),
             Change::Keymap(keymap) => self.lobby.set_keymap(&self.store, keymap),
+            Change::AutoTap(on) => self.lobby.set_auto_tap(&self.store, on),
             Change::DraftLog(on) => {
                 self.draft_log = on;
                 self.store.save_setting(crate::draft_log::SETTING, &on)
@@ -1124,6 +1125,7 @@ impl eframe::App for Viewer {
                                     keymap: self.lobby.keymap(),
                                     sounds: &self.sounds,
                                     draft_log: self.draft_log,
+                                    auto_tap: self.lobby.auto_tap(),
                                     draft_logs: self
                                         .store
                                         .directory()

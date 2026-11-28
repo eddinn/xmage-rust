@@ -121,6 +121,8 @@ pub struct MatchPanel {
     /// land of the plan, once per prompt, until another kind of prompt comes.
     auto_paying: bool,
     auto_paid: Option<i64>,
+    /// Tapping for every payment without Auto-pay, from the session.
+    auto_tap: bool,
     /// The objects each game log line names, by message, for the card on hover.
     log_links: HashMap<i64, Vec<LogPiece>>,
     keymap: Keymap,
@@ -151,6 +153,8 @@ pub struct MatchSession<'a> {
     pub preferences: GamePreferences,
     pub full_control: bool,
     pub keymap: &'a Keymap,
+    /// Tap lands for every payment they can make, as MTG Arena does, without Auto-pay.
+    pub auto_tap: bool,
 }
 
 /// A player action that turns a mode on or off.
@@ -271,6 +275,7 @@ impl MatchPanel {
             shortcuts_open: false,
             auto_paying: false,
             auto_paid: None,
+            auto_tap: false,
             log_links: HashMap::new(),
             keymap: Keymap::default(),
             chord: Chord::default(),
@@ -586,7 +591,9 @@ impl MatchPanel {
             preferences,
             full_control,
             keymap,
+            auto_tap,
         } = session;
+        self.auto_tap = auto_tap;
         self.preferences = preferences;
         self.full_control = full_control;
         if self.keymap != *keymap {
@@ -1223,8 +1230,17 @@ impl MatchPanel {
             None => {}
         }
         // Auto-pay carries on: each new payment prompt gets the plan's next land, once, and
-        // any other prompt ends it.
-        if self.auto_paying && answer.is_none() && action.is_none() {
+        // any other prompt ends it. With tapping for you on, every payment starts it.
+        if self.auto_tap
+            && !self.auto_paying
+            && let Some(prompt) = &self.prompt
+            && let Some(player_id) = player
+            && self.auto_paid != Some(prompt.id)
+            && prompt.auto_pay(player_id).is_some()
+        {
+            self.auto_paying = true;
+        }
+        if self.auto_paying && answer.is_none() && action.is_none() && enabled {
             match (&self.prompt, player) {
                 (Some(prompt), Some(player_id))
                     if matches!(prompt.kind, GamePrompt::Mana { .. }) =>
