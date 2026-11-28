@@ -345,9 +345,15 @@ impl MatchPanel {
             return;
         };
         let texture = images.texture(card);
+        // A double-faced card shows both faces side by side, the one in play first.
+        let other = card.other_face.as_deref();
+        let other_texture = other.and_then(|face| images.texture(face));
         let mut open = true;
         // Inside the table, sized to fit it, so it never covers your dock and its answers.
-        let picture = ((area.height() - 110.0) / board::CARD_ASPECT).clamp(150.0, 320.0);
+        let pictures = 1.0 + f32::from(u8::from(other_texture.is_some()));
+        let picture = ((area.height() - 110.0) / board::CARD_ASPECT)
+            .min((area.width() - 360.0) / pictures - 10.0)
+            .clamp(150.0, 320.0);
         egui::Window::new(RichText::new(&card.name).strong())
             .id(egui::Id::new("card-inspector"))
             .open(&mut open)
@@ -358,7 +364,7 @@ impl MatchPanel {
             .constrain_to(area)
             .show(context, |ui| {
                 ui.horizontal_top(|ui| {
-                    if let Some(texture) = &texture {
+                    for texture in [&texture, &other_texture].into_iter().flatten() {
                         ui.add(
                             egui::Image::new((
                                 texture.id(),
@@ -370,6 +376,19 @@ impl MatchPanel {
                     ui.vertical(|ui| {
                         ui.set_width(300.0);
                         board::card_text(ui, card);
+                        if let Some(face) = other {
+                            ui.separator();
+                            ui.label(
+                                RichText::new(if card.transformed {
+                                    "Front face"
+                                } else {
+                                    "Other face"
+                                })
+                                .small()
+                                .color(theme::MUTED),
+                            );
+                            board::card_text(ui, face);
+                        }
                     });
                 });
             });

@@ -1353,6 +1353,16 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
             _ => facts.push(card.stats.clone()),
         }
     }
+    if let Some(face) = &card.other_face {
+        facts.push(if card.transformed {
+            format!(
+                "Transformed; front face {} (right-click to see it)",
+                face.name
+            )
+        } else {
+            format!("Other face: {} (right-click to see it)", face.name)
+        });
+    }
     if card.entered {
         facts.push("Entered this turn".into());
     }

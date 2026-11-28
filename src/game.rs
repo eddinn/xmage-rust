@@ -632,6 +632,11 @@ pub struct GameCard {
     pub first_rule: String,
     pub paired: Option<Uuid>,
     pub banded: Vec<Uuid>,
+    /// A double-faced, modal double-faced, meld or transforming card's other face, as XMage
+    /// sends it (`secondCardFace`); the face shown is this card itself.
+    pub other_face: Option<Box<GameCard>>,
+    /// Whether a transforming permanent shows its back face.
+    pub transformed: bool,
 }
 
 impl GameCard {
@@ -1178,6 +1183,18 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
             .field("bandedCards")
             .and_then(uuid_list)
             .unwrap_or_default(),
+        // One level only: the other face's own other face is this card.
+        other_face: card
+            .field("secondCardFace")
+            .ok()
+            .filter(|face| !hidden && !ability && !matches!(face, Value::Null))
+            .map(|face| {
+                let mut face = decode_card(field_uuid(face, "id").unwrap_or(id), face);
+                face.other_face = None;
+                face.tapped = false;
+                Box::new(face)
+            }),
+        transformed: !hidden && field_bool(card, "transformed"),
     }
 }
 
@@ -1863,6 +1880,45 @@ mod tests {
             vec![("value", Value::Integer(number))],
             vec![],
         )
+    }
+
+    #[test]
+    fn double_faced_cards_carry_their_other_face() {
+        let face = |name: &str, front: Option<Value>| {
+            let mut fields = vec![
+                ("name", Value::Text(name.into())),
+                ("expansionSetCode", Value::Text("ISD".into())),
+                ("cardNumber", Value::Text("51".into())),
+                ("transformed", Value::Integer(i64::from(front.is_some()))),
+            ];
+            if let Some(front) = front {
+                fields.push(("secondCardFace", front));
+            }
+            Value::test_object("mage.view.PermanentView", None, fields, vec![])
+        };
+        let aberration = decode_card(
+            Uuid::from_u128(1),
+            &face(
+                "Insectile Aberration",
+                Some(face("Delver of Secrets", None)),
+            ),
+        );
+        assert!(aberration.transformed);
+        let front = aberration.other_face.as_deref().unwrap();
+        assert_eq!(
+            (
+                front.name.as_str(),
+                front.set.as_str(),
+                front.number.as_str()
+            ),
+            ("Delver of Secrets", "ISD", "51")
+        );
+        assert!(front.other_face.is_none());
+        assert!(
+            decode_card(Uuid::from_u128(2), &face("Grizzly Bears", None))
+                .other_face
+                .is_none()
+        );
     }
 
     #[test]
