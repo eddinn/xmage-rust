@@ -264,7 +264,9 @@ pub(super) fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) 
         ui.add(
             egui::DragValue::new(value)
                 .range(amount.min..=amount.max)
-                .speed(0.1),
+                // A drag across a few hundred points covers the range: fine steps for a
+                // small one, whole numbers quickly for a large one.
+                .speed((f64::from(amount.max - amount.min) / 200.0).clamp(0.05, 1.0)),
         );
     };
     let label = crate::announce::without_object_tags(&amount.label);
