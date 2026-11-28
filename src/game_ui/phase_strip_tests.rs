@@ -357,6 +357,15 @@ fn drawn_cards_come_from_the_library_only() {
         Vec::<u128>::new(),
         "a returned spell isn't drawn"
     );
+    // Its sounds: something new on the stack; a draw.
+    assert_eq!(
+        view_sounds(&view("PRECOMBAT_MAIN", 39, &[1, 4], &[]), &cast),
+        [Sound::StackNew]
+    );
+    assert_eq!(
+        view_sounds(&before, &view("DRAW", 39, &[1, 2, 3], &[5])),
+        [Sound::Draw]
+    );
     // Draw a card in response: only as many as left the library.
     assert_eq!(
         ids(drawn_cards(

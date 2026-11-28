@@ -546,7 +546,9 @@ pub(super) const TURN_STEPS: [&str; 13] = [
 /// The stock client's sounds for what changed between two views (`BattlefieldPanel`,
 /// `CardPanel` and `CombatManager`): one for permanents that entered, an artifact before a
 /// creature before anything else; one when a creature left; one for tapping; and one each when
-/// attackers or blockers are declared.
+/// attackers or blockers are declared. With the table's cast and draw animations, also the two
+/// stock sounds its client keeps unplayed: one when something goes on the stack and one when
+/// you draw.
 pub(super) fn view_sounds(before: &GameView, after: &GameView) -> Vec<Sound> {
     let permanents = |view: &GameView| -> HashMap<Uuid, (bool, bool, bool)> {
         view.players
@@ -608,6 +610,16 @@ pub(super) fn view_sounds(before: &GameView, after: &GameView) -> Vec<Sound> {
     }
     if count(after, true) > count(before, true) {
         sounds.push(Sound::Block);
+    }
+    if after
+        .stack
+        .iter()
+        .any(|object| before.stack.iter().all(|known| known.id != object.id))
+    {
+        sounds.push(Sound::StackNew);
+    }
+    if !drawn_cards(before, after).is_empty() {
+        sounds.push(Sound::Draw);
     }
     sounds
 }

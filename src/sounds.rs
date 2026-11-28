@@ -83,6 +83,11 @@ pub enum Sound {
     PlayerQuitTournament,
     DraftSelect,
     Countdown,
+    /// A spell or ability went on the stack (the stock `OnStackNew.wav`, which its client
+    /// keeps without playing).
+    StackNew,
+    /// You drew a card (the stock `OnDraw.wav`, likewise kept unplayed).
+    Draw,
 }
 
 impl Sound {
@@ -135,6 +140,8 @@ impl Sound {
             Self::PlayerQuitTournament => "OnPlayerQuitTournament.wav",
             Self::DraftSelect => "OnDraftSelect.wav",
             Self::Countdown => "OnCountdown1.wav",
+            Self::StackNew => "OnStackNew.wav",
+            Self::Draw => "OnDraw.wav",
         }
     }
 
@@ -303,6 +310,8 @@ mod tests {
         assert_eq!(Sound::CreatureDied.file(), "OnSummon-.wav");
         assert_eq!(Sound::SkipCancelled.group(), Group::Skip);
         assert_eq!(Sound::Countdown.group(), Group::Draft);
+        assert_eq!(Sound::StackNew.file(), "OnStackNew.wav");
+        assert_eq!(Sound::Draw.group(), Group::Game);
         assert_eq!(Sound::PlayerJoined.group(), Group::Other);
         assert_eq!(Sound::TapPermanent.group(), Group::Game);
         let settings = SoundSettings::default();
