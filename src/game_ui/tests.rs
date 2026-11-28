@@ -206,20 +206,20 @@ fn choices_put_your_deck_first_then_what_was_seen() {
 #[test]
 fn a_whole_library_to_choose_from_wraps_and_scrolls_within_the_table() {
     let table = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 700.0));
-    let (width, height) = super::table::card_window_size(table, 53);
+    let (width, height) = super::table::card_window_size(table, 53, false);
     assert!(width <= table.width() - 40.0, "within the table: {width}");
     assert!(
         height <= table.height() * 0.85,
         "scrolls past most of it: {height}"
     );
-    let (small_width, small_height) = super::table::card_window_size(table, 3);
+    let (small_width, small_height) = super::table::card_window_size(table, 3, false);
     assert!(
         small_width < width && small_height < height,
         "three cards, a small window"
     );
     // A narrow table still shows a card a row.
     let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
-    let (width, _) = super::table::card_window_size(narrow, 53);
+    let (width, _) = super::table::card_window_size(narrow, 53, false);
     assert!((200.0..=260.0).contains(&width), "{width}");
 }
 
@@ -260,4 +260,27 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
     assert!(!panel.match_over(), "1-0 of best of three: a game follows");
     panel.result = Some(result(0, 2));
     assert!(panel.match_over());
+}
+
+#[test]
+fn a_library_search_stacks_in_columns_of_titles_as_the_stock_dialog() {
+    let table = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    // 53 cards: three columns of up to 21, each card's title showing.
+    let (width, height) = super::table::card_window_size(table, 53, true);
+    assert!(width < 3.0 * 150.0 + 40.0 && width > 3.0 * 130.0, "{width}");
+    assert!(height < 760.0, "{height}");
+    let card = |name: &str| GameCard {
+        name: name.into(),
+        ..GameCard::default()
+    };
+    assert!(super::prompt::stacked(&vec![card("Forest"); 10]));
+    assert!(!super::prompt::stacked(&vec![card("Forest"); 9]));
+    let mut trigger = card("Trigger");
+    trigger.ability = true;
+    let mut with_trigger = vec![card("Forest"); 12];
+    with_trigger.push(trigger);
+    assert!(
+        !super::prompt::stacked(&with_trigger),
+        "triggers keep their Order buttons"
+    );
 }

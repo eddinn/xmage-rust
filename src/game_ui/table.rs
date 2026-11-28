@@ -401,7 +401,11 @@ impl MatchPanel {
                 };
                 // A fixed window in the middle of the table, as the stock ShowCardsDialog: the
                 // cards wrap into rows and scroll, however many there are (a whole library).
-                let (width, height) = card_window_size(seats_area, prompt.cards().len());
+                let stacked = match &prompt.kind {
+                    GamePrompt::Target { cards, .. } => super::prompt::stacked(cards),
+                    _ => false,
+                };
+                let (width, height) = card_window_size(seats_area, prompt.cards().len(), stacked);
                 egui::Window::new("Choose")
                     .id(egui::Id::new("prompt-cards"))
                     .fixed_rect(egui::Rect::from_center_size(
@@ -414,10 +418,9 @@ impl MatchPanel {
                     .show(ui.ctx(), |ui| {
                         ui.label(RichText::new(message).strong());
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
+                        egui::ScrollArea::both()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
                                 prompt.card_choices(
                                     ui,
                                     enabled,
@@ -1637,12 +1640,25 @@ const CHOICE_CARD_WIDTH: f32 = 130.0;
 /// The size of the window of cards to choose from, within the table: as wide as the table
 /// allows up to ten cards a row, and as tall as its rows need up to most of the table's
 /// height, past which it scrolls.
-pub(super) fn card_window_size(table: egui::Rect, cards: usize) -> (f32, f32) {
+pub(super) fn card_window_size(table: egui::Rect, cards: usize, stacked: bool) -> (f32, f32) {
     // Card, the gap between cards, the line for an ability's Order button, the message.
     const GAP: f32 = 8.0;
     const EXTRA: f32 = 30.0;
     const HEADER: f32 = 40.0;
     let most = (table.width() - 40.0).max(200.0);
+    let tallest = (table.height() * 0.85).max(200.0);
+    if stacked {
+        // Columns of titles, the last card of each whole, scrolling past the table.
+        let height = CHOICE_CARD_WIDTH * board::CARD_ASPECT;
+        let step = (height * prompt::NAME_STRIP).round();
+        let columns = cards.div_ceil(prompt::COLUMN_CARDS);
+        let rows = cards.min(prompt::COLUMN_CARDS);
+        let width = (columns as f32 * (CHOICE_CARD_WIDTH + prompt::COLUMN_GAP) + 24.0)
+            .max(280.0)
+            .min(most);
+        let height = (HEADER + 20.0 + height + (rows - 1) as f32 * step).min(tallest);
+        return (width, height);
+    }
     let per_row = (((most - 24.0 + GAP) / (CHOICE_CARD_WIDTH + GAP)).floor() as usize)
         .clamp(1, 10)
         .min(cards.max(1));

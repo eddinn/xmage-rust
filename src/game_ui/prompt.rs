@@ -4,6 +4,20 @@ use super::*;
 /// Room under a trigger in the choice window for its Order button.
 const ORDER_LINE: f32 = 28.0;
 
+/// From this many cards to choose from, they stack in columns (stock `CardArea`: under ten in a
+/// row, else stacked); triggers to order keep their row and Order buttons.
+const STACK_FROM: usize = 10;
+/// Cards in one stacked column, as the stock dialog's.
+pub(super) const COLUMN_CARDS: usize = 21;
+/// How much of a stacked card shows above the next: its title.
+pub(super) const NAME_STRIP: f32 = 0.12;
+pub(super) const COLUMN_GAP: f32 = 10.0;
+
+/// Whether cards to choose from stack in columns.
+pub(super) fn stacked(cards: &[GameCard]) -> bool {
+    cards.len() >= STACK_FROM && !cards.iter().any(|card| card.ability)
+}
+
 impl Prompt {
     /// The next land to tap for this payment, when lands that make one kind of mana can pay
     /// all of it (`autopay`); none for anything else.
@@ -198,6 +212,38 @@ impl Prompt {
                         });
                     }
                 });
+            }
+            // Ten cards or more, as a library search: by name, stacked in columns showing each
+            // card's title, as the stock CardArea lays them out.
+            GamePrompt::Target { targets, cards, .. } if stacked(cards) => {
+                let mut sorted: Vec<&GameCard> = cards.iter().collect();
+                sorted.sort_by(|a, b| a.name.cmp(&b.name));
+                let height = width * board::CARD_ASPECT;
+                let step = (height * NAME_STRIP).round();
+                let columns = sorted.len().div_ceil(COLUMN_CARDS);
+                let tallest = sorted.len().min(COLUMN_CARDS);
+                let (_, area) = ui.allocate_space(egui::vec2(
+                    columns as f32 * (width + COLUMN_GAP) - COLUMN_GAP,
+                    height + (tallest - 1) as f32 * step,
+                ));
+                // Back to front, so a card's title stays on top of the one before it and a
+                // click goes to the card it shows.
+                for (index, card) in sorted.into_iter().enumerate() {
+                    let (column, row) = (index / COLUMN_CARDS, index % COLUMN_CARDS);
+                    let rect = egui::Rect::from_min_size(
+                        area.min
+                            + egui::vec2(column as f32 * (width + COLUMN_GAP), row as f32 * step),
+                        egui::vec2(width, height),
+                    );
+                    let selectable = targets.contains(&card.id);
+                    let look = Look {
+                        selectable,
+                        ..Look::default()
+                    };
+                    if draw.card_at(ui, rect, card, look) && selectable {
+                        *answer = Some(Answer::Choose(card.id));
+                    }
+                }
             }
             GamePrompt::Target { targets, cards, .. } => {
                 ui.horizontal_wrapped(|ui| {
