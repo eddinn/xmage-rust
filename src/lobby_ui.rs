@@ -2295,11 +2295,7 @@ impl Lobby {
                 .clicked();
             create_tournament = ui
                 .add_enabled(
-                    !self.busy
-                        && snapshot
-                            .tournament_modes
-                            .iter()
-                            .any(|mode| !mode.custom_boosters),
+                    !self.busy && !snapshot.tournament_modes.is_empty(),
                     egui::Button::new("Create tournament"),
                 )
                 .clicked();
@@ -2937,6 +2933,8 @@ impl Lobby {
                         !options.cube.is_empty()
                     } else if options.mode.jumpstart {
                         !options.mode.imports_jumpstart() || options.jumpstart_packs.is_some()
+                    } else if options.mode.pool.is_some() {
+                        !options.pool.is_empty()
                     } else {
                         options.packs.len() == options.mode.boosters
                             && options.packs.iter().all(|code| !code.trim().is_empty())
@@ -3031,6 +3029,9 @@ impl Lobby {
                     let deck = if options.mode.limited {
                         options.match_rules.game_mode = "Two Player Duel".into();
                         options.match_rules.deck_format = "Limited".into();
+                        if let Some(packs) = options.pool_packs() {
+                            options.packs = packs;
+                        }
                         for code in &mut options.packs {
                             *code = code.trim().to_ascii_uppercase();
                         }
@@ -3249,7 +3250,7 @@ fn default_tournament(snapshot: &LobbySnapshot) -> Option<TournamentOptions> {
             snapshot
                 .tournament_modes
                 .iter()
-                .find(|mode| !mode.custom_boosters)
+                .find(|mode| mode.pool.is_none())
         })
         .cloned()?;
     let deck_format = snapshot
@@ -3265,6 +3266,10 @@ fn default_tournament(snapshot: &LobbySnapshot) -> Option<TournamentOptions> {
         password: String::new(),
         rounds: 2,
         packs: vec!["DOM".into(); mode.boosters],
+        pool: crate::tournament::pool_sets()
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect(),
         mode,
         cube: snapshot
             .cubes
@@ -3347,11 +3352,7 @@ fn tournament_fields(
         .width(300.0)
         .selected_text(&options.mode.name)
         .show_ui(ui, |ui| {
-            for mode in snapshot
-                .tournament_modes
-                .iter()
-                .filter(|mode| !mode.custom_boosters)
-            {
+            for mode in snapshot.tournament_modes.iter() {
                 if ui
                     .selectable_label(mode.name == options.mode.name, &mode.name)
                     .clicked()
@@ -3446,6 +3447,8 @@ fn tournament_fields(
             } else {
                 ui.weak("The server combines two built-in Jumpstart packs for each player.");
             }
+        } else if let Some(pool) = options.mode.pool {
+            pool_fields(ui, options, pool, set_search);
         } else {
             options.packs.resize(options.mode.boosters, "DOM".into());
             if !sets.is_empty() {
@@ -3867,6 +3870,77 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
     }
     ui.checkbox(&mut rules.rated, "Rated match");
     ui.checkbox(&mut rules.planechase, "Planechase");
+}
+
+/// The stock pool selector of a random booster draft: XMage's sets with boosters, newest first,
+/// all chosen at first, each by its code with its name on hover.
+fn pool_fields(
+    ui: &mut egui::Ui,
+    options: &mut TournamentOptions,
+    pool: crate::tournament::Pool,
+    search: &mut String,
+) {
+    let all = crate::tournament::pool_sets();
+    let mut chosen: std::collections::HashSet<String> = options.pool.iter().cloned().collect();
+    ui.label(format!(
+        "Sets in the pool: {} of {}",
+        chosen.len(),
+        all.len()
+    ));
+    let rule = match pool.most_sets(options.seats) {
+        Some(most) if chosen.len() > most => {
+            format!(" {most} of them are chosen at random when the tournament is created.")
+        }
+        _ => String::new(),
+    };
+    ui.label(
+        RichText::new(format!(
+            "The selected packs will be randomly distributed to players. Each player may open \
+             different packs. Duplicates will be avoided.{rule}"
+        ))
+        .small()
+        .color(theme::palette().muted),
+    );
+    ui.horizontal(|ui| {
+        if ui.button("All").clicked() {
+            chosen = all.iter().map(|(code, _)| code.clone()).collect();
+        }
+        if ui.button("None").clicked() {
+            chosen.clear();
+        }
+        ui.add(
+            egui::TextEdit::singleline(search)
+                .hint_text("Find a set")
+                .desired_width(200.0),
+        );
+    });
+    let query = search.trim().to_lowercase();
+    egui::ScrollArea::vertical()
+        .max_height(180.0)
+        .id_salt("pool-sets")
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (code, name) in all.iter().filter(|(code, name)| {
+                    query.is_empty()
+                        || code.to_lowercase().contains(&query)
+                        || name.to_lowercase().contains(&query)
+                }) {
+                    let mut on = chosen.contains(code);
+                    if ui.checkbox(&mut on, code).on_hover_text(name).changed() {
+                        if on {
+                            chosen.insert(code.clone());
+                        } else {
+                            chosen.remove(code);
+                        }
+                    }
+                }
+            });
+        });
+    options.pool = all
+        .into_iter()
+        .map(|(code, _)| code)
+        .filter(|code| chosen.contains(code))
+        .collect();
 }
 
 fn password_field(ui: &mut egui::Ui, label: &str, password: &mut String) {

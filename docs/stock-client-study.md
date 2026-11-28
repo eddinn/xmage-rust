@@ -246,6 +246,10 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 
 `table/PlayersChatPanel.java`: online players with flag, name, constructed rating, limited rating, matches, match quit % (MQP), tournaments, tournament quit % (TQP), and current games. Chat colours whispers. Rust client: players list with ratings. Done in the Rust client: the ignore list, and quit and rating limits on table rows; flags, chosen on the Preferences screen from the stock list (`CountryComboBox`) and sent as `UserData.flagName`, and shown for others as the stock flag picture with the name on hover in the player list, waiting room seats (`SeatView.flagName`) and game seats (`PlayerView.userData`). The 264 stock pictures (`Mage.Client/src/main/resources/flags`, 16 × 11 PNGs) are built in since 2026-11-28, on his choice; before that the client showed the code.
 
+### 3.3a Random booster drafts
+
+`NewTournamentDialog` with a Random, Rich Man or Reshuffled type shows `RandomPacksSelectorDialog`: XMage's sets with boosters (`ExpansionRepository.getWithBoostersSortedByReleaseDate`), all ticked at first, saved per configuration. On OK it sends `LimitedOptions.isRandom`, `isRichMan` or `isReshuffled` and `setCodes`: the pool shuffled and cut to `3 × seats` (Random) or 36 (Rich Man), or the whole pool (Reshuffled), and refuses an empty pool. Rust client since 2026-11-28: the same, with the sets from `data/xmage-sets.tsv`'s boosters column (`ExpansionSet.hasBoosters`, 186 of 595 sets in 1.4.63); checked live in all three modes.
+
 ### 3.4 Draft
 
 `draft/DraftPanel.java`, `draft/DraftGrid.java`.

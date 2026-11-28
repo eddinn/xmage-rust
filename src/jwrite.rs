@@ -872,9 +872,18 @@ pub fn tournament_options(options: &TournamentOptions) -> Out<'_> {
             }),
         ),
         ("isJumpstart", Bool(options.mode.jumpstart)),
-        ("isRandom", Bool(false)),
-        ("isReshuffled", Bool(false)),
-        ("isRichMan", Bool(false)),
+        (
+            "isRandom",
+            Bool(options.mode.pool == Some(crate::tournament::Pool::Random)),
+        ),
+        (
+            "isReshuffled",
+            Bool(options.mode.pool == Some(crate::tournament::Pool::Reshuffled)),
+        ),
+        (
+            "isRichMan",
+            Bool(options.mode.pool == Some(crate::tournament::Pool::RichMan)),
+        ),
         ("numberBoosters", Int(0)),
         (
             "cubeFromDeck",

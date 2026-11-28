@@ -22,7 +22,41 @@ pub struct TournamentMode {
     pub cube: bool,
     pub jumpstart: bool,
     pub elimination: bool,
-    pub custom_boosters: bool,
+    /// The stock random booster drafts, whose packs come from a pool of sets.
+    pub pool: Option<Pool>,
+}
+
+/// How a random booster draft deals packs from its pool of sets, as the server's types say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pool {
+    /// Random Booster Draft: each player opens packs of different sets from the pool.
+    Random,
+    /// Rich Man's Draft: a fresh pack for every pick, from up to 36 sets of the pool.
+    RichMan,
+    /// Reshuffled draft: every set of the pool goes into the packs.
+    Reshuffled,
+}
+
+impl Pool {
+    /// The most sets the stock dialog sends, chosen at random from the pool: three for each
+    /// player, or 36 for Rich Man's Draft; every one for a reshuffled draft.
+    pub fn most_sets(self, seats: u32) -> Option<usize> {
+        match self {
+            Self::Random => Some(3 * seats as usize),
+            Self::RichMan => Some(36),
+            Self::Reshuffled => None,
+        }
+    }
+}
+
+/// XMage's sets with boosters, newest first, as the stock pool selector lists them
+/// (`ExpansionRepository.getWithBoostersSortedByReleaseDate`), by code and name.
+pub fn pool_sets() -> Vec<(String, String)> {
+    crate::catalogue::xmage_sets()
+        .iter()
+        .filter(|set| set.boosters)
+        .map(|set| (set.code.clone(), set.name.clone()))
+        .collect()
 }
 
 impl TournamentMode {
@@ -47,9 +81,15 @@ impl TournamentMode {
             cube: flag(value, "cubeBooster"),
             jumpstart: flag(value, "jumpstart"),
             elimination: flag(value, "elimination"),
-            custom_boosters: ["random", "reshuffled", "richMan"]
-                .into_iter()
-                .any(|field| flag(value, field)),
+            pool: if flag(value, "richMan") {
+                Some(Pool::RichMan)
+            } else if flag(value, "reshuffled") {
+                Some(Pool::Reshuffled)
+            } else if flag(value, "random") {
+                Some(Pool::Random)
+            } else {
+                None
+            },
         })
     }
 }
@@ -90,6 +130,8 @@ pub struct TournamentOptions {
     pub rounds: i32,
     pub match_rules: MatchOptions,
     pub packs: Vec<String>,
+    /// The sets a random booster draft deals from; all with boosters unless chosen.
+    pub pool: Vec<String>,
     pub cube: String,
     pub cube_deck: Option<Deck>,
     pub jumpstart_packs: Option<JumpstartPacks>,
@@ -113,6 +155,8 @@ pub struct TournamentDraft {
     pub seats: u32,
     pub rounds: i32,
     pub packs: Vec<String>,
+    /// The sets chosen for a random booster draft's pool; empty for all.
+    pub pool: Vec<String>,
     pub cube: String,
     /// Computer seats as their kind's protocol name and skill.
     pub computers: Vec<(String, i32)>,
@@ -129,6 +173,11 @@ impl TournamentDraft {
             seats: options.seats,
             rounds: options.rounds,
             packs: options.packs.clone(),
+            pool: if options.pool.len() == pool_sets().len() {
+                Vec::new()
+            } else {
+                options.pool.clone()
+            },
             cube: options.cube.clone(),
             computers: options
                 .computers
@@ -180,6 +229,11 @@ impl TournamentDraft {
                 defaults.rounds
             },
             packs,
+            pool: if self.pool.is_empty() {
+                defaults.pool.clone()
+            } else {
+                self.pool.clone()
+            },
             cube: if snapshot.cubes.contains(&self.cube) {
                 self.cube.clone()
             } else {
@@ -208,6 +262,18 @@ impl TournamentDraft {
 impl TournamentOptions {
     pub fn imports_cube(&self) -> bool {
         self.mode.cube && self.cube.starts_with(CUSTOM_CUBE)
+    }
+
+    /// The sets sent for a random booster draft, as the stock dialog picks them: the pool in a
+    /// random order, cut to the most the draft uses. None for other tournaments.
+    pub fn pool_packs(&self) -> Option<Vec<String>> {
+        let pool = self.mode.pool?;
+        let mut sets = self.pool.clone();
+        sets.sort_by_cached_key(|_| uuid::Uuid::new_v4());
+        if let Some(most) = pool.most_sets(self.seats) {
+            sets.truncate(most);
+        }
+        Some(sets)
     }
 }
 
@@ -661,7 +727,7 @@ mod tests {
             cube: false,
             jumpstart: false,
             elimination: true,
-            custom_boosters: false,
+            pool: None,
         };
         let snapshot = LobbySnapshot {
             tables: Vec::new(),
@@ -696,6 +762,7 @@ mod tests {
                 computers: Vec::new(),
             },
             packs: vec!["DOM".into(); 3],
+            pool: Vec::new(),
             cube: "MTGO Vintage Cube".into(),
             cube_deck: None,
             jumpstart_packs: None,
@@ -731,6 +798,94 @@ mod tests {
             ..draft
         };
         assert!(gone.apply(&snapshot, defaults()).is_none());
+    }
+
+    #[test]
+    fn random_drafts_send_their_pool_as_the_stock_dialog_does() {
+        let all = pool_sets();
+        assert!(all.len() > 150, "XMage's sets with boosters: {}", all.len());
+        assert!(all.iter().any(|(code, _)| code == "DOM"));
+        assert!(!all.iter().any(|(code, _)| code == "MDC"), "a Commander set has no boosters");
+        let options = |pool, seats, sets: usize| TournamentOptions {
+            mode: TournamentMode {
+                name: "Random".into(),
+                min_seats: 2,
+                max_seats: 16,
+                boosters: 3,
+                limited: true,
+                draft: true,
+                cube: false,
+                jumpstart: false,
+                elimination: true,
+                pool: Some(pool),
+            },
+            seats,
+            pool: all
+                .iter()
+                .take(sets)
+                .map(|(code, _)| code.clone())
+                .collect(),
+            ..TournamentOptions {
+                name: String::new(),
+                mode: TournamentMode {
+                    name: String::new(),
+                    min_seats: 2,
+                    max_seats: 2,
+                    boosters: 3,
+                    limited: true,
+                    draft: true,
+                    cube: false,
+                    jumpstart: false,
+                    elimination: true,
+                    pool: None,
+                },
+                seats: 2,
+                password: String::new(),
+                rounds: 2,
+                match_rules: crate::lobby::MatchOptions {
+                    name: String::new(),
+                    game_mode: String::new(),
+                    deck_format: String::new(),
+                    seats: 2,
+                    password: String::new(),
+                    attack: crate::lobby::Attack::Multiple,
+                    range: crate::lobby::Range::All,
+                    wins: 1,
+                    spectators: true,
+                    rollbacks: true,
+                    rules: crate::lobby::MatchRules::default(),
+                    computers: Vec::new(),
+                },
+                packs: Vec::new(),
+                pool: Vec::new(),
+                cube: String::new(),
+                cube_deck: None,
+                jumpstart_packs: None,
+                computers: Vec::new(),
+                construction_minutes: 10,
+                timing: DraftTiming::Regular,
+            }
+        };
+        let random = options(Pool::Random, 4, 40).pool_packs().unwrap();
+        assert_eq!(random.len(), 12, "three sets a player");
+        assert!(
+            random
+                .iter()
+                .all(|code| all.iter().any(|(known, _)| known == code))
+        );
+        assert_eq!(options(Pool::Random, 4, 5).pool_packs().unwrap().len(), 5);
+        assert_eq!(
+            options(Pool::RichMan, 4, 50).pool_packs().unwrap().len(),
+            36
+        );
+        assert_eq!(
+            options(Pool::Reshuffled, 4, 50).pool_packs().unwrap().len(),
+            50,
+            "every set of the pool"
+        );
+        let mut plain = options(Pool::Random, 2, 3);
+        plain.mode.pool = None;
+        assert_eq!(plain.pool_packs(), None);
     }
 
     #[test]

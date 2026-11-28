@@ -2580,6 +2580,8 @@ pub struct XmageSet {
     pub scryfall: bool,
     pub wizards: bool,
     pub grabbag: bool,
+    /// Whether XMage makes boosters of the set (`ExpansionSet.hasBoosters`).
+    pub boosters: bool,
 }
 
 /// XMage's sets, newest first.
@@ -2601,6 +2603,7 @@ pub fn xmage_sets() -> &'static [XmageSet] {
                     scryfall,
                     wizards,
                     grabbag,
+                    boosters,
                 ] = fields[..]
                 else {
                     return None;
@@ -2614,6 +2617,7 @@ pub fn xmage_sets() -> &'static [XmageSet] {
                     scryfall: scryfall == "1",
                     wizards: wizards == "1",
                     grabbag: grabbag == "1",
+                    boosters: boosters == "1",
                 })
             })
             .collect()

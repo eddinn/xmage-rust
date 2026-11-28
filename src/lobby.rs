@@ -577,7 +577,10 @@ impl LobbySnapshot {
             .find(|mode| mode.name == options.mode.name)
             .context("choose a tournament type the server advertises")?;
         ensure!(!options.name.trim().is_empty(), "enter a tournament name");
-        ensure!(!mode.custom_boosters, "choose a supported tournament type");
+        ensure!(
+            mode.pool.is_none() || !options.pool.is_empty(),
+            "choose at least one set for the pool"
+        );
         ensure!(
             (mode.min_seats..=mode.max_seats).contains(&options.seats),
             "{} allows {} to {} seats",
@@ -625,6 +628,16 @@ impl LobbySnapshot {
                 ensure!(
                     !mode.imports_jumpstart() || options.jumpstart_packs.is_some(),
                     "load a custom Jumpstart pack list"
+                );
+            } else if mode.pool.is_some() {
+                ensure!(
+                    !options.packs.is_empty()
+                        && options
+                            .packs
+                            .iter()
+                            .all(|pack| (1..=12).contains(&pack.len())
+                                && pack.bytes().all(|byte| byte.is_ascii_alphanumeric())),
+                    "choose at least one set for the pool"
                 );
             } else {
                 ensure!(
