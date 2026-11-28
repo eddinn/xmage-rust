@@ -194,6 +194,10 @@ pub struct Appearance {
     /// Whether card pictures are downloaded from the picture source; off, only pictures
     /// already cached or saved show, and the rest keep their text tiles.
     pub download_pictures: bool,
+    /// How much the table moves, and how fast.
+    pub effects: crate::effects::Effects,
+    /// Animation speed in percent, 50 to 150.
+    pub effects_speed: u16,
 }
 
 impl Default for Appearance {
@@ -204,6 +208,8 @@ impl Default for Appearance {
             tooltip_delay: 0.7,
             table: TableColour::Emerald,
             download_pictures: true,
+            effects: crate::effects::Effects::Full,
+            effects_speed: 100,
         }
     }
 }
@@ -344,6 +350,7 @@ fn style(palette: &Palette, appearance: &Appearance) -> egui::Style {
 /// Installs both themes, the chosen one, the interface size and the tooltip delay.
 pub fn apply(context: &egui::Context, appearance: &Appearance) {
     TABLE_COLOUR.store(appearance.table.index(), Ordering::Relaxed);
+    crate::effects::set(appearance.effects, appearance.effects_speed);
     context.set_style_of(egui::Theme::Dark, style(&DARK, appearance));
     context.set_style_of(egui::Theme::Light, style(&LIGHT, appearance));
     context.set_theme(match appearance.theme {

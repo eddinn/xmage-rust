@@ -20,9 +20,36 @@ struct Track {
     seen: f64,
 }
 
+/// How long a glide takes at the chosen speed; none while animations don't move.
+fn move_seconds() -> f64 {
+    if crate::effects::moves() {
+        crate::effects::seconds(MOVE_SECONDS)
+    } else {
+        0.0
+    }
+}
+
+/// How long a card takes to fade in; none while animations are off.
+fn appear_seconds() -> f64 {
+    if crate::effects::fades() {
+        crate::effects::seconds(APPEAR_SECONDS)
+    } else {
+        0.0
+    }
+}
+
+/// How far along a change of `length` seconds is, 1 when it takes no time.
+fn progress(elapsed: f64, length: f64) -> f32 {
+    if length <= 0.0 {
+        1.0
+    } else {
+        easing::cubic_out((elapsed / length).clamp(0.0, 1.0) as f32)
+    }
+}
+
 impl Track {
     fn current(&self, now: f64) -> Rect {
-        let t = easing::cubic_out(((now - self.start) / MOVE_SECONDS).clamp(0.0, 1.0) as f32);
+        let t = progress(now - self.start, move_seconds());
         Rect::from_min_max(
             self.from.min.lerp(self.to.min, t),
             self.from.max.lerp(self.to.max, t),
@@ -66,8 +93,7 @@ impl Motion {
             appeared: now,
             seen: now - 1.0,
         });
-        let opacity =
-            easing::cubic_out(((now - track.appeared) / APPEAR_SECONDS).clamp(0.0, 1.0) as f32);
+        let opacity = progress(now - track.appeared, appear_seconds());
         // The same card can show in two places at once, such as a player's exile and a revealed
         // zone. Only its first place this frame glides; others are drawn where they belong, so
         // the two places never restart each other's movement.
@@ -88,7 +114,7 @@ impl Motion {
         }
         track.seen = now;
         let rect = track.current(now);
-        self.moving |= now - track.start < MOVE_SECONDS || opacity < 1.0;
+        self.moving |= now - track.start < move_seconds() || opacity < 1.0;
         Placed { rect, opacity }
     }
 

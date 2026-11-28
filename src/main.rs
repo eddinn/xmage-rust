@@ -16,6 +16,7 @@ mod deck_generator;
 mod deck_list;
 mod deck_stats;
 mod draft_log;
+mod effects;
 mod flags;
 mod game;
 mod game_ui;

@@ -522,6 +522,27 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             );
             ui.end_row();
 
+            ui.label("Animations");
+            ui.horizontal_wrapped(|ui| {
+                for level in crate::effects::Effects::ALL {
+                    ui.selectable_value(&mut appearance.effects, level, level.label());
+                }
+            })
+            .response
+            .on_hover_text(
+                "Full: cards glide, permanents flash as they land, numbers float up, banners \
+                 slide in. Fades only: things fade in and out where they are, nothing moves. \
+                 Off: every change shows at once, without effects.",
+            );
+            ui.end_row();
+
+            ui.label("Animation speed");
+            ui.add_enabled(
+                appearance.effects != crate::effects::Effects::Off,
+                egui::Slider::new(&mut appearance.effects_speed, 50..=150).suffix(" %"),
+            );
+            ui.end_row();
+
             ui.label("Card pictures");
             ui.checkbox(
                 &mut appearance.download_pictures,

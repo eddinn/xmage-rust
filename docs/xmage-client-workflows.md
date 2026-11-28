@@ -185,6 +185,8 @@ A blue test deck (Islands and Preordain) then checked scry. XMage asks for "card
 
 In the card catalogue on archvillain, typing "draw a card" listed Card Draw (a playtest card named so) first, then Opt, Saw, Vex, Zap, Bind, Blur, Clue, Flux and Hall, whose rules say "Draw a card", shortest names first.
 
+The new **Animations** setting was checked on archvillain: with **Off** chosen the speed slider greyed out, keeping the opening hand showed no turn banner, and a screen dump 0.3 seconds after playing an Island showed it in place with no landing flash, where **Full** had shown the gold ring. The profile was set back to **Full**.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.

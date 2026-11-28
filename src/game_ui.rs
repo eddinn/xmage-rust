@@ -1484,7 +1484,7 @@ impl MatchPanel {
                 counters: card.counters.clone(),
             };
             match self.card_numbers.get(&card.id) {
-                Some(before) if *before != numbers => {
+                Some(before) if *before != numbers && crate::effects::fades() => {
                     for (text, good) in number_changes(before, &numbers) {
                         self.floating.push((card.id, text, good, now));
                     }
@@ -1495,7 +1495,7 @@ impl MatchPanel {
         }
         self.card_numbers.retain(|id, _| still_here.contains(id));
         self.floating
-            .retain(|(_, _, _, at)| now - at < f64::from(FLOAT_SECONDS));
+            .retain(|(_, _, _, at)| now - at < crate::effects::seconds(f64::from(FLOAT_SECONDS)));
         let mut positions = Positions::default();
         let attackers: HashSet<Uuid> = view
             .combat
@@ -1825,7 +1825,7 @@ impl MatchPanel {
         };
         // Permanents that landed in the last moment get a burst of light, redrawn while it lasts.
         self.landed
-            .retain(|_, at| at.elapsed().as_secs_f32() < board::LANDING_SECONDS);
+            .retain(|_, at| at.elapsed().as_secs_f32() < board::landing_seconds());
         let landed: HashMap<Uuid, f32> = if self.rewind.is_none() {
             self.landed
                 .iter()
@@ -1917,10 +1917,17 @@ impl MatchPanel {
                 let Some(rect) = positions.cards.get(id) else {
                     continue;
                 };
-                let age = ((now - at) as f32 / FLOAT_SECONDS).clamp(0.0, 1.0);
+                let age = ((now - at) as f32 / crate::effects::seconds_f32(FLOAT_SECONDS))
+                    .clamp(0.0, 1.0);
                 let line = stacked.entry(*id).or_default();
+                // Rising off the card, or still where it appears when nothing should move.
+                let rise = if crate::effects::moves() {
+                    26.0 * age
+                } else {
+                    0.0
+                };
                 let at = rect.center()
-                    - egui::vec2(0.0, 26.0 * age + 18.0 * *line as f32 + rect.height() * 0.1);
+                    - egui::vec2(0.0, rise + 18.0 * *line as f32 + rect.height() * 0.1);
                 *line += 1;
                 let color = if *good { theme::ACCENT } else { theme::DANGER };
                 let fade = 1.0 - age * age;
@@ -2064,10 +2071,11 @@ impl MatchPanel {
         // Cards you just drew, large at the right of the table, then into the hand.
         if let Some((cards, since)) = &self.drawn {
             let age = since.elapsed().as_secs_f32();
-            if age > DRAWN_SECONDS || self.rewind.is_some() {
+            let length = crate::effects::seconds_f32(DRAWN_SECONDS);
+            if age > length || self.rewind.is_some() || !crate::effects::fades() {
                 self.drawn = None;
             } else {
-                let opacity = (age / 0.2).min(1.0) * ((DRAWN_SECONDS - age) / 0.4).min(1.0);
+                let opacity = (age / 0.2).min(1.0) * ((length - age) / 0.4).min(1.0);
                 let width = (seats_area.height() * 0.42).clamp(130.0, 220.0);
                 let size = egui::vec2(width, width * board::CARD_ASPECT);
                 let shown = cards.len().min(3);
@@ -2163,11 +2171,16 @@ impl MatchPanel {
             && let Some(banner) = &self.turn_banner
         {
             let age = banner.since.elapsed().as_secs_f32();
-            if age < TURN_BANNER_SECONDS {
-                let opacity = (age / 0.15).min(1.0) * ((TURN_BANNER_SECONDS - age) / 0.4).min(1.0);
+            let length = crate::effects::seconds_f32(TURN_BANNER_SECONDS);
+            if age < length && crate::effects::fades() {
+                let opacity = (age / 0.15).min(1.0) * ((length - age) / 0.4).min(1.0);
                 let mut painter = ui.painter().clone();
                 painter.multiply_opacity(opacity);
-                let slide = 1.0 - (age / 0.3).min(1.0);
+                let slide = if crate::effects::moves() {
+                    1.0 - (age / 0.3).min(1.0)
+                } else {
+                    0.0
+                };
                 // Beside another player's spell while it shows, so neither hides the other.
                 let centre = reveal_right.map_or(seats_area.center().x, |right| {
                     (right + seats_area.right()) / 2.0
@@ -2201,7 +2214,7 @@ impl MatchPanel {
         let flashing = self
             .life
             .values()
-            .any(|mark| now - mark.at < LIFE_FLASH_SECONDS);
+            .any(|mark| now - mark.at < crate::effects::seconds(LIFE_FLASH_SECONDS));
         // A question's glow breathes and new arrows flow for a few seconds, then hold still,
         // so a game waiting for you doesn't redraw: under software rendering (as in WSLg) each
         // frame costs tens of milliseconds of CPU.
@@ -2209,8 +2222,9 @@ impl MatchPanel {
             && self
                 .prompt
                 .as_ref()
-                .is_some_and(|prompt| prompt.since.elapsed().as_secs_f32() < GLOW_SECONDS);
-        let flowing = youngest_arrow < f64::from(GLOW_SECONDS);
+                .is_some_and(|prompt| prompt.since.elapsed().as_secs_f32() < GLOW_SECONDS)
+            && crate::effects::fades();
+        let flowing = youngest_arrow < f64::from(GLOW_SECONDS) && crate::effects::fades();
         // Movement runs at up to 60 frames a second; the glow of arrows and choices at 30.
         if self.motion.animating() || flashing {
             ui.ctx()
@@ -4769,7 +4783,11 @@ impl BoardInteraction<'_> {
         let (life, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let painter = ui.painter();
         let elapsed = mark.map_or(f64::INFINITY, |mark| self.now - mark.at);
-        let glow = 1.0 - theme::ease_in(elapsed, LIFE_FLASH_SECONDS);
+        let glow = if crate::effects::fades() {
+            1.0 - theme::ease_in(elapsed, crate::effects::seconds(LIFE_FLASH_SECONDS))
+        } else {
+            0.0
+        };
         let change = mark.map_or(0, |mark| mark.change);
         let tone = if change < 0 {
             theme::DANGER
@@ -4784,7 +4802,11 @@ impl BoardInteraction<'_> {
             theme::mix(theme::TEXT, tone, glow),
         );
         if glow > 0.0 && change != 0 {
-            let rise = 1.0 - glow;
+            let rise = if crate::effects::moves() {
+                1.0 - glow
+            } else {
+                0.0
+            };
             painter.text(
                 life.right_top() + egui::vec2(-2.0, 4.0 - 14.0 * rise),
                 egui::Align2::RIGHT_TOP,

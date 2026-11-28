@@ -80,6 +80,11 @@ pub struct Look {
 /// How long the burst of light lasts where a permanent lands.
 pub const LANDING_SECONDS: f32 = 0.8;
 
+/// [`LANDING_SECONDS`] at the chosen animation speed.
+pub fn landing_seconds() -> f32 {
+    crate::effects::seconds_f32(LANDING_SECONDS)
+}
+
 /// A card's footprint: upright, or landscape when tapped.
 pub fn slot_size(width: f32, tapped: bool) -> Vec2 {
     let height = (width * CARD_ASPECT).round();
@@ -667,8 +672,11 @@ fn paint_card(
     // Landed on the battlefield just now, as MTG Arena marks a permanent resolving onto its
     // spot: a flash of light over the card and a gold ring that grows and fades. Drawn last,
     // over the rings of a choice.
-    if let Some(age) = look.landed.filter(|age| *age < LANDING_SECONDS) {
-        let t = age / LANDING_SECONDS;
+    if let Some(age) = look
+        .landed
+        .filter(|age| crate::effects::moves() && *age < landing_seconds())
+    {
+        let t = age / landing_seconds();
         let fade = (1.0 - t) * (1.0 - t);
         painter.add(Shape::convex_polygon(
             pose.corners(0.0),

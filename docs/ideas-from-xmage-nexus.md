@@ -47,7 +47,7 @@ client (marked **rule**), so they wait for a decision.
 | Targets | An orb flies from the spell to each target when it resolves | Arrows while on the stack | The same arrow turning into a bolt that lands |
 | Turn | A banner with the turn number and player; the priority mark flies to whoever gets priority | Phase bar and seat rings; a turn banner since 2026-11-28 | Still to do: the priority ring moving across |
 | Low life | The edges of the screen pulse red at 5 life or less | Nothing | **rule** (static board): a faint edge glow, or nothing |
-| Settings | Effects on or off, reduced motion (fades only), and a speed setting, half to 1.5× | Effects always on | All three, with fades only when the system asks for reduced motion |
+| Settings | Effects on or off, reduced motion (fades only), and a speed setting, half to 1.5× | Built 2026-11-28: **Animations** Full, Fades only or Off, and **Animation speed** 50 to 150 %, under Preferences → Appearance | Still to do: following the system's reduced-motion wish, which egui doesn't pass on |
 | Compact cards | Battlefield cards as art crops with name, type and power and toughness, as an option | Whole card pictures | An option for crowded boards |
 | Card inspector | The battlefield state beside the card: changed power and toughness, damage, counters, attachments, controller, both faces | The card with its text and gained keywords | Add what changed from the printed card |
 
