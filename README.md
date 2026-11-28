@@ -4,7 +4,7 @@ Rust client for XMage **1.4.63-V2** servers. The headless commands read live tab
 
 ## Install
 
-The client runs on Windows, macOS, and Linux. The [Build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/build.yml) on the GitHub mirror packages each platform when a `v*` tag is pushed or the workflow is started by hand. Open a finished run while signed in to GitHub and download its artifact. No tagged release has been published yet.
+The client runs on Windows, macOS, and Linux. The [Build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/build.yml) on the GitHub mirror packages each platform when a `v*` tag is pushed or the workflow is started by hand. Open a finished run while signed in to GitHub and download its artifact. No tagged release has been published yet. Each package holds one ready executable, with nothing else to install: no Rust, and no Java (only an XMage server needs Java). The packages are built with the `dist` profile, the whole program optimized as one unit and without debug symbols: the Linux executable is 20.6 MB (10.1 MB packed) and the Windows one about 15 MB.
 
 **Windows.** Unzip `xmage-rust-windows-x86_64.zip` and open `xmage-rust.exe`. The file carries the app icon. Windows may warn about an app from an unknown publisher, since the build isn't signed. Run the same file from PowerShell or Command Prompt with `--lobby` or `--once` to print to that window.
 
@@ -21,7 +21,7 @@ mkdir -p ~/.local/share/applications
 sed "s|^Exec=.*|Exec=$HOME/.local/bin/xmage-rust|" xmage-rust.desktop > ~/.local/share/applications/xmage-rust.desktop
 ```
 
-**XMage Rust** then appears in the application menu. To build from source on any of the three, install Rust 1.92 or later and run `cargo build --release --locked`. On Windows, Rust's MSVC toolchain and the Windows SDK it installs supply the resource compiler that embeds the icon.
+**XMage Rust** then appears in the application menu. To build from source on any of the three, install Rust 1.92 or later and run `cargo build --release --locked`, or `cargo build --profile dist --locked` for the smaller executable the packages carry (in `target/dist`; it takes about twice as long). On Windows, Rust's MSVC toolchain and the Windows SDK it installs supply the resource compiler that embeds the icon.
 
 ## Run
 

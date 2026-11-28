@@ -25,6 +25,16 @@ tempfile = "3"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
+# The packages people download: the whole program optimized as one unit, without symbols. Measured
+# 2026-11-28 on 8 cores: the Linux executable is 20.6 MB instead of 31.4 MB (Windows, GNU target,
+# 15.4 MB instead of 25.4 MB), but a clean build takes 175 s instead of 77 s, so everyday and CI
+# builds keep the release profile. `cargo build --profile dist` writes it to target/dist.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
+
 [build-dependencies]
 # Embeds the app icon and version details in the Windows executable.
 winresource = { version = "0.1.34", default-features = false }
