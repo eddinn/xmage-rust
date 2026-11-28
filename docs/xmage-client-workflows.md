@@ -189,6 +189,8 @@ The new **Animations** setting was checked on archvillain: with **Off** chosen t
 
 Later on archvillain, **Battlefield cards** set to art and name showed your Swamps as their art with "Swamp" across the top and the computer's Plague Stinger as "Plague S…"; tapped cards show the art alone, as text can't turn with them. The same game's Plague Stinger gave you a poison counter, and **Mechanics · 1** listed "Poison counters · archtest30 (1)" with what poison does.
 
+In the deck editor on archvillain, **Group by** in the Cards view regrouped the Four player check deck by type (Creatures 14, Instants 2, Sorceries 9, Artifacts 3, Enchantments 3, Lands 29; the first try wrote "Sorcerys") and by colour (White 7, Blue 3, Black 11, Red 7, Colourless 3, Lands 29), and back by mana value.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.

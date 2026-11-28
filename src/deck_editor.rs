@@ -184,6 +184,7 @@ pub struct Editor {
     /// The deck's numbers and each main-deck entry's mana value, kept until the deck changes.
     numbers: Option<Numbers>,
     view: DeckView,
+    group: CardGroup,
     list_sort: ListSort,
     /// Whether the deck wall shows instead of the open deck.
     wall: bool,
@@ -216,6 +217,108 @@ impl ListSort {
     }
 }
 
+/// How the Cards view groups the main deck into columns, as the stock deck grid and XMage Nexus
+/// group cards: by mana value (lands last), by card type, by colour, or by rarity. The choice is
+/// kept on this device.
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum CardGroup {
+    #[default]
+    ManaValue,
+    Type,
+    Colour,
+    Rarity,
+}
+
+impl CardGroup {
+    const ALL: [Self; 4] = [Self::ManaValue, Self::Type, Self::Colour, Self::Rarity];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ManaValue => "Mana value",
+            Self::Type => "Type",
+            Self::Colour => "Colour",
+            Self::Rarity => "Rarity",
+        }
+    }
+}
+
+/// The setting the Cards view's grouping is kept in.
+const DECK_GROUP: &str = "deck-group";
+
+/// A card's column under a grouping, as an order and a title.
+fn group_of(
+    group: CardGroup,
+    value: Option<u32>,
+    type_line: &str,
+    cost: &str,
+    rarity: &str,
+) -> (u32, String) {
+    match group {
+        CardGroup::ManaValue => match value {
+            None => (u32::MAX, "Lands".into()),
+            Some(value) if value as usize >= CURVE_STEPS - 1 => {
+                (7, format!("{}+", CURVE_STEPS - 1))
+            }
+            Some(value) => (value, value.to_string()),
+        },
+        CardGroup::Type => {
+            // The main card type, in the order deck lists use.
+            const TYPES: [&str; 8] = [
+                "Creature",
+                "Planeswalker",
+                "Battle",
+                "Instant",
+                "Sorcery",
+                "Artifact",
+                "Enchantment",
+                "Land",
+            ];
+            let front = type_line.split(" // ").next().unwrap_or_default();
+            TYPES
+                .iter()
+                .position(|kind| front.split_whitespace().any(|word| word == *kind))
+                .map_or((99, "Other".into()), |index| {
+                    let title = match TYPES[index] {
+                        "Sorcery" => "Sorceries".to_owned(),
+                        kind => format!("{kind}s"),
+                    };
+                    (index as u32, title)
+                })
+        }
+        CardGroup::Colour => {
+            let colours = crate::autopay::colours_in(cost);
+            let land = value.is_none();
+            match colours.as_slice() {
+                _ if land => (8, "Lands".into()),
+                [] => (6, "Colourless".into()),
+                [one] => {
+                    let order = "WUBRG".find(*one).unwrap_or(0) as u32;
+                    let name = ["White", "Blue", "Black", "Red", "Green"][order as usize];
+                    (order, name.into())
+                }
+                _ => (5, "Multicolour".into()),
+            }
+        }
+        CardGroup::Rarity => {
+            let order = ["mythic", "rare", "uncommon", "common", "special", "bonus"];
+            let rarity = rarity.to_lowercase();
+            let index = order
+                .iter()
+                .position(|known| *known == rarity)
+                .unwrap_or(order.len());
+            let title = if rarity.is_empty() {
+                "Unknown".to_owned()
+            } else {
+                let mut chars = rarity.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            };
+            (index as u32, title)
+        }
+    }
+}
+
 /// The deck as card pictures in columns by mana value, as in MTG Arena's deck builder (the
 /// first choice, his word: decks show their cards), or as a list with quantities and small
 /// pictures. The choice is kept on this device.
@@ -231,6 +334,8 @@ struct Numbers {
     stats: Stats,
     /// Each main-deck entry's mana value, or none for a land.
     values: Vec<Option<u32>>,
+    /// Each main-deck entry's type line, mana cost and rarity, for grouping.
+    kinds: Vec<(String, String, String)>,
     /// Each entry's mana cost by printing, in both sections, for the list.
     costs: HashMap<(String, String), String>,
 }
@@ -261,6 +366,7 @@ impl Editor {
             format,
             numbers: None,
             view: store.setting(DECK_VIEW)?.unwrap_or_default(),
+            group: store.setting(DECK_GROUP)?.unwrap_or_default(),
             list_sort: ListSort::Added,
             wall: false,
             sideboard_zone: None,
@@ -437,6 +543,22 @@ impl Editor {
                 && let Err(error) = store.save_setting(DECK_VIEW, &self.view)
             {
                 self.report(error);
+            }
+            if self.view == DeckView::Cards {
+                ui.add_space(10.0);
+                let before = self.group;
+                egui::ComboBox::from_id_salt("deck-card-group")
+                    .selected_text(format!("Group by: {}", self.group.label()))
+                    .show_ui(ui, |ui| {
+                        for group in CardGroup::ALL {
+                            ui.selectable_value(&mut self.group, group, group.label());
+                        }
+                    });
+                if self.group != before
+                    && let Err(error) = store.save_setting(DECK_GROUP, &self.group)
+                {
+                    self.report(error);
+                }
             }
             if self.view == DeckView::List {
                 ui.add_space(10.0);
@@ -996,6 +1118,7 @@ impl Editor {
         {
             let mut cards = Vec::new();
             let mut values = Vec::new();
+            let mut kinds = Vec::new();
             let mut costs = HashMap::new();
             for entry in &self.deck.section(Zone::Sideboard).entries {
                 let cost = store
@@ -1039,6 +1162,12 @@ impl Editor {
                     .unwrap_or_default();
                 let land = type_line.split_whitespace().any(|word| word == "Land");
                 values.push((!land).then(|| deck_stats::mana_value(&cost)));
+                let rarity = store
+                    .rarity_of(&entry.set_code, &entry.number)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                kinds.push((type_line.clone(), cost.clone(), rarity));
                 costs.insert((entry.set_code.clone(), entry.number.clone()), cost.clone());
                 cards.push(StatCard {
                     cost,
@@ -1050,6 +1179,7 @@ impl Editor {
                 fingerprint,
                 stats: deck_stats::stats(&cards),
                 values,
+                kinds,
                 costs,
             });
         }
@@ -1111,19 +1241,29 @@ impl Editor {
     fn card_view(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
         const WIDTH: f32 = 118.0;
         const STRIP: f32 = 30.0;
-        let values = self.numbers(store).values.clone();
+        let group = self.group;
+        let numbers = self.numbers(store);
+        let values = numbers.values.clone();
+        let kinds = numbers.kinds.clone();
         let entries = self.deck.section(Zone::Main).entries.clone();
         if entries.is_empty() {
             ui.weak("The main deck is empty; drag a card from the catalogue here to add it.");
             self.sideboard_cards(ui, store, images);
             return;
         }
-        // Columns 0 to 6, 7 and more, then lands.
-        let mut columns: Vec<Vec<usize>> = vec![Vec::new(); CURVE_STEPS + 1];
+        // One column per group, in the group's order: by default 0 to 6, 7 and more, then lands.
+        let mut groups: Vec<(u32, String, Vec<usize>)> = Vec::new();
         for (index, value) in values.iter().enumerate() {
-            let column = value.map_or(CURVE_STEPS, |value| (value as usize).min(CURVE_STEPS - 1));
-            columns[column].push(index);
+            let (type_line, cost, rarity) = kinds.get(index).cloned().unwrap_or_default();
+            let (order, title) = group_of(group, *value, &type_line, &cost, &rarity);
+            match groups.iter_mut().find(|(known, _, _)| *known == order) {
+                Some((_, _, members)) => members.push(index),
+                None => groups.push((order, title, vec![index])),
+            }
         }
+        groups.sort_by_key(|(order, _, _)| *order);
+        let titles: Vec<String> = groups.iter().map(|(_, title, _)| title.clone()).collect();
+        let columns: Vec<Vec<usize>> = groups.into_iter().map(|(_, _, members)| members).collect();
         let height = WIDTH * crate::board::CARD_ASPECT;
         let mut edit: Option<(usize, i32)> = None;
         let mut moved = None;
@@ -1147,11 +1287,7 @@ impl Editor {
                                 .iter()
                                 .map(|index| u32::from(entries[*index].quantity))
                                 .sum();
-                            let title = match column {
-                                CURVE_STEPS => format!("Lands · {count}"),
-                                7 => format!("7+ · {count}"),
-                                value => format!("{value} · {count}"),
-                            };
+                            let title = format!("{} · {count}", titles[column]);
                             ui.label(RichText::new(title).small().strong());
                             let stack =
                                 egui::vec2(WIDTH, STRIP * (indices.len() - 1) as f32 + height);
@@ -2949,6 +3085,62 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_group_by_value_type_colour_and_rarity() {
+        let group = |by, value, type_line: &str, cost: &str, rarity: &str| {
+            group_of(by, value, type_line, cost, rarity).1
+        };
+        assert_eq!(
+            group(CardGroup::ManaValue, Some(3), "Creature", "{2}{G}", ""),
+            "3"
+        );
+        assert_eq!(
+            group(CardGroup::ManaValue, Some(9), "Creature", "", ""),
+            "7+"
+        );
+        assert_eq!(group(CardGroup::ManaValue, None, "Land", "", ""), "Lands");
+        assert_eq!(
+            group(
+                CardGroup::Type,
+                Some(1),
+                "Artifact Creature — Golem",
+                "",
+                ""
+            ),
+            "Creatures"
+        );
+        assert_eq!(
+            group(CardGroup::Type, Some(1), "Instant // Sorcery", "", ""),
+            "Instants"
+        );
+        assert_eq!(
+            group(CardGroup::Type, Some(1), "Sorcery", "", ""),
+            "Sorceries"
+        );
+        assert_eq!(
+            group(CardGroup::Colour, Some(2), "Creature", "{1}{R}", ""),
+            "Red"
+        );
+        assert_eq!(
+            group(CardGroup::Colour, Some(2), "Creature", "{W}{U}", ""),
+            "Multicolour"
+        );
+        assert_eq!(
+            group(CardGroup::Colour, Some(2), "Artifact", "{2}", ""),
+            "Colourless"
+        );
+        assert_eq!(group(CardGroup::Colour, None, "Land", "", ""), "Lands");
+        assert_eq!(
+            group(CardGroup::Rarity, Some(2), "Creature", "", "mythic"),
+            "Mythic"
+        );
+        assert!(
+            group_of(CardGroup::Rarity, Some(1), "", "", "mythic").0
+                < group_of(CardGroup::Rarity, Some(1), "", "", "common").0,
+            "mythics first"
+        );
+    }
 
     #[test]
     fn a_test_hand_deals_seven_and_mulligans_the_london_way() {
