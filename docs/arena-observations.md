@@ -88,4 +88,4 @@ playable cards marked.
 | Attack chevrons | A chevron over each attacker toward its defender | Built 2026-11-28 our way: attackers step out of their row toward the defender, beside the red ring and the arrow |
 | Upright tapped cards | Greyed with a tap mark, as an option | Decided 2026-11-28: tapped cards stay sideways |
 | Hand under the edge | The hand as a row of half-shown cards over the table | Decided 2026-11-28: the hand stays whole in the dock |
-| Opponent's hand as backs | A row of backs along their edge, known cards face up | |
+| Opponent's hand as backs | A row of backs along their edge, known cards face up | Built 2026-11-28: backs peek in from the top of each other player's seat; cards you've been shown show their tops |

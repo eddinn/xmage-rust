@@ -904,6 +904,21 @@ fn badge_job(
     painter.galley(rect.min + padding, galley, Color32::WHITE);
 }
 
+/// A plain card back, as for another player's hand: no words, since only its edge shows.
+pub fn paint_card_back(painter: &egui::Painter, rect: Rect) {
+    let corner = rect.width() * 0.06;
+    painter.rect_filled(rect, corner, Color32::from_rgb(74, 50, 32));
+    painter.rect_stroke(
+        rect.shrink(rect.width() * 0.09),
+        corner * 0.7,
+        Stroke::new(
+            (rect.width() * 0.05).max(1.0),
+            Color32::from_rgb(170, 124, 66),
+        ),
+        StrokeKind::Inside,
+    );
+}
+
 fn paint_back(painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(rect, 4.0_f32, Color32::from_rgb(74, 50, 32));
     painter.rect_stroke(

@@ -177,6 +177,8 @@ In the same session's next game, passing from your upkeep showed the drawn Swamp
 
 At about 16:30 the operator asked that the card inspector open only on a right-click, so that a left click on a card XMage doesn't offer can't be taken for playing it. On archvillain, a left click on the computer's Mountain then did nothing and a right-click opened the inspector ("Entered this turn" among its facts). The landing burst was checked with its time stretched to four seconds in a test build: a Forest played from the hand showed the gold ring around it; at 0.8 seconds it is too quick for a screen dump to catch reliably. On turn 8, choosing Centaur Courser as an attacker moved it 10 points out of its row toward the computer's side (measured on the screen dump), ringed red with the arrow to Computer 1, and confirming the attack left it there with **Pass** naming "To blocks".
 
+The computer's hand then showed as a row of card backs peeking in from the top of its seat, five while its seat said "Hand 5". The first try drew them too small to notice; they are now about a third of a battlefield card wide. **Ask to see their hand** in the seat's menu (the computer agrees at once) turned all seven of a later hand face up in that row, showing their tops (two Mountains, two Swamps, a creature and two red spells, told apart by their frames), while the right column listed them as before.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.

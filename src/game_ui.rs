@@ -798,6 +798,90 @@ impl MatchPanel {
         self.view = Some(Arc::new(filled));
     }
 
+    /// Every other player's hand as a row of card backs peeking in from the far edge of their
+    /// seat, as MTG Arena shows the opponent's hand; cards you have been shown (a hand you may
+    /// see) lie face up among them. It takes no clicks and covers only the seat's edge.
+    fn hand_edges(
+        &self,
+        ui: &mut egui::Ui,
+        view: &GameView,
+        player: Option<Uuid>,
+        area: egui::Rect,
+        images: &mut CardImages,
+    ) {
+        let seats: Vec<&GamePlayer> = view
+            .players
+            .iter()
+            .filter(|seat| Some(seat.id) != player)
+            .collect();
+        let count = seats.len() + usize::from(player.is_some());
+        let regions = board::seat_regions(area, count, LAYOUT_GAP);
+        let painter = ui.painter().clone();
+        for (seat, region) in seats.iter().zip(&regions) {
+            let shown: &[GameCard] = self
+                .hands
+                .iter()
+                .find(|hand| hand.label == seat.name)
+                .map_or(&[], |hand| &hand.cards);
+            let total = usize::try_from(seat.hand_count)
+                .unwrap_or(0)
+                .max(shown.len());
+            if total == 0 || seat.left {
+                continue;
+            }
+            // Peeking cards: under a third of each shows below the seat's top edge, beside the
+            // sidebar.
+            let width = (region.height() * 0.32).clamp(36.0, 64.0);
+            let size = egui::vec2(width, width * board::CARD_ASPECT);
+            let room = region.width() - SIDEBAR_WIDTH - 3.0 * board::SEAT_MARGIN;
+            let cards = total.min(12);
+            let step = if cards > 1 {
+                ((room * 0.6 - size.x) / (cards - 1) as f32).min(size.x * 0.78)
+            } else {
+                0.0
+            };
+            let row = size.x + step * (cards - 1) as f32;
+            let left =
+                region.left() + SIDEBAR_WIDTH + 2.0 * board::SEAT_MARGIN + (room - row) / 2.0;
+            let peek = size.y * 0.3;
+            let clip = egui::Rect::from_min_max(
+                region.min,
+                egui::pos2(region.right(), region.top() + peek + 2.0),
+            );
+            let painter = painter.with_clip_rect(clip.intersect(ui.clip_rect()));
+            for index in 0..cards {
+                // A card you know shows its top, where its name is; a back shows its edge.
+                let top = if shown.get(index).is_some() {
+                    region.top()
+                } else {
+                    region.top() + peek - size.y
+                };
+                let rect =
+                    egui::Rect::from_min_size(egui::pos2(left + step * index as f32, top), size);
+                painter.rect_filled(rect.expand(1.0), 4.0_f32, Color32::from_black_alpha(170));
+                match shown.get(index) {
+                    Some(card) => {
+                        let mut child =
+                            ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt((
+                                "hand-edge",
+                                seat.id,
+                                index,
+                            )));
+                        child.set_clip_rect(clip.intersect(ui.clip_rect()));
+                        board::printing_picture(
+                            &child,
+                            rect,
+                            &card.name,
+                            (&card.set, &card.number, card.token),
+                            images,
+                        );
+                    }
+                    None => board::paint_card_back(&painter, rect),
+                }
+            }
+        }
+    }
+
     /// A choice or result the log line tells, kept to show over its player's seat.
     fn announce(&mut self, pieces: &[LogPiece]) {
         let Some(view) = &self.view else {
@@ -1742,6 +1826,7 @@ impl MatchPanel {
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
+        self.hand_edges(ui, view, player, seats_area, images);
         felt.context_menu(|ui| self.table_menu(ui, view, local, enabled, action));
         if enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
