@@ -3,6 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod autopay;
+mod avatars;
 mod board;
 mod card_images;
 mod card_search;

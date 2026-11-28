@@ -374,6 +374,8 @@ pub struct GamePreferences {
     pub graveyard_order: bool,
     /// Your flag, which XMage shows other players beside your name.
     pub flag: crate::flags::Flag,
+    /// Your avatar, which XMage shows the other players on your game seat.
+    pub avatar: u16,
 }
 
 impl Default for GamePreferences {
@@ -400,6 +402,7 @@ impl Default for GamePreferences {
             auto_target_level: 1,
             graveyard_order: false,
             flag: crate::flags::Flag::default(),
+            avatar: crate::avatars::DEFAULT,
         }
     }
 }
@@ -579,6 +582,8 @@ pub struct GamePlayer {
     pub left: bool,
     /// The player's flag code from their user data, as the stock seat shows it.
     pub flag: String,
+    /// The player's avatar number from their user data (see `avatars`).
+    pub avatar: i32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -781,6 +786,12 @@ impl GamePlayer {
                 .ok()
                 .map(|data| field_text(data, "flagName").to_owned())
                 .unwrap_or_default(),
+            avatar: value
+                .field("userData")
+                .ok()
+                .and_then(|data| data.field("avatarId").ok()?.integer().ok())
+                .and_then(|id| i32::try_from(id).ok())
+                .unwrap_or(i32::from(crate::avatars::DEFAULT)),
             human: field_bool(value, "isHuman"),
             life: value.field("life")?.integer()?,
             library_count: value.field("libraryCount")?.integer()?,

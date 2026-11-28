@@ -112,6 +112,7 @@ impl PreferencesScreen {
                 );
                 ui.add_space(4.0);
                 flag_choice(ui, &mut game.flag);
+                avatar_choice(ui, &mut game.avatar);
                 ui.add_space(4.0);
                 game_preferences_form(ui, &mut game);
                 ui.separator();
@@ -582,6 +583,73 @@ fn unbound(bindings: Vec<Binding>, binding: Binding) -> Vec<Binding> {
         .into_iter()
         .filter(|kept| *kept != binding)
         .collect()
+}
+
+/// Your avatar, chosen from the stock client's 23 as on its Avatars tab; XMage shows it to the
+/// other players on your game seat.
+fn avatar_choice(ui: &mut egui::Ui, avatar: &mut u16) {
+    ui.horizontal(|ui| {
+        ui.label("Your avatar");
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
+        crate::avatars::paint(ui, rect, i32::from(*avatar), 6.0);
+        let stroke = if response.hovered() {
+            theme::palette().accent
+        } else {
+            theme::palette().border
+        };
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            egui::Stroke::new(1.5_f32, stroke),
+            egui::StrokeKind::Outside,
+        );
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Choose another");
+        egui::Popup::menu(&response).show(|ui| {
+            ui.label(RichText::new("Choose your avatar").strong());
+            egui::Grid::new("avatar-grid")
+                .spacing([6.0, 6.0])
+                .show(ui, |ui| {
+                    for (index, id) in crate::avatars::CHOICES.enumerate() {
+                        let (tile, pick) =
+                            ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+                        crate::avatars::paint(ui, tile, i32::from(id), 6.0);
+                        // The chosen one ringed, as the stock tab's green border marks it.
+                        let ring = if id == *avatar {
+                            Some(theme::palette().accent)
+                        } else if pick.hovered() {
+                            Some(theme::palette().border)
+                        } else {
+                            None
+                        };
+                        if let Some(ring) = ring {
+                            ui.painter().rect_stroke(
+                                tile,
+                                6.0,
+                                egui::Stroke::new(2.0_f32, ring),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                        if pick
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *avatar = id;
+                            ui.close();
+                        }
+                        if index % 6 == 5 {
+                            ui.end_row();
+                        }
+                    }
+                });
+        });
+        ui.label(
+            RichText::new("Shown to the other players on your game seat.")
+                .small()
+                .color(theme::palette().muted),
+        );
+    });
 }
 
 /// Your flag, chosen from the stock client's list with a field to find one; XMage shows it to

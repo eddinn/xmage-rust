@@ -1048,7 +1048,7 @@ pub fn guest_preferences(preferences: GamePreferences) -> Out<'static> {
                 "autoTargetLevel",
                 Int(i32::from(preferences.auto_target_level.min(2))),
             ),
-            ("avatarId", Int(0)),
+            ("avatarId", Int(i32::from(preferences.avatar))),
             ("confirmEmptyManaPool", Bool(preferences.confirm_mana_loss)),
             ("constructedRating", Int(0)),
             ("generalRating", Int(0)),

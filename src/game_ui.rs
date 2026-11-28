@@ -3116,33 +3116,39 @@ impl BoardInteraction<'_> {
         };
         let identity = ui
             .horizontal(|ui| {
-                // An avatar disc with the player's initial, ringed for the turn or priority.
+                // The player's avatar in a disc, as MTG Arena shows portraits, ringed for the
+                // turn or priority; their initial when the picture can't be drawn.
                 let (disc, _) =
                     ui.allocate_exact_size(egui::vec2(avatar, avatar), egui::Sense::hover());
-                let painter = ui.painter();
                 let radius = avatar * 0.45;
                 if seat.active || seat.priority {
-                    painter.circle_filled(
+                    ui.painter().circle_filled(
                         disc.center(),
                         avatar / 2.0 + 1.0,
                         ring.gamma_multiply(0.16),
                     );
                 }
-                painter.circle_filled(disc.center(), radius, theme::RAISED);
-                painter.circle_stroke(disc.center(), radius, egui::Stroke::new(2.0_f32, ring));
-                let initial: String = seat
-                    .name
-                    .chars()
-                    .take(1)
-                    .flat_map(char::to_uppercase)
-                    .collect();
-                painter.text(
-                    disc.center(),
-                    egui::Align2::CENTER_CENTER,
-                    initial,
-                    egui::FontId::proportional(avatar * 0.42),
-                    theme::TEXT,
-                );
+                let portrait =
+                    egui::Rect::from_center_size(disc.center(), egui::Vec2::splat(radius * 2.0));
+                if !crate::avatars::paint(ui, portrait, seat.avatar, radius) {
+                    let painter = ui.painter();
+                    painter.circle_filled(disc.center(), radius, theme::RAISED);
+                    let initial: String = seat
+                        .name
+                        .chars()
+                        .take(1)
+                        .flat_map(char::to_uppercase)
+                        .collect();
+                    painter.text(
+                        disc.center(),
+                        egui::Align2::CENTER_CENTER,
+                        initial,
+                        egui::FontId::proportional(avatar * 0.42),
+                        theme::TEXT,
+                    );
+                }
+                ui.painter()
+                    .circle_stroke(disc.center(), radius, egui::Stroke::new(2.0_f32, ring));
                 if compact {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.life_total(ui, seat, egui::vec2(46.0, 30.0), 24.0);
