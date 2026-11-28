@@ -1076,7 +1076,7 @@ impl Editor {
         let entries = self.deck.section(Zone::Main).entries.clone();
         if entries.is_empty() {
             ui.weak("The main deck is empty; drag a card from the catalogue here to add it.");
-            self.sideboard_cards(ui, images);
+            self.sideboard_cards(ui, store, images);
             return;
         }
         // Columns 0 to 6, 7 and more, then lands.
@@ -1132,7 +1132,12 @@ impl Editor {
                                 if response.hovered() {
                                     hovered = Some(rects.len());
                                 }
-                                response.context_menu(|ui| {
+                                // Hover shows the card whole with its text; a click, left or
+                                // right, opens its menu.
+                                let response = response.on_hover_ui(|ui| {
+                                    entry_preview(ui, &entries[*index], store, images)
+                                });
+                                card_menu(&response).show(|ui| {
                                     let entry = &entries[*index];
                                     ui.label(RichText::new(&entry.name).strong());
                                     if ui.button("Add a copy").clicked() {
@@ -1207,12 +1212,12 @@ impl Editor {
                 Err(error) => self.report(error),
             }
         }
-        self.sideboard_cards(ui, images);
+        self.sideboard_cards(ui, store, images);
     }
 
     /// The sideboard as card pictures in a row, each with its copies, as MTG Arena shows it
     /// beside the deck; a right-click moves a copy to the main deck or removes one.
-    fn sideboard_cards(&mut self, ui: &mut egui::Ui, images: &mut CardImages) {
+    fn sideboard_cards(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
         const WIDTH: f32 = 96.0;
         let entries = self.deck.section(Zone::Sideboard).entries.clone();
         ui.add_space(10.0);
@@ -1236,7 +1241,8 @@ impl Editor {
                     egui::Sense::click(),
                 );
                 deck_card(ui, rect, entry, images);
-                response.on_hover_text(&entry.name).context_menu(|ui| {
+                let response = response.on_hover_ui(|ui| entry_preview(ui, entry, store, images));
+                card_menu(&response).show(|ui| {
                     ui.label(RichText::new(&entry.name).strong());
                     if ui.button("Move a copy to the main deck").clicked() {
                         moved = Some(index);
@@ -1376,6 +1382,7 @@ impl Editor {
                 return;
             }
             let mut edit = None;
+            let mut moved = None;
             // The entries in the chosen order; edits still address each entry by its place.
             let mut order: Vec<usize> = (0..section.entries.len()).collect();
             let cost = |index: usize| {
@@ -1428,7 +1435,7 @@ impl Editor {
                         const THUMB: f32 = 46.0;
                         let (thumb, response) = ui.allocate_exact_size(
                             egui::vec2(THUMB, THUMB * crate::board::CARD_ASPECT),
-                            egui::Sense::hover(),
+                            egui::Sense::click(),
                         );
                         crate::board::printing_picture(
                             ui,
@@ -1437,7 +1444,32 @@ impl Editor {
                             (&entry.set_code, &entry.number, false),
                             images,
                         );
-                        response.on_hover_ui(|ui| entry_preview(ui, entry, store, images));
+                        // As in the card view: hover shows the card, a click opens its menu.
+                        let response =
+                            response.on_hover_ui(|ui| entry_preview(ui, entry, store, images));
+                        card_menu(&response).show(|ui| {
+                            ui.label(RichText::new(&entry.name).strong());
+                            if ui.button("Add a copy").clicked() {
+                                edit = Some((index, entry.quantity.saturating_add(1)));
+                                ui.close();
+                            }
+                            if ui.button("Remove a copy").clicked() {
+                                edit = Some((index, entry.quantity - 1));
+                                ui.close();
+                            }
+                            let other = match zone {
+                                Zone::Main => "Move a copy to the sideboard",
+                                Zone::Sideboard => "Move a copy to the main deck",
+                            };
+                            if ui.button(other).clicked() {
+                                moved = Some(index);
+                                ui.close();
+                            }
+                            if ui.button("Remove every copy").clicked() {
+                                edit = Some((index, 0));
+                                ui.close();
+                            }
+                        });
                         ui.vertical(|ui| {
                             let name = RichText::new(&entry.name).strong();
                             // The name with its cost beside it, as MTG Arena's deck list shows them.
@@ -1497,6 +1529,15 @@ impl Editor {
                 self.deck.section_mut(zone).set_quantity(index, quantity);
                 self.dirty = true;
                 self.notice = None;
+            }
+            if let Some(index) = moved {
+                match self.deck.move_copy(zone, index) {
+                    Ok(()) => {
+                        self.dirty = true;
+                        self.notice = None;
+                    }
+                    Err(error) => self.report(error),
+                }
             }
         });
     }
@@ -2517,6 +2558,19 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
                 }
             });
         });
+}
+
+/// A deck card's menu, opened by a click as well as a right-click, as decks show their cards
+/// and what can be done with them.
+fn card_menu(response: &egui::Response) -> egui::Popup<'_> {
+    let open = if response.secondary_clicked() {
+        Some(egui::SetOpenCommand::Bool(true))
+    } else if response.clicked() {
+        Some(egui::SetOpenCommand::Toggle)
+    } else {
+        None
+    };
+    egui::Popup::menu(response).open_memory(open)
 }
 
 /// The colours as mana symbols, in a row `slots` symbols wide, so names beside a list of them
