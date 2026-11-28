@@ -616,6 +616,7 @@ impl Viewer {
             next_pictures: self.store.next_picture_folder().ok().flatten(),
             next_catalogue,
             busy: false,
+            notice: None,
             stock: self
                 .store
                 .setting::<String>(crate::stock_pictures::SETTING)?
@@ -1014,6 +1015,11 @@ impl Viewer {
                             .frame(false),
                         );
                         if tab.clicked() {
+                            // Preferences shows the notices of its own changes (Folders), not
+                            // an older one from the catalogue.
+                            if screen == Screen::Preferences && !selected {
+                                self.notice = None;
+                            }
                             self.screen = screen;
                         }
                         if selected {
@@ -1980,6 +1986,7 @@ impl eframe::App for Viewer {
                                     update_check: self.update_check,
                                     picture_cache_size: self.picture_cache_size,
                                     folders: self.folders_now.clone().map(|mut now| {
+                                        now.notice.clone_from(&self.notice);
                                         now.busy = self
                                             .job
                                             .as_ref()

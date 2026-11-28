@@ -24,6 +24,8 @@ pub struct FoldersNow {
     pub busy: bool,
     /// The stock XMage client's picture folder in use, read only.
     pub stock: Option<PathBuf>,
+    /// What the last change did, or why it couldn't.
+    pub notice: Option<(String, egui::Color32)>,
 }
 
 /// What a folder row's Choose folder… is for.
@@ -56,6 +58,10 @@ pub fn show(
         ui.spinner();
         return None;
     };
+    if let Some((notice, colour)) = &now.notice {
+        ui.colored_label(*colour, notice);
+        ui.add_space(6.0);
+    }
     let idle = state.picking.is_none() && state.asking.is_none() && !now.busy;
     let mut rows: Vec<(Target, &str, PathBuf)> = vec![(
         Target::Catalogue,
