@@ -22,6 +22,7 @@ pub enum Change {
     DraftLog(bool),
     AutoTap(bool),
     SmartStops(bool),
+    TurnRecap(bool),
     /// The chat filter's level.
     Profanity(crate::profanity::Level),
     PictureSource(PictureSource),
@@ -40,6 +41,7 @@ pub struct Current<'a> {
     pub draft_log: bool,
     pub auto_tap: bool,
     pub smart_stops: bool,
+    pub turn_recap: bool,
     pub profanity: crate::profanity::Level,
     pub picture_source: &'a PictureSource,
     pub picture_language: &'a str,
@@ -142,6 +144,16 @@ impl PreferencesScreen {
                      passes by itself. Full control (Ctrl+Shift) and holding priority still \
                      stop everywhere.",
                 );
+                let mut turn_recap = current.turn_recap;
+                ui.checkbox(
+                    &mut turn_recap,
+                    "Tell me what happened since my last turn when my turn starts",
+                )
+                .on_hover_text(
+                    "A card at the top right of the table names what the other players played, \
+                     attacked with and lost, and how life totals moved; what they played glows \
+                     gold for a moment. Turn it off to keep the table clear.",
+                );
                 let mut draft_log = current.draft_log;
                 ui.checkbox(
                     &mut draft_log,
@@ -181,6 +193,8 @@ impl PreferencesScreen {
                     Some(Change::AutoTap(auto_tap))
                 } else if smart_stops != current.smart_stops {
                     Some(Change::SmartStops(smart_stops))
+                } else if turn_recap != current.turn_recap {
+                    Some(Change::TurnRecap(turn_recap))
                 } else if profanity != current.profanity {
                     Some(Change::Profanity(profanity))
                 } else if draft_log != current.draft_log {

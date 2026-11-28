@@ -528,7 +528,7 @@ impl Amount {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameView {
     pub player: Option<Uuid>,
@@ -551,7 +551,7 @@ pub struct GameView {
     pub shown_hands: Vec<CardZone>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GamePlayer {
     pub id: Uuid,
@@ -610,6 +610,9 @@ pub struct GameCard {
     pub rules: String,
     /// A permanent's rules as printed, to tell which abilities it gained.
     pub original_rules: Option<String>,
+    /// A permanent's power and toughness as printed ("2/2"), when XMage sends the printed card
+    /// and it is the same card; none for another face, a copy or a hidden card.
+    pub original_stats: Option<String>,
     pub tapped: bool,
     pub summoning_sickness: bool,
     pub stats: String,
@@ -638,14 +641,14 @@ impl GameCard {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CardZone {
     pub label: String,
     pub cards: Vec<GameCard>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CombatGroup {
     /// The attacked player, planeswalker or battle.
@@ -1105,6 +1108,19 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         .ok()
         .filter(|original| !hidden && !matches!(original, Value::Null))
         .map(|original| rules_text(&text_list(original, "rules", "\n"), this));
+    // Only the same card's printed values compare: a transformed face or a copy has its own.
+    let original_stats = card
+        .field("original")
+        .ok()
+        .filter(|original| !hidden && !matches!(original, Value::Null))
+        .filter(|original| field_text(original, "name") == field_text(card, "name"))
+        .and_then(|original| {
+            let (power, toughness) = (
+                field_text(original, "power"),
+                field_text(original, "toughness"),
+            );
+            (!power.is_empty() && !toughness.is_empty()).then(|| format!("{power}/{toughness}"))
+        });
     GameCard {
         id,
         name,
@@ -1128,6 +1144,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         types,
         rules,
         original_rules,
+        original_stats,
         tapped: field_bool(card, "tapped"),
         summoning_sickness: field_bool(card, "summoningSickness"),
         stats,

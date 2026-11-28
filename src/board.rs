@@ -262,26 +262,17 @@ impl CardDraw<'_> {
         }
         // After the pointer rests on a card a moment, its picture shows enlarged beside its
         // text, as MTG Arena's hover does and the stock client's Alt+E and mouse wheel do.
-        let picture = texture.filter(|_| !card.face_down);
-        let response = response.on_hover_ui(|ui| match &picture {
-            Some(texture) => {
-                ui.horizontal_top(|ui| {
-                    let size = vec2(ENLARGED_WIDTH, ENLARGED_WIDTH * CARD_ASPECT);
-                    ui.add(
-                        egui::Image::new((texture.id(), size))
-                            .corner_radius(ENLARGED_WIDTH * 0.045),
-                    );
-                    ui.vertical(|ui| {
-                        ui.set_max_width(280.0);
-                        card_text(ui, card);
-                    });
-                });
+        if hovered {
+            let delay = ui.style().interaction.tooltip_delay;
+            let still = ui.input(|input| input.pointer.time_since_last_movement());
+            if still >= delay {
+                let picture = texture.as_ref().filter(|_| !card.face_down);
+                show_preview(ui.ctx(), id, rect, card, picture);
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f32(delay - still));
             }
-            None => {
-                ui.set_max_width(300.0);
-                card_text(ui, card);
-            }
-        });
+        }
         (chosen, response)
     }
 
@@ -555,11 +546,34 @@ fn paint_card(
         );
     }
     if let Some((text, fill)) = stats_badge(&card.stats) {
-        badge(
+        // Power and toughness above the printed card's are green and below it red, as XMage
+        // Nexus marks them; the printed values show on hover.
+        let job = match (stat_changes(card), text.split_once('/')) {
+            (Some((power, toughness)), Some((now_power, now_toughness))) => {
+                let mut job = LayoutJob::default();
+                for (part, change) in [
+                    (now_power, Some(power)),
+                    ("/", None),
+                    (now_toughness, Some(toughness)),
+                ] {
+                    job.append(
+                        part,
+                        0.0,
+                        egui::TextFormat::simple(
+                            FontId::proportional(font),
+                            change.map_or(Color32::WHITE, stat_colour),
+                        ),
+                    );
+                }
+                job
+            }
+            _ => LayoutJob::simple_singleline(text, FontId::proportional(font), Color32::WHITE),
+        };
+        badge_job(
             painter,
             point(0.85, 0.885),
             Align2::CENTER_CENTER,
-            &text,
+            job,
             fill,
             font,
         );
@@ -733,6 +747,80 @@ fn stats_badge(stats: &str) -> Option<(String, Color32)> {
     }
 }
 
+/// A card enlarged beside its text while the pointer rests on it. It takes no clicks: egui's
+/// own hover pop-ups sense the pointer, and a click that arrives with the move onto a button
+/// (as from a quick hand) landed on the pop-up still drawn there and was lost.
+fn show_preview(
+    context: &egui::Context,
+    id: egui::Id,
+    card_rect: Rect,
+    card: &GameCard,
+    picture: Option<&TextureHandle>,
+) {
+    let width = if picture.is_some() {
+        ENLARGED_WIDTH + 300.0
+    } else {
+        320.0
+    };
+    let screen = context.content_rect();
+    let beside = card_rect.right() + 10.0;
+    let x = if beside + width <= screen.right() {
+        beside
+    } else {
+        (card_rect.left() - 10.0 - width).max(screen.left())
+    };
+    egui::Area::new(id.with("preview"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(pos2(x, card_rect.top()))
+        .constrain(true)
+        .show(context, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| match picture {
+                Some(texture) => {
+                    ui.horizontal_top(|ui| {
+                        let size = vec2(ENLARGED_WIDTH, ENLARGED_WIDTH * CARD_ASPECT);
+                        ui.add(
+                            egui::Image::new((texture.id(), size))
+                                .corner_radius(ENLARGED_WIDTH * 0.045),
+                        );
+                        ui.vertical(|ui| {
+                            ui.set_max_width(280.0);
+                            card_text(ui, card);
+                        });
+                    });
+                }
+                None => {
+                    ui.set_max_width(300.0);
+                    card_text(ui, card);
+                }
+            });
+        });
+}
+
+/// How a permanent's power and toughness compare with the printed card's, each Greater, Less
+/// or Equal; none when either isn't a plain number (such as */*) or nothing printed came.
+pub fn stat_changes(card: &GameCard) -> Option<(std::cmp::Ordering, std::cmp::Ordering)> {
+    let numbers = |stats: &str| {
+        let (power, toughness) = stats.split_once('/')?;
+        Some((
+            power.trim().parse::<i64>().ok()?,
+            toughness.trim().parse::<i64>().ok()?,
+        ))
+    };
+    let now = numbers(&card.stats)?;
+    let printed = numbers(card.original_stats.as_deref()?)?;
+    Some((now.0.cmp(&printed.0), now.1.cmp(&printed.1)))
+}
+
+/// Green above the printed value, red below it, white the same.
+fn stat_colour(change: std::cmp::Ordering) -> Color32 {
+    match change {
+        std::cmp::Ordering::Greater => Color32::from_rgb(120, 230, 140),
+        std::cmp::Ordering::Less => Color32::from_rgb(255, 125, 115),
+        std::cmp::Ordering::Equal => Color32::WHITE,
+    }
+}
+
 fn badge(
     painter: &egui::Painter,
     anchor: Pos2,
@@ -741,8 +829,25 @@ fn badge(
     fill: Color32,
     size: f32,
 ) {
-    let galley =
-        painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE);
+    badge_job(
+        painter,
+        anchor,
+        align,
+        LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), Color32::WHITE),
+        fill,
+        size,
+    );
+}
+
+fn badge_job(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    align: Align2,
+    job: LayoutJob,
+    fill: Color32,
+    size: f32,
+) {
+    let galley = painter.layout_job(job);
     let padding = Vec2::new(size * 0.35, size * 0.12);
     let rect = align.anchor_size(anchor, galley.size() + padding * 2.0);
     painter.rect_filled(rect, size * 0.3, fill);
@@ -1011,7 +1116,14 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
         facts.push(format!("{} #{}", card.set, card.number));
     }
     if !card.stats.is_empty() {
-        facts.push(card.stats.clone());
+        match (stat_changes(card), &card.original_stats) {
+            (Some(changes), Some(printed))
+                if changes != (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) =>
+            {
+                facts.push(format!("{} (printed {printed})", card.stats));
+            }
+            _ => facts.push(card.stats.clone()),
+        }
     }
     if card.tapped {
         facts.push("Tapped".into());
@@ -1368,6 +1480,41 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_and_toughness_compare_with_the_printed_card() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let card = |stats: &str, printed: Option<&str>| GameCard {
+            stats: stats.into(),
+            original_stats: printed.map(str::to_owned),
+            ..GameCard::default()
+        };
+        assert_eq!(
+            stat_changes(&card("3/3", Some("2/2"))),
+            Some((Greater, Greater))
+        );
+        assert_eq!(
+            stat_changes(&card("1/4", Some("2/2"))),
+            Some((Less, Greater))
+        );
+        assert_eq!(
+            stat_changes(&card("2/2", Some("2/2"))),
+            Some((Equal, Equal))
+        );
+        assert_eq!(
+            stat_changes(&card("4/4", Some("*/*"))),
+            None,
+            "not a number"
+        );
+        assert_eq!(
+            stat_changes(&card("2/2", None)),
+            None,
+            "nothing printed came"
+        );
+        assert_eq!(stat_changes(&card("3 loyalty", Some("3/3"))), None);
+        assert_eq!(stat_colour(Greater), Color32::from_rgb(120, 230, 140));
+        assert_eq!(stat_colour(Equal), Color32::WHITE);
+    }
 
     #[test]
     fn the_stack_pile_keeps_its_top_card_readable() {

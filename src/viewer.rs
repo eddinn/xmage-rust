@@ -252,6 +252,7 @@ impl Viewer {
             Change::Keymap(keymap) => self.lobby.set_keymap(&self.store, keymap),
             Change::AutoTap(on) => self.lobby.set_auto_tap(&self.store, on),
             Change::SmartStops(on) => self.lobby.set_smart_stops(&self.store, on),
+            Change::TurnRecap(on) => self.lobby.set_turn_recap(&self.store, on),
             Change::Profanity(level) => self.lobby.set_profanity(&self.store, level),
             Change::PictureSource(source) => {
                 self.images.set_source(source.clone());
@@ -1434,6 +1435,7 @@ impl eframe::App for Viewer {
                                     draft_log: self.draft_log,
                                     auto_tap: self.lobby.auto_tap(),
                                     smart_stops: self.lobby.smart_stops(),
+                                    turn_recap: self.lobby.turn_recap(),
                                     profanity: self.lobby.profanity(),
                                     picture_source: &self.picture_source,
                                     catalogue_address: &self.catalogue_address,

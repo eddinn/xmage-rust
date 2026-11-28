@@ -777,7 +777,7 @@ pub struct Printing {
     pub token: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Face {
     pub name: String,
     pub type_line: String,
@@ -1206,6 +1206,30 @@ pub struct DeckSummary {
 }
 
 impl Store {
+    /// A printing with the faces given, for tests elsewhere in the client.
+    #[cfg(test)]
+    pub fn insert_test_printing(
+        &self,
+        id: &str,
+        name: &str,
+        set: &str,
+        number: &str,
+        faces: &[Face],
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text, faces)
+             VALUES (?, ?, ?, 'Fixture', ?, 0, '', ?)",
+            params![
+                id,
+                name,
+                set.to_ascii_lowercase(),
+                number,
+                serde_json::to_string(faces)?
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn open(directory: &Path) -> Result<Self> {
         fs::create_dir_all(directory).with_context(|| {
             format!("opening local catalogue directory {}", directory.display())

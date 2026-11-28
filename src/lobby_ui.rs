@@ -74,6 +74,9 @@ pub struct Lobby {
     profanity: crate::profanity::Level,
     /// Passing by yourself when nothing can be played (setting "smart-stops").
     smart_stops: bool,
+    /// The recap of the other players' turns when yours starts (setting "turn-recap", on
+    /// unless turned off).
+    turn_recap: bool,
     /// The deck Play vs computer uses, by id (setting "play-deck"); none for the deck open in
     /// Decks.
     play_deck: Option<String>,
@@ -673,6 +676,7 @@ pub const KEYMAP: &str = "keymap";
 const AUTO_TAP: &str = "auto-tap";
 /// The setting key of passing by yourself when nothing can be played.
 const SMART_STOPS: &str = "smart-stops";
+const TURN_RECAP: &str = "turn-recap";
 /// The setting key of the chat filter's level.
 const PROFANITY: &str = "profanity-filter";
 /// The setting key of the deck Play vs computer uses.
@@ -753,6 +757,7 @@ impl Lobby {
             keymap: store.setting(KEYMAP)?.unwrap_or_default(),
             auto_tap: store.setting(AUTO_TAP)?.unwrap_or(false),
             smart_stops: store.setting(SMART_STOPS)?.unwrap_or(false),
+            turn_recap: store.setting(TURN_RECAP)?.unwrap_or(true),
             profanity: {
                 let level = store.setting(PROFANITY)?.unwrap_or_default();
                 crate::profanity::configure(level);
@@ -841,6 +846,16 @@ impl Lobby {
     pub fn set_smart_stops(&mut self, store: &Store, on: bool) -> Result<()> {
         store.save_setting(SMART_STOPS, &on)?;
         self.smart_stops = on;
+        Ok(())
+    }
+
+    pub fn turn_recap(&self) -> bool {
+        self.turn_recap
+    }
+
+    pub fn set_turn_recap(&mut self, store: &Store, on: bool) -> Result<()> {
+        store.save_setting(TURN_RECAP, &on)?;
+        self.turn_recap = on;
         Ok(())
     }
 
@@ -1777,6 +1792,7 @@ impl Lobby {
                     keymap: &self.keymap,
                     auto_tap: self.auto_tap,
                     smart_stops: self.smart_stops,
+                    turn_recap: self.turn_recap,
                 },
                 store,
                 images,

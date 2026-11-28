@@ -180,6 +180,12 @@ pub struct MatchPanel {
     /// answered, so each is answered once.
     smart_stops: bool,
     smart_passed: Option<i64>,
+    /// Whether your turn starts with a recap of the others' turns (a setting).
+    turn_recap: bool,
+    /// Printed power and toughness from the catalogue by set, number and name, for the
+    /// permanents XMage sends no printed card for, and the view they were last filled in.
+    printed_stats: HashMap<(String, String, String), Option<String>>,
+    stats_view: Option<i64>,
     /// The table's deck format, for your record.
     format: String,
     /// The game in numbers, counted when the result arrives.
@@ -213,6 +219,8 @@ pub struct MatchSession<'a> {
     pub auto_tap: bool,
     /// Pass by yourself at a stop where nothing can be played, as MTG Arena does.
     pub smart_stops: bool,
+    /// Start your turn with a recap of the other players' turns.
+    pub turn_recap: bool,
 }
 
 /// A player action that turns a mode on or off.
@@ -366,6 +374,9 @@ impl MatchPanel {
             library_types: None,
             smart_stops: false,
             smart_passed: None,
+            turn_recap: true,
+            printed_stats: HashMap::new(),
+            stats_view: None,
             format: String::new(),
             stats: None,
         }
@@ -702,6 +713,59 @@ impl MatchPanel {
         })
     }
 
+    /// XMage sends a permanent's printed card only to its controller (and for tokens), so other
+    /// players' creatures get their printed power and toughness from the catalogue, by the
+    /// printing's face of the same name: a copy of another card has no such face and stays
+    /// untinted. Once for each view that arrives.
+    fn fill_printed_stats(&mut self, store: &Store) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        if self.stats_view == self.view_id {
+            return;
+        }
+        self.stats_view = self.view_id;
+        let wanted = |card: &GameCard| {
+            card.original_stats.is_none()
+                && !card.face_down
+                && !card.token
+                && !card.set.is_empty()
+                && card.stats.contains('/')
+        };
+        if !view
+            .players
+            .iter()
+            .flat_map(|player| &player.battlefield)
+            .any(wanted)
+        {
+            return;
+        }
+        let mut filled = (**view).clone();
+        for card in filled
+            .players
+            .iter_mut()
+            .flat_map(|player| player.battlefield.iter_mut())
+            .filter(|card| wanted(card))
+        {
+            let key = (card.set.clone(), card.number.clone(), card.name.clone());
+            let printed = self
+                .printed_stats
+                .entry(key)
+                .or_insert_with(|| {
+                    let (_, faces) = store
+                        .card_by_printing(&card.set, &card.number)
+                        .ok()
+                        .flatten()?;
+                    let face = faces.iter().find(|face| face.name == card.name)?;
+                    let stats = face.stats.replace(' ', "");
+                    stats.contains('/').then_some(stats)
+                })
+                .clone();
+            card.original_stats = printed;
+        }
+        self.view = Some(Arc::new(filled));
+    }
+
     /// A choice or result the log line tells, kept to show over its player's seat.
     fn announce(&mut self, pieces: &[LogPiece]) {
         let Some(view) = &self.view else {
@@ -797,9 +861,15 @@ impl MatchPanel {
             keymap,
             auto_tap,
             smart_stops,
+            turn_recap,
         } = session;
         self.auto_tap = auto_tap;
         self.smart_stops = smart_stops;
+        // Turned off mid-game, the recap showing goes too.
+        if !turn_recap {
+            self.recap = None;
+        }
+        self.turn_recap = turn_recap;
         self.preferences = preferences;
         self.full_control = full_control;
         if self.keymap != *keymap {
@@ -809,6 +879,7 @@ impl MatchPanel {
         let mut action = None;
         self.modes
             .get_or_insert_with(|| PlayModes::from_preferences(&preferences));
+        self.fill_printed_stats(store);
         if let Some(view) = self.view.clone() {
             self.resolve_hands(&view, store);
             if self.deck_terms.is_none()
@@ -968,6 +1039,7 @@ impl MatchPanel {
                 .map(|step| Arc::clone(&step.view))
                 .collect();
             self.recap = crate::recap::recap(base, view, &between, me)
+                .filter(|_| self.turn_recap)
                 .map(|recap| (recap, std::time::Instant::now()));
         }
         if mine {
@@ -2721,6 +2793,8 @@ impl MatchPanel {
         };
         let texture = images.texture(card);
         let mut open = true;
+        // Inside the table, sized to fit it, so it never covers your dock and its answers.
+        let picture = ((area.height() - 110.0) / board::CARD_ASPECT).clamp(150.0, 320.0);
         egui::Window::new(RichText::new(&card.name).strong())
             .id(egui::Id::new("card-inspector"))
             .open(&mut open)
@@ -2728,15 +2802,16 @@ impl MatchPanel {
             .resizable(false)
             .default_pos(area.center())
             .pivot(egui::Align2::CENTER_CENTER)
+            .constrain_to(area)
             .show(context, |ui| {
                 ui.horizontal_top(|ui| {
                     if let Some(texture) = &texture {
                         ui.add(
                             egui::Image::new((
                                 texture.id(),
-                                egui::vec2(320.0, (320.0 * board::CARD_ASPECT).round()),
+                                egui::vec2(picture, (picture * board::CARD_ASPECT).round()),
                             ))
-                            .corner_radius(320.0 * board::CORNER_RADIUS),
+                            .corner_radius(picture * board::CORNER_RADIUS),
                         );
                     }
                     ui.vertical(|ui| {
@@ -5759,6 +5834,15 @@ mod tests {
             Some(vec!["You lost 3 life (17 now)".to_owned()]),
             "your turn starts with what happened"
         );
+        // With the recap turned off, the next turn starts without one.
+        panel.recap = None;
+        panel.turn_recap = false;
+        let theirs = view(4, 2, "Computer 1", 17);
+        panel.recording.record_view(&theirs);
+        panel.follow_turns(&theirs);
+        let back = view(5, 1, "You", 14);
+        panel.follow_turns(&back);
+        assert!(panel.recap.is_none(), "the recap is a setting");
     }
 
     #[test]
@@ -6023,6 +6107,63 @@ mod phase_strip_tests {
         assert_eq!(to(&three, &stops).as_deref(), Some("To Computer 2's turn"));
         three.players[2].left = true;
         assert_eq!(to(&three, &stops).as_deref(), Some("To your turn"));
+    }
+
+    #[test]
+    fn other_players_creatures_get_their_printed_stats_from_the_catalogue() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let face = crate::catalogue::Face {
+            name: "Typhoid Rats".into(),
+            stats: "1 / 1".into(),
+            ..Default::default()
+        };
+        store.insert_test_printing("rats", "Typhoid Rats", "M15", "118", &[face])?;
+        let mut panel = MatchPanel::new(
+            StartedGame {
+                table: Uuid::nil(),
+                parent_table: None,
+                game: Uuid::from_u128(9),
+                player: Some(Uuid::from_u128(1)),
+            },
+            "Duel".into(),
+            false,
+        );
+        let card = |id: u128, name: &str, stats: &str| GameCard {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            set: "M15".into(),
+            number: "118".into(),
+            stats: stats.into(),
+            ..GameCard::default()
+        };
+        // Grown Typhoid Rats, and a copy of another creature made from that printing.
+        let battlefield = vec![
+            card(10, "Typhoid Rats", "4/4"),
+            card(11, "Grizzly Bears", "2/2"),
+        ];
+        panel.view = Some(Arc::new(GameView {
+            players: vec![GamePlayer {
+                id: Uuid::from_u128(2),
+                battlefield,
+                ..GamePlayer::default()
+            }],
+            ..GameView::default()
+        }));
+        panel.view_id = Some(1);
+        panel.fill_printed_stats(&store);
+        let view = panel.view.clone().expect("a view");
+        let rats = &view.players[0].battlefield[0];
+        assert_eq!(rats.original_stats.as_deref(), Some("1/1"));
+        assert_eq!(
+            board::stat_changes(rats),
+            Some((std::cmp::Ordering::Greater, std::cmp::Ordering::Greater))
+        );
+        assert_eq!(
+            view.players[0].battlefield[1].original_stats, None,
+            "a copy"
+        );
+        Ok(())
     }
 
     #[test]
