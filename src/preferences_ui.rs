@@ -650,23 +650,33 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             ui.end_row();
 
             ui.label("Animations");
+            // Each option explains itself: a tooltip on the row never showed, as the options
+            // cover it.
             ui.horizontal_wrapped(|ui| {
-                for level in crate::effects::Effects::ALL {
-                    ui.selectable_value(&mut appearance.effects, level, level.label());
+                use crate::effects::Effects;
+                for level in Effects::ALL {
+                    let explanation = match level {
+                        Effects::System => format!(
+                            "Full, or Fades only while your system is set to reduce motion. \
+                             Your system {} now.",
+                            if Effects::System.resolved() == Effects::Full {
+                                "doesn't ask for reduced motion"
+                            } else {
+                                "asks for reduced motion, so the table fades only"
+                            }
+                        ),
+                        Effects::Full => "Cards glide, permanents flash as they land, numbers \
+                                          float up, banners slide in."
+                            .to_owned(),
+                        Effects::FadesOnly => "Things fade in and out where they are; nothing \
+                                               glides, turns, lifts or slides."
+                            .to_owned(),
+                        Effects::Off => "Every change shows at once, without effects.".to_owned(),
+                    };
+                    ui.selectable_value(&mut appearance.effects, level, level.label())
+                        .on_hover_text(explanation);
                 }
-            })
-            .response
-            .on_hover_text(format!(
-                "Follow the system: Full, or Fades only while your system is set to reduce \
-                 motion (it is {} now). Full: cards glide, permanents flash as they land, \
-                 numbers float up, banners slide in. Fades only: things fade in and out where \
-                 they are, nothing moves. Off: every change shows at once, without effects.",
-                if crate::effects::Effects::System.resolved() == crate::effects::Effects::Full {
-                    "not"
-                } else {
-                    "set to"
-                }
-            ));
+            });
             ui.end_row();
 
             ui.label("Animation speed");
