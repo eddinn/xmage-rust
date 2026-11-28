@@ -2952,14 +2952,22 @@ impl Store {
                 (true, kept) => kept == Some(true),
                 (false, _) => {
                     english_kept
-                        || (stock
-                            && crate::stock_pictures::has(
-                                &set,
-                                &row.get::<_, String>(2)?,
-                                &name,
-                                token,
-                                0,
-                            ))
+                        || (stock && {
+                            // The index numbers a token of the token list by its image number,
+                            // as the stock client names its file; a card by collector number.
+                            let number: String = row.get(2)?;
+                            if token {
+                                crate::stock_pictures::has(
+                                    &set,
+                                    "",
+                                    &name,
+                                    true,
+                                    number.parse().unwrap_or(0),
+                                )
+                            } else {
+                                crate::stock_pictures::has(&set, &number, &name, false, 0)
+                            }
+                        })
                 }
             };
             if kept && !redownload {
