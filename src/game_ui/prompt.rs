@@ -86,6 +86,11 @@ impl Prompt {
         }
     }
 
+    /// The question as shown: without XMage's object tags ("Consider [de0]").
+    pub(super) fn shown_message(&self) -> String {
+        crate::announce::without_object_tags(self.message())
+    }
+
     pub(super) fn confirm_key(&self) -> Option<Answer> {
         match &self.kind {
             GamePrompt::Select { .. } => Some(Answer::Boolean(false)),

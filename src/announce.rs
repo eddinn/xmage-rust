@@ -59,8 +59,8 @@ pub fn announcement(line: &str, players: &[(Uuid, &str)]) -> Option<(Uuid, Strin
 }
 
 /// The words without XMage's short object tags, as in "Mountain [26d]", which help in the log
-/// but not over a seat.
-fn without_object_tags(text: &str) -> String {
+/// but not over a seat or in a question.
+pub fn without_object_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find(" [") {

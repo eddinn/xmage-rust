@@ -337,7 +337,9 @@ impl MatchPanel {
                 .auto_shrink([false, false])
                 .show(&mut prompt_ui, |ui| {
                     if let Some(prompt) = &mut self.prompt {
-                        mana::label(ui, prompt.message(), |text| RichText::new(text).strong());
+                        mana::label(ui, &prompt.shown_message(), |text| {
+                            RichText::new(text).strong()
+                        });
                         prompt.controls(
                             ui,
                             player_id,
@@ -391,7 +393,7 @@ impl MatchPanel {
             if let Some(prompt) = &mut self.prompt
                 && prompt.has_card_choices()
             {
-                let message = prompt.message().to_owned();
+                let message = prompt.shown_message();
                 let mut draw = CardDraw {
                     images: &mut *images,
                     positions: &mut positions,
@@ -866,7 +868,7 @@ impl MatchPanel {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(33));
             }
-            let message = prompt.message().to_owned();
+            let message = prompt.shown_message();
             egui::Area::new(egui::Id::new(("table-instruction", self.start.game)))
                 .order(egui::Order::Middle)
                 .interactable(false)
