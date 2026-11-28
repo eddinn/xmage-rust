@@ -118,6 +118,22 @@ impl Motion {
         Placed { rect, opacity }
     }
 
+    /// Makes a card's next placement glide in from `from`, as a card drawn from the library or
+    /// a permanent coming down from the stack does.
+    pub fn seed(&mut self, id: Uuid, from: Rect) {
+        let long_ago = self.now - 10.0;
+        self.cards.insert(
+            id,
+            Track {
+                from,
+                to: from,
+                start: long_ago,
+                appeared: long_ago,
+                seen: self.now - 1.0,
+            },
+        );
+    }
+
     /// Where a card was last drawn, while it is remembered after leaving the screen.
     pub fn last_rect(&self, id: Uuid) -> Option<Rect> {
         self.cards.get(&id).map(|track| track.to)
@@ -144,6 +160,19 @@ mod tests {
 
     fn at(x: f32) -> Rect {
         Rect::from_min_size(Pos2::new(x, 0.0), Vec2::new(100.0, 139.0))
+    }
+
+    #[test]
+    fn a_seeded_card_glides_in_from_where_it_was_seeded() {
+        let mut motion = Motion::default();
+        motion.begin(10.0);
+        let id = Uuid::from_u128(7);
+        motion.seed(id, at(0.0));
+        let first = motion.place(id, at(100.0));
+        assert_eq!(first.rect, at(0.0), "it starts at the seed");
+        assert_eq!(first.opacity, 1.0, "no fade-in");
+        motion.begin(10.0 + MOVE_SECONDS);
+        assert_eq!(motion.place(id, at(100.0)).rect, at(100.0));
     }
 
     #[test]

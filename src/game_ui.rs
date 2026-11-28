@@ -42,6 +42,95 @@ const DEPART_SECONDS: f32 = 0.55;
 /// Between cards leaving the stack together, so they go one after another, top first.
 const DEPART_STAGGER: f32 = 0.22;
 
+/// How long a cast spell rises to the middle of the table, and holds there.
+const CAST_RISE_SECONDS: f32 = 0.25;
+const CAST_HOLD_SECONDS: f32 = 0.3;
+/// How long an attacker's strike lasts, and the gap between one attacker's and the next.
+const STRIKE_SECONDS: f64 = 0.3;
+const STRIKE_GAP: f64 = 0.35;
+
+/// A spell you cast, rising from your hand to the middle of the table, then going to the stack.
+struct CastFlight {
+    stack_id: Uuid,
+    hand_id: Uuid,
+    card: GameCard,
+    start: std::time::Instant,
+    /// Where its card was in your hand, read once.
+    from: Option<egui::Rect>,
+    /// Whether the stack's card has been set to glide in from the middle of the table.
+    seeded: bool,
+}
+
+/// Where a cast spell holds in the middle of the table: as large as another player's spell
+/// shows.
+fn cast_centre(table: egui::Rect) -> egui::Rect {
+    let width = (table.height() * 0.5).clamp(150.0, 260.0);
+    egui::Rect::from_center_size(
+        table.center(),
+        egui::vec2(width, width * board::CARD_ASPECT),
+    )
+}
+
+/// The spells you cast between two views: a new object on the stack (not an ability) whose
+/// name a card that left your hand has. A spell on the stack has its own object in XMage, so it
+/// pairs with the hand card by name: the stack object, the hand card and the spell's card.
+fn own_casts(before: &GameView, after: &GameView) -> Vec<(Uuid, Uuid, GameCard)> {
+    let mut left_hand: Vec<&GameCard> = before
+        .hand
+        .iter()
+        .filter(|card| !after.hand.iter().any(|now| now.id == card.id))
+        .collect();
+    let mut found = Vec::new();
+    for card in after.stack.iter().filter(|card| !card.ability) {
+        if before.stack.iter().any(|old| old.id == card.id) {
+            continue;
+        }
+        if let Some(index) = left_hand.iter().position(|old| old.name == card.name) {
+            found.push((card.id, left_hand.remove(index).id, card.clone()));
+        }
+    }
+    found
+}
+
+/// The permanents that came down from the stack between two views: each spell that left the
+/// stack, paired by name with a permanent new on the battlefield (the permanent and the spell).
+fn drops(before: &GameView, after: &GameView) -> Vec<(Uuid, Uuid)> {
+    let on_before: HashSet<Uuid> = before
+        .players
+        .iter()
+        .flat_map(|seat| seat.battlefield.iter().map(|card| card.id))
+        .collect();
+    let mut new: Vec<&GameCard> = after
+        .players
+        .iter()
+        .flat_map(|seat| &seat.battlefield)
+        .filter(|card| !on_before.contains(&card.id))
+        .collect();
+    let mut found = Vec::new();
+    for spell in before.stack.iter().filter(|card| !card.ability) {
+        if after.stack.iter().any(|now| now.id == spell.id) {
+            continue;
+        }
+        if let Some(index) = new.iter().position(|card| card.name == spell.name) {
+            found.push((new.remove(index).id, spell.id));
+        }
+    }
+    found
+}
+
+/// The attackers in combat, in order, each with the player or permanent it attacks.
+fn attackers_in_order(view: &GameView) -> Vec<(Uuid, Option<Uuid>)> {
+    view.combat
+        .iter()
+        .flat_map(|group| {
+            group
+                .attackers
+                .iter()
+                .map(move |card| (card.id, group.defender_id))
+        })
+        .collect()
+}
+
 /// A card leaving for a graveyard or exile, or a bolt from a resolving spell to a target.
 struct Departure {
     card: GameCard,
@@ -349,6 +438,17 @@ pub struct MatchPanel {
     /// Cards on their way to a graveyard or exile, and bolts from resolving spells to their
     /// targets, with where each started once known.
     departures: Vec<Departure>,
+    /// Your spells rising from your hand to the middle of the table before they go to the stack.
+    casts: Vec<CastFlight>,
+    /// Cards just drawn, to slide out of your library; permanents come down from the stack,
+    /// with the spell they came from.
+    pending_slides: Vec<Uuid>,
+    pending_drops: Vec<(Uuid, Uuid)>,
+    /// Attackers striking one at a time at combat damage (attacker, when it strikes), and when
+    /// each defender is hit last, so life changes with the hit; the step they were made for.
+    strikes: HashMap<Uuid, f64>,
+    hits: HashMap<Uuid, f64>,
+    strike_step: Option<(i64, String)>,
     /// Priority passing between two seats, and when, for the ring that travels between them.
     priority_move: Option<(Uuid, Uuid, std::time::Instant)>,
     /// Your deck's cards' type lines by name, read from the catalogue once.
@@ -559,6 +659,12 @@ impl MatchPanel {
             library_open: false,
             mechanics_open: false,
             priority_move: None,
+            casts: Vec::new(),
+            pending_slides: Vec::new(),
+            pending_drops: Vec::new(),
+            strikes: HashMap::new(),
+            hits: HashMap::new(),
+            strike_step: None,
             departures: Vec::new(),
             library_types: None,
             smart_stops: false,
@@ -694,6 +800,27 @@ impl MatchPanel {
                 if self.departures.len() > 40 {
                     self.departures.drain(..self.departures.len() - 40);
                 }
+            }
+            if let Some(previous) = &self.view
+                && crate::effects::moves()
+            {
+                let now = std::time::Instant::now();
+                for (stack_id, hand_id, card) in own_casts(previous, &event.view) {
+                    self.casts.push(CastFlight {
+                        stack_id,
+                        hand_id,
+                        card,
+                        start: now,
+                        from: None,
+                        seeded: false,
+                    });
+                }
+                self.pending_drops.extend(drops(previous, &event.view));
+                self.pending_slides.extend(
+                    drawn_cards(previous, &event.view)
+                        .iter()
+                        .map(|card| card.id),
+                );
             }
             if let Some(previous) = &self.view {
                 let cards = drawn_cards(previous, &event.view);
@@ -1601,6 +1728,30 @@ impl MatchPanel {
         if self.drawn_view != self.view_id {
             self.drawn_view = self.view_id;
             self.view_at = now;
+            // At combat damage the attackers strike one after another, and each defender's
+            // life changes as the last strike at them lands.
+            let damage = matches!(view.step.as_str(), "COMBAT_DAMAGE" | "FIRST_COMBAT_DAMAGE");
+            let key = (view.turn, view.step.clone());
+            if damage
+                && crate::effects::moves()
+                && self.rewind.is_none()
+                && self.strike_step.as_ref() != Some(&key)
+            {
+                self.strike_step = Some(key);
+                self.strikes.clear();
+                self.hits.clear();
+                let gap = crate::effects::seconds(STRIKE_GAP);
+                let length = crate::effects::seconds(STRIKE_SECONDS);
+                for (index, (attacker, defender)) in
+                    attackers_in_order(view).into_iter().enumerate()
+                {
+                    let start = now + gap * index as f64;
+                    self.strikes.insert(attacker, start);
+                    if let Some(defender) = defender {
+                        self.hits.insert(defender, start + length * 0.5);
+                    }
+                }
+            }
         }
         let clock_elapsed = now - self.view_at;
         self.motion.begin(now);
@@ -1611,10 +1762,17 @@ impl MatchPanel {
                 at: f64::NEG_INFINITY,
             });
             if mark.value != seat.life {
+                // When attackers are striking this player, the change comes with the last hit.
+                let at = self
+                    .hits
+                    .get(&seat.id)
+                    .copied()
+                    .filter(|hit| *hit > now)
+                    .unwrap_or(now);
                 *mark = LifeMark {
                     value: seat.life,
                     change: seat.life - mark.value,
-                    at: now,
+                    at,
                 };
             }
         }
@@ -1771,6 +1929,32 @@ impl MatchPanel {
             column
         };
         column_card(ui.painter(), stack_card);
+        // Your spells rise to the middle of the table, and their card on the stack waits until
+        // they come down to it; permanents fresh from the stack glide down from it.
+        let centre = cast_centre(seats_area);
+        let mut cast_hidden = HashSet::new();
+        let (rise, hold) = (
+            crate::effects::seconds_f32(CAST_RISE_SECONDS),
+            crate::effects::seconds_f32(CAST_HOLD_SECONDS),
+        );
+        for flight in &mut self.casts {
+            let age = flight.start.elapsed().as_secs_f32();
+            if age < rise + hold && self.rewind.is_none() {
+                cast_hidden.insert(flight.stack_id);
+                if flight.from.is_none() {
+                    flight.from = self.motion.last_rect(flight.hand_id);
+                }
+            } else if !flight.seeded {
+                self.motion.seed(flight.stack_id, centre);
+                flight.seeded = true;
+            }
+        }
+        self.casts.retain(|flight| !flight.seeded);
+        for (permanent, spell) in std::mem::take(&mut self.pending_drops) {
+            if let Some(from) = self.motion.last_rect(spell) {
+                self.motion.seed(permanent, from);
+            }
+        }
         {
             let mut stack_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -1782,6 +1966,8 @@ impl MatchPanel {
                 fresh: HashSet::new(),
                 landed: HashMap::new(),
                 commander_damage: Vec::new(),
+                strikes: HashMap::new(),
+                hidden: cast_hidden,
                 player,
                 answer: &mut answer,
                 prompt: self.prompt.as_ref().filter(|_| enabled),
@@ -1982,7 +2168,10 @@ impl MatchPanel {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }
+        let slides = std::mem::take(&mut self.pending_slides);
         let mut board = BoardInteraction {
+            strikes: self.strikes.clone(),
+            hidden: HashSet::new(),
             commander_damage: commander_damage(view),
             fresh,
             landed,
@@ -2013,6 +2202,14 @@ impl MatchPanel {
             request: None,
         };
         board.seats(ui, view, local, seats_area);
+        // Cards you just drew slide out of your library into your hand.
+        if let Some(me) = player
+            && let Some(library) = board.draw.positions.libraries.get(&me).copied()
+        {
+            for id in &slides {
+                board.draw.motion.seed(*id, library);
+            }
+        }
         // While you decide on a mulligan, the opening hand shows large over the table, as in
         // MTG Arena; the dock keeps the question and its answers.
         if let Some(rect) = hand_rect {
@@ -2088,6 +2285,41 @@ impl MatchPanel {
         // Cards flying to their graveyard or exile, and bolts from resolving spells.
         if !self.departures.is_empty() && self.rewind.is_none() {
             self.draw_departures(ui, &positions, images);
+        }
+        // Your spells rising from your hand to the middle of the table.
+        if !self.casts.is_empty() && self.rewind.is_none() {
+            let (rise, centre) = (
+                crate::effects::seconds_f32(CAST_RISE_SECONDS),
+                cast_centre(seats_area),
+            );
+            let mut draw = CardDraw {
+                images,
+                positions: &mut Positions::default(),
+                motion: &mut self.motion,
+            };
+            for flight in &self.casts {
+                let age = flight.start.elapsed().as_secs_f32();
+                let from = flight.from.unwrap_or_else(|| {
+                    egui::Rect::from_center_size(
+                        egui::pos2(seats_area.center().x, seats_area.bottom()),
+                        centre.size() * 0.5,
+                    )
+                });
+                let t = egui::emath::easing::cubic_out((age / rise).min(1.0));
+                let rect = egui::Rect::from_min_max(
+                    from.min.lerp(centre.min, t),
+                    from.max.lerp(centre.max, t),
+                );
+                draw.floating(ui.ctx(), &flight.card, rect, Look::default());
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        // Strikes keep the screen moving while they run.
+        let strike_end = crate::effects::seconds(STRIKE_SECONDS);
+        if self.strikes.values().any(|start| now < start + strike_end) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
         }
         // Changes float up off their cards and fade, several on one card one above another.
         if self.rewind.is_none() && !self.floating.is_empty() {
@@ -4438,6 +4670,10 @@ impl Prompt {
 }
 
 struct BoardInteraction<'a> {
+    /// Attackers striking at combat damage, and when each strikes.
+    strikes: HashMap<Uuid, f64>,
+    /// Cards not to draw this frame, as a spell rising to the middle of the table.
+    hidden: HashSet<Uuid>,
     /// Combat damage each commander dealt each player: the player, the commander, the amount.
     commander_damage: Vec<(Uuid, String, i64)>,
     player: Option<Uuid>,
@@ -4780,6 +5016,9 @@ impl BoardInteraction<'_> {
         let left = space.center().x - width / 2.0;
         // The oldest first, so each newer object lies over the one before it.
         for (index, card) in newest_first.iter().rev().enumerate() {
+            if self.hidden.contains(&card.id) {
+                continue;
+            }
             let rect = egui::Rect::from_min_size(
                 egui::pos2(left, space.top() + peek * index as f32),
                 egui::vec2(width, width * board::CARD_ASPECT),
@@ -4819,6 +5058,7 @@ impl BoardInteraction<'_> {
             fresh: battlefield && self.fresh.contains(&card.id),
             landed: self.landed.get(&card.id).copied().filter(|_| battlefield),
             step: 0.0,
+            lunge: 0.0,
         }
     }
 
@@ -5037,13 +5277,19 @@ impl BoardInteraction<'_> {
             .players
             .insert(seat.id, identity.union(life_row));
 
+        let library = std::cell::Cell::new(None);
         let counts = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            theme::pill(ui, format!("Library {}", seat.library_count), theme::MUTED);
+            library.set(Some(
+                theme::pill(ui, format!("Library {}", seat.library_count), theme::MUTED).rect,
+            ));
             theme::pill(ui, format!("Hand {}", seat.hand_count), theme::MUTED);
         };
         if !compact {
             ui.horizontal_wrapped(counts);
+            if let Some(rect) = library.get() {
+                self.draw.positions.libraries.insert(seat.id, rect);
+            }
             self.zone_toggles(ui, seat);
             self.mana_pool(ui, seat, local);
         }
@@ -5102,6 +5348,9 @@ impl BoardInteraction<'_> {
                 }
                 self.seat_menu(ui, seat, local, "…");
             });
+            if let Some(rect) = library.get() {
+                self.draw.positions.libraries.insert(seat.id, rect);
+            }
             if seat.mana.iter().any(|&count| count > 0) {
                 self.mana_pool(ui, seat, local);
             }
@@ -5124,7 +5373,14 @@ impl BoardInteraction<'_> {
         let (life, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let painter = ui.painter();
         let elapsed = mark.map_or(f64::INFINITY, |mark| self.now - mark.at);
-        let glow = if crate::effects::fades() {
+        // Before the strike lands, the life shown is the one before it.
+        let shown = match mark {
+            Some(mark) if elapsed < 0.0 => mark.value - mark.change,
+            _ => seat.life,
+        };
+        let glow = if elapsed < 0.0 {
+            0.0
+        } else if crate::effects::fades() {
             1.0 - theme::ease_in(elapsed, crate::effects::seconds(LIFE_FLASH_SECONDS))
         } else {
             0.0
@@ -5138,7 +5394,7 @@ impl BoardInteraction<'_> {
         painter.text(
             life.left_center(),
             egui::Align2::LEFT_CENTER,
-            seat.life.to_string(),
+            shown.to_string(),
             egui::FontId::proportional(font),
             theme::mix(theme::TEXT, tone, glow),
         );
@@ -5346,6 +5602,20 @@ impl BoardInteraction<'_> {
                     .pile
                     .iter()
                     .any(|card| self.attackers.contains(&card.id));
+                // At combat damage, each attacker lunges at its defender in its turn.
+                let length = crate::effects::seconds(STRIKE_SECONDS);
+                let lunge = slot
+                    .pile
+                    .iter()
+                    .find_map(|card| self.strikes.get(&card.id))
+                    .map_or(0.0, |start| {
+                        let p = ((self.now - start) / length) as f32;
+                        if (0.0..1.0).contains(&p) {
+                            (p * std::f32::consts::PI).sin() * step * 2.5
+                        } else {
+                            0.0
+                        }
+                    });
                 let looks: Vec<_> = slot
                     .attachments
                     .iter()
@@ -5354,6 +5624,7 @@ impl BoardInteraction<'_> {
                         let mut look = self.look(card, true);
                         if attacking {
                             look.step = step;
+                            look.lunge = lunge;
                         }
                         (card.id, look)
                     })
@@ -7446,6 +7717,73 @@ mod phase_strip_tests {
                 (30, "Graveyard".to_owned(), 0.54),
                 (20, "Graveyard".to_owned(), 0.0),
             ]
+        );
+    }
+
+    #[test]
+    fn casts_drops_and_strikes_are_found_between_views() {
+        let named = |id: u128, name: &str| GameCard {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            ..GameCard::default()
+        };
+        let seat = |battlefield: Vec<GameCard>| GamePlayer {
+            id: Uuid::from_u128(1),
+            battlefield,
+            ..GamePlayer::default()
+        };
+        // Casting Grizzly Bears: the hand card goes, a spell of its name comes on the stack.
+        let before = GameView {
+            hand: vec![named(10, "Grizzly Bears"), named(11, "Forest")],
+            players: vec![seat(Vec::new())],
+            ..GameView::default()
+        };
+        let cast = GameView {
+            hand: vec![named(11, "Forest")],
+            stack: vec![named(20, "Grizzly Bears")],
+            players: vec![seat(Vec::new())],
+            ..GameView::default()
+        };
+        let casts = own_casts(&before, &cast);
+        assert_eq!(
+            casts
+                .iter()
+                .map(|(stack, hand, _)| (stack.as_u128(), hand.as_u128()))
+                .collect::<Vec<_>>(),
+            [(20, 10)]
+        );
+        // It resolves: the spell leaves the stack, a permanent of its name arrives.
+        let resolved = GameView {
+            hand: vec![named(11, "Forest")],
+            players: vec![seat(vec![named(30, "Grizzly Bears")])],
+            ..GameView::default()
+        };
+        assert_eq!(
+            drops(&cast, &resolved),
+            [(Uuid::from_u128(30), Uuid::from_u128(20))]
+        );
+        assert!(own_casts(&cast, &resolved).is_empty());
+        let combat = GameView {
+            combat: vec![
+                crate::game::CombatGroup {
+                    attackers: vec![named(40, "A"), named(41, "B")],
+                    defender_id: Some(Uuid::from_u128(2)),
+                    ..Default::default()
+                },
+                crate::game::CombatGroup {
+                    attackers: vec![named(42, "C")],
+                    defender_id: Some(Uuid::from_u128(3)),
+                    ..Default::default()
+                },
+            ],
+            ..GameView::default()
+        };
+        assert_eq!(
+            attackers_in_order(&combat)
+                .iter()
+                .map(|(attacker, defender)| (attacker.as_u128(), defender.map(|id| id.as_u128())))
+                .collect::<Vec<_>>(),
+            [(40, Some(2)), (41, Some(2)), (42, Some(3))]
         );
     }
 

@@ -56,6 +56,8 @@ pub struct Positions {
     pub players: HashMap<Uuid, Rect>,
     /// Each seat's Graveyard and Exile buttons, where cards fly when they go there.
     pub zones: HashMap<(Uuid, &'static str), Rect>,
+    /// Each seat's library count, where drawn cards come from.
+    pub libraries: HashMap<Uuid, Rect>,
     pub hovered: Option<Uuid>,
     /// The card the player asked to inspect this frame, with a right-click.
     pub inspected: Option<Uuid>,
@@ -77,6 +79,8 @@ pub struct Look {
     /// How far the card stands out of its row, up or down: attackers step toward the
     /// middle of the table, as in MTG Arena.
     pub step: f32,
+    /// A quick lunge on top of where the card glides to, as an attacker strikes.
+    pub lunge: f32,
 }
 
 /// How long the burst of light lasts where a permanent lands.
@@ -235,7 +239,7 @@ impl CardDraw<'_> {
         sense: Sense,
     ) -> (bool, egui::Response) {
         let placed = self.motion.place(card.id, target);
-        let rect = placed.rect;
+        let rect = placed.rect.translate(vec2(0.0, look.lunge));
         let tapped = look.battlefield && card.tapped;
         // Every card takes clicks: a left click chooses a legal choice, and a right-click opens
         // the inspector.
