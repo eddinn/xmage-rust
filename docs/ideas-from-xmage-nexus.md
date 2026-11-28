@@ -22,7 +22,7 @@ without copying its code.
 | Personal history and deck statistics | Every finished game recorded with deck, format and opponent; win rate by deck, format and opponent | Built 2026-11-28 | Each finished game kept in the catalogue (`game_history`); records on **My decks** tiles and by format, deck and opponent on **Match history** |
 | Pool-aware draft helper | The top three picks with reasons (rarity, colour fit, curve, creature count), never picking for you | Built 2026-11-28: each pack card carries our reasons beside XMage's numbered suggestions (rarity, removal, in or outside the colours your picks lean to, colourless, short of creatures or cheap spells), the first on a strip along its foot and all in its tooltip; it never picks for you | |
 | Rules-text search | Typing part of a card's text narrows the deck editor's results | Built 2026-11-28: the rules text is in the search index as its last tier, the typed phrase first, then every word in any order, from three letters on | |
-| Grouping in the deck editor | Piles by type, mana value, colour, colour identity, rarity or freely, saved in the `.dck` layout | Built 2026-11-28: **Group by** in the Cards view: mana value (lands last), type, colour or rarity, kept on this device | Still to do: saving the layout in the `.dck` file as the stock client does |
+| Grouping in the deck editor | Piles by type, mana value, colour, colour identity, rarity or freely, saved in the `.dck` layout | Built 2026-11-28: **Group by** in the Cards view: mana value (lands last), type, colour or rarity, kept on this device; saved in the `.dck` file as the stock editor's layout lines, and read back from them (2026-11-28) | — |
 | Waiting state with a clock | The action button names who holds priority, with a thinking clock that warns after a minute | Built 2026-11-28 | "Waiting for Computer 1 · 0:23" in the dock, amber after a minute |
 | Mana solver that keeps colours open | An opt-in exact solver that taps sources for the cost and keeps colours open for instants in hand | Built 2026-11-28: auto-pay spends the colours of the instants and flash cards in hand last, for generic mana and hybrid symbols; unit-tested, not yet seen in a game where it changes the lands | |
 | Mechanics panel | A tab with each mechanic in play (day and night, dungeons, the Ring, the monarch) and who holds it | Built 2026-11-28: **Mechanics** beside Chat, Game log and Library lists the monarch, the initiative, designations, player counters (poison, energy, rad and the like) and command-zone objects other than commanders (emblems, dungeons, the Ring, planes), each with its holders and meaning; the list is unit-tested, the tab seen on archvillain | |
@@ -47,7 +47,7 @@ client (marked **rule**), so they wait for a decision.
 | Targets | An orb flies from the spell to each target when it resolves | Arrows while on the stack | Built 2026-11-28: a spell or ability leaving the stack sends a bolt to each of its targets, with a burst where it lands (seen only in a unit test) |
 | Turn | A banner with the turn number and player; the priority mark flies to whoever gets priority | Phase bar and seat rings; a turn banner and, since 2026-11-28, an amber ring that travels from the seat that had priority to the one that gets it | |
 | Low life | The edges of the screen pulse red at 5 life or less | Nothing | **rule** (static board): a faint edge glow, or nothing |
-| Settings | Effects on or off, reduced motion (fades only), and a speed setting, half to 1.5× | Built 2026-11-28: **Animations** Full, Fades only or Off, and **Animation speed** 50 to 150 %, under Preferences → Appearance | Still to do: following the system's reduced-motion wish, which egui doesn't pass on |
+| Settings | Effects on or off, reduced motion (fades only), and a speed setting, half to 1.5× | Built 2026-11-28: **Animations** Full, Fades only or Off, and **Animation speed** 50 to 150 %, under Preferences → Appearance; **Follow the system** (the default) reads the system's reduced-motion setting itself on Windows, macOS, GNOME and KDE, since egui doesn't pass it on (2026-11-28) | — |
 | Compact cards | Battlefield cards as art crops with name, type and power and toughness, as an option | Built 2026-11-28: **Battlefield cards** under Preferences → Appearance shows each permanent as its art with its name across the top, badges and keywords as usual | |
 | Card inspector | The battlefield state beside the card: changed power and toughness, damage, counters, attachments, controller, both faces | Built 2026-11-28: beside gained keywords (blue) and power and toughness against the printed values, the card's text lists "Lost: …" for each printed rules line the permanent no longer has; compared only when XMage sends the printed card of the same card | |
 
@@ -56,8 +56,10 @@ client (marked **rule**), so they wait for a decision.
 - **Screen-wide effects** (board shakes, flashes and darkening for heavy spells, sweeping waves for
   board wipes): against the static board; the card-level animations above fit, as cards move and the
   board stays still. WSLg draws in software, so each animation must cost frames only while it runs.
-- **Invite links** (`#join=` and `#watch=`): natural in a browser. A desktop client would need a
-  registered URL scheme on three systems; later, if players ask.
+- **Invite links** (`#join=` and `#watch=`): first left out, as a desktop client needs a registered
+  URL scheme on each system; built after all on 2026-11-28 as `xmage://join/<server>/<table>`, with
+  registration on Windows and Linux, a paste field everywhere, and hand-off to a running client.
+  Watch links are still left out.
 - **Phone layouts**: a desktop client.
 - **A JSON proxy**: we speak XMage's protocol directly.
 - **Emblem cards**: they left them out; we built them (2026-11-28).
