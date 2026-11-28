@@ -226,6 +226,41 @@ mod tests {
     }
 
     #[test]
+    fn pictures_move_out_of_the_catalogue_and_to_a_chosen_folder() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        // A catalogue from before: a picture kept inside it.
+        {
+            let old = Connection::open(data.path().join("catalogue.sqlite3"))?;
+            old.execute_batch(
+                "CREATE TABLE picture_cache (address TEXT PRIMARY KEY, bytes BLOB NOT NULL);
+                 INSERT INTO picture_cache VALUES ('https://example.com/a.jpg', x'0102030405');",
+            )?;
+        }
+        let store = Store::open(data.path())?;
+        assert_eq!(store.picture_cache_bytes()?, 5, "moved over");
+        assert_eq!(store.pictures_file()?, data.path().join(PICTURES_FILE));
+        let in_catalogue: bool = store.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE name = 'picture_cache')",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(!in_catalogue, "gone from the catalogue file");
+        // A folder of the player's choosing: copied there, used from the next start.
+        let chosen = tempfile::tempdir()?;
+        store.move_pictures(chosen.path())?;
+        assert!(store.move_pictures(chosen.path()).is_err(), "not twice");
+        drop(store);
+        let store = Store::open(data.path())?;
+        assert_eq!(store.pictures_file()?, chosen.path().join(PICTURES_FILE));
+        assert_eq!(store.picture_cache_bytes()?, 5);
+        assert!(
+            !data.path().join(PICTURES_FILE).exists(),
+            "the copy left behind is removed"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn only_scryfalls_file_hosts_go_without_a_pause() {
         assert!(is_unlimited_picture_host(
             "https://cards.scryfall.io/normal/front/a/b/ab.jpg"
@@ -1314,12 +1349,6 @@ impl Store {
                 uri TEXT NOT NULL,
                 PRIMARY KEY (printing_id, face)
             );
-            CREATE TABLE IF NOT EXISTS image_cache (
-                printing_id TEXT NOT NULL REFERENCES printings(id),
-                face INTEGER NOT NULL,
-                bytes BLOB NOT NULL,
-                PRIMARY KEY (printing_id, face)
-            );
             CREATE TABLE IF NOT EXISTS decks (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -1346,20 +1375,6 @@ impl Store {
                 server TEXT PRIMARY KEY COLLATE NOCASE,
                 username TEXT NOT NULL,
                 last_used INTEGER NOT NULL
-            );
-            -- Printing faces' pictures in other languages than English; no bytes when Scryfall
-            -- has none in that language, so English is shown without asking again.
-            CREATE TABLE IF NOT EXISTS localized_pictures (
-                printing_id TEXT NOT NULL,
-                face INTEGER NOT NULL,
-                lang TEXT NOT NULL,
-                bytes BLOB,
-                PRIMARY KEY (printing_id, face, lang)
-            );
-            -- Pictures known only by their address, such as the stock GrabBag source's.
-            CREATE TABLE IF NOT EXISTS picture_cache (
-                address TEXT PRIMARY KEY,
-                bytes BLOB NOT NULL
             );
             -- Each set's symbol: Scryfall's address for it, and the SVG once fetched.
             CREATE TABLE IF NOT EXISTS set_icons (
@@ -1408,16 +1423,49 @@ impl Store {
                 ("multiverse_id", "INTEGER"),
             ],
         )?;
-        // When each downloaded picture was last shown, so a size limit removes the pictures
-        // shown longest ago first.
-        for table in ["image_cache", "picture_cache", "localized_pictures"] {
-            ensure_columns(
-                &connection,
-                table,
-                &[("used", "INTEGER NOT NULL DEFAULT 0")],
-            )?;
-        }
+        attach_pictures(&connection, directory)?;
         Ok(Self(connection))
+    }
+
+    /// The file downloaded pictures are kept in.
+    pub fn pictures_file(&self) -> Result<PathBuf> {
+        let file: String = self.0.query_row(
+            "SELECT file FROM pragma_database_list WHERE name = 'pictures'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(PathBuf::from(file))
+    }
+
+    /// The folder chosen for downloaded pictures, when it differs from where they are now: they
+    /// are kept there from the next start.
+    pub fn next_picture_folder(&self) -> Result<Option<PathBuf>> {
+        let chosen = self.setting::<String>(PICTURE_FOLDER)?.map(PathBuf::from);
+        let now = self.pictures_file()?;
+        Ok(chosen.filter(|folder| now.parent() != Some(folder.as_path())))
+    }
+
+    /// Copies the downloaded pictures into `folder` and keeps them there from the next start;
+    /// the copy in use now is removed then. Returns the new file.
+    pub fn move_pictures(&self, folder: &Path) -> Result<PathBuf> {
+        let target = folder.join(PICTURES_FILE);
+        let current = self.pictures_file()?;
+        ensure!(
+            target != current,
+            "the pictures are kept in that folder already"
+        );
+        ensure!(
+            !target.exists(),
+            "{} holds pictures already; choose another folder, or remove that file first",
+            target.display()
+        );
+        // A compact copy, made while the client goes on reading the one in use.
+        self.0
+            .execute("VACUUM pictures INTO ?1", [target.to_string_lossy()])
+            .with_context(|| format!("copying the pictures to {}", folder.display()))?;
+        self.save_setting(PICTURE_FOLDER, &folder.to_string_lossy())?;
+        self.save_setting(PICTURES_LEFT_BEHIND, &current.to_string_lossy())?;
+        Ok(target)
     }
 
     /// The folder holding the catalogue, where the client keeps its other files.
@@ -2454,7 +2502,7 @@ impl Store {
         )?;
         // Another window reading the catalogue can keep the file from shrinking now; the
         // space is then reused by later downloads.
-        let shrank = self.0.execute_batch("VACUUM").is_ok();
+        let shrank = self.0.execute_batch("VACUUM pictures").is_ok();
         Ok((total, shrank))
     }
 
@@ -3386,6 +3434,119 @@ impl Store {
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// The file downloaded pictures are kept in, in the data folder or the folder chosen under
+/// Preferences.
+pub const PICTURES_FILE: &str = "pictures.sqlite3";
+/// The setting naming the folder chosen for downloaded pictures.
+const PICTURE_FOLDER: &str = "picture-folder";
+/// The setting naming the pictures file left behind by a move, removed at the next start.
+const PICTURES_LEFT_BEHIND: &str = "pictures-left-behind";
+
+/// Opens the pictures file beside the catalogue (or in the folder chosen for it) as the schema
+/// `pictures`, where the catalogue's queries find its tables by name. Catalogues from before
+/// it kept the pictures inside; they move over once, and the catalogue file shrinks. A file
+/// left behind by a move is removed.
+fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
+    let setting = |key: &str| -> Result<Option<String>> {
+        let stored: Option<String> = connection
+            .query_row(
+                "SELECT contents FROM settings WHERE key = ?",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(stored.and_then(|text| serde_json::from_str(&text).ok()))
+    };
+    // A chosen folder that isn't there now (a drive unplugged) falls back to the data folder.
+    let folder = setting(PICTURE_FOLDER)?
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_dir())
+        .unwrap_or_else(|| directory.to_owned());
+    let file = folder.join(PICTURES_FILE);
+    connection.execute("ATTACH DATABASE ?1 AS pictures", [file.to_string_lossy()])?;
+    connection.execute_batch(
+        "PRAGMA pictures.journal_mode = WAL;
+        -- The write-ahead logs shrink back to 64 MB after a large write (a move, a long
+        -- download) instead of keeping their largest size on disk.
+        PRAGMA pictures.journal_size_limit = 67108864;
+        PRAGMA main.journal_size_limit = 67108864;
+        -- Downloaded pictures of printing faces, and when each was last shown, so a size
+        -- limit removes the pictures shown longest ago first.
+        CREATE TABLE IF NOT EXISTS pictures.image_cache (
+            printing_id TEXT NOT NULL,
+            face INTEGER NOT NULL,
+            bytes BLOB NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (printing_id, face)
+        );
+        -- Printing faces' pictures in other languages than English; no bytes when Scryfall
+        -- has none in that language, so English is shown without asking again.
+        CREATE TABLE IF NOT EXISTS pictures.localized_pictures (
+            printing_id TEXT NOT NULL,
+            face INTEGER NOT NULL,
+            lang TEXT NOT NULL,
+            bytes BLOB,
+            used INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (printing_id, face, lang)
+        );
+        -- Pictures known only by their address, such as the stock GrabBag source's.
+        CREATE TABLE IF NOT EXISTS pictures.picture_cache (
+            address TEXT PRIMARY KEY,
+            bytes BLOB NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0
+        );",
+    )?;
+    // Pictures kept in the catalogue file by earlier versions move over, once.
+    let in_catalogue = |table: &str| -> Result<bool> {
+        Ok(connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?)",
+            [table],
+            |row| row.get(0),
+        )?)
+    };
+    let mut moved = false;
+    for (table, columns) in [
+        ("image_cache", "printing_id, face, bytes"),
+        ("localized_pictures", "printing_id, face, lang, bytes"),
+        ("picture_cache", "address, bytes"),
+    ] {
+        if in_catalogue(table)? {
+            connection.execute_batch(&format!(
+                "BEGIN;
+                 INSERT OR IGNORE INTO pictures.{table} ({columns})
+                     SELECT {columns} FROM main.{table};
+                 DROP TABLE main.{table};
+                 COMMIT;"
+            ))?;
+            moved = true;
+        }
+    }
+    if moved {
+        // The catalogue file gives back the pictures' space, and both write-ahead logs are
+        // folded in and emptied; failing only leaves the files larger for now.
+        let _ = connection.execute_batch(
+            "VACUUM main;
+             PRAGMA main.wal_checkpoint(TRUNCATE);
+             PRAGMA pictures.wal_checkpoint(TRUNCATE);",
+        );
+    }
+    // After a move, the file left behind goes once the new one is in use.
+    if let Some(old) = setting(PICTURES_LEFT_BEHIND)?.map(PathBuf::from) {
+        let removed = old == file
+            || [
+                old.clone(),
+                PathBuf::from(format!("{}-wal", old.display())),
+                PathBuf::from(format!("{}-shm", old.display())),
+            ]
+            .iter()
+            .all(|path| !path.exists() || fs::remove_file(path).is_ok());
+        if removed {
+            connection.execute("DELETE FROM settings WHERE key = ?", [PICTURES_LEFT_BEHIND])?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds the columns a table lacks, for catalogues made by earlier versions.

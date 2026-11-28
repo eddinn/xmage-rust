@@ -34,6 +34,8 @@ pub enum Change {
     PictureCacheLimit(u32),
     /// Remove every downloaded picture.
     ClearPictureCache,
+    /// Keep the downloaded pictures in this folder from the next start.
+    PictureFolder(PathBuf),
     /// Set the system to open xmage: invite links with this client.
     RegisterInvites,
     /// Whether to ask GitHub for a newer version at start.
@@ -62,6 +64,11 @@ pub struct Current<'a> {
     pub picture_cache_size: Option<u64>,
     /// Whether the downloaded pictures are being removed.
     pub clearing_pictures: bool,
+    /// The file downloaded pictures are kept in now, and the folder chosen for them from the
+    /// next start when it differs; once measured.
+    pub picture_place: Option<(PathBuf, Option<PathBuf>)>,
+    /// Whether the downloaded pictures are being copied to another folder.
+    pub moving_pictures: bool,
     /// Where draft logs go, when the data folder is known.
     pub draft_logs: Option<PathBuf>,
 }
@@ -88,6 +95,8 @@ pub struct PreferencesScreen {
     capture: Option<Capture>,
     notice: Option<String>,
     folder: Option<Pending>,
+    /// The folder picker for downloaded pictures, while it is open.
+    picture_folder: Option<Pending>,
 }
 
 /// Interface sizes offered as steps, as percentages.
@@ -127,12 +136,7 @@ impl PreferencesScreen {
                         current.picture_language,
                         current.catalogue_address,
                     ))
-                    .or(picture_cache(
-                        ui,
-                        current.picture_cache_limit,
-                        current.picture_cache_size,
-                        current.clearing_pictures,
-                    ))
+                    .or(picture_cache(ui, &mut self.picture_folder, &current))
             }
             Tab::Game => {
                 let mut game = current.game;
@@ -546,12 +550,66 @@ fn size_text(bytes: u64) -> String {
 /// How much disk downloaded pictures may take, how much they take, and a button to remove them.
 fn picture_cache(
     ui: &mut egui::Ui,
-    limit: u32,
-    size: Option<u64>,
-    clearing: bool,
+    picker: &mut Option<Pending>,
+    current: &Current<'_>,
 ) -> Option<Change> {
+    let (limit, size, clearing) = (
+        current.picture_cache_limit,
+        current.picture_cache_size,
+        current.clearing_pictures,
+    );
     let mut change = None;
     ui.add_space(4.0);
+    // Where they are kept: beside the catalogue unless another folder is chosen, such as a
+    // drive with more room.
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Pictures are kept in");
+        match &current.picture_place {
+            Some((file, _)) => {
+                let folder = file.parent().unwrap_or(file);
+                ui.label(RichText::new(folder.display().to_string()).monospace());
+            }
+            None => {
+                ui.weak("…");
+            }
+        }
+        if current.moving_pictures {
+            ui.spinner();
+            ui.label("Copying…");
+        } else if ui
+            .add_enabled(picker.is_none(), egui::Button::new("Choose folder…"))
+            .on_hover_text(
+                "The pictures are copied there, and kept there from the next start of the \
+                 client; the copy here is removed then. Your decks, settings and the pictures \
+                 you saved by hand stay with the catalogue.",
+            )
+            .clicked()
+        {
+            *picker = Some(native_file::folder(
+                ui.ctx(),
+                "Choose a folder for downloaded card pictures",
+            ));
+        }
+    });
+    if let Some((_, Some(next))) = &current.picture_place {
+        ui.colored_label(
+            theme::palette().accent,
+            format!(
+                "From the next start: {}. Restart the client to use them there.",
+                next.display()
+            ),
+        );
+    }
+    if let Some(pending) = picker {
+        match pending.answer() {
+            Answer::Waiting => {}
+            Answer::Cancelled => *picker = None,
+            Answer::Chosen(folder) => {
+                *picker = None;
+                change = Some(Change::PictureFolder(folder));
+            }
+        }
+    }
     ui.horizontal(|ui| {
         ui.label("Keep downloaded pictures up to");
         let label = |megabytes: u32| {

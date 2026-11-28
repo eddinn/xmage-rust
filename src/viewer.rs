@@ -150,6 +150,8 @@ enum Completed {
     },
     /// The bytes of downloaded pictures removed, and whether the file gave the space back.
     PicturesCleared(u64, bool),
+    /// The pictures were copied to this file, kept there from the next start.
+    PicturesMoved(PathBuf),
 }
 
 struct Job {
@@ -219,6 +221,8 @@ struct Viewer {
     /// How many bytes downloaded pictures take, measured when Preferences shows and again
     /// after they change there.
     picture_cache_size: Option<u64>,
+    /// Where the pictures are kept and where from the next start, measured with their size.
+    picture_place: Option<(PathBuf, Option<PathBuf>)>,
     download_dialog: Option<DownloadDialog>,
     download: Option<Download>,
 }
@@ -292,6 +296,7 @@ impl Viewer {
             picture_language,
             picture_cache_limit,
             focused: true,
+            picture_place: None,
             invites: None,
             update_check,
             update_answer: None,
@@ -337,6 +342,21 @@ impl Viewer {
                     .set_cache_limit(u64::from(megabytes) * 1_000_000);
                 self.picture_cache_size = None;
                 self.store.save_setting(PICTURE_CACHE_LIMIT, &megabytes)
+            }
+            Change::PictureFolder(folder) => {
+                if self.download.is_some() {
+                    Err(anyhow::anyhow!(
+                        "stop the picture download first; it writes to the pictures being copied"
+                    ))
+                } else if self.job.is_some() {
+                    Err(anyhow::anyhow!(
+                        "wait for the catalogue to finish what it is doing first"
+                    ))
+                } else {
+                    self.start_job(context, "Copying pictures", move |store| {
+                        store.move_pictures(&folder).map(Completed::PicturesMoved)
+                    })
+                }
             }
             Change::ClearPictureCache => {
                 if self.job.is_some() {
@@ -618,6 +638,17 @@ impl Viewer {
                 }
                 self.notice = Some((
                     "Image saved on this device.".into(),
+                    theme::palette().accent,
+                ));
+            }
+            Completed::PicturesMoved(file) => {
+                self.picture_cache_size = None;
+                self.notice = Some((
+                    format!(
+                        "Pictures copied to {}. Restart the client to use them there; the copy \
+                         in use now is removed then.",
+                        file.display()
+                    ),
                     theme::palette().accent,
                 ));
             }
@@ -1617,6 +1648,11 @@ impl eframe::App for Viewer {
             self.picture_cache_size = None;
         } else if self.picture_cache_size.is_none() && self.job.is_none() {
             self.picture_cache_size = self.store.picture_cache_bytes().ok();
+            self.picture_place = self
+                .store
+                .pictures_file()
+                .ok()
+                .map(|file| (file, self.store.next_picture_folder().ok().flatten()));
         }
         // A game keeps the dark table and its controls in either theme.
         let game = self.screen == Screen::Lobby && self.lobby.in_game();
@@ -1659,6 +1695,11 @@ impl eframe::App for Viewer {
                                     picture_cache_limit: self.picture_cache_limit,
                                     update_check: self.update_check,
                                     picture_cache_size: self.picture_cache_size,
+                                    picture_place: self.picture_place.clone(),
+                                    moving_pictures: self
+                                        .job
+                                        .as_ref()
+                                        .is_some_and(|job| job.label == "Copying pictures"),
                                     clearing_pictures: self.job.as_ref().is_some_and(|job| {
                                         job.label == "Removing downloaded pictures"
                                     }),

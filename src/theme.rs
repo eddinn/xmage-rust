@@ -324,7 +324,12 @@ fn style(palette: &Palette, appearance: &Appearance) -> egui::Style {
     style.spacing.interact_size.y = 28.0;
     style.spacing.menu_margin = Margin::same(8);
     style.spacing.window_margin = Margin::same(18);
-    style.spacing.scroll = egui::style::ScrollStyle::floating();
+    // Floating bars, but with room kept for them: content stops a little short of the bar
+    // instead of running under it to the last letter.
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating_allocated_width: 14.0,
+        ..egui::style::ScrollStyle::floating()
+    };
     style.animation_time = 0.18;
     // Card text shows after the pointer rests a moment, so tooltips don't flicker over the board.
     style.interaction.tooltip_delay = appearance.tooltip_delay.clamp(0.0, 3.0);
