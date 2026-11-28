@@ -219,48 +219,96 @@ mod tests {
     }
 
     #[test]
-    fn picture_lists_leave_out_what_is_kept() -> Result<()> {
+    fn download_lists_follow_the_stock_dialog() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
         let image = |id: &str| format!("https://cards.scryfall.io/normal/front/a/b/{id}.jpg");
+        let printing = |id: u32, name: &str, set: &str, layout: &str, multiverse: Option<u32>| {
+            serde_json::json!({
+                "id": format!("00000000-0000-0000-0000-{id:012}"), "name": name, "set": set,
+                "set_name": "Fixture", "collector_number": id.to_string(), "layout": layout,
+                "multiverse_ids": multiverse.into_iter().collect::<Vec<u32>>(),
+                "image_uris": { "normal": image(&id.to_string()) },
+            })
+            .to_string()
+        };
         let lines = [
-            serde_json::json!({
-                "id": "00000000-0000-0000-0000-000000000001", "name": "Plains", "set": "dom",
-                "set_name": "Dominaria", "collector_number": "250", "layout": "normal",
-                "type_line": "Basic Land — Plains", "multiverse_ids": [443285],
-                "image_uris": { "normal": image("1") },
-            }),
-            serde_json::json!({
-                "id": "00000000-0000-0000-0000-000000000002", "name": "Soldier", "set": "tdom",
-                "set_name": "Dominaria Tokens", "collector_number": "1", "layout": "token",
-                "type_line": "Token Creature — Soldier",
-                "image_uris": { "normal": image("2") },
-            }),
+            printing(1, "Plains", "dom", "normal", Some(443285)),
+            printing(2, "Llanowar Elves", "dom", "normal", None),
+            printing(3, "Soldier", "tdom", "token", None),
         ]
-        .map(|line| line.to_string())
         .join("\n");
         store.import_lines(Cursor::new(lines))?;
-        let basics = store.picture_list(&PictureList::BasicLands, true)?;
-        assert_eq!(basics.len(), 1);
-        assert_eq!(basics[0].facts.multiverse_id, Some(443285));
-        assert_eq!(store.picture_list(&PictureList::Tokens, true)?.len(), 1);
+        let id = |n: u32| format!("00000000-0000-0000-0000-{n:012}");
+        let index = format!(
+            "card\tDOM\t250\tPlains\t{}\t{}\t0\ncard\tDOM\t168\tLlanowar Elves\t{}\t{}\t0\ntoken\tDOM\t1\tSoldier\t{}\t{}\t0\ncard\tSWS\t1\tAdmiral Ackbar\thttps://i.imgur.com/JdGpP3p.jpeg\t\t0\n",
+            image("1"),
+            id(1),
+            image("2"),
+            id(2),
+            image("3"),
+            id(3)
+        );
+        store.import_hosted_pictures(Cursor::new(index))?;
+        let queue = |list: PictureList, source: PictureSource| -> Result<(usize, usize)> {
+            let queue = store.download_queue(&list, &source, false)?;
+            Ok((queue.cards, queue.tokens))
+        };
+        assert_eq!(
+            queue(PictureList::All, PictureSource::ScryfallNormal)?,
+            (2, 1)
+        );
+        assert_eq!(
+            queue(PictureList::BasicLands, PictureSource::ScryfallNormal)?,
+            (1, 0)
+        );
+        assert_eq!(
+            queue(PictureList::Tokens, PictureSource::ScryfallNormal)?,
+            (0, 1)
+        );
+        assert_eq!(
+            queue(PictureList::Set("DOM".into()), PictureSource::ScryfallLarge)?,
+            (2, 1)
+        );
+        assert_eq!(
+            queue(PictureList::All, PictureSource::Gatherer)?,
+            (1, 0),
+            "wizards.com: cards with a multiverse ID only, no tokens"
+        );
+        assert_eq!(
+            queue(PictureList::All, PictureSource::GrabBag)?,
+            (1, 0),
+            "its own sets"
+        );
+        let missing =
+            store.download_queue(&PictureList::All, &PictureSource::ScryfallNormal, false)?;
+        assert_eq!((missing.missing_cards, missing.missing_tokens), (3, 1));
+        store.cache_art(&missing.arts[0], b"kept")?;
+        assert_eq!(queue(PictureList::All, PictureSource::ScryfallNormal)?.0, 1);
         assert_eq!(
             store
-                .picture_list(&PictureList::Set("DOM".into()), true)?
-                .len(),
-            1
+                .download_queue(&PictureList::All, &PictureSource::ScryfallNormal, true)?
+                .cards,
+            2,
+            "re-downloading takes what is kept too"
         );
-        store.cache_art(&basics[0], b"plains")?;
+        let offered = PictureList::offered(&PictureSource::Gatherer);
+        assert_eq!(
+            offered[0].1,
+            "- ALL images from selected source (can be slow)"
+        );
+        assert!(!offered.iter().any(|(list, _)| *list == PictureList::Tokens));
         assert!(
-            store
-                .picture_list(&PictureList::BasicLands, true)?
-                .is_empty()
+            offered
+                .iter()
+                .any(|(_, label)| label == "Dominaria (DOM, 2018)")
         );
-        assert_eq!(
-            store.picture_list(&PictureList::BasicLands, false)?.len(),
-            1,
-            "downloading again includes it"
-        );
+        let grabbag: Vec<String> = PictureList::offered(&PictureSource::GrabBag)
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect();
+        assert!(grabbag.contains(&"- TOKEN images".to_owned()));
+        assert!(grabbag.iter().any(|label| label.starts_with("Star Wars")));
         Ok(())
     }
 
@@ -1777,6 +1825,15 @@ impl Store {
         })
     }
 
+    /// How many pictures the hosted index lists here; none before a refresh fetched it.
+    pub fn hosted_picture_count(&self) -> Result<usize> {
+        let count: i64 = self
+            .0
+            .prepare_cached("SELECT count(*) FROM hosted_pictures")?
+            .query_row([], |row| row.get(0))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     /// Keeps a downloaded picture: under its printing face, or its address for a picture known
     /// only by that.
     pub fn cache_art(&self, art: &CardArt, bytes: &[u8]) -> Result<()> {
@@ -1800,103 +1857,113 @@ impl Store {
         Ok(())
     }
 
-    /// The pictures of a download list, with their links, optionally only those not kept yet.
-    pub fn picture_list(&self, list: &PictureList, missing_only: bool) -> Result<Vec<CardArt>> {
-        let mut arts = Vec::new();
-        if let PictureList::Decks = list {
-            let mut seen = HashSet::new();
-            for summary in self.decks()? {
-                let (deck, _) = self.open_deck(&summary.id)?;
-                for zone in [crate::deck::Zone::Main, crate::deck::Zone::Sideboard] {
-                    for entry in &deck.section(zone).entries {
-                        let key = (
-                            entry.set_code.clone(),
-                            entry.number.clone(),
-                            entry.name.clone(),
-                        );
-                        if !seen.insert(key) {
-                            continue;
-                        }
-                        if let Some(art) =
-                            self.card_art(&entry.set_code, &entry.number, &entry.name, false, 0)?
-                            && art.link.is_some()
-                            && !(missing_only && art.bytes.is_some())
-                        {
-                            arts.push(art);
-                        }
-                    }
-                }
-            }
-            return Ok(arts);
-        }
-        let mut terms: Vec<String> = Vec::new();
-        let condition = match list {
-            PictureList::All => "p.token = 0".to_owned(),
-            PictureList::Format(format) => {
-                terms.push(format!("$.legal.{format}"));
-                "p.token = 0 AND EXISTS (SELECT 1 FROM card_rules WHERE card_rules.name IN (p.name,
-                     substr(p.name, 1, instr(p.name || ' // ', ' // ') - 1))
-                     AND json_extract(card_rules.rules, ?1) IN ('legal', 'restricted'))"
-                    .to_owned()
-            }
-            PictureList::BasicLands => "p.token = 0 AND p.type_line LIKE 'Basic Land%'".to_owned(),
-            PictureList::Tokens => "p.token = 1".to_owned(),
-            PictureList::Set(code) => {
-                terms.push(code.to_ascii_lowercase());
-                "p.set_code = ?1".to_owned()
-            }
-            PictureList::Decks => unreachable!("handled above"),
-        };
-        let missing = if missing_only {
-            " AND NOT EXISTS (SELECT 1 FROM image_cache c WHERE c.printing_id = p.id AND c.face = l.face)
-              AND NOT EXISTS (SELECT 1 FROM artwork a WHERE a.printing_id = p.id AND a.face = l.face)"
-        } else {
-            ""
-        };
-        let sql = format!(
-            "SELECT p.id, l.face, l.uri, p.set_code, p.number, p.name, p.multiverse_id
-             FROM printings p JOIN image_links l ON l.printing_id = p.id
-             WHERE {condition}{missing} ORDER BY p.released DESC, p.set_code, p.number, l.face"
-        );
-        let mut statement = self.0.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(terms.iter()), |row| {
-            let face: i64 = row.get(1)?;
-            Ok(CardArt {
-                printing: Some(row.get(0)?),
-                face: usize::try_from(face).unwrap_or(0),
-                bytes: None,
-                link: Some(row.get(2)?),
-                facts: PictureFacts {
-                    id: row.get(0)?,
-                    set: row.get(3)?,
-                    number: row.get(4)?,
-                    name: row.get(5)?,
-                    multiverse_id: row.get(6)?,
-                },
+    /// The pictures to download for a list and source, as the stock client's Download images
+    /// builds its queue: every XMage card and token the picture index lists, those not kept yet
+    /// unless `redownload`; tokens only from a token source and cards only from a card source,
+    /// each only when the source has its picture; the list's sets only; basic lands only for
+    /// BASIC LAND images, tokens only for TOKEN images. Also counts what is missing in all, as
+    /// the stock dialog's "Missing: N card images / M token images".
+    pub fn download_queue(
+        &self,
+        list: &PictureList,
+        source: &PictureSource,
+        redownload: bool,
+    ) -> Result<DownloadQueue> {
+        let sets: HashSet<&str> = xmage_sets()
+            .iter()
+            .filter(|set| source.supports(set))
+            .filter(|set| match list {
+                PictureList::All | PictureList::BasicLands | PictureList::Tokens => true,
+                PictureList::Modern => set.modern,
+                PictureList::Standard => set.standard,
+                PictureList::Set(code) => set.code.eq_ignore_ascii_case(code),
             })
-        })?;
-        for art in rows {
-            arts.push(art?);
-        }
-        // XMage's own sets that only the stock GrabBag source has pictures of.
-        let grabbag_set = match list {
-            PictureList::All => None,
-            PictureList::Set(code) => Some(code.to_ascii_uppercase()),
-            _ => return Ok(arts),
-        };
-        for (key, address) in grabbag_links() {
-            let Some((set, name)) = key.split_once('/') else {
+            .map(|set| set.code.as_str())
+            .collect();
+        let mut statement = self.0.prepare(
+            "SELECT h.kind, h.set_code, h.number, h.name, h.picture, p.id, h.face,
+                 p.set_code, p.number, p.name, p.multiverse_id,
+                 CASE WHEN p.id IS NULL
+                     THEN EXISTS (SELECT 1 FROM picture_cache c WHERE c.address = h.picture)
+                     ELSE EXISTS (SELECT 1 FROM image_cache c
+                                  WHERE c.printing_id = p.id AND c.face = h.face)
+                          OR EXISTS (SELECT 1 FROM artwork a
+                                     WHERE a.printing_id = p.id AND a.face = h.face)
+                 END
+             FROM hosted_pictures h LEFT JOIN printings p ON p.id = h.printing_id
+             ORDER BY h.set_code, h.kind, h.number, h.name",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut queue = DownloadQueue::default();
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            let set: String = row.get(1)?;
+            let name: String = row.get(3)?;
+            let kept: bool = row.get(11)?;
+            let token = kind != "card";
+            if kept && !redownload {
                 continue;
+            }
+            if token {
+                queue.missing_tokens += 1;
+            } else {
+                queue.missing_cards += 1;
+            }
+            let wanted = if token {
+                !matches!(list, PictureList::BasicLands) && source.gives_tokens()
+            } else {
+                !matches!(list, PictureList::Tokens)
+                    && source.gives_cards()
+                    && (!matches!(list, PictureList::BasicLands)
+                        || BASIC_NAMES
+                            .iter()
+                            .any(|basic| basic.eq_ignore_ascii_case(&name)))
             };
-            if grabbag_set.as_deref().is_some_and(|wanted| wanted != set) {
+            if !wanted || !sets.contains(set.as_str()) {
                 continue;
             }
-            let art = self.art_by_address(address, set, "", name)?;
-            if !(missing_only && art.bytes.is_some()) {
-                arts.push(art);
+            let picture: String = row.get(4)?;
+            let face: i64 = row.get(6)?;
+            let art = match row.get::<_, Option<String>>(5)? {
+                Some(printing) => CardArt {
+                    printing: Some(printing.clone()),
+                    face: usize::try_from(face).unwrap_or(0),
+                    bytes: None,
+                    link: Some(picture),
+                    facts: PictureFacts {
+                        id: printing,
+                        set: row.get(7)?,
+                        number: row.get(8)?,
+                        name: row.get(9)?,
+                        multiverse_id: row.get(10)?,
+                    },
+                },
+                None => CardArt {
+                    printing: None,
+                    face: 0,
+                    bytes: None,
+                    link: Some(picture),
+                    facts: PictureFacts {
+                        id: String::new(),
+                        set: set.to_ascii_lowercase(),
+                        number: row.get(2)?,
+                        name,
+                        multiverse_id: None,
+                    },
+                },
+            };
+            // Only what the source has a picture of.
+            if !source.provides(&art) {
+                continue;
             }
+            if token {
+                queue.tokens += 1;
+            } else {
+                queue.cards += 1;
+            }
+            queue.arts.push(art);
         }
-        Ok(arts)
+        Ok(queue)
     }
 
     pub fn save_image(&self, printing: &str, face: usize, url: &str) -> Result<RgbaImage> {
@@ -2191,19 +2258,119 @@ fn picture_links() -> &'static std::collections::HashMap<String, (String, String
     })
 }
 
-/// What a picture download covers, as the stock client's download lists do.
+/// The stock client's download lists ("Sets to download"): ALL, MODERN, STANDARD, BASIC LAND
+/// and TOKEN images, or one set by XMage's code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PictureList {
     All,
-    /// Cards legal in a format, by Scryfall's legality key.
-    Format(&'static str),
-    /// The cards of every saved deck.
-    Decks,
+    Modern,
+    Standard,
     BasicLands,
-    /// Tokens, emblems, planes and dungeons.
     Tokens,
-    /// One set, by its code.
     Set(String),
+}
+
+impl PictureList {
+    /// The stock dialog's words for the lists before the sets.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::All => "- ALL images from selected source (can be slow)",
+            Self::Modern => "- MODERN images (can be slow)",
+            Self::Standard => "- STANDARD images",
+            Self::BasicLands => "- BASIC LAND images",
+            Self::Tokens => "- TOKEN images",
+            Self::Set(_) => "",
+        }
+    }
+
+    /// The lists a source offers, as the stock dialog fills its combo box: the card lists for
+    /// a card source, TOKEN images for a token source, then each set it supports, newest first.
+    pub fn offered(source: &PictureSource) -> Vec<(Self, String)> {
+        let mut lists = Vec::new();
+        if source.gives_cards() {
+            for list in [Self::All, Self::Modern, Self::Standard, Self::BasicLands] {
+                let label = list.label().to_owned();
+                lists.push((list, label));
+            }
+        }
+        if source.gives_tokens() {
+            lists.push((Self::Tokens, Self::Tokens.label().to_owned()));
+        }
+        for set in xmage_sets().iter().filter(|set| source.supports(set)) {
+            lists.push((
+                Self::Set(set.code.clone()),
+                format!("{} ({}, {})", set.name, set.code, &set.released[..4]),
+            ));
+        }
+        lists
+    }
+}
+
+/// The stock dialog's basic lands.
+const BASIC_NAMES: [&str; 5] = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+
+/// A download queue and the counts the dialog shows.
+#[derive(Debug, Default)]
+pub struct DownloadQueue {
+    pub arts: Vec<CardArt>,
+    /// Card and token pictures in the queue.
+    pub cards: usize,
+    pub tokens: usize,
+    /// Card and token pictures not kept yet, of every list.
+    pub missing_cards: usize,
+    pub missing_tokens: usize,
+}
+
+/// One of XMage's sets, with what the stock download dialog knows of it
+/// (`data/xmage-sets.tsv`, from `tools/picture-links`).
+#[derive(Clone, Debug)]
+pub struct XmageSet {
+    pub code: String,
+    pub name: String,
+    pub released: String,
+    pub modern: bool,
+    pub standard: bool,
+    pub scryfall: bool,
+    pub wizards: bool,
+    pub grabbag: bool,
+}
+
+/// XMage's sets, newest first.
+pub fn xmage_sets() -> &'static [XmageSet] {
+    static SETS: std::sync::OnceLock<Vec<XmageSet>> = std::sync::OnceLock::new();
+    SETS.get_or_init(|| {
+        include_str!("../data/xmage-sets.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split('\t').collect();
+                let [
+                    code,
+                    name,
+                    released,
+                    _kind,
+                    modern,
+                    standard,
+                    scryfall,
+                    wizards,
+                    grabbag,
+                ] = fields[..]
+                else {
+                    return None;
+                };
+                Some(XmageSet {
+                    code: code.to_owned(),
+                    name: name.to_owned(),
+                    released: released.to_owned(),
+                    modern: modern == "1",
+                    standard: standard == "1",
+                    scryfall: scryfall == "1",
+                    wizards: wizards == "1",
+                    grabbag: grabbag == "1",
+                })
+            })
+            .collect()
+    })
 }
 
 /// The stock GrabBag source's pictures (XMage's Star Wars set and Arena tutorial cards), by
@@ -2333,18 +2500,81 @@ pub enum PictureSource {
     ScryfallSmall,
     /// Wizards' Gatherer, by the printing's multiverse ID: low quality, cards only.
     Gatherer,
+    /// The stock GrabBag source: XMage's Star Wars set and Arena tutorial cards, on imgur.
+    GrabBag,
     /// An address with `{set}`, `{number}`, `{name}` and `{id}` (Scryfall's printing ID) in it.
     Custom(String),
 }
 
 impl PictureSource {
+    /// The sources in the stock dialog's order, with the address pattern last.
+    pub fn all(pattern: &str) -> [Self; 6] {
+        [
+            Self::Gatherer,
+            Self::ScryfallLarge,
+            Self::ScryfallNormal,
+            Self::ScryfallSmall,
+            Self::GrabBag,
+            Self::Custom(pattern.to_owned()),
+        ]
+    }
+
+    /// The stock dialog's words for each source.
     pub fn label(&self) -> &'static str {
         match self {
-            Self::ScryfallNormal => "Scryfall, normal: good quality",
-            Self::ScryfallLarge => "Scryfall, large: high quality",
-            Self::ScryfallSmall => "Scryfall, small: low quality, text hard to read",
-            Self::Gatherer => "Wizards' Gatherer: low quality, cards only",
-            Self::Custom(_) => "My own address",
+            Self::Gatherer => "1. wizards.com - low quality, cards only",
+            Self::ScryfallLarge => "2a. scryfall.com - BIG: high quality (~15 GB)",
+            Self::ScryfallNormal => "2b. scryfall.com - normal: good quality (~10 GB)",
+            Self::ScryfallSmall => {
+                "2c. scryfall.com - small: low quality, unreadable text (~1.5 GB)"
+            }
+            Self::GrabBag => "3. GrabBag - unofficial STAR WARS + Arena Tutorial cards",
+            Self::Custom(_) => "4. Your own address, with {set}, {number}, {name} or {id}",
+        }
+    }
+
+    /// The stock sources' average picture size in kB, for the dialog's estimate.
+    pub fn average_kb(&self) -> f32 {
+        match self {
+            Self::Gatherer => 60.0,
+            Self::ScryfallLarge => 140.0,
+            Self::ScryfallNormal | Self::Custom(_) => 92.0,
+            Self::ScryfallSmall => 14.0,
+            Self::GrabBag => 74.8,
+        }
+    }
+
+    pub fn gives_cards(&self) -> bool {
+        true
+    }
+
+    /// wizards.com has no tokens.
+    pub fn gives_tokens(&self) -> bool {
+        !matches!(self, Self::Gatherer)
+    }
+
+    /// Whether the source offers a set, as the stock sources list theirs.
+    pub fn supports(&self, set: &XmageSet) -> bool {
+        match self {
+            Self::Gatherer => set.wizards,
+            Self::ScryfallLarge | Self::ScryfallNormal | Self::ScryfallSmall => set.scryfall,
+            Self::GrabBag => set.grabbag,
+            Self::Custom(_) => true,
+        }
+    }
+
+    /// Whether the source has this picture: Scryfall's own, Gatherer's by multiverse ID, the
+    /// GrabBag ones, or anything for an address pattern.
+    pub fn provides(&self, art: &CardArt) -> bool {
+        let scryfall = art
+            .link
+            .as_deref()
+            .is_some_and(|link| link.contains(CARD_IMAGE_HOST));
+        match self {
+            Self::ScryfallLarge | Self::ScryfallNormal | Self::ScryfallSmall => scryfall,
+            Self::Gatherer => art.facts.multiverse_id.is_some(),
+            Self::GrabBag => art.printing.is_none() && !scryfall,
+            Self::Custom(_) => art.printing.is_some(),
         }
     }
 }
@@ -2373,6 +2603,7 @@ pub fn picture_address(
         PictureSource::ScryfallSmall => {
             scryfall_link.map(|link| link.replacen("/normal/", "/small/", 1))
         }
+        PictureSource::GrabBag => None,
         PictureSource::Gatherer => printing.multiverse_id.map(|id| {
             format!("https://gatherer.wizards.com/Handlers/Image.ashx?multiverseid={id}&type=card")
         }),

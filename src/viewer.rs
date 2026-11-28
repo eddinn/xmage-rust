@@ -353,13 +353,8 @@ impl Viewer {
     /// Shows the download dialog, starts or stops a download, and reports one that finished.
     fn poll_download(&mut self, context: &egui::Context) {
         if let Some(mut dialog) = self.download_dialog.take() {
-            match picture_download::show(
-                context,
-                &mut dialog,
-                &self.store,
-                &self.sets,
-                self.download.as_ref(),
-            ) {
+            match picture_download::show(context, &mut dialog, &self.store, self.download.as_ref())
+            {
                 picture_download::Outcome::Open => self.download_dialog = Some(dialog),
                 picture_download::Outcome::Close => {}
                 picture_download::Outcome::Stop => {
@@ -371,15 +366,10 @@ impl Viewer {
                 picture_download::Outcome::Start {
                     list,
                     source,
-                    missing_only,
+                    redownload,
                 } => {
-                    match Download::start(
-                        self.directory.clone(),
-                        list,
-                        source,
-                        missing_only,
-                        context,
-                    ) {
+                    match Download::start(self.directory.clone(), list, source, redownload, context)
+                    {
                         Ok(download) => self.download = Some(download),
                         Err(error) => self.report(error),
                     }

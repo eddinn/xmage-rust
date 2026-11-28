@@ -7,7 +7,9 @@ ScryfallImageSupportCards maps the cards whose picture Scryfall keeps elsewhere 
 such as a card's back face or a variant). This keeps the Scryfall set, collector number and face
 of each, so the client can find the picture in its catalogue.
 
-Usage: extract.py COMMIT OUTPUT [GRABBAG_OUTPUT]
+Usage: extract.py COMMIT OUTPUT [GRABBAG_OUTPUT [RAW_SETS SETS_OUTPUT]]
+
+RAW_SETS is DumpXmageSets.java's output for the same XMage release.
 """
 import re
 import subprocess
@@ -48,10 +50,43 @@ def grabbag(commit, output):
     print(f"{len(rows)} GrabBag pictures written")
 
 
+def block(text, start):
+    """The text of a Java initialiser block, from `start` to its closing "};"."""
+    begin = text.index(start)
+    return text[begin:text.index("};", begin)]
+
+
+def uncommented(text):
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
+
+
+def sets_table(commit, raw_sets, output):
+    """XMage's sets (from DumpXmageSets.java) with the sources that support each, as the stock
+    Download images dialog lists them per source."""
+    cards = uncommented(block(source(commit, "ScryfallImageSupportCards.java"), "supportedSets = new"))
+    tokens = uncommented(source(commit, "ScryfallImageSupportTokens.java"))
+    scryfall = set(re.findall(r'^\s*add\("([^"]+)"\);', cards, re.M))
+    scryfall |= {key.split("/")[0] for key, _ in PUT.findall(tokens) if "/" in key}
+    wizards = set(re.findall(r'supportedSets\.add\("([^"]+)"\);', uncommented(source(commit, "WizardCardsImageSource.java"))))
+    grabbag_sets = set(re.findall(r'add\("([^"]+)"\);', uncommented(block(source(commit, "GrabbagImageSource.java"), "supportedSets = new"))))
+    rows = [line.rstrip("\n").split("\t") for line in open(raw_sets, encoding="utf-8") if line.strip()]
+    rows.sort(key=lambda row: (row[2], row[0]), reverse=True)
+    with open(output, "w", encoding="utf-8") as out:
+        out.write(f"# XMage's sets (DumpXmageSets.java) with the stock client's download sources for each,\n")
+        out.write(f"# from magefree/mage {commit}. Newest first.\n")
+        out.write("# code\tname\treleased\ttype\tmodern\tstandard\tscryfall\twizards\tgrabbag\n")
+        for code, name, released, kind, modern, standard in rows:
+            flags = ["1" if code in group else "0" for group in (scryfall, wizards, grabbag_sets)]
+            out.write("\t".join([code, name, released, kind, modern, standard, *flags]) + "\n")
+    print(f"{len(rows)} sets written: Scryfall {len(scryfall)}, wizards.com {len(wizards)}, GrabBag {len(grabbag_sets)}")
+
+
 def main():
     commit, output = sys.argv[1:3]
     if len(sys.argv) > 3:
         grabbag(commit, sys.argv[3])
+    if len(sys.argv) > 5:
+        sets_table(commit, sys.argv[4], sys.argv[5])
     rows, skipped = {}, []
     for name in FILES:
         for key, link in PUT.findall(source(commit, name)):

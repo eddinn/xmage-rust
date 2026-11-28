@@ -1,8 +1,9 @@
-//! Downloading a list of card pictures ahead of time, as the stock client's Download images
-//! dialog does: choose a source and a list (all cards, a format, your decks, basic lands,
-//! tokens or one set), see how many are not kept yet, and download them one at a time with
-//! progress, stopping whenever you like. Pictures are kept in the catalogue, as the ones the
-//! board downloads are.
+//! Downloading card pictures ahead of time, as the stock client's Download images dialog does,
+//! with its sources and its lists: ALL, MODERN, STANDARD, BASIC LAND and TOKEN images, or one
+//! set. The queue is XMage's own cards and tokens from the picture index (Refresh catalogue
+//! fetches it), those not kept yet unless re-downloading; they download one at a time in the
+//! background with progress, and Stop ends it whenever you like. Pictures are kept in the
+//! catalogue, as the ones the board downloads are.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,91 +14,8 @@ use anyhow::Result;
 use eframe::egui;
 
 use crate::card_images;
-use crate::catalogue::{self, PictureList, PictureSource, Store};
+use crate::catalogue::{self, DownloadQueue, PictureList, PictureSource, Store};
 use crate::theme;
-
-/// The lists the dialog offers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ListChoice {
-    #[default]
-    Decks,
-    All,
-    Standard,
-    Pioneer,
-    Modern,
-    Legacy,
-    Vintage,
-    Pauper,
-    Historic,
-    Commander,
-    BasicLands,
-    Tokens,
-    OneSet,
-}
-
-impl ListChoice {
-    const ALL: [Self; 13] = [
-        Self::Decks,
-        Self::All,
-        Self::Standard,
-        Self::Pioneer,
-        Self::Modern,
-        Self::Legacy,
-        Self::Vintage,
-        Self::Pauper,
-        Self::Historic,
-        Self::Commander,
-        Self::BasicLands,
-        Self::Tokens,
-        Self::OneSet,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Decks => "The cards in my decks",
-            Self::All => "Every card (slow, many gigabytes)",
-            Self::Standard => "Cards legal in Standard",
-            Self::Pioneer => "Cards legal in Pioneer",
-            Self::Modern => "Cards legal in Modern",
-            Self::Legacy => "Cards legal in Legacy",
-            Self::Vintage => "Cards legal in Vintage",
-            Self::Pauper => "Cards legal in Pauper",
-            Self::Historic => "Cards legal in Historic",
-            Self::Commander => "Cards legal in Commander",
-            Self::BasicLands => "Basic lands",
-            Self::Tokens => "Tokens, emblems, planes and dungeons",
-            Self::OneSet => "One set",
-        }
-    }
-
-    fn list(self, set: Option<&str>) -> Option<PictureList> {
-        Some(match self {
-            Self::Decks => PictureList::Decks,
-            Self::All => PictureList::All,
-            Self::Standard => PictureList::Format("standard"),
-            Self::Pioneer => PictureList::Format("pioneer"),
-            Self::Modern => PictureList::Format("modern"),
-            Self::Legacy => PictureList::Format("legacy"),
-            Self::Vintage => PictureList::Format("vintage"),
-            Self::Pauper => PictureList::Format("pauper"),
-            Self::Historic => PictureList::Format("historic"),
-            Self::Commander => PictureList::Format("commander"),
-            Self::BasicLands => PictureList::BasicLands,
-            Self::Tokens => PictureList::Tokens,
-            Self::OneSet => PictureList::Set(set?.to_owned()),
-        })
-    }
-}
-
-/// About how large one picture is from each source, for the estimate before a download.
-fn picture_bytes(source: &PictureSource) -> u64 {
-    match source {
-        PictureSource::ScryfallLarge => 190_000,
-        PictureSource::ScryfallSmall => 13_000,
-        PictureSource::Gatherer => 120_000,
-        PictureSource::ScryfallNormal | PictureSource::Custom(_) => 95_000,
-    }
-}
 
 /// A count with thousands apart: 20,525.
 pub fn grouped(count: usize) -> String {
@@ -120,35 +38,44 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-/// A count of pictures: the list, the set, missing only, and the count or why it failed.
-type Counted = (ListChoice, Option<String>, bool, Result<usize, String>);
+/// The dialog's counts, and for which source, list and mode they were made. The count runs in
+/// the background, as the stock dialog's "Finding missing images...", and arrives when done.
+struct Counted {
+    source: PictureSource,
+    list: PictureList,
+    redownload: bool,
+    result: Option<Result<DownloadQueue, String>>,
+    receiver: Option<std::sync::mpsc::Receiver<Result<DownloadQueue, String>>>,
+}
 
 pub struct DownloadDialog {
     source: PictureSource,
-    choice: ListChoice,
-    set: Option<String>,
-    set_search: String,
-    missing_only: bool,
-    /// How many pictures the choice above covers, and for which choice it was counted.
+    list: PictureList,
+    /// Re-download all selected images, as the stock checkbox does.
+    redownload: bool,
     counted: Option<Counted>,
     /// What the last download did, shown until the next one starts.
     last: Option<String>,
 }
 
 impl DownloadDialog {
+    /// Opens on Scryfall's normal size and the ALL list, as the stock dialog does, or on the
+    /// player's own address when that is the picture source.
     pub fn new(source: PictureSource) -> Self {
+        let source = match source {
+            PictureSource::Custom(_) => source,
+            _ => PictureSource::ScryfallNormal,
+        };
         Self {
             source,
-            choice: ListChoice::default(),
-            set: None,
-            set_search: String::new(),
-            missing_only: true,
+            list: PictureList::All,
+            redownload: false,
             counted: None,
             last: None,
         }
     }
 
-    /// A download ended: say how it went, and count the list again.
+    /// A download ended: say how it went, and count again.
     pub fn finished(&mut self, summary: String) {
         self.last = Some(summary);
         self.counted = None;
@@ -162,7 +89,7 @@ pub enum Outcome {
     Start {
         list: PictureList,
         source: PictureSource,
-        missing_only: bool,
+        redownload: bool,
     },
     Stop,
 }
@@ -188,7 +115,7 @@ impl Download {
         directory: PathBuf,
         list: PictureList,
         source: PictureSource,
-        missing_only: bool,
+        redownload: bool,
         context: &egui::Context,
     ) -> Result<Self> {
         let progress = Arc::new(Progress::default());
@@ -199,13 +126,7 @@ impl Download {
             .name("picture-download".into())
             .spawn(move || {
                 if let Err(error) = run(
-                    &directory,
-                    &list,
-                    &source,
-                    missing_only,
-                    &shared,
-                    &stopping,
-                    &context,
+                    &directory, &list, &source, redownload, &shared, &stopping, &context,
                 ) && let Ok(mut slot) = shared.error.lock()
                 {
                     *slot = Some(format!("{error:#}"));
@@ -253,13 +174,13 @@ fn run(
     directory: &std::path::Path,
     list: &PictureList,
     source: &PictureSource,
-    missing_only: bool,
+    redownload: bool,
     progress: &Progress,
     stop: &AtomicBool,
     context: &egui::Context,
 ) -> Result<()> {
     let store = Store::open(directory)?;
-    let arts = store.picture_list(list, missing_only)?;
+    let arts = store.download_queue(list, source, redownload)?.arts;
     progress.total.store(arts.len(), Ordering::Relaxed);
     context.request_repaint();
     let mut last_fetch = None;
@@ -285,113 +206,121 @@ fn run(
     Ok(())
 }
 
-/// The dialog: source, list, the count and size to download, and the progress of a download
-/// under way.
+/// The dialog, as the stock one: the source, the sets to download, re-downloading, the missing
+/// count and the queue's size, and the progress of a download under way.
 pub fn show(
     context: &egui::Context,
     dialog: &mut DownloadDialog,
     store: &Store,
-    sets: &[(String, String)],
     running: Option<&Download>,
 ) -> Outcome {
     let mut outcome = Outcome::Open;
     let modal = egui::Modal::new(egui::Id::new("picture-download")).show(context, |ui| {
-        ui.set_width(520.0);
-        ui.heading("Download pictures");
-        ui.weak(
-            "Fetch a whole list of card pictures ahead of time, as the stock client's Download \
-             images does. They are kept in the catalogue; cards on the table and in the \
-             catalogue show them at once.",
-        );
-        ui.add_space(6.0);
+        ui.set_width(560.0);
+        ui.heading("Download images");
+        ui.add_space(4.0);
+        let offered = PictureList::offered(&dialog.source);
         egui::Grid::new("picture-download-grid")
             .num_columns(2)
             .spacing([14.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Pictures from");
+                ui.label("Images source to download:");
                 egui::ComboBox::from_id_salt("download-source")
                     .selected_text(dialog.source.label())
-                    .width(330.0)
+                    .width(380.0)
                     .show_ui(ui, |ui| {
-                        let options = [
-                            PictureSource::ScryfallNormal,
-                            PictureSource::ScryfallLarge,
-                            PictureSource::ScryfallSmall,
-                            PictureSource::Gatherer,
-                        ];
-                        for option in options {
-                            let selected = dialog.source == option;
+                        let pattern = match &dialog.source {
+                            PictureSource::Custom(pattern) => pattern.clone(),
+                            _ => String::new(),
+                        };
+                        for option in PictureSource::all(&pattern) {
+                            let selected = std::mem::discriminant(&option)
+                                == std::mem::discriminant(&dialog.source);
                             if ui.selectable_label(selected, option.label()).clicked() {
                                 dialog.source = option;
                             }
                         }
-                        if let PictureSource::Custom(_) = &dialog.source {
-                            let _ = ui.selectable_label(true, dialog.source.label());
-                        }
                     });
                 ui.end_row();
-                ui.label("List");
-                egui::ComboBox::from_id_salt("download-list")
-                    .selected_text(dialog.choice.label())
-                    .width(330.0)
-                    .show_ui(ui, |ui| {
-                        for choice in ListChoice::ALL {
-                            ui.selectable_value(&mut dialog.choice, choice, choice.label());
-                        }
-                    });
-                ui.end_row();
-                if dialog.choice == ListChoice::OneSet {
-                    ui.label("Set");
-                    ui.vertical(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut dialog.set_search)
-                                .hint_text("Find a set")
-                                .desired_width(330.0),
-                        );
-                        let wanted = dialog.set_search.to_lowercase();
-                        egui::ScrollArea::vertical()
-                            .id_salt("download-sets")
-                            .max_height(160.0)
-                            .show(ui, |ui| {
-                                for (code, name) in sets.iter().filter(|(code, name)| {
-                                    wanted.is_empty()
-                                        || name.to_lowercase().contains(&wanted)
-                                        || code.to_lowercase() == wanted
-                                }) {
-                                    let selected = dialog.set.as_deref() == Some(code.as_str());
-                                    if ui
-                                        .selectable_label(selected, format!("{name} ({code})"))
-                                        .clicked()
-                                    {
-                                        dialog.set = Some(code.clone());
-                                    }
-                                }
-                            });
-                    });
+                if let PictureSource::Custom(pattern) = &mut dialog.source {
+                    ui.label("Address:");
+                    ui.add(
+                        egui::TextEdit::singleline(pattern)
+                            .hint_text("https://example.com/{set}/{number}.jpg")
+                            .desired_width(380.0)
+                            .char_limit(512),
+                    );
                     ui.end_row();
                 }
+                ui.label("Sets to download:");
+                let chosen = offered
+                    .iter()
+                    .find(|(list, _)| *list == dialog.list)
+                    .map_or("", |(_, label)| label.as_str())
+                    .to_owned();
+                egui::ComboBox::from_id_salt("download-list")
+                    .selected_text(chosen)
+                    .width(380.0)
+                    .height(360.0)
+                    .show_ui(ui, |ui| {
+                        for (list, label) in &offered {
+                            ui.selectable_value(&mut dialog.list, list.clone(), label);
+                        }
+                    });
+                ui.end_row();
                 ui.label("");
-                ui.checkbox(&mut dialog.missing_only, "Only pictures not kept yet")
-                    .on_hover_text("Off, every picture of the list is downloaded again.");
+                ui.checkbox(&mut dialog.redownload, "Re-download all selected images");
                 ui.end_row();
             });
-        // Count once for each choice, as the stock dialog shows the missing images.
-        let key = (dialog.choice, dialog.set.clone(), dialog.missing_only);
-        let list = dialog.choice.list(dialog.set.as_deref());
-        if running.is_none()
-            && dialog
-                .counted
-                .as_ref()
-                .is_none_or(|(choice, set, missing, _)| (*choice, set.clone(), *missing) != key)
+        // A source without the list chosen (wizards.com has no tokens) starts on its first.
+        if !offered.iter().any(|(list, _)| *list == dialog.list)
+            && let Some((list, _)) = offered.first()
         {
-            let count = match &list {
-                Some(list) => store
-                    .picture_list(list, dialog.missing_only)
-                    .map(|arts| arts.len())
-                    .map_err(|error| format!("{error:#}")),
-                None => Ok(0),
-            };
-            dialog.counted = Some((key.0, key.1, key.2, count));
+            dialog.list = list.clone();
+        }
+        // Count once for each choice, as the stock dialog does when it changes.
+        let current = dialog.counted.as_ref().is_some_and(|counted| {
+            counted.source == dialog.source
+                && counted.list == dialog.list
+                && counted.redownload == dialog.redownload
+        });
+        if running.is_none() && !current {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let (list, source, redownload) = (
+                dialog.list.clone(),
+                dialog.source.clone(),
+                dialog.redownload,
+            );
+            let directory = store.directory();
+            let repaint = ui.ctx().clone();
+            let started = thread::Builder::new()
+                .name("picture-count".into())
+                .spawn(move || {
+                    let result = directory
+                        .ok_or_else(|| anyhow::anyhow!("the catalogue has no folder"))
+                        .and_then(|directory| Store::open(&directory))
+                        .and_then(|store| store.download_queue(&list, &source, redownload))
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = sender.send(result);
+                    repaint.request_repaint();
+                });
+            dialog.counted = Some(Counted {
+                source: dialog.source.clone(),
+                list: dialog.list.clone(),
+                redownload: dialog.redownload,
+                result: started.err().map(|error| Err(error.to_string())),
+                receiver: Some(receiver),
+            });
+        }
+        if let Some(counted) = &mut dialog.counted
+            && counted.result.is_none()
+            && let Some(result) = counted
+                .receiver
+                .as_ref()
+                .and_then(|receiver| receiver.try_recv().ok())
+        {
+            counted.result = Some(result);
+            counted.receiver = None;
         }
         ui.add_space(6.0);
         match running {
@@ -400,44 +329,72 @@ pub fn show(
                 let handled = download.progress.done.load(Ordering::Relaxed)
                     + download.progress.failed.load(Ordering::Relaxed);
                 ui.add(
-                    egui::ProgressBar::new(handled as f32 / total as f32)
-                        .text(download.status()),
+                    egui::ProgressBar::new(handled as f32 / total as f32).text(download.status()),
                 );
                 let failed = download.progress.failed.load(Ordering::Relaxed);
                 if failed > 0 {
-                    ui.weak(format!("{failed} could not be downloaded so far."));
+                    ui.weak(format!(
+                        "{} could not be downloaded so far.",
+                        grouped(failed)
+                    ));
                 }
             }
             None => {
                 if let Some(last) = &dialog.last {
                     ui.colored_label(theme::palette().accent, last);
                 }
-                match dialog.counted.as_ref().map(|counted| &counted.3) {
-                Some(Ok(0)) if list.is_some() => {
-                    ui.label("Every picture of this list is kept already.");
-                }
-                Some(Ok(count)) if list.is_some() => {
-                    ui.label(format!(
-                        "{} pictures to download, about {} at {} each.",
-                        grouped(*count),
-                        size_text(*count as u64 * picture_bytes(&dialog.source)),
-                        size_text(picture_bytes(&dialog.source)),
-                    ));
-                    if *count > 2_000 {
-                        ui.weak(format!(
-                            "One at a time, that takes about {} minutes; you can go on using \
-                             the client, and stop it whenever you like.",
-                            (*count as f64 * 0.25 / 60.0).ceil()
-                        ));
+                match dialog
+                    .counted
+                    .as_ref()
+                    .map(|counted| counted.result.as_ref())
+                {
+                    Some(None) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Finding missing images...");
+                        });
                     }
+                    Some(Some(Ok(queue))) => {
+                        ui.label(format!(
+                            "Missing: {} card images / {} token images",
+                            grouped(queue.missing_cards),
+                            grouped(queue.missing_tokens)
+                        ));
+                        let images = queue.cards + queue.tokens;
+                        if images == 0 {
+                            ui.label("0 of 0: you have all images.");
+                        } else {
+                            ui.label(format!(
+                                "{} images ({} cards and {} tokens), about {}.",
+                                grouped(images),
+                                grouped(queue.cards),
+                                grouped(queue.tokens),
+                                size_text(
+                                    (images as f64 * f64::from(dialog.source.average_kb()) * 1000.0)
+                                        as u64
+                                ),
+                            ));
+                            if images > 2_000 {
+                                ui.weak(format!(
+                                    "One at a time, that takes about {} minutes; you can go on \
+                                     using the client, and stop it whenever you like.",
+                                    grouped((images as f64 * 0.25 / 60.0).ceil() as usize)
+                                ));
+                            }
+                        }
+                    }
+                    Some(Some(Err(error))) => {
+                        ui.colored_label(theme::palette().danger, error);
+                    }
+                    None => {}
                 }
-                Some(Err(error)) => {
-                    ui.colored_label(theme::palette().danger, error);
+                if store.hosted_picture_count().unwrap_or(0) == 0 {
+                    ui.colored_label(
+                        theme::palette().warning,
+                        "The picture index isn't here yet: choose Refresh catalogue, which \
+                         fetches it with the catalogue.",
+                    );
                 }
-                _ => {
-                    ui.weak("Choose a set.");
-                }
-            }
             }
         }
         ui.add_space(8.0);
@@ -449,18 +406,19 @@ pub fn show(
                     }
                 }
                 None => {
-                    let ready = list.is_some()
-                        && matches!(dialog.counted.as_ref().map(|c| &c.3), Some(Ok(count)) if *count > 0);
+                    let ready = matches!(
+                        dialog.counted.as_ref().map(|counted| counted.result.as_ref()),
+                        Some(Some(Ok(queue))) if !queue.arts.is_empty()
+                    );
                     if ui
-                        .add_enabled(ready, theme::primary("Download"))
+                        .add_enabled(ready, theme::primary("Start download"))
                         .clicked()
-                        && let Some(list) = list.clone()
                     {
                         dialog.last = None;
                         outcome = Outcome::Start {
-                            list,
+                            list: dialog.list.clone(),
                             source: dialog.source.clone(),
-                            missing_only: dialog.missing_only,
+                            redownload: dialog.redownload,
                         };
                     }
                 }
