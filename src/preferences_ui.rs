@@ -620,16 +620,22 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                 }
             })
             .response
-            .on_hover_text(
-                "Full: cards glide, permanents flash as they land, numbers float up, banners \
-                 slide in. Fades only: things fade in and out where they are, nothing moves. \
-                 Off: every change shows at once, without effects.",
-            );
+            .on_hover_text(format!(
+                "Follow the system: Full, or Fades only while your system is set to reduce \
+                 motion (it is {} now). Full: cards glide, permanents flash as they land, \
+                 numbers float up, banners slide in. Fades only: things fade in and out where \
+                 they are, nothing moves. Off: every change shows at once, without effects.",
+                if crate::effects::Effects::System.resolved() == crate::effects::Effects::Full {
+                    "not"
+                } else {
+                    "set to"
+                }
+            ));
             ui.end_row();
 
             ui.label("Animation speed");
             ui.add_enabled(
-                appearance.effects != crate::effects::Effects::Off,
+                appearance.effects.resolved() != crate::effects::Effects::Off,
                 egui::Slider::new(&mut appearance.effects_speed, 50..=150).suffix(" %"),
             );
             ui.end_row();

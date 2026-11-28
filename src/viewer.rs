@@ -171,6 +171,8 @@ struct Viewer {
     picture_language: String,
     /// The most megabytes downloaded pictures may take, 0 for no limit.
     picture_cache_limit: u32,
+    /// Whether the window had the focus last frame.
+    focused: bool,
     /// How many bytes downloaded pictures take, measured when Preferences shows and again
     /// after they change there.
     picture_cache_size: Option<u64>,
@@ -245,6 +247,7 @@ impl Viewer {
             catalogue_address,
             picture_language,
             picture_cache_limit,
+            focused: true,
             picture_cache_size: None,
             download_dialog: None,
             download: None,
@@ -1416,6 +1419,11 @@ impl eframe::App for Viewer {
         let active = self.lobby.in_game() || self.lobby.in_tournament();
         self.lobby.poll(context, &self.store);
         let focused = context.input(|input| input.focused);
+        // Coming back to the window may follow a change made in the system's settings.
+        if focused && !self.focused {
+            crate::effects::follow_system();
+        }
+        self.focused = focused;
         self.lobby
             .sound_attention(context, focused && self.screen == Screen::Lobby, focused);
         if !active && (self.lobby.in_game() || self.lobby.in_tournament()) {

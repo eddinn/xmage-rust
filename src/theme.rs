@@ -210,7 +210,7 @@ impl Default for Appearance {
             tooltip_delay: 0.7,
             table: TableColour::Emerald,
             download_pictures: true,
-            effects: crate::effects::Effects::Full,
+            effects: crate::effects::Effects::System,
             effects_speed: 100,
             compact_cards: false,
         }
