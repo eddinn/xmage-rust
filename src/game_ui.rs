@@ -3664,12 +3664,16 @@ impl Prompt {
         match &self.kind {
             GamePrompt::Select { .. } => Some(Answer::Boolean(false)),
             GamePrompt::Mulligan(_) => Some(Answer::Boolean(false)),
-            // Space never cancels a target choice; it finishes one with targets already picked.
+            // Space never cancels a target choice; it finishes one with targets already picked,
+            // and a scry or surveil, where finishing with none keeps every card on top.
             GamePrompt::Target {
                 required: false,
                 chosen,
+                message,
                 ..
-            } if !chosen.is_empty() => Some(Answer::Boolean(false)),
+            } if !chosen.is_empty() || library_split(message).is_some() => {
+                Some(Answer::Boolean(false))
+            }
             GamePrompt::Question { yes, .. } if yes == "Yes" || yes == "OK" => {
                 Some(Answer::Boolean(true))
             }
@@ -3715,6 +3719,52 @@ impl Prompt {
         width: f32,
     ) {
         ui.add_enabled_ui(enabled, |ui| match &self.kind {
+            // Scry and surveil, as MTG Arena lays them out: what stays on top of your library
+            // and what goes to the bottom or your graveyard, a click moving a card across.
+            GamePrompt::Target {
+                message,
+                targets,
+                chosen,
+                cards,
+                ..
+            } if library_split(message).is_some() => {
+                let (kept, moved) = library_split(message).unwrap_or_default();
+                ui.columns(2, |columns| {
+                    for ((label, picked), ui) in [(kept, false), (moved, true)]
+                        .into_iter()
+                        .zip(columns.iter_mut())
+                    {
+                        let row: Vec<&GameCard> = cards
+                            .iter()
+                            .filter(|card| chosen.contains(&card.id) == picked)
+                            .collect();
+                        ui.label(
+                            RichText::new(format!("{} · {}", label.to_uppercase(), row.len()))
+                                .small()
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        // Two cards side by side in each half, smaller when the half is narrow.
+                        let width = width.min((ui.available_width() - 24.0) / 2.0).max(60.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_min_height(width * board::CARD_ASPECT);
+                            if row.is_empty() {
+                                ui.weak("Click a card to move it here");
+                            }
+                            for card in row {
+                                let look = Look {
+                                    selectable: targets.contains(&card.id) || picked,
+                                    chosen: picked,
+                                    ..Look::default()
+                                };
+                                if draw.card(ui, card, width, look) {
+                                    *answer = Some(Answer::Choose(card.id));
+                                }
+                            }
+                        });
+                    }
+                });
+            }
             GamePrompt::Target { targets, cards, .. } => {
                 ui.horizontal_wrapped(|ui| {
                     for card in cards {
@@ -3907,7 +3957,10 @@ impl Prompt {
                 // stops a spell being cast, so it isn't on Space; once targets are picked in a
                 // choice of several, Done finishes with them.
                 if !required {
-                    if chosen.is_empty() {
+                    if library_split(self.message()).is_some() {
+                        // Scry and surveil: Done with nothing chosen keeps every card on top.
+                        main(ui, "Done", Answer::Boolean(false), answer);
+                    } else if chosen.is_empty() {
                         respond(ui, "Cancel", Answer::Boolean(false), answer);
                     } else {
                         main(ui, "Done", Answer::Boolean(false), answer);
@@ -5195,6 +5248,19 @@ fn drawn_cards(before: &GameView, after: &GameView) -> Vec<GameCard> {
         .filter(|card| !known.contains(&card.id) && !card.face_down)
         .cloned()
         .collect()
+}
+
+/// For XMage's scry and surveil choices (`PlayerImpl.scry` and `surveil` ask for the cards
+/// "to PUT on the BOTTOM of your library (Scry)" or "into your GRAVEYARD (Surveil)"), the names
+/// of the two rows: the cards that stay on top, and the ones you choose to move.
+fn library_split(message: &str) -> Option<(&'static str, &'static str)> {
+    if message.contains("(Scry)") {
+        Some(("Stay on top", "To the bottom"))
+    } else if message.contains("(Surveil)") {
+        Some(("Stay on top", "Into your graveyard"))
+    } else {
+        None
+    }
 }
 
 /// The turn's steps in XMage's order, as the game view names them.
@@ -6707,6 +6773,19 @@ mod phase_strip_tests {
             Vec::<(String, bool)>::new(),
             "no number to compare"
         );
+    }
+
+    #[test]
+    fn scry_and_surveil_split_the_cards_into_rows() {
+        assert_eq!(
+            library_split("Select cards to PUT on the BOTTOM of your library (Scry)"),
+            Some(("Stay on top", "To the bottom"))
+        );
+        assert_eq!(
+            library_split("Select card to PUT into your GRAVEYARD (Surveil)"),
+            Some(("Stay on top", "Into your graveyard"))
+        );
+        assert_eq!(library_split("Select a creature to sacrifice"), None);
     }
 
     #[test]

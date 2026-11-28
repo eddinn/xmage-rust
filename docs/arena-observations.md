@@ -82,7 +82,7 @@ playable cards marked.
 | Instructions on the table | "Choose attackers." in the middle of the table | Built 2026-11-28: attackers, blockers, targets, payments and hand choices float in the middle of the table, the answers stay in the dock |
 | Turn banner | A short banner when the turn passes | Built 2026-11-28: "Your turn" or "Computer 1's turn" with the turn's number, beside another player's revealed spell when one shows |
 | Announcements over portraits | Scry results, choices, mulligans as a bubble over the player's seat | Built 2026-11-28 from XMage's log lines (`src/announce.rs`): a bubble beside the player's name and life for five seconds |
-| Scry and surveil as top and bottom | Two labelled areas to drag between, the cause beside, a way to peek at the table | Needs XMage's prompt for those orders |
+| Scry and surveil as top and bottom | Two labelled areas to drag between, the cause beside, a way to peek at the table | Built 2026-11-28: the card window splits into **Stay on top** and **To the bottom** (or **Into your graveyard**), a click moves a card across, **Done** finishes; the window's fold arrow peeks at the table. XMage chooses the order of cards kept on top itself |
 | Drawn card shown large briefly | The new card enlarged at the side before joining the hand | Built 2026-11-28: cards drawn from the library show large at the right of the table for 1.6 seconds (up to three) |
 | Resolution drop | A short glow where a permanent lands | Built 2026-11-28: a flash over the card and a gold ring that grows and fades in 0.8 seconds |
 | Attack chevrons | A chevron over each attacker toward its defender | Built 2026-11-28 our way: attackers step out of their row toward the defender, beside the red ring and the arrow |

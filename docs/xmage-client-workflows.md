@@ -181,6 +181,8 @@ The computer's hand then showed as a row of card backs peeking in from the top o
 
 To check the floating numbers, a mono-black test deck (Swamps, Vampire Nighthawk, Disfigure) went to turn 8 on archvillain: Disfigure on your own Vampire Nighthawk floated a red "-2/-2" up off it while its badge turned to a red 0/1. Damage, a gain and counters are covered by a unit test from the numbers in two views.
 
+A blue test deck (Islands and Preordain) then checked scry. XMage asks for "cards to PUT on the BOTTOM of your library (Scry)" as a choice of cards, and the window showed them as **STAY ON TOP · 2** and **TO THE BOTTOM · 0**. The first try stacked the two rows and cut off the lower one; the halves now sit side by side, with two cards in each. A click on one Preordain moved it to **TO THE BOTTOM · 1** with the check mark, **Done** finished the scry, and Preordain's draw followed. Surveil's labels come from the same code and a unit test, not a live game.
+
 ### Top library card
 
 On 2026-11-27 a Freeform Unlimited duel against a MAD computer with a test deck of Forests and Courser of Kruphix checked the revealed top card. Once Courser resolved, the right column showed "rustboard1605's top library card" with the Forest on top, decoded from the player view's `topCard`.
