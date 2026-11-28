@@ -581,7 +581,8 @@ fn picture_cache(
             .on_hover_text(
                 "The pictures are copied there, and kept there from the next start of the \
                  client; the copy here is removed then. Your decks, settings and the pictures \
-                 you saved by hand stay with the catalogue.",
+                 you saved by hand stay with the catalogue. Choose a folder on this computer: \
+                 the file can be damaged on a network share.",
             )
             .clicked()
         {

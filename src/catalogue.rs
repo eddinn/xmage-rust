@@ -248,6 +248,11 @@ mod tests {
         // A folder of the player's choosing: copied there, used from the next start.
         let chosen = tempfile::tempdir()?;
         store.move_pictures(chosen.path())?;
+        // A picture fetched after the move, before the restart, lands in the old file.
+        store.0.execute(
+            "INSERT INTO picture_cache (address, bytes) VALUES ('https://example.com/b.jpg', x'0607')",
+            [],
+        )?;
         assert!(store.move_pictures(chosen.path()).is_err(), "not twice");
         let other = tempfile::tempdir()?;
         assert!(store.move_pictures(other.path()).is_err(), "one move a run");
@@ -261,13 +266,30 @@ mod tests {
         drop((store, loader));
         forget_pictures_choice(data.path());
         let store = Store::open(data.path())?;
-        assert_eq!(store.pictures_file()?, chosen.path().join(PICTURES_FILE));
-        assert_eq!(store.picture_cache_bytes()?, 5);
+        assert!(same_path(
+            &store.pictures_file()?,
+            &chosen.path().join(PICTURES_FILE)
+        ));
+        assert_eq!(
+            store.picture_cache_bytes()?,
+            7,
+            "the later picture came over too"
+        );
+        assert_eq!(store.next_picture_folder()?, None);
         assert!(
             !data.path().join(PICTURES_FILE).exists(),
             "the copy left behind is removed"
         );
         Ok(())
+    }
+
+    #[test]
+    fn network_folders_are_told_apart() {
+        assert!(is_network_folder(Path::new(r"\\server\share\pictures")));
+        assert!(is_network_folder(Path::new(r"\\?\UNC\server\share")));
+        assert!(is_network_folder(Path::new("//server/share")));
+        assert!(!is_network_folder(Path::new(r"\\?\C:\pictures")));
+        assert!(!is_network_folder(Path::new("/home/player/pictures")));
     }
 
     #[test]
@@ -1450,9 +1472,14 @@ impl Store {
     /// The folder chosen for downloaded pictures, when it differs from where they are now: they
     /// are kept there from the next start.
     pub fn next_picture_folder(&self) -> Result<Option<PathBuf>> {
-        let chosen = self.setting::<String>(PICTURE_FOLDER)?.map(PathBuf::from);
         let now = self.pictures_file()?;
-        Ok(chosen.filter(|folder| now.parent() != Some(folder.as_path())))
+        // Compared as resolved paths, so a link or another spelling of the same folder counts
+        // as the same; a chosen folder that isn't there now waits for nothing.
+        Ok(self
+            .setting::<String>(PICTURE_FOLDER)?
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_dir())
+            .filter(|folder| !same_path(&folder.join(PICTURES_FILE), &now)))
     }
 
     /// Copies the downloaded pictures into `folder` and keeps them there from the next start;
@@ -1464,7 +1491,7 @@ impl Store {
         );
         // SQLite's write-ahead log isn't safe on a network share.
         ensure!(
-            !folder.to_string_lossy().starts_with(r"\\"),
+            !is_network_folder(folder),
             "choose a folder on this computer: pictures can't be kept on a network share"
         );
         let target = folder.join(PICTURES_FILE);
@@ -1488,6 +1515,7 @@ impl Store {
             return Err(anyhow::Error::new(error)
                 .context(format!("copying the pictures to {}", folder.display())));
         }
+        let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
         self.save_setting(PICTURE_FOLDER, &folder.to_string_lossy())?;
         self.save_setting(PICTURES_LEFT_BEHIND, &current.to_string_lossy())?;
         Ok(target)
@@ -3639,22 +3667,72 @@ fn remove_left_behind(connection: &Connection, file: &Path, old: Option<String>)
     let Some(old) = old.map(PathBuf::from) else {
         return Ok(());
     };
-    let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    };
-    let removed = same(&old, file)
-        || [
-            old.clone(),
-            PathBuf::from(format!("{}-wal", old.display())),
-            PathBuf::from(format!("{}-shm", old.display())),
-        ]
-        .iter()
-        .all(|path| !path.exists() || fs::remove_file(path).is_ok());
+    if same_path(&old, file) {
+        connection.execute("DELETE FROM settings WHERE key = ?", [PICTURES_LEFT_BEHIND])?;
+        return Ok(());
+    }
+    // Pictures fetched between the move and this start went to the old file: they come over
+    // first. Failing only loses those few.
+    if old.exists()
+        && connection
+            .execute("ATTACH DATABASE ?1 AS left_behind", [old.to_string_lossy()])
+            .is_ok()
+    {
+        let _ = connection.execute_batch(
+            "INSERT OR IGNORE INTO pictures.image_cache SELECT * FROM left_behind.image_cache;
+             INSERT OR IGNORE INTO pictures.localized_pictures
+                 SELECT * FROM left_behind.localized_pictures;
+             INSERT OR IGNORE INTO pictures.picture_cache SELECT * FROM left_behind.picture_cache;",
+        );
+        let _ = connection.execute_batch("DETACH DATABASE left_behind");
+    }
+    let removed = [
+        old.clone(),
+        PathBuf::from(format!("{}-wal", old.display())),
+        PathBuf::from(format!("{}-shm", old.display())),
+    ]
+    .iter()
+    .all(|path| !path.exists() || fs::remove_file(path).is_ok());
     if removed {
         connection.execute("DELETE FROM settings WHERE key = ?", [PICTURES_LEFT_BEHIND])?;
     }
     Ok(())
+}
+
+/// Whether two paths name the same file or folder, as resolved paths when both exist.
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Whether a folder is on another computer: a Windows share (`\\server\share`, also in its
+/// `\\?\UNC\` form) or a drive letter mapped to one. On Linux and macOS a mounted share
+/// looks local, and the hover text warns instead.
+fn is_network_folder(folder: &Path) -> bool {
+    let text = folder.to_string_lossy().replace('/', "\\");
+    if text.starts_with(r"\\?\UNC\") {
+        return true;
+    }
+    if text.starts_with(r"\\") && !text.starts_with(r"\\?\") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        const DRIVE_REMOTE: u32 = 4;
+        let local = text.trim_start_matches(r"\\?\");
+        if let Some(letter) = local.get(..2).filter(|drive| drive.ends_with(':')) {
+            let root: Vec<u16> = format!("{letter}\\")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+            return unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE;
+        }
+    }
+    false
 }
 
 /// Adds the columns a table lacks, for catalogues made by earlier versions.
