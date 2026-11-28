@@ -255,7 +255,7 @@ mod tests {
             "the one shown longest ago went"
         );
         assert_eq!(store.picture_cache_bytes()?, 600);
-        assert_eq!(store.clear_picture_cache()?, 600);
+        assert_eq!(store.clear_picture_cache()?, (600, true));
         assert_eq!(store.picture_cache_bytes()?, 0);
         Ok(())
     }
@@ -2430,8 +2430,8 @@ impl Store {
     }
 
     /// Removes every downloaded picture, keeping those saved by hand, and gives the space back
-    /// to the disk where it can. Returns the bytes removed.
-    pub fn clear_picture_cache(&self) -> Result<u64> {
+    /// to the disk where it can. Returns the bytes removed and whether the file shrank.
+    pub fn clear_picture_cache(&self) -> Result<(u64, bool)> {
         let total = self.picture_cache_bytes()?;
         self.0.execute_batch(
             "DELETE FROM image_cache; DELETE FROM picture_cache;
@@ -2439,8 +2439,8 @@ impl Store {
         )?;
         // Another window reading the catalogue can keep the file from shrinking now; the
         // space is then reused by later downloads.
-        let _ = self.0.execute_batch("VACUUM");
-        Ok(total)
+        let shrank = self.0.execute_batch("VACUUM").is_ok();
+        Ok((total, shrank))
     }
 
     /// The pictures to download for a list and source, as the stock client's Download images

@@ -69,13 +69,18 @@ fn store_level(level: Effects) {
     LEVEL.store(code, Ordering::Relaxed);
 }
 
-/// Reads the system's motion setting again while Follow the system is chosen, so a change
-/// made there while the client runs is followed.
+/// Reads the system's motion setting again, so a change made there while the client runs is
+/// followed and Preferences tells it truly. The reading runs on a thread of its own: on Linux
+/// and macOS it asks a program, which mustn't hold up a frame.
 pub fn follow_system() {
-    if FOLLOWS_SYSTEM.load(Ordering::Relaxed) {
-        SYSTEM_REDUCES.store(system_reduces_motion(), Ordering::Relaxed);
-        store_level(Effects::System);
-    }
+    let _ = std::thread::Builder::new()
+        .name("reduced-motion".into())
+        .spawn(|| {
+            SYSTEM_REDUCES.store(system_reduces_motion(), Ordering::Relaxed);
+            if FOLLOWS_SYSTEM.load(Ordering::Relaxed) {
+                store_level(Effects::System);
+            }
+        });
 }
 
 pub fn level() -> Effects {

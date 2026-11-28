@@ -98,23 +98,36 @@ pub fn listen(context: egui::Context) -> Option<Receiver<Invite>> {
     std::thread::Builder::new()
         .name("invite-links".into())
         .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut line = String::new();
-                // A line no longer than a link can be; anything else is ignored.
-                let read = BufReader::new(&stream)
-                    .take(512)
-                    .read_line(&mut line)
-                    .is_ok();
-                let Some(invite) = line.strip_prefix(GREETING).filter(|_| read).and_then(parse)
-                else {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    // Out of file handles or the like: wait rather than spin.
+                    std::thread::sleep(Duration::from_millis(200));
                     continue;
                 };
-                if sender.send(invite).is_err() {
-                    return;
-                }
-                let _ = writeln!(&stream, "{TAKEN}");
-                context.request_repaint();
+                // Each caller on a thread of its own, so one that connects and says nothing
+                // keeps no other waiting.
+                let sender = sender.clone();
+                let context = context.clone();
+                let _ = std::thread::Builder::new()
+                    .name("invite-link".into())
+                    .spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                        let mut line = String::new();
+                        // A line no longer than a link can be; anything else is ignored.
+                        let read = BufReader::new(&stream)
+                            .take(512)
+                            .read_line(&mut line)
+                            .is_ok();
+                        let Some(invite) =
+                            line.strip_prefix(GREETING).filter(|_| read).and_then(parse)
+                        else {
+                            return;
+                        };
+                        if sender.send(invite).is_ok() {
+                            let _ = writeln!(&stream, "{TAKEN}");
+                            context.request_repaint();
+                        }
+                    });
             }
         })
         .ok()?;
@@ -234,7 +247,9 @@ fn register_program(_program: &std::path::Path) -> Result<String> {
 }
 
 /// The desktop entry that opens `xmage:` links with `program`, its path quoted as the Desktop
-/// Entry Specification asks.
+/// Entry Specification asks: inside the quotes `"`, `` ` ``, `$` and `\` take a backslash; then,
+/// as in any string value, each backslash is written twice; and `%` is written `%%`, so it isn't
+/// read as a field code.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 fn desktop_entry(program: &std::path::Path) -> String {
     let mut quoted = String::new();
@@ -244,6 +259,7 @@ fn desktop_entry(program: &std::path::Path) -> String {
         }
         quoted.push(c);
     }
+    let quoted = quoted.replace('\\', "\\\\").replace('%', "%%");
     format!(
         "[Desktop Entry]\nType=Application\nName=XMage Rust\nExec=\"{quoted}\" %u\n\
          NoDisplay=true\nMimeType=x-scheme-handler/xmage;\n"
@@ -287,9 +303,9 @@ mod tests {
 
     #[test]
     fn the_desktop_entry_quotes_the_program() {
-        let entry = desktop_entry(std::path::Path::new("/opt/x mage/$bin/xmage-rust"));
+        let entry = desktop_entry(std::path::Path::new("/opt/x mage/$bin/100%/xmage-rust"));
         assert!(
-            entry.contains("Exec=\"/opt/x mage/\\$bin/xmage-rust\" %u\n"),
+            entry.contains("Exec=\"/opt/x mage/\\\\$bin/100%%/xmage-rust\" %u\n"),
             "{entry}"
         );
         assert!(entry.contains("MimeType=x-scheme-handler/xmage;"));

@@ -111,6 +111,8 @@ fn run(
         Box::new(move |creation| {
             theme::apply(&creation.egui_ctx, &app.appearance);
             app.invites = crate::invite::listen(creation.egui_ctx.clone());
+            // The system's motion setting, read once for Preferences whatever is chosen.
+            crate::effects::follow_system();
             if app.update_check {
                 let (sender, receiver) = mpsc::channel();
                 let context = creation.egui_ctx.clone();
@@ -146,8 +148,8 @@ enum Completed {
         face: usize,
         image: RgbaImage,
     },
-    /// The bytes of downloaded pictures removed.
-    PicturesCleared(u64),
+    /// The bytes of downloaded pictures removed, and whether the file gave the space back.
+    PicturesCleared(u64, bool),
 }
 
 struct Job {
@@ -343,7 +345,9 @@ impl Viewer {
                     ))
                 } else {
                     self.start_job(context, "Removing downloaded pictures", |store| {
-                        store.clear_picture_cache().map(Completed::PicturesCleared)
+                        store
+                            .clear_picture_cache()
+                            .map(|(bytes, shrank)| Completed::PicturesCleared(bytes, shrank))
                     })
                 }
             }
@@ -617,15 +621,24 @@ impl Viewer {
                     theme::palette().accent,
                 ));
             }
-            Completed::PicturesCleared(bytes) => {
+            Completed::PicturesCleared(bytes, shrank) => {
                 self.picture_cache_size = None;
-                self.notice = Some((
-                    format!(
-                        "Removed {:.0} MB of downloaded pictures.",
-                        bytes as f64 / 1_000_000.0
-                    ),
-                    theme::palette().accent,
-                ));
+                let megabytes = bytes as f64 / 1_000_000.0;
+                self.notice = Some(if shrank {
+                    (
+                        format!("Removed {megabytes:.0} MB of downloaded pictures."),
+                        theme::palette().accent,
+                    )
+                } else {
+                    (
+                        format!(
+                            "Removed {megabytes:.0} MB of downloaded pictures. The file couldn't \
+                             give the space back now (another program had it open); new \
+                             pictures reuse it."
+                        ),
+                        theme::palette().warning,
+                    )
+                });
             }
         }
         Ok(())

@@ -27,6 +27,8 @@ struct Listed {
     html_url: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    prerelease: bool,
 }
 
 /// The newest release newer than this build, if there is one.
@@ -51,9 +53,13 @@ pub fn check() -> Result<Option<Release>> {
 }
 
 fn newest(listed: &[Listed], current: &str) -> Option<Release> {
+    // A build of a pre-release hears of later pre-releases too; a release build only of
+    // releases, as GitHub marks them.
+    let testing = current.contains('-');
     listed
         .iter()
         .filter(|release| !release.draft && release.html_url.starts_with(PAGES))
+        .filter(|release| testing || !release.prerelease)
         .filter_map(|release| {
             let version = release.tag_name.trim_start_matches('v');
             let parsed = parse(version)?;
@@ -88,6 +94,7 @@ mod tests {
             tag_name: tag.to_owned(),
             html_url: format!("{PAGES}tag/{tag}"),
             draft: false,
+            prerelease: tag.contains('-'),
         }
     }
 
@@ -102,6 +109,17 @@ mod tests {
             "the release after its beta"
         );
         assert_eq!(newest(&[listed("v0.1.0-beta")], "0.1.0"), None);
+        assert_eq!(
+            newest(&[listed("v0.2.0-beta")], "0.1.0"),
+            None,
+            "a release build skips pre-releases"
+        );
+        assert_eq!(
+            newest(&[listed("v0.2.0-beta")], "0.1.0-beta")
+                .unwrap()
+                .version,
+            "0.2.0-beta"
+        );
         let mut elsewhere = listed("v9.0.0");
         elsewhere.html_url = "https://example.com/v9".to_owned();
         let mut draft = listed("v8.0.0");

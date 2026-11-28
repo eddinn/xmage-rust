@@ -106,6 +106,9 @@ pub struct Lobby {
     invite: Option<crate::invite::Invite>,
     /// Join from invite's link field, while it is open.
     invite_entry: Option<String>,
+    /// When the invited table was first missing from the list: a table made a moment ago shows
+    /// after a refresh, so the invite waits a few seconds for one before giving up.
+    invite_missed: Option<std::time::Instant>,
     query: String,
     page: LobbyPage,
     roster: Option<RoomRoster>,
@@ -787,6 +790,7 @@ impl Lobby {
             filters_open: false,
             invite: None,
             invite_entry: None,
+            invite_missed: None,
             query: String::new(),
             page: LobbyPage::Tables,
             roster: None,
@@ -925,6 +929,7 @@ impl Lobby {
         }
         self.page = LobbyPage::Tables;
         self.invite = Some(invite);
+        self.invite_missed = None;
     }
 
     fn connect(&mut self, context: &egui::Context) -> Result<()> {
@@ -2767,6 +2772,7 @@ impl Lobby {
                 });
             if let Some(invite) = chosen {
                 self.invite = Some(invite);
+                self.invite_missed = None;
                 self.invite_entry = None;
             } else if !open {
                 self.invite_entry = None;
@@ -2808,6 +2814,18 @@ impl Lobby {
                             "The table you're invited to has no open seat now.".to_owned(),
                             true,
                         ));
+                    }
+                    // Not listed yet: ask for the list again and wait a few seconds for it.
+                    None if self
+                        .invite_missed
+                        .is_none_or(|since| since.elapsed() < Duration::from_secs(8)) =>
+                    {
+                        if self.invite_missed.is_none() {
+                            self.invite_missed = Some(std::time::Instant::now());
+                            refresh = true;
+                        }
+                        self.invite = Some(invite);
+                        ui.ctx().request_repaint_after(Duration::from_millis(500));
                     }
                     None => {
                         self.notice = Some((
@@ -2964,8 +2982,21 @@ impl Lobby {
                     )
                     .clicked()
                 {
-                    ui.ctx().copy_text(link);
-                    self.notice = Some(("Invite link copied.".to_owned(), false));
+                    // Only an address a friend's client takes back: a host name or IPv4
+                    // address with its port.
+                    if crate::invite::parse(&link).is_some() {
+                        ui.ctx().copy_text(link);
+                        self.notice = Some(("Invite link copied.".to_owned(), false));
+                    } else {
+                        self.notice = Some((
+                            format!(
+                                "\"{}\" can't go in an invite link; links take a host name or \
+                                 IPv4 address and a port.",
+                                self.server.trim()
+                            ),
+                            true,
+                        ));
+                    }
                 }
             }
             ui.add_space(8.0);
