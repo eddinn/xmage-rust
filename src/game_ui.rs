@@ -1637,6 +1637,7 @@ impl MatchPanel {
             let mut stack = BoardInteraction {
                 fresh: HashSet::new(),
                 landed: HashMap::new(),
+                commander_damage: Vec::new(),
                 player,
                 answer: &mut answer,
                 prompt: self.prompt.as_ref().filter(|_| enabled),
@@ -1838,6 +1839,7 @@ impl MatchPanel {
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }
         let mut board = BoardInteraction {
+            commander_damage: commander_damage(view),
             fresh,
             landed,
             player,
@@ -4081,6 +4083,8 @@ impl Prompt {
 }
 
 struct BoardInteraction<'a> {
+    /// Combat damage each commander dealt each player: the player, the commander, the amount.
+    commander_damage: Vec<(Uuid, String, i64)>,
     player: Option<Uuid>,
     answer: &'a mut Option<Answer>,
     prompt: Option<&'a Prompt>,
@@ -4713,6 +4717,20 @@ impl BoardInteraction<'_> {
                 .iter()
                 .map(|name| (name.clone(), theme::INFO)),
         );
+        // Combat damage from each commander, toward the 21 that loses the game: amber from 12,
+        // red from 18, as XMage Nexus warns.
+        for (_, commander, amount) in self
+            .commander_damage
+            .iter()
+            .filter(|(target, _, _)| *target == seat.id)
+        {
+            let tone = match amount {
+                18.. => theme::DANGER,
+                12.. => theme::WARNING,
+                _ => theme::MUTED,
+            };
+            marks.push((format!("{commander} {amount}/21"), tone));
+        }
         if seat.wins_needed > 1 {
             marks.push((
                 format!("Wins {}/{}", seat.wins, seat.wins_needed),
@@ -5261,6 +5279,42 @@ fn library_split(message: &str) -> Option<(&'static str, &'static str)> {
     } else {
         None
     }
+}
+
+/// Combat damage each commander dealt each player in a Commander game, read from the lines
+/// XMage's `CommanderInfoWatcher` adds to a commander's rules ("Commander did 7 combat damage
+/// to player Bob."), wherever the commander is: the player, the commander's name, the amount.
+fn commander_damage(view: &GameView) -> Vec<(Uuid, String, i64)> {
+    let mut found: Vec<(Uuid, String, i64)> = Vec::new();
+    let cards = view
+        .players
+        .iter()
+        .flat_map(|seat| seat.battlefield.iter().chain(&seat.command));
+    for card in cards {
+        for line in card.rules.lines() {
+            let Some((_, rest)) = line.split_once(" did ") else {
+                continue;
+            };
+            let Some((amount, player)) = rest.split_once(" combat damage to player ") else {
+                continue;
+            };
+            let Ok(amount) = amount.trim().parse::<i64>() else {
+                continue;
+            };
+            let player = player.trim().trim_end_matches('.');
+            let Some(target) = view.players.iter().find(|seat| seat.name == player) else {
+                continue;
+            };
+            // A commander shown twice (a card in two views) counts once.
+            if !found
+                .iter()
+                .any(|(id, name, _)| *id == target.id && *name == card.name)
+            {
+                found.push((target.id, card.name.clone(), amount));
+            }
+        }
+    }
+    found
 }
 
 /// The turn's steps in XMage's order, as the game view names them.
@@ -6786,6 +6840,38 @@ mod phase_strip_tests {
             Some(("Stay on top", "Into your graveyard"))
         );
         assert_eq!(library_split("Select a creature to sacrifice"), None);
+    }
+
+    #[test]
+    fn commander_damage_is_read_from_the_commanders_rules() {
+        let seat = |id: u128, name: &str, command: Vec<GameCard>| GamePlayer {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            command,
+            ..GamePlayer::default()
+        };
+        let atraxa = GameCard {
+            name: "Atraxa, Praetors' Voice".into(),
+            rules: "Flying, vigilance, deathtouch, lifelink\nCommander did 13 combat damage to \
+                    player Bob.\nCommander did 4 combat damage to player Cleo."
+                .into(),
+            ..GameCard::default()
+        };
+        let view = GameView {
+            players: vec![
+                seat(1, "Ann", vec![atraxa]),
+                seat(2, "Bob", Vec::new()),
+                seat(3, "Cleo", Vec::new()),
+            ],
+            ..GameView::default()
+        };
+        assert_eq!(
+            commander_damage(&view),
+            [
+                (Uuid::from_u128(2), "Atraxa, Praetors' Voice".to_owned(), 13),
+                (Uuid::from_u128(3), "Atraxa, Praetors' Voice".to_owned(), 4),
+            ]
+        );
     }
 
     #[test]
