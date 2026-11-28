@@ -77,9 +77,9 @@ playable cards marked.
 | --- | --- | --- |
 | Stack as a pile on the right edge | The top object large and readable, earlier ones peeking behind it; abilities as cards with their source's name and a line to the source | Built 2026-11-28 in the stack column |
 | Source lines for abilities | A thin curve from each ability on the stack to its permanent | Built 2026-11-28: a green line, always shown |
-| Main button with the next step | "Next · To Combat", "Pass · End turn" | Our primary button names the action; add where it leads |
+| Main button with the next step | "Next · To Combat", "Pass · End turn" | Built 2026-11-28: a small line under **Pass** ("To attack", "End turn") and under **Resolve** (what resolves) |
 | Instructions on the table | "Choose attackers." in the middle of the table | Our dock says it; the table could too |
-| Turn banner | A short banner when the turn passes | We show Victory and Defeat this way already |
+| Turn banner | A short banner when the turn passes | Built 2026-11-28: "Your turn" or "Computer 1's turn" with the turn's number, beside another player's revealed spell when one shows |
 | Announcements over portraits | Scry results, choices, mulligans as a bubble over the player's seat | From the game log lines XMage sends |
 | Scry and surveil as top and bottom | Two labelled areas to drag between, the cause beside, a way to peek at the table | Needs XMage's prompt for those orders |
 | Drawn card shown large briefly | The new card enlarged at the side before joining the hand | |

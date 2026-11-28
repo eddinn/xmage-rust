@@ -45,7 +45,7 @@ client (marked **rule**), so they wait for a decision.
 | Combat | Attackers lunge; at damage each attacker strikes in turn, and life and damage change as each hit lands | Arrows; numbers change at once | A lunge and one strike at a time, the number changing with the hit |
 | Numbers | `-3` and `+2` float off creatures and players; counters, loyalty and power and toughness pop when they change | Numbers change in place | Small floating changes, the badge pulsing once |
 | Targets | An orb flies from the spell to each target when it resolves | Arrows while on the stack | The same arrow turning into a bolt that lands |
-| Turn | A banner with the turn number and player; the priority mark flies to whoever gets priority | Phase bar and seat rings | A short banner, and the priority ring moving across |
+| Turn | A banner with the turn number and player; the priority mark flies to whoever gets priority | Phase bar and seat rings; a turn banner since 2026-11-28 | Still to do: the priority ring moving across |
 | Low life | The edges of the screen pulse red at 5 life or less | Nothing | **rule** (static board): a faint edge glow, or nothing |
 | Settings | Effects on or off, reduced motion (fades only), and a speed setting, half to 1.5× | Effects always on | All three, with fades only when the system asks for reduced motion |
 | Compact cards | Battlefield cards as art crops with name, type and power and toughness, as an option | Whole card pictures | An option for crowded boards |

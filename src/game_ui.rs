@@ -165,6 +165,9 @@ pub struct MatchPanel {
     my_turn: bool,
     /// What happened since your last turn, told when your turn starts, and when it was.
     recap: Option<(crate::recap::Recap, std::time::Instant)>,
+    /// The latest turn seen, and the banner that announced it.
+    seen_turn: i64,
+    turn_banner: Option<TurnBanner>,
     /// Who holds priority and since when, for the waiting clock.
     waiting_for: Option<(String, std::time::Instant)>,
     /// Whether the side panel shows your library (the deck tracker) instead of chat or log.
@@ -183,6 +186,16 @@ pub struct MatchPanel {
 
 /// How long the recap shows and new permanents glow.
 const RECAP_SECONDS: u64 = 20;
+/// How long a new turn's banner shows, the last part fading.
+const TURN_BANNER_SECONDS: f32 = 1.8;
+
+/// A new turn as the banner across the table announces it.
+struct TurnBanner {
+    turn: i64,
+    player: String,
+    mine: bool,
+    since: std::time::Instant,
+}
 
 /// What the lobby tells a match each frame.
 pub struct MatchSession<'a> {
@@ -337,6 +350,8 @@ impl MatchPanel {
             turn_base: None,
             my_turn: false,
             recap: None,
+            seen_turn: 0,
+            turn_banner: None,
             waiting_for: None,
             library_open: false,
             library_types: None,
@@ -867,6 +882,20 @@ impl MatchPanel {
         {
             self.waiting_for = Some((holder.clone(), std::time::Instant::now()));
         }
+        // A new turn is announced across the table, as MTG Arena does.
+        if view.turn > self.seen_turn {
+            self.seen_turn = view.turn;
+            if !view.active_player.is_empty() {
+                self.turn_banner = Some(TurnBanner {
+                    turn: view.turn,
+                    player: view.active_player.clone(),
+                    mine: view.players.iter().any(|player| {
+                        Some(player.id) == self.start.player && player.name == view.active_player
+                    }),
+                    since: std::time::Instant::now(),
+                });
+            }
+        }
         let Some(me) = self.start.player else {
             return;
         };
@@ -1115,15 +1144,8 @@ impl MatchPanel {
                         theme::WARNING,
                     );
                 }
-                if let Some(skip) = local.and_then(|entry| entry.skip) {
-                    theme::pill(ui, format!("Auto-pass · {}", skip.label()), theme::INFO);
-                }
-                if local.is_some() && self.full_control {
-                    theme::pill(ui, "Full control", theme::WARNING);
-                }
-                if local.is_some() && self.holding {
-                    theme::pill(ui, "Holding priority", theme::WARNING);
-                }
+                // Full control, holding priority and auto-pass show on their own buttons, so
+                // this line keeps its width and the screen never shifts.
                 ui.add_space(6.0);
                 let marks = local.map(|entry| StopMarks {
                     preferences: self.preferences,
@@ -1293,13 +1315,35 @@ impl MatchPanel {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(500));
             }
+            // Where passing leads: the object that resolves next, or the next step you stop at.
+            let stops = if self.full_control {
+                self.preferences.full_control()
+            } else {
+                self.preferences
+            };
+            let pass_detail =
+                self.prompt
+                    .as_ref()
+                    .and_then(|prompt| match prompt.view.stack.first() {
+                        Some(top) if !top.name.is_empty() => Some(top.name.clone()),
+                        Some(_) => None,
+                        None => pass_destination(&prompt.view, player_id, &stops),
+                    });
             egui::ScrollArea::vertical()
                 .id_salt("game-choice")
                 .auto_shrink([false, false])
                 .show(&mut prompt_ui, |ui| {
                     if let Some(prompt) = &mut self.prompt {
                         mana::label(ui, prompt.message(), |text| RichText::new(text).strong());
-                        prompt.controls(ui, player_id, enabled, &hint, &mut answer, action);
+                        prompt.controls(
+                            ui,
+                            player_id,
+                            enabled,
+                            &hint,
+                            pass_detail.as_deref(),
+                            &mut answer,
+                            action,
+                        );
                         if std::mem::take(&mut prompt.auto_pay_clicked) {
                             self.auto_paying = true;
                             self.auto_paid = Some(prompt.id);
@@ -1324,6 +1368,15 @@ impl MatchPanel {
                         } else {
                             theme::MUTED
                         }));
+                    }
+                    // An auto-pass under way, which Cancel auto-pass (or its key) stops.
+                    if !self.ended
+                        && let Some(skip) = local.and_then(|entry| entry.skip)
+                    {
+                        ui.label(
+                            RichText::new(format!("Auto-pass: {}", skip.label()))
+                                .color(theme::INFO),
+                        );
                     }
                     if self.ended && !self.replay {
                         ui.strong("Game ended");
@@ -1514,6 +1567,7 @@ impl MatchPanel {
             }
         }
         // Another player's spell, large over the left of the table for a moment.
+        let mut reveal_right = None;
         if let Some((id, name, alternative, since)) = &self.reveal {
             let age = since.elapsed().as_secs_f32();
             if age > REVEAL_SECONDS {
@@ -1538,6 +1592,7 @@ impl MatchPanel {
                         seats_area.left() + seats_area.width() * 0.18,
                         seats_area.center().y - size.y / 2.0,
                     );
+                    reveal_right = Some(at.x + size.x + 6.0);
                     egui::Area::new(egui::Id::new(("cast-reveal", self.start.game)))
                         .order(egui::Order::Foreground)
                         .fixed_pos(at)
@@ -1561,6 +1616,29 @@ impl MatchPanel {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(33));
                 }
+            }
+        }
+        // A new turn's banner slides in across the middle of the table and fades; it takes
+        // no clicks. Not over a game looked back on or one that has ended.
+        if !self.ended
+            && self.rewind.is_none()
+            && let Some(banner) = &self.turn_banner
+        {
+            let age = banner.since.elapsed().as_secs_f32();
+            if age < TURN_BANNER_SECONDS {
+                let opacity = (age / 0.15).min(1.0) * ((TURN_BANNER_SECONDS - age) / 0.4).min(1.0);
+                let mut painter = ui.painter().clone();
+                painter.multiply_opacity(opacity);
+                let slide = 1.0 - (age / 0.3).min(1.0);
+                // Beside another player's spell while it shows, so neither hides the other.
+                let centre = reveal_right.map_or(seats_area.center().x, |right| {
+                    (right + seats_area.right()) / 2.0
+                });
+                turn_banner(&painter, seats_area, banner, centre - slide * slide * 48.0);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            } else {
+                self.turn_banner = None;
             }
         }
         // The result's banner holds for a few seconds and fades, leaving the final board.
@@ -1945,7 +2023,10 @@ impl MatchPanel {
                 PlayerAction::HoldPriority
             };
             if ui
-                .add_enabled(priority, egui::Button::new(hold.label()))
+                .add_enabled(
+                    priority,
+                    egui::Button::new(hold.label()).selected(self.holding),
+                )
                 .on_hover_text(
                     "Keep priority after you cast or activate, to respond to your own spell. \
                      Ctrl+click (Cmd+click on macOS) holds it for one click.",
@@ -1961,9 +2042,18 @@ impl MatchPanel {
             {
                 *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
             }
-            ui.menu_button("Auto-pass", |ui| {
+            let skip = local.and_then(|entry| entry.skip);
+            let label = match skip {
+                Some(_) => RichText::new("Auto-pass").color(theme::INFO).strong(),
+                None => RichText::new("Auto-pass"),
+            };
+            let menu = ui.menu_button(label, |ui| {
                 self.skip_menu(ui, local, action);
             });
+            if let Some(skip) = skip {
+                menu.response
+                    .on_hover_text(format!("Auto-passing: {}", skip.label()));
+            }
         });
     }
 
@@ -3167,18 +3257,22 @@ impl Prompt {
         });
     }
 
+    /// The prompt's answers. `pass_detail` says where passing priority leads, under the
+    /// main button.
+    #[allow(clippy::too_many_arguments)]
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
         player: Uuid,
         enabled: bool,
         hint: &str,
+        pass_detail: Option<&str>,
         answer: &mut Option<Answer>,
         orders: &mut Option<MatchAction>,
     ) {
         let id = self.id;
         let main = |ui: &mut egui::Ui, label: &str, value: Answer, answer: &mut Option<Answer>| {
-            primary_answer(ui, label, hint, value, answer);
+            primary_answer(ui, label, None, hint, value, answer);
         };
         ui.add_enabled_ui(enabled, |ui| match &self.kind {
             GamePrompt::StartingPlayer(targets) => {
@@ -3273,9 +3367,11 @@ impl Prompt {
                 special, combat, ..
             } => {
                 ui.horizontal_wrapped(|ui| {
-                    main(
+                    primary_answer(
                         ui,
                         pass_label(&self.view, combat.is_some()),
+                        pass_detail.filter(|_| combat.is_none()),
+                        hint,
                         Answer::Boolean(false),
                         answer,
                     );
@@ -4350,6 +4446,41 @@ fn opening_hand_rect(table: egui::Rect, count: usize) -> egui::Rect {
     egui::Rect::from_center_size(table.center(), size)
 }
 
+/// A new turn across the middle of the table, as MTG Arena announces it: "Your turn" in the
+/// accent colour or "Computer 1's turn", with the turn's number above, centred on `centre`.
+fn turn_banner(painter: &egui::Painter, table: egui::Rect, banner: &TurnBanner, centre: f32) {
+    let (words, color) = if banner.mine {
+        ("Your turn".to_owned(), theme::ACCENT)
+    } else {
+        (format!("{}'s turn", banner.player), theme::TEXT)
+    };
+    let title = painter.layout_no_wrap(words, egui::FontId::proportional(34.0), color);
+    let number = painter.layout_no_wrap(
+        format!("TURN {}", banner.turn),
+        egui::FontId::proportional(12.0),
+        theme::MUTED,
+    );
+    let height = title.size().y + number.size().y + 26.0;
+    let band = egui::Rect::from_center_size(table.center(), egui::vec2(table.width(), height));
+    painter.rect_filled(band, 0.0_f32, Color32::from_black_alpha(165));
+    for edge in [band.top(), band.bottom()] {
+        painter.hline(
+            band.x_range(),
+            edge,
+            egui::Stroke::new(1.0_f32, color.gamma_multiply(0.55)),
+        );
+    }
+    let top = band.top() + 11.0;
+    let x = centre;
+    let below = top + number.size().y + 4.0;
+    painter.galley(
+        egui::pos2(x - number.size().x / 2.0, top),
+        number,
+        theme::MUTED,
+    );
+    painter.galley(egui::pos2(x - title.size().x / 2.0, below), title, color);
+}
+
 /// MTG Arena's word at the end of a game, large over the table: Victory or Defeat, with the
 /// game's line from XMage under it.
 fn result_banner(painter: &egui::Painter, table: egui::Rect, result: &GameResult) {
@@ -4426,17 +4557,118 @@ fn pass_label(view: &GameView, combat: bool) -> &'static str {
     }
 }
 
+/// The turn's steps in XMage's order, as the game view names them.
+const TURN_STEPS: [&str; 13] = [
+    "UNTAP",
+    "UPKEEP",
+    "DRAW",
+    "PRECOMBAT_MAIN",
+    "BEGIN_COMBAT",
+    "DECLARE_ATTACKERS",
+    "DECLARE_BLOCKERS",
+    "FIRST_COMBAT_DAMAGE",
+    "COMBAT_DAMAGE",
+    "END_COMBAT",
+    "POSTCOMBAT_MAIN",
+    "END_TURN",
+    "CLEANUP",
+];
+
+/// Where passing priority leads with an empty stack, as MTG Arena names it under its main
+/// button ("To combat", "End turn"). Read the way XMage's `HumanPlayer` plays the turn: the next
+/// step that has one of your stops for this turn; the attack on your turn while a creature of
+/// yours is untapped, free of summoning sickness (haste counts, as XMage sends it) and without
+/// defender; blocks and damage once creatures attack, where XMage always stops; otherwise the
+/// end of your turn, or whose turn comes next. XMage has the last word: an effect can still keep
+/// a creature from attacking.
+fn pass_destination(view: &GameView, me: Uuid, stops: &GamePreferences) -> Option<String> {
+    let current = TURN_STEPS.iter().position(|step| *step == view.step)?;
+    let seat = view.players.iter().find(|player| player.id == me)?;
+    let mine = seat.active;
+    let flags = if mine {
+        &stops.own_turn
+    } else {
+        &stops.opponent_turn
+    };
+    let attacking = view.combat.iter().any(|group| !group.attackers.is_empty());
+    let can_attack = seat.battlefield.iter().any(|card| {
+        card.is_creature()
+            && !card.tapped
+            && !card.summoning_sickness
+            && !crate::keywords::in_rules(&card.rules, &card.name)
+                .iter()
+                .any(|(keyword, _)| keyword.name == "defender")
+    });
+    for step in &TURN_STEPS[current + 1..] {
+        let words = match *step {
+            "UPKEEP" if flags[0] => "To upkeep",
+            "DRAW" if flags[1] => "To draw",
+            "PRECOMBAT_MAIN" if flags[2] => "To main 1",
+            "BEGIN_COMBAT" if flags[3] => "To combat",
+            "DECLARE_ATTACKERS" if mine && can_attack => "To attack",
+            "DECLARE_BLOCKERS" if attacking => "To blocks",
+            "COMBAT_DAMAGE" if attacking => "To damage",
+            "END_COMBAT" if flags[4] => "To end of combat",
+            "POSTCOMBAT_MAIN" if flags[5] => "To main 2",
+            "END_TURN" if flags[6] => "To end step",
+            _ => continue,
+        };
+        return Some(words.to_owned());
+    }
+    if mine {
+        return Some("End turn".to_owned());
+    }
+    // The next player in turn order who is still in the game.
+    let active = view.players.iter().position(|player| player.active)?;
+    let count = view.players.len();
+    let next = (1..count)
+        .map(|offset| &view.players[(active + offset) % count])
+        .find(|player| !player.left)?;
+    Some(if next.id == me {
+        "To your turn".to_owned()
+    } else {
+        format!("To {}'s turn", next.name)
+    })
+}
+
 /// The answer most moves take, as MTG Arena's big button: filled with the accent, with its
 /// key beside the words, glowing while it waits.
 fn primary_answer(
     ui: &mut egui::Ui,
     label: &str,
+    detail: Option<&str>,
     hint: &str,
     value: Answer,
     answer: &mut Option<Answer>,
 ) {
     let glow = ui.painter().add(egui::Shape::Noop);
-    let mut button = egui::Button::new(RichText::new(label).strong().color(theme::BACKGROUND))
+    // Where the answer leads, small under the word, as MTG Arena's "Next" says "To Combat".
+    let text: egui::WidgetText = match detail {
+        Some(detail) => {
+            let mut job = egui::text::LayoutJob::default();
+            for (part, small) in [(label.to_owned(), false), (format!("\n{detail}"), true)] {
+                let text = if small {
+                    RichText::new(part)
+                        .small()
+                        .color(theme::BACKGROUND.gamma_multiply(0.8))
+                } else {
+                    RichText::new(part).strong().color(theme::BACKGROUND)
+                };
+                text.append_to(
+                    &mut job,
+                    ui.style(),
+                    egui::FontSelection::Default,
+                    egui::Align::Center,
+                );
+            }
+            job.into()
+        }
+        None => RichText::new(label)
+            .strong()
+            .color(theme::BACKGROUND)
+            .into(),
+    };
+    let mut button = egui::Button::new(text)
         .fill(theme::ACCENT)
         .min_size(egui::vec2(120.0, 34.0));
     if !hint.is_empty() {
@@ -5570,6 +5802,82 @@ mod phase_strip_tests {
         assert_eq!(phase_tint("COMBAT_DAMAGE"), theme::DANGER);
         assert_eq!(phase_tint("POSTCOMBAT_MAIN"), theme::INFO);
         assert_eq!(phase_tint("UPKEEP"), theme::ACCENT);
+    }
+
+    #[test]
+    fn the_main_button_says_where_a_pass_leads() {
+        let me = Uuid::from_u128(1);
+        let stops = GamePreferences::default();
+        let bears = GameCard {
+            id: Uuid::from_u128(10),
+            name: "Grizzly Bears".into(),
+            types: "CREATURE".into(),
+            ..GameCard::default()
+        };
+        let wall = GameCard {
+            id: Uuid::from_u128(11),
+            name: "Wall of Stone".into(),
+            types: "CREATURE".into(),
+            rules: "Defender".into(),
+            ..GameCard::default()
+        };
+        let seat = |id: u128, name: &str, active: bool, battlefield: Vec<GameCard>| GamePlayer {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            active,
+            battlefield,
+            ..GamePlayer::default()
+        };
+        let view = |step: &str, my_turn: bool, mine: Vec<GameCard>| GameView {
+            step: step.into(),
+            players: vec![
+                seat(1, "You", my_turn, mine),
+                seat(2, "Computer 1", !my_turn, Vec::new()),
+            ],
+            ..GameView::default()
+        };
+        let to = |view: &GameView, stops: &GamePreferences| pass_destination(view, me, stops);
+        let main = view("PRECOMBAT_MAIN", true, Vec::new());
+        assert_eq!(to(&main, &stops).as_deref(), Some("To main 2"));
+        let main = view("PRECOMBAT_MAIN", true, vec![bears.clone()]);
+        assert_eq!(to(&main, &stops).as_deref(), Some("To attack"));
+        let main = view("PRECOMBAT_MAIN", true, vec![wall]);
+        assert_eq!(to(&main, &stops).as_deref(), Some("To main 2"), "defender");
+        let mut sick = bears.clone();
+        sick.summoning_sickness = true;
+        let main = view("PRECOMBAT_MAIN", true, vec![sick]);
+        assert_eq!(
+            to(&main, &stops).as_deref(),
+            Some("To main 2"),
+            "summoning sick"
+        );
+        let second = view("POSTCOMBAT_MAIN", true, Vec::new());
+        assert_eq!(to(&second, &stops).as_deref(), Some("End turn"));
+        let upkeep = view("UPKEEP", false, Vec::new());
+        assert_eq!(to(&upkeep, &stops).as_deref(), Some("To main 1"));
+        let theirs = view("POSTCOMBAT_MAIN", false, Vec::new());
+        assert_eq!(to(&theirs, &stops).as_deref(), Some("To your turn"));
+        let mut attacked = view("DECLARE_ATTACKERS", false, Vec::new());
+        attacked.combat.push(crate::game::CombatGroup {
+            attackers: vec![bears],
+            defender_id: Some(me),
+            ..Default::default()
+        });
+        assert_eq!(to(&attacked, &stops).as_deref(), Some("To blocks"));
+        attacked.step = "DECLARE_BLOCKERS".into();
+        assert_eq!(to(&attacked, &stops).as_deref(), Some("To damage"));
+        let main = view("PRECOMBAT_MAIN", false, Vec::new());
+        assert_eq!(
+            to(&main, &stops.full_control()).as_deref(),
+            Some("To combat"),
+            "full control stops everywhere"
+        );
+        // With three players, the turn passes to the next one in order still playing.
+        let mut three = view("END_TURN", false, Vec::new());
+        three.players.push(seat(3, "Computer 2", false, Vec::new()));
+        assert_eq!(to(&three, &stops).as_deref(), Some("To Computer 2's turn"));
+        three.players[2].left = true;
+        assert_eq!(to(&three, &stops).as_deref(), Some("To your turn"));
     }
 
     #[test]
