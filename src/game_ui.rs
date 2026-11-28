@@ -37,6 +37,113 @@ const STACK_MIN_WIDTH: f32 = 96.0;
 const LIFE_FLASH_SECONDS: f64 = 1.4;
 /// How long a change floats up off a card.
 const FLOAT_SECONDS: f32 = 1.6;
+/// How long a card takes to fly to a graveyard or exile, and a bolt to its target.
+const DEPART_SECONDS: f32 = 0.55;
+/// Between cards leaving the stack together, so they go one after another, top first.
+const DEPART_STAGGER: f32 = 0.22;
+
+/// A card leaving for a graveyard or exile, or a bolt from a resolving spell to a target.
+struct Departure {
+    card: GameCard,
+    kind: DepartureKind,
+    /// When it starts: a card leaving the stack waits for those above it.
+    start: std::time::Instant,
+    /// Where the card was last drawn, read once when the flight begins.
+    from: Option<egui::Rect>,
+    /// Where a bolt lands, read once: its target may leave the table as it resolves.
+    to: Option<egui::Rect>,
+}
+
+enum DepartureKind {
+    /// To this seat's Graveyard or Exile button.
+    Zone(Uuid, &'static str),
+    /// A bolt to this object or player.
+    Bolt(Uuid),
+}
+
+/// What left between two views: each permanent, spell or card in your hand that went to a
+/// graveyard or exile, flying to that seat's zone; each spell or ability that left the stack
+/// with targets sends a bolt to each. What leaves the stack goes one after another, top first.
+fn departures(before: &GameView, after: &GameView, now: std::time::Instant) -> Vec<Departure> {
+    let mut found = Vec::new();
+    let destination = |id: Uuid| {
+        after.players.iter().find_map(|seat| {
+            if seat.graveyard.iter().any(|card| card.id == id) {
+                Some((seat.id, "Graveyard"))
+            } else if seat.exile.iter().any(|card| card.id == id) {
+                Some((seat.id, "Exile"))
+            } else {
+                None
+            }
+        })
+    };
+    // A spell on the stack has its own object (XMage's `Spell` takes its ability's id), so a
+    // spell that resolved is found among the cards new in a graveyard or exile by its name.
+    let mut arrivals: Vec<(Uuid, &'static str, &str)> = Vec::new();
+    for seat in &after.players {
+        let old = before.players.iter().find(|old| old.id == seat.id);
+        for (zone, cards, known) in [
+            ("Graveyard", &seat.graveyard, old.map(|old| &old.graveyard)),
+            ("Exile", &seat.exile, old.map(|old| &old.exile)),
+        ] {
+            for card in cards {
+                if !known.is_some_and(|known| known.iter().any(|was| was.id == card.id)) {
+                    arrivals.push((seat.id, zone, card.name.as_str()));
+                }
+            }
+        }
+    }
+    let still_on_stack = |id: Uuid| after.stack.iter().any(|card| card.id == id);
+    for (index, card) in before.stack.iter().enumerate() {
+        if still_on_stack(card.id) {
+            continue;
+        }
+        let start = now + std::time::Duration::from_secs_f32(DEPART_STAGGER * index as f32);
+        for target in &card.targets {
+            found.push(Departure {
+                card: card.clone(),
+                kind: DepartureKind::Bolt(*target),
+                start,
+                from: None,
+                to: None,
+            });
+        }
+        let by_name = || {
+            let index = arrivals
+                .iter()
+                .position(|(_, _, name)| !card.ability && *name == card.name)?;
+            let (seat, zone, _) = arrivals.remove(index);
+            Some((seat, zone))
+        };
+        if let Some((seat, zone)) = destination(card.id).or_else(by_name) {
+            found.push(Departure {
+                card: card.clone(),
+                kind: DepartureKind::Zone(seat, zone),
+                start: start + std::time::Duration::from_secs_f32(0.1),
+                from: None,
+                to: None,
+            });
+        }
+    }
+    let elsewhere = before
+        .players
+        .iter()
+        .flat_map(|seat| &seat.battlefield)
+        .chain(&before.hand);
+    for card in elsewhere {
+        if let Some((seat, zone)) = destination(card.id) {
+            found.push(Departure {
+                card: card.clone(),
+                kind: DepartureKind::Zone(seat, zone),
+                start: now,
+                from: None,
+                to: None,
+            });
+        }
+    }
+    found
+}
+
 /// How long the priority ring takes to travel from one seat to the next.
 const PRIORITY_MOVE_SECONDS: f32 = 0.45;
 /// How long the Victory or Defeat banner holds before it fades over a second.
@@ -239,6 +346,9 @@ pub struct MatchPanel {
     library_open: bool,
     /// Whether the side panel shows the mechanics in play.
     mechanics_open: bool,
+    /// Cards on their way to a graveyard or exile, and bolts from resolving spells to their
+    /// targets, with where each started once known.
+    departures: Vec<Departure>,
     /// Priority passing between two seats, and when, for the ring that travels between them.
     priority_move: Option<(Uuid, Uuid, std::time::Instant)>,
     /// Your deck's cards' type lines by name, read from the catalogue once.
@@ -449,6 +559,7 @@ impl MatchPanel {
             library_open: false,
             mechanics_open: false,
             priority_move: None,
+            departures: Vec::new(),
             library_types: None,
             smart_stops: false,
             smart_passed: None,
@@ -570,6 +681,18 @@ impl MatchPanel {
                 let at = std::time::Instant::now();
                 for id in now.difference(before) {
                     self.landed.insert(*id, at);
+                }
+            }
+            if let Some(previous) = &self.view
+                && crate::effects::moves()
+            {
+                self.departures.extend(departures(
+                    previous,
+                    &event.view,
+                    std::time::Instant::now(),
+                ));
+                if self.departures.len() > 40 {
+                    self.departures.drain(..self.departures.len() - 40);
                 }
             }
             if let Some(previous) = &self.view {
@@ -1962,6 +2085,10 @@ impl MatchPanel {
                 _ => self.priority_move = None,
             }
         }
+        // Cards flying to their graveyard or exile, and bolts from resolving spells.
+        if !self.departures.is_empty() && self.rewind.is_none() {
+            self.draw_departures(ui, &positions, images);
+        }
         // Changes float up off their cards and fade, several on one card one above another.
         if self.rewind.is_none() && !self.floating.is_empty() {
             let painter = ui
@@ -2456,6 +2583,88 @@ impl MatchPanel {
     /// The deck tracker: the cards of your deck not yet seen in your hand, on your battlefield,
     /// in your graveyard, exile or command zone, by type, each with the odds of drawing it next.
     /// Cards that left your library some other way still count, so it is a close guide.
+    /// Draws the cards on their way out and the bolts, dropping those done or with nowhere to go.
+    fn draw_departures(&mut self, ui: &egui::Ui, positions: &Positions, images: &mut CardImages) {
+        let length = crate::effects::seconds_f32(DEPART_SECONDS);
+        let now = std::time::Instant::now();
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new(("departures", self.start.game)),
+        ));
+        let mut draw = CardDraw {
+            images,
+            positions: &mut Positions::default(),
+            motion: &mut self.motion,
+        };
+        let mut keep = Vec::new();
+        for mut departure in std::mem::take(&mut self.departures) {
+            let Some(age) = now.checked_duration_since(departure.start) else {
+                keep.push(departure);
+                continue;
+            };
+            let age = age.as_secs_f32();
+            if age > length {
+                continue;
+            }
+            if departure.from.is_none() {
+                departure.from = draw.motion.last_rect(departure.card.id);
+            }
+            let Some(from) = departure.from else {
+                continue;
+            };
+            let t = egui::emath::easing::cubic_in_out(age / length);
+            match departure.kind {
+                DepartureKind::Zone(seat, zone) => {
+                    let Some(to) = positions.zones.get(&(seat, zone)) else {
+                        continue;
+                    };
+                    // The card shrinks into the zone's button as it flies there.
+                    let size = from.size() * (1.0 - 0.75 * t);
+                    let center = from.center().lerp(to.center(), t);
+                    let rect = egui::Rect::from_center_size(center, size);
+                    draw.floating(ui.ctx(), &departure.card, rect, Look::default());
+                }
+                DepartureKind::Bolt(target) => {
+                    if departure.to.is_none() {
+                        departure.to = positions
+                            .cards
+                            .get(&target)
+                            .or_else(|| positions.players.get(&target))
+                            .copied()
+                            .or_else(|| draw.motion.last_rect(target));
+                    }
+                    let Some(to) = departure.to else {
+                        continue;
+                    };
+                    let head = from.center().lerp(to.center(), t);
+                    let tail = from.center().lerp(to.center(), (t - 0.18).max(0.0));
+                    painter.line_segment(
+                        [tail, head],
+                        egui::Stroke::new(5.0_f32, theme::WARNING.gamma_multiply(0.35)),
+                    );
+                    painter.line_segment([tail, head], egui::Stroke::new(2.0_f32, theme::WARNING));
+                    painter.circle_filled(head, 6.0, Color32::WHITE.gamma_multiply(0.9));
+                    painter.circle_filled(head, 10.0, theme::WARNING.gamma_multiply(0.35));
+                    // A burst where it lands.
+                    if t > 0.85 {
+                        let burst = (t - 0.85) / 0.15;
+                        painter.circle_stroke(
+                            to.center(),
+                            8.0 + 22.0 * burst,
+                            egui::Stroke::new(3.0_f32, theme::WARNING.gamma_multiply(1.0 - burst)),
+                        );
+                    }
+                }
+            }
+            keep.push(departure);
+        }
+        self.departures = keep;
+        if !self.departures.is_empty() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
     /// The mechanics in play, each with who has it and what it does.
     fn show_mechanics(&self, ui: &mut egui::Ui) {
         let Some(view) = &self.view else {
@@ -5213,6 +5422,10 @@ impl BoardInteraction<'_> {
             if label == "Graveyard" && !cards.is_empty() {
                 toggle = toggle.on_hover_text(graveyard_types(cards));
             }
+            self.draw
+                .positions
+                .zones
+                .insert((seat.id, label), toggle.rect);
             if toggle.clicked() {
                 ui.ctx().data_mut(|data| data.insert_temp(id, !opened));
             }
@@ -7170,6 +7383,70 @@ mod phase_strip_tests {
         assert_eq!(found[1].holders, ["Ann (3)", "Bob (7)"]);
         assert!(found[2].meaning.starts_with("Your Ring-bearer"));
         assert!(mechanics(&GameView::default()).is_empty());
+    }
+
+    #[test]
+    fn departures_fly_to_their_zone_one_after_another() {
+        let card = |id: u128, targets: Vec<Uuid>| GameCard {
+            id: Uuid::from_u128(id),
+            targets,
+            ..GameCard::default()
+        };
+        let me = Uuid::from_u128(1);
+        let rats = card(20, Vec::new());
+        let named = |id: u128, name: &str| GameCard {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            ..GameCard::default()
+        };
+        let mut disfigure = card(30, Vec::new());
+        disfigure.name = "Disfigure".into();
+        let before = GameView {
+            stack: vec![card(10, vec![rats.id]), card(11, Vec::new()), disfigure],
+            players: vec![GamePlayer {
+                id: me,
+                battlefield: vec![rats.clone()],
+                ..GamePlayer::default()
+            }],
+            ..GameView::default()
+        };
+        let after = GameView {
+            players: vec![GamePlayer {
+                id: me,
+                // The spell resolved as its card, which has another id.
+                graveyard: vec![card(10, Vec::new()), rats, named(31, "Disfigure")],
+                exile: vec![card(11, Vec::new())],
+                ..GamePlayer::default()
+            }],
+            ..GameView::default()
+        };
+        let now = std::time::Instant::now();
+        let found = departures(&before, &after, now);
+        let described: Vec<(u128, String, f32)> = found
+            .iter()
+            .map(|departure| {
+                let kind = match departure.kind {
+                    DepartureKind::Zone(_, zone) => zone.to_owned(),
+                    DepartureKind::Bolt(target) => format!("bolt to {}", target.as_u128()),
+                };
+                let delay = departure.start.duration_since(now).as_secs_f32();
+                (
+                    departure.card.id.as_u128(),
+                    kind,
+                    (delay * 100.0).round() / 100.0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            described,
+            [
+                (10, "bolt to 20".to_owned(), 0.0),
+                (10, "Graveyard".to_owned(), 0.1),
+                (11, "Exile".to_owned(), 0.32),
+                (30, "Graveyard".to_owned(), 0.54),
+                (20, "Graveyard".to_owned(), 0.0),
+            ]
+        );
     }
 
     #[test]

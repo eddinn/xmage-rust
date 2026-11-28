@@ -54,6 +54,8 @@ pub const AIM: Color32 = Color32::from_rgb(250, 214, 120);
 pub struct Positions {
     pub cards: HashMap<Uuid, Rect>,
     pub players: HashMap<Uuid, Rect>,
+    /// Each seat's Graveyard and Exile buttons, where cards fly when they go there.
+    pub zones: HashMap<(Uuid, &'static str), Rect>,
     pub hovered: Option<Uuid>,
     /// The card the player asked to inspect this frame, with a right-click.
     pub inspected: Option<Uuid>,

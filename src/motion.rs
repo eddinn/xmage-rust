@@ -118,6 +118,11 @@ impl Motion {
         Placed { rect, opacity }
     }
 
+    /// Where a card was last drawn, while it is remembered after leaving the screen.
+    pub fn last_rect(&self, id: Uuid) -> Option<Rect> {
+        self.cards.get(&id).map(|track| track.to)
+    }
+
     /// Seconds since an arrow between these two objects first appeared.
     pub fn arrow_age(&mut self, from: Uuid, to: Uuid) -> f64 {
         let now = self.now;
