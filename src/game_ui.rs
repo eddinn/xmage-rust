@@ -117,6 +117,10 @@ pub struct MatchPanel {
     muted: bool,
     /// Whether the list of keyboard shortcuts is open (F1).
     shortcuts_open: bool,
+    /// MTG Arena's tapping for you: while on, each payment prompt is answered with the next
+    /// land of the plan, once per prompt, until another kind of prompt comes.
+    auto_paying: bool,
+    auto_paid: Option<i64>,
     /// The objects each game log line names, by message, for the card on hover.
     log_links: HashMap<i64, Vec<LogPiece>>,
     keymap: Keymap,
@@ -176,6 +180,8 @@ struct Prompt {
     /// The choice window's items in display order, each with its group: from your deck, seen
     /// this game, or the rest.
     order: Option<Vec<(Group, usize)>>,
+    /// Set when Auto-pay answered this payment, so the next ones are paid the same way.
+    auto_pay_clicked: bool,
 }
 
 /// Where a choice item belongs in the list.
@@ -263,6 +269,8 @@ impl MatchPanel {
             log_selected: false,
             muted: false,
             shortcuts_open: false,
+            auto_paying: false,
+            auto_paid: None,
             log_links: HashMap::new(),
             keymap: Keymap::default(),
             chord: Chord::default(),
@@ -909,6 +917,10 @@ impl MatchPanel {
                     if let Some(prompt) = &mut self.prompt {
                         mana::label(ui, prompt.message(), |text| RichText::new(text).strong());
                         prompt.controls(ui, player_id, enabled, &hint, &mut answer, action);
+                        if std::mem::take(&mut prompt.auto_pay_clicked) {
+                            self.auto_paying = true;
+                            self.auto_paid = Some(prompt.id);
+                        }
                         if prompt.has_card_choices() {
                             ui.weak("Choose from the cards shown over the table.");
                         }
@@ -1184,6 +1196,15 @@ impl MatchPanel {
         match command.or(chord).filter(|_| free) {
             Some(Command::Confirm) => {
                 answer = self.prompt.as_ref().and_then(Prompt::confirm_key);
+                // On a payment, Space is Auto-pay when the lands can pay it all.
+                if answer.is_none()
+                    && let (Some(prompt), Some(player_id)) = (&self.prompt, player)
+                    && let Some(land) = prompt.auto_pay(player_id)
+                {
+                    answer = Some(Answer::Choose(land));
+                    self.auto_paying = true;
+                    self.auto_paid = Some(prompt.id);
+                }
             }
             Some(Command::CancelSkip) => {
                 *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
@@ -1200,6 +1221,27 @@ impl MatchPanel {
                 }
             }
             None => {}
+        }
+        // Auto-pay carries on: each new payment prompt gets the plan's next land, once, and
+        // any other prompt ends it.
+        if self.auto_paying && answer.is_none() && action.is_none() {
+            match (&self.prompt, player) {
+                (Some(prompt), Some(player_id))
+                    if matches!(prompt.kind, GamePrompt::Mana { .. }) =>
+                {
+                    if self.auto_paid != Some(prompt.id) {
+                        match prompt.auto_pay(player_id) {
+                            Some(land) => {
+                                answer = Some(Answer::Choose(land));
+                                self.auto_paid = Some(prompt.id);
+                            }
+                            None => self.auto_paying = false,
+                        }
+                    }
+                }
+                (Some(_), _) => self.auto_paying = false,
+                (None, _) => {}
+            }
         }
         if action.is_none()
             && let (Some(answer), Some(prompt), Some(player_id)) = (answer, &self.prompt, player)
@@ -2173,6 +2215,30 @@ impl MatchPanel {
 }
 
 impl Prompt {
+    /// The next land to tap for this payment, when lands that make one kind of mana can pay
+    /// all of it (`autopay`); none for anything else.
+    fn auto_pay(&self, player: Uuid) -> Option<Uuid> {
+        let GamePrompt::Mana {
+            message,
+            confirm: false,
+        } = &self.kind
+        else {
+            return None;
+        };
+        let cost = crate::autopay::remaining_cost(message)?;
+        let seat = self.view.players.iter().find(|seat| seat.id == player)?;
+        let sources: Vec<crate::autopay::Source> = seat
+            .battlefield
+            .iter()
+            .filter(|card| card.is_land() && !card.tapped && self.view.playable.contains(&card.id))
+            .filter_map(|card| {
+                crate::autopay::single_mana(&card.type_line, &card.rules)
+                    .map(|makes| crate::autopay::Source { id: card.id, makes })
+            })
+            .collect();
+        crate::autopay::plan(&cost, &sources)?.first().copied()
+    }
+
     fn new(id: i64, kind: GamePrompt, view: Arc<GameView>) -> Self {
         let amounts = match &kind {
             GamePrompt::Amount { range, .. } => vec![range.initial],
@@ -2190,6 +2256,7 @@ impl Prompt {
             selected: None,
             special: false,
             order: None,
+            auto_pay_clicked: false,
         }
     }
 
@@ -2477,9 +2544,18 @@ impl Prompt {
                 });
             }
             GamePrompt::Mana { confirm, .. } => {
+                let plan = self.auto_pay(player);
+                let mut clicked = false;
                 ui.horizontal_wrapped(|ui| {
                     if *confirm {
                         main(ui, "Confirm", Answer::Boolean(true), answer);
+                    }
+                    // MTG Arena taps your lands for you; here the client picks them as clicks
+                    // would, when lands that make one kind of mana can pay all of it.
+                    if let Some(land) = plan {
+                        let before = answer.is_some();
+                        main(ui, "Auto-pay", Answer::Choose(land), answer);
+                        clicked = !before && answer.is_some();
                     }
                     if self.view.special {
                         respond(
@@ -2491,6 +2567,9 @@ impl Prompt {
                     }
                     respond(ui, "Cancel payment", Answer::Boolean(false), answer);
                 });
+                if clicked {
+                    self.auto_pay_clicked = true;
+                }
             }
             GamePrompt::Ability { choices, .. } => {
                 ui.weak("Choose from the menu by the card, or press its number.");
