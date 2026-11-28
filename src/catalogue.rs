@@ -183,6 +183,8 @@ mod tests {
                 "Lightning Bolt",
                 r#","type_line":"Instant","mana_cost":"{R}","cmc":1.0,"colors":["R"],"color_identity":["R"],"rarity":"common","legalities":{"modern":"legal","standard":"not_legal"}"#,
             ),
+            // An Art Series card of Lightning Bolt, after the card: no card of its own.
+            r#"{"id":"00000000-0000-0000-0000-000000000006","name":"Lightning Bolt // Lightning Bolt","set":"atst","set_name":"Test Art Series","collector_number":"6","layout":"art_series","type_line":"Card // Card","cmc":0.0,"colors":[],"color_identity":[],"rarity":"common","legalities":{"modern":"not_legal","standard":"not_legal"},"card_faces":[{"name":"Lightning Bolt","type_line":"Card","image_uris":{"normal":"https://cards.scryfall.io/normal/front/a.jpg"}},{"name":"Lightning Bolt","type_line":"Card","image_uris":{"normal":"https://cards.scryfall.io/normal/back/a.jpg"}}]}"#.to_owned(),
             record(
                 2,
                 "Mountain",
@@ -259,6 +261,14 @@ mod tests {
         );
 
         let rules = |name: &str| store.card_rules(name).map(Option::unwrap_or_default);
+        assert_eq!(
+            rules("Lightning Bolt")?
+                .legal
+                .get("modern")
+                .map(String::as_str),
+            Some("legal"),
+            "an Art Series card of the same name leaves the card's rules"
+        );
         assert_eq!(rules("Mountain")?.copies, Some(0), "basic lands");
         assert_eq!(rules("Relentless Rats")?.copies, Some(0));
         assert_eq!(rules("Seven Dwarves")?.copies, Some(7));
@@ -1492,6 +1502,11 @@ impl Store {
                 "INSERT INTO card_rules (name, rules) VALUES (?, ?)
                  ON CONFLICT (name) DO UPDATE SET rules = excluded.rules",
             )?;
+            let mut forget_cache =
+                transaction.prepare("DELETE FROM image_cache WHERE printing_id = ?")?;
+            let mut forget_artwork =
+                transaction.prepare("DELETE FROM artwork WHERE printing_id = ?")?;
+            let mut forget_printing = transaction.prepare("DELETE FROM printings WHERE id = ?")?;
             let mut line = Vec::new();
             let mut number = 0;
             let mut count = 0;
@@ -1514,6 +1529,24 @@ impl Store {
                 }
                 let entry: SourcePrinting = serde_json::from_slice(&line)
                     .with_context(|| format!("reading catalogue record {number}"))?;
+                // Art Series cards are art to collect, not cards to play, and carry their card's
+                // name with no legality: kept, they showed in searches and their empty rules
+                // replaced the card's, so a legal card failed every format. Catalogues made
+                // before this kept them, so a refresh takes them out.
+                if entry.layout == "art_series" {
+                    let id = Uuid::parse_str(&entry.id)
+                        .with_context(|| format!("reading catalogue record {number}"))?
+                        .to_string();
+                    for statement in [
+                        &mut forget_cache,
+                        &mut forget_artwork,
+                        &mut forget_links,
+                        &mut forget_printing,
+                    ] {
+                        statement.execute([&id])?;
+                    }
+                    continue;
+                }
                 let ImportedPrinting {
                     printing,
                     search,
