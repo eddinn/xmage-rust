@@ -604,36 +604,21 @@ fn paint_card(
     }
     if let Some((text, fill)) = stats_badge(&card.stats) {
         // Power and toughness above the printed card's are green and below it red, as XMage
-        // Nexus marks them; the printed values show on hover.
-        let job = match (stat_changes(card), text.split_once('/')) {
-            (Some((power, toughness)), Some((now_power, now_toughness))) => {
-                let mut job = LayoutJob::default();
-                for (part, change) in [
-                    (now_power, Some(power)),
-                    ("/", None),
-                    (now_toughness, Some(toughness)),
-                ] {
-                    job.append(
-                        part,
-                        0.0,
-                        egui::TextFormat::simple(
-                            FontId::proportional(font),
-                            change.map_or(Color32::WHITE, stat_colour),
-                        ),
-                    );
-                }
-                job
+        // Nexus marks them, each with a small triangle up or down; the printed values show on
+        // hover.
+        match (stat_changes(card), text.split_once('/')) {
+            (Some(changes), Some(numbers)) => {
+                marked_stats_badge(painter, point(0.85, 0.885), numbers, changes, fill, font);
             }
-            _ => LayoutJob::simple_singleline(text, FontId::proportional(font), Color32::WHITE),
-        };
-        badge_job(
-            painter,
-            point(0.85, 0.885),
-            Align2::CENTER_CENTER,
-            job,
-            fill,
-            font,
-        );
+            _ => badge(
+                painter,
+                point(0.85, 0.885),
+                Align2::CENTER_CENTER,
+                &text,
+                fill,
+                font,
+            ),
+        }
     }
 
     // Attackers glow red and blockers blue; legal choices breathe in the accent colour.
@@ -931,6 +916,80 @@ fn stat_colour(change: std::cmp::Ordering) -> Color32 {
         std::cmp::Ordering::Greater => Color32::from_rgb(120, 230, 140),
         std::cmp::Ordering::Less => Color32::from_rgb(255, 125, 115),
         std::cmp::Ordering::Equal => Color32::WHITE,
+    }
+}
+
+/// Power and toughness on a badge centred on `centre`. A number above the printed one is green
+/// with a small triangle pointing up after it, one below is red with a triangle pointing down,
+/// so a change reads without telling green from red.
+fn marked_stats_badge(
+    painter: &egui::Painter,
+    centre: Pos2,
+    (power, toughness): (&str, &str),
+    (power_change, toughness_change): (std::cmp::Ordering, std::cmp::Ordering),
+    fill: Color32,
+    size: f32,
+) {
+    use std::cmp::Ordering;
+    let mark = size * 0.5;
+    let gap = size * 0.1;
+    let parts: Vec<_> = [
+        (power, Some(power_change)),
+        ("/", None),
+        (toughness, Some(toughness_change)),
+    ]
+    .into_iter()
+    .map(|(text, change)| {
+        let colour = change.map_or(Color32::WHITE, stat_colour);
+        let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), colour);
+        let direction = change.filter(|change| *change != Ordering::Equal);
+        (galley, colour, direction)
+    })
+    .collect();
+    let width: f32 = parts
+        .iter()
+        .map(|(galley, _, direction)| {
+            galley.size().x + if direction.is_some() { gap + mark } else { 0.0 }
+        })
+        .sum();
+    let height = parts
+        .iter()
+        .map(|(galley, _, _)| galley.size().y)
+        .fold(0.0, f32::max);
+    let padding = Vec2::new(size * 0.35, size * 0.12);
+    let rect = Rect::from_center_size(centre, vec2(width, height) + padding * 2.0);
+    painter.rect_filled(rect, size * 0.3, fill);
+    painter.rect_stroke(
+        rect,
+        size * 0.3,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(80)),
+        StrokeKind::Inside,
+    );
+    let mut x = rect.left() + padding.x;
+    let middle = rect.center().y;
+    let half = mark / 2.0;
+    for (galley, colour, direction) in parts {
+        let advance = galley.size().x;
+        painter.galley(pos2(x, rect.top() + padding.y), galley, Color32::WHITE);
+        x += advance;
+        if let Some(direction) = direction {
+            x += gap;
+            let points = if direction == Ordering::Greater {
+                vec![
+                    pos2(x + half, middle - half),
+                    pos2(x + mark, middle + half * 0.8),
+                    pos2(x, middle + half * 0.8),
+                ]
+            } else {
+                vec![
+                    pos2(x, middle - half * 0.8),
+                    pos2(x + mark, middle - half * 0.8),
+                    pos2(x + half, middle + half),
+                ]
+            };
+            painter.add(Shape::convex_polygon(points, colour, Stroke::NONE));
+            x += mark;
+        }
     }
 }
 
