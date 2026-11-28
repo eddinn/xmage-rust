@@ -235,6 +235,8 @@ pub struct MatchPanel {
     waiting_for: Option<(String, std::time::Instant)>,
     /// Whether the side panel shows your library (the deck tracker) instead of chat or log.
     library_open: bool,
+    /// Whether the side panel shows the mechanics in play.
+    mechanics_open: bool,
     /// Your deck's cards' type lines by name, read from the catalogue once.
     library_types: Option<HashMap<String, String>>,
     /// Passing by yourself when nothing can be played (smart stops), and the prompt it last
@@ -441,6 +443,7 @@ impl MatchPanel {
             turn_banner: None,
             waiting_for: None,
             library_open: false,
+            mechanics_open: false,
             library_types: None,
             smart_stops: false,
             smart_passed: None,
@@ -2397,6 +2400,37 @@ impl MatchPanel {
     /// The deck tracker: the cards of your deck not yet seen in your hand, on your battlefield,
     /// in your graveyard, exile or command zone, by type, each with the odds of drawing it next.
     /// Cards that left your library some other way still count, so it is a close guide.
+    /// The mechanics in play, each with who has it and what it does.
+    fn show_mechanics(&self, ui: &mut egui::Ui) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let found = mechanics(view);
+        if found.is_empty() {
+            ui.weak(
+                "Nothing beyond the cards yet. The monarch, the initiative, designations, \
+                 poison and other counters, emblems, dungeons and the Ring show here when \
+                 they come into play.",
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("mechanics")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for mechanic in found {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&mechanic.name).strong());
+                        ui.label(RichText::new(mechanic.holders.join(", ")).color(theme::ACCENT));
+                    });
+                    if !mechanic.meaning.is_empty() {
+                        ui.label(RichText::new(&mechanic.meaning).small().color(theme::MUTED));
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+    }
+
     fn show_library(&mut self, ui: &mut egui::Ui, store: &Store) {
         let (Some(deck), Some(view), Some(me)) = (&self.deck, &self.view, self.start.player) else {
             return;
@@ -3191,19 +3225,22 @@ impl MatchPanel {
         // button moves whole rather than squeezing its words.
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let other = self.library_open || self.mechanics_open;
             if ui
-                .selectable_label(!self.log_selected && !self.library_open, "Chat")
+                .selectable_label(!self.log_selected && !other, "Chat")
                 .clicked()
             {
                 self.log_selected = false;
                 self.library_open = false;
+                self.mechanics_open = false;
             }
             if ui
-                .selectable_label(self.log_selected && !self.library_open, "Game log")
+                .selectable_label(self.log_selected && !other, "Game log")
                 .clicked()
             {
                 self.log_selected = true;
                 self.library_open = false;
+                self.mechanics_open = false;
             }
             // XMage Nexus's deck tracker: what is left in your library, and the odds of drawing it.
             if tracker
@@ -3213,12 +3250,36 @@ impl MatchPanel {
                     .clicked()
             {
                 self.library_open = true;
+                self.mechanics_open = false;
+            }
+            // XMage Nexus's mechanics panel: what is in play beyond the cards, and who has it.
+            let in_play = self.view.as_ref().map_or(0, |view| mechanics(view).len());
+            let label = if in_play > 0 {
+                format!("Mechanics · {in_play}")
+            } else {
+                "Mechanics".to_owned()
+            };
+            if ui
+                .selectable_label(self.mechanics_open, label)
+                .on_hover_text(
+                    "What is in play beyond the cards: the monarch, the initiative, \
+                     designations, poison and other player counters, emblems, dungeons and the \
+                     Ring, with who has each and what it does",
+                )
+                .clicked()
+            {
+                self.mechanics_open = true;
+                self.library_open = false;
             }
             // MTG Arena's emotes, sent as ordinary chat so every client shows them, and its
             // mute for this match.
         });
         if self.library_open && tracker {
             self.show_library(ui, store);
+            return;
+        }
+        if self.mechanics_open {
+            self.show_mechanics(ui);
             return;
         }
         // Without the match chat the game log still shows, as in a replay.
@@ -5354,6 +5415,97 @@ fn commander_damage(view: &GameView) -> Vec<(Uuid, String, i64)> {
     found
 }
 
+/// A mechanic in play beyond the cards: its name, who has it, and what it does.
+#[derive(Debug, PartialEq)]
+struct Mechanic {
+    name: String,
+    holders: Vec<String>,
+    meaning: String,
+}
+
+/// The mechanics in play, from the view: the monarch and the initiative, each designation
+/// (such as the city's blessing), counters on players (poison, energy, experience, rad and the
+/// like), and what sits in command zones besides commanders (emblems, dungeons, the Ring,
+/// planes), each with its holders and its meaning.
+fn mechanics(view: &GameView) -> Vec<Mechanic> {
+    let mut found: Vec<Mechanic> = Vec::new();
+    let mut add = |name: String, holder: String, meaning: &str| match found
+        .iter_mut()
+        .find(|known| known.name == name)
+    {
+        Some(known) => {
+            if !known.holders.contains(&holder) {
+                known.holders.push(holder);
+            }
+        }
+        None => found.push(Mechanic {
+            name,
+            holders: vec![holder],
+            meaning: meaning.to_owned(),
+        }),
+    };
+    for seat in &view.players {
+        if seat.monarch {
+            add(
+                "The monarch".into(),
+                seat.name.clone(),
+                "Draws a card at the end of their turn. A player who deals combat damage to \
+                 the monarch becomes the monarch.",
+            );
+        }
+        if seat.initiative {
+            add(
+                "The initiative".into(),
+                seat.name.clone(),
+                "Ventures into the Undercity on taking it and at the start of their upkeep. A \
+                 player who deals combat damage to them takes it.",
+            );
+        }
+        for designation in &seat.designations {
+            let meaning = match designation.to_lowercase().as_str() {
+                name if name.contains("blessing") => {
+                    "Ascend: kept for the rest of the game once they control ten permanents."
+                }
+                _ => "",
+            };
+            add(designation.clone(), seat.name.clone(), meaning);
+        }
+        for (counter, count) in &seat.counters {
+            let meaning = match counter.to_lowercase().as_str() {
+                "poison" => "A player with ten or more poison counters loses the game.",
+                "energy" => "Paid as {E} by the cards that use it.",
+                "experience" => "Counted by the cards that care about experience.",
+                "rad" => {
+                    "At the start of their precombat main phase they mill that many cards and \
+                     lose 1 life and a rad counter for each nonland card milled."
+                }
+                "ticket" => "Paid by Attractions and other cards that use tickets.",
+                _ => "",
+            };
+            add(
+                format!("{} counters", title_word(counter)),
+                format!("{} ({count})", seat.name),
+                meaning,
+            );
+        }
+        for object in &seat.command {
+            let kind = object.type_line.to_lowercase();
+            let commander = object.types.split_whitespace().any(|kind| {
+                matches!(
+                    kind,
+                    "CREATURE" | "PLANESWALKER" | "INSTANT" | "SORCERY" | "ARTIFACT"
+                )
+            }) && !kind.contains("emblem");
+            if commander || object.name.is_empty() {
+                continue;
+            }
+            let first = object.rules.lines().next().unwrap_or_default();
+            add(object.name.clone(), seat.name.clone(), first);
+        }
+    }
+    found
+}
+
 /// The turn's steps in XMage's order, as the game view names them.
 const TURN_STEPS: [&str; 13] = [
     "UNTAP",
@@ -6909,6 +7061,59 @@ mod phase_strip_tests {
                 (Uuid::from_u128(3), "Atraxa, Praetors' Voice".to_owned(), 4),
             ]
         );
+    }
+
+    #[test]
+    fn the_mechanics_in_play_are_listed_with_their_holders() {
+        let ring = GameCard {
+            name: "The Ring".into(),
+            type_line: "Emblem".into(),
+            rules: "Your Ring-bearer is legendary and can't be blocked by creatures with \
+                    greater power."
+                .into(),
+            ..GameCard::default()
+        };
+        let commander = GameCard {
+            name: "Atraxa, Praetors' Voice".into(),
+            types: "CREATURE".into(),
+            ..GameCard::default()
+        };
+        let view = GameView {
+            players: vec![
+                GamePlayer {
+                    name: "Ann".into(),
+                    monarch: true,
+                    counters: vec![("poison".into(), 3)],
+                    command: vec![ring, commander],
+                    ..GamePlayer::default()
+                },
+                GamePlayer {
+                    name: "Bob".into(),
+                    counters: vec![("poison".into(), 7)],
+                    designations: vec!["City's Blessing".into()],
+                    ..GamePlayer::default()
+                },
+            ],
+            ..GameView::default()
+        };
+        let found = mechanics(&view);
+        let names: Vec<&str> = found
+            .iter()
+            .map(|mechanic| mechanic.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "The monarch",
+                "Poison counters",
+                "The Ring",
+                "City's Blessing"
+            ],
+            "a commander isn't a mechanic"
+        );
+        assert_eq!(found[1].holders, ["Ann (3)", "Bob (7)"]);
+        assert!(found[2].meaning.starts_with("Your Ring-bearer"));
+        assert!(mechanics(&GameView::default()).is_empty());
     }
 
     #[test]
