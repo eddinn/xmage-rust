@@ -536,6 +536,8 @@ struct DeckPicker {
     selected: usize,
     /// The chosen deck's legality in the table's format, kept until either changes.
     checked: Option<(usize, String, crate::legality::Check)>,
+    /// The chosen deck's printings XMage's card list lacks, kept until the choice changes.
+    xmage: Option<(usize, Option<Vec<crate::catalogue::MissingPrinting>>)>,
 }
 
 impl DeckPicker {
@@ -549,6 +551,7 @@ impl DeckPicker {
             decks,
             selected,
             checked: None,
+            xmage: None,
         })
     }
 
@@ -563,6 +566,33 @@ impl DeckPicker {
     /// marks a deck that can't enter a queue: XMage checks the deck again when you sit down.
     fn show_for_format(&mut self, ui: &mut egui::Ui, store: &Store, deck_format: &str) {
         self.show(ui);
+        // Whether the server will find every printing, before you sit down with the deck.
+        if self
+            .xmage
+            .as_ref()
+            .is_none_or(|(index, _)| *index != self.selected)
+        {
+            let missing = self
+                .load(store)
+                .ok()
+                .and_then(|deck| store.xmage_missing(&deck).ok().flatten());
+            self.xmage = Some((self.selected, missing));
+        }
+        if let Some((_, missing)) = &self.xmage
+            && crate::deck_editor::xmage_line(ui, missing.as_deref())
+            && let Some(missing) = missing.clone()
+            && let Some(saved) = self.decks.get(self.selected)
+        {
+            let fixed = store.load_deck(&saved.id).and_then(|(mut deck, revision)| {
+                crate::deck_editor::fix_printings(&mut deck, &missing)?;
+                store.save_deck(&deck, Some(revision))
+            });
+            if let Err(error) = fixed {
+                ui.colored_label(theme::palette().danger, format!("{error:#}"));
+            }
+            self.xmage = None;
+            self.checked = None;
+        }
         let Some(format) = crate::legality::FORMATS
             .iter()
             .find(|format| format.xmage == deck_format)

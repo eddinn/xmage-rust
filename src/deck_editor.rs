@@ -174,6 +174,8 @@ pub struct Editor {
     /// The deck's legality in each format of the badge row, kept until the deck changes.
     checks: Vec<Check>,
     checked: Option<u64>,
+    /// The deck's printings XMage's card list lacks, for the deck as it was when checked.
+    xmage: Option<(u64, Option<Vec<crate::catalogue::MissingPrinting>>)>,
     /// The format the deck is built for, as an MTG Arena deck has one: its badge is chosen and
     /// its problems mark the cards.
     format: Option<String>,
@@ -253,6 +255,7 @@ impl Editor {
             problems: Vec::new(),
             checks: Vec::new(),
             checked: None,
+            xmage: None,
             format,
             numbers: None,
             view: store.setting(DECK_VIEW)?.unwrap_or_default(),
@@ -825,6 +828,33 @@ impl Editor {
                 }
             }
         });
+        // Whether the server will find every printing, as XMage Nexus checks before joining.
+        if self
+            .xmage
+            .as_ref()
+            .is_none_or(|(checked, _)| *checked != fingerprint)
+        {
+            self.xmage = Some((fingerprint, store.xmage_missing(&self.deck).ok().flatten()));
+        }
+        if let Some((_, missing)) = &self.xmage
+            && xmage_line(ui, missing.as_deref())
+            && let Some(missing) = missing.clone()
+        {
+            match fix_printings(&mut self.deck, &missing) {
+                Ok(fixed) => {
+                    self.dirty = true;
+                    self.wall_tiles = None;
+                    self.notice = Some((
+                        format!(
+                            "{fixed} printing{} changed to ones XMage has. Save to keep them.",
+                            if fixed == 1 { "" } else { "s" }
+                        ),
+                        false,
+                    ));
+                }
+                Err(error) => self.report(error),
+            }
+        }
         if let Some(name) = chosen {
             self.format = (self.format.as_deref() != Some(name)).then(|| name.to_owned());
             // The deck wall shows the format and whether the deck is legal in it.
@@ -2777,6 +2807,87 @@ pub fn land_cards(deck: &Deck, store: &Store) -> Result<Vec<LandCard>> {
 }
 
 /// A hash of the deck's cards, to tell when its numbers or legality need working out again.
+/// Whether XMage has every printing of a deck: a quiet line when it does, a warning with
+/// **Use printings XMage has** when it doesn't, and the cards XMage hasn't at all. Returns
+/// whether the button was clicked.
+pub fn xmage_line(
+    ui: &mut egui::Ui,
+    missing: Option<&[crate::catalogue::MissingPrinting]>,
+) -> bool {
+    let Some(missing) = missing else {
+        return false;
+    };
+    let palette = theme::palette();
+    if missing.is_empty() {
+        ui.label(
+            RichText::new("✓ XMage has every printing")
+                .small()
+                .color(palette.muted),
+        )
+        .on_hover_text("The server finds each card by its set and collector number.");
+        return false;
+    }
+    let (fixable, absent): (Vec<_>, Vec<_>) =
+        missing.iter().partition(|card| card.replacement.is_some());
+    let mut clicked = false;
+    if !fixable.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ XMage hasn't {} of these printings; the server would refuse the deck.",
+                    fixable.len()
+                ))
+                .small()
+                .color(palette.warning),
+            )
+            .on_hover_ui(|ui| {
+                for card in &fixable {
+                    if let Some((set, number)) = &card.replacement {
+                        ui.label(format!(
+                            "{} ({} {}) → {set} {number}",
+                            card.name, card.set, card.number
+                        ));
+                    }
+                }
+            });
+            clicked = ui
+                .small_button("Use printings XMage has")
+                .on_hover_text(
+                    "The same cards from sets XMage has, core sets and expansions first.",
+                )
+                .clicked();
+        });
+    }
+    if !absent.is_empty() {
+        let names: Vec<&str> = absent.iter().map(|card| card.name.as_str()).collect();
+        ui.label(
+            RichText::new(format!(
+                "⚠ Not in XMage yet: {}. The server would refuse the deck with {}.",
+                names.join(", "),
+                if absent.len() == 1 { "it" } else { "them" }
+            ))
+            .small()
+            .color(palette.danger),
+        );
+    }
+    clicked
+}
+
+/// Switches every printing XMage hasn't to the one it has; returns how many changed.
+pub fn fix_printings(
+    deck: &mut Deck,
+    missing: &[crate::catalogue::MissingPrinting],
+) -> Result<usize> {
+    let mut fixed = 0;
+    for card in missing {
+        if let Some((set, number)) = &card.replacement {
+            deck.reprint(card.zone, (&card.set, &card.number), (set, number))?;
+            fixed += 1;
+        }
+    }
+    Ok(fixed)
+}
+
 fn deck_fingerprint(deck: &Deck) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for zone in [Zone::Main, Zone::Sideboard] {

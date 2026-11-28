@@ -125,6 +125,28 @@ impl Deck {
         Ok(())
     }
 
+    /// Switches the copies of one printing to another printing of the same card, joining any
+    /// copies of that printing already there.
+    pub fn reprint(
+        &mut self,
+        zone: Zone,
+        (set, number): (&str, &str),
+        (new_set, new_number): (&str, &str),
+    ) -> Result<()> {
+        let section = self.section_mut(zone);
+        let index = section
+            .entries
+            .iter()
+            .position(|entry| entry.set_code.eq_ignore_ascii_case(set) && entry.number == number)
+            .context("that printing is no longer in the deck")?;
+        let mut entry = section.entries.remove(index);
+        entry.set_code = new_set.to_owned();
+        entry.number = new_number.to_owned();
+        section.accumulate(entry)?;
+        section.layout = None;
+        Ok(())
+    }
+
     pub fn count_printing(&self, zone: Zone, set: &str, number: &str) -> u64 {
         self.section(zone)
             .entries

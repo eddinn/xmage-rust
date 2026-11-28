@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::deck::{Deck, Entry, xmage_card_name};
+use crate::deck::{Deck, Entry, Zone, xmage_card_name};
 use crate::game::GamePreferences;
 
 const BULK_ENDPOINT: &str = "https://api.scryfall.com/bulk-data/default_cards";
@@ -222,6 +222,63 @@ mod tests {
             Some("https://cards.scryfall.io/normal/front/o/d/odd.jpg")
         );
         assert!(store.card_art("XYZ", "8", "Odd Card", false, 0)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn decks_are_checked_against_xmages_cards() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let deck = || {
+            let mut deck = Deck::new("Burn".into());
+            for (zone, set, number, name, quantity) in [
+                (Zone::Main, "M11", "149", "Lightning Bolt", 1),
+                (Zone::Main, "2XM", "129", "Lightning Bolt", 3),
+                (Zone::Sideboard, "XYZ", "1", "Unreleased Card", 2),
+            ] {
+                deck.add_printing(
+                    zone,
+                    Entry {
+                        set_code: set.into(),
+                        number: number.into(),
+                        name: name.into(),
+                        quantity,
+                    },
+                )
+                .unwrap();
+            }
+            deck
+        };
+        assert_eq!(store.xmage_missing(&deck())?, None, "no index yet");
+        let line = |set: &str, number: &str| {
+            format!(
+                "card\t{set}\t{number}\tLightning Bolt\thttps://cards.scryfall.io/normal/front/a/b/{set}.jpg\tid-{set}\t0\n"
+            )
+        };
+        // XMage has the Bolt in two core sets and a promotional set, not in 2XM.
+        let index = [line("M10", "146"), line("M11", "149"), line("SLZ", "7")].concat();
+        store.import_hosted_pictures(Cursor::new(index))?;
+        let missing = store.xmage_missing(&deck())?.unwrap();
+        assert_eq!(missing.len(), 2);
+        assert_eq!(
+            (missing[0].set.as_str(), missing[0].replacement.clone()),
+            ("2XM", Some(("M11".to_owned(), "149".to_owned()))),
+            "the newest core set or expansion, not the newer promotion"
+        );
+        assert_eq!(
+            (missing[1].zone, missing[1].replacement.clone()),
+            (Zone::Sideboard, None),
+            "not in XMage at all"
+        );
+        let mut fixed = deck();
+        for card in &missing {
+            if let Some((set, number)) = &card.replacement {
+                fixed.reprint(card.zone, (&card.set, &card.number), (set, number))?;
+            }
+        }
+        assert_eq!(fixed.section(Zone::Main).entries.len(), 1, "joined");
+        assert_eq!(fixed.count_printing(Zone::Main, "M11", "149"), 4);
+        assert_eq!(store.xmage_missing(&fixed)?.unwrap().len(), 1);
         Ok(())
     }
 
@@ -878,6 +935,17 @@ fn copies_rule(type_line: &str, rules: &str) -> Option<u16> {
         .or_else(|| word.parse().ok())
 }
 
+/// A deck printing XMage's card list lacks, and a printing of the same card it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingPrinting {
+    pub zone: Zone,
+    pub name: String,
+    pub set: String,
+    pub number: String,
+    /// XMage's set code and collector number of another printing of the card.
+    pub replacement: Option<(String, String)>,
+}
+
 /// Where the board can get a card's picture: a saved or cached image, or Scryfall's link for it.
 #[derive(Clone, Debug)]
 pub struct CardArt {
@@ -1171,7 +1239,8 @@ impl Store {
                 printing_id TEXT NOT NULL,
                 face INTEGER NOT NULL,
                 PRIMARY KEY (kind, set_code, number, name)
-            );",
+            );
+            CREATE INDEX IF NOT EXISTS hosted_pictures_by_name ON hosted_pictures (kind, name);",
         )?;
         // Columns added after the first release; a catalogue refresh fills them.
         ensure_columns(
@@ -1391,12 +1460,16 @@ impl Store {
             .transpose()
     }
 
-    /// The printing a deck gets for a card named without one. Like XMage, prefer the newest core
-    /// set or expansion, then other paper sets, then anything.
+    /// The printing a deck gets for a card named without one: one XMage has (by its card list,
+    /// the hosted picture index), so the server finds it; then, like XMage, the newest core set
+    /// or expansion, then other paper sets, then anything.
     pub fn preferred_printing(&self, name: &str) -> Result<Option<(Printing, Vec<Face>)>> {
         self.printing_where(
             "name = ?1 COLLATE NOCASE AND token = 0
-             ORDER BY preference DESC, released DESC, set_code, number",
+             ORDER BY EXISTS (SELECT 1 FROM hosted_pictures h WHERE h.kind = 'card'
+                              AND h.set_code = upper(printings.set_code)
+                              AND h.number = printings.number) DESC,
+                 preference DESC, released DESC, set_code, number",
             params![name],
         )
     }
@@ -1898,6 +1971,78 @@ impl Store {
             facts,
             localized: None,
         })
+    }
+
+    /// The deck's printings XMage's card list (the hosted picture index) doesn't have, each with
+    /// a printing of the same card XMage has, if any. The server finds a deck's cards by set
+    /// and collector number only and refuses a deck with any it can't find ("Card not found").
+    /// None while the index isn't here.
+    pub fn xmage_missing(&self, deck: &Deck) -> Result<Option<Vec<MissingPrinting>>> {
+        if self.hosted_picture_count()? == 0 {
+            return Ok(None);
+        }
+        let mut missing = Vec::new();
+        for zone in [Zone::Main, Zone::Sideboard] {
+            for entry in &deck.section(zone).entries {
+                let known: bool = self
+                    .0
+                    .prepare_cached(
+                        "SELECT EXISTS (SELECT 1 FROM hosted_pictures
+                         WHERE kind = 'card' AND set_code = ?1 AND number = ?2)",
+                    )?
+                    .query_row(
+                        params![entry.set_code.to_ascii_uppercase(), entry.number],
+                        |row| row.get(0),
+                    )?;
+                if !known {
+                    missing.push(MissingPrinting {
+                        zone,
+                        name: entry.name.clone(),
+                        set: entry.set_code.clone(),
+                        number: entry.number.clone(),
+                        replacement: self.xmage_printing(&entry.name)?,
+                    });
+                }
+            }
+        }
+        Ok(Some(missing))
+    }
+
+    /// A printing of the card XMage has, by set and collector number: from a core set or an
+    /// expansion before other kinds, the newest first. None when XMage hasn't the card.
+    pub fn xmage_printing(&self, name: &str) -> Result<Option<(String, String)>> {
+        let front = name.split(" // ").next().unwrap_or(name);
+        let sets: HashMap<&str, &XmageSet> = xmage_sets()
+            .iter()
+            .map(|set| (set.code.as_str(), set))
+            .collect();
+        let mut best: Option<((bool, String), (String, String))> = None;
+        for wanted in [plain_name(name), plain_name(front)] {
+            let mut statement = self.0.prepare_cached(
+                "SELECT set_code, number FROM hosted_pictures WHERE kind = 'card' AND name = ?",
+            )?;
+            let rows = statement.query_map([&wanted], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (set, number) = row?;
+                let rank = sets
+                    .get(set.as_str())
+                    .map_or((false, String::new()), |known| {
+                        (
+                            matches!(known.kind.as_str(), "CORE" | "EXPANSION"),
+                            known.released.clone(),
+                        )
+                    });
+                if best.as_ref().is_none_or(|(kept, _)| rank > *kept) {
+                    best = Some((rank, (set, number)));
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        Ok(best.map(|(_, printing)| printing))
     }
 
     /// How many pictures the hosted index lists here; none before a refresh fetched it.
@@ -2582,6 +2727,8 @@ pub struct XmageSet {
     pub grabbag: bool,
     /// Whether XMage makes boosters of the set (`ExpansionSet.hasBoosters`).
     pub boosters: bool,
+    /// XMage's set type, such as CORE, EXPANSION or PROMOTIONAL.
+    pub kind: String,
 }
 
 /// XMage's sets, newest first.
@@ -2597,7 +2744,7 @@ pub fn xmage_sets() -> &'static [XmageSet] {
                     code,
                     name,
                     released,
-                    _kind,
+                    kind,
                     modern,
                     standard,
                     scryfall,
@@ -2618,6 +2765,7 @@ pub fn xmage_sets() -> &'static [XmageSet] {
                     wizards: wizards == "1",
                     grabbag: grabbag == "1",
                     boosters: boosters == "1",
+                    kind: kind.to_owned(),
                 })
             })
             .collect()
