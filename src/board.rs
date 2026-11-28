@@ -61,6 +61,8 @@ pub struct Look {
     pub blocking: bool,
     /// Permanents turn sideways when tapped and show summoning sickness.
     pub battlefield: bool,
+    /// New on the table since your last turn, as the turn recap tells.
+    pub fresh: bool,
 }
 
 /// A card's footprint: upright, or landscape when tapped.
@@ -560,6 +562,10 @@ fn paint_card(
     if let Some(color) = role {
         ring(5.0, 7.0, color.gamma_multiply(0.25));
         ring(2.0, 2.5, color);
+    } else if look.fresh && !look.chosen && !look.selectable {
+        // New since your last turn: a soft gold halo, as MTG Arena marks what just arrived.
+        ring(5.0, 7.0, theme::WARNING.gamma_multiply(0.18));
+        ring(2.0, 2.0, theme::WARNING.gamma_multiply(0.8));
     }
     if look.chosen {
         // A steady double ring and a check mark: picked, and still clickable to unpick.

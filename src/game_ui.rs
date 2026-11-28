@@ -158,7 +158,19 @@ pub struct MatchPanel {
     replay_file: Option<crate::native_file::Pending>,
     /// What saving the replay did.
     replay_notice: Option<(String, bool)>,
+    /// The last view of your turn and how many steps the recording had then, so your next turn
+    /// can tell what happened in between.
+    turn_base: Option<(Arc<GameView>, usize)>,
+    /// Whether the last view was of your turn.
+    my_turn: bool,
+    /// What happened since your last turn, told when your turn starts, and when it was.
+    recap: Option<(crate::recap::Recap, std::time::Instant)>,
+    /// Who holds priority and since when, for the waiting clock.
+    waiting_for: Option<(String, std::time::Instant)>,
 }
+
+/// How long the recap shows and new permanents glow.
+const RECAP_SECONDS: u64 = 20;
 
 /// What the lobby tells a match each frame.
 pub struct MatchSession<'a> {
@@ -308,6 +320,10 @@ impl MatchPanel {
             replay: false,
             replay_file: None,
             replay_notice: None,
+            turn_base: None,
+            my_turn: false,
+            recap: None,
+            waiting_for: None,
         }
     }
 
@@ -381,6 +397,7 @@ impl MatchPanel {
             self.view = Some(Arc::clone(&event.view));
             self.view_id = Some(event.message_id);
             self.recording.record_view(&event.view);
+            self.follow_turns(&event.view);
         }
         match event.kind {
             GameUpdate::Init => sounds::play(Sound::GameStarted),
@@ -756,6 +773,74 @@ impl MatchPanel {
         action
     }
 
+    /// Keeps the last view of your turn, and when your next turn starts, tells what happened in
+    /// between; keeps who holds priority for the waiting clock.
+    fn follow_turns(&mut self, view: &Arc<GameView>) {
+        let holder = &view.priority_player;
+        if self
+            .waiting_for
+            .as_ref()
+            .is_none_or(|(name, _)| name != holder)
+        {
+            self.waiting_for = Some((holder.clone(), std::time::Instant::now()));
+        }
+        let Some(me) = self.start.player else {
+            return;
+        };
+        let mine = view
+            .players
+            .iter()
+            .any(|player| player.id == me && player.active);
+        if mine
+            && !self.my_turn
+            && let Some((base, step)) = &self.turn_base
+        {
+            let between: Vec<Arc<GameView>> = self
+                .recording
+                .steps
+                .iter()
+                .skip(*step)
+                .map(|step| Arc::clone(&step.view))
+                .collect();
+            self.recap = crate::recap::recap(base, view, &between, me)
+                .map(|recap| (recap, std::time::Instant::now()));
+        }
+        if mine {
+            self.turn_base = Some((Arc::clone(view), self.recording.steps.len()));
+        }
+        self.my_turn = mine;
+    }
+
+    /// The recap while it shows.
+    fn shown_recap(&self) -> Option<&crate::recap::Recap> {
+        self.recap
+            .as_ref()
+            .filter(|(_, at)| at.elapsed().as_secs() < RECAP_SECONDS)
+            .map(|(recap, _)| recap)
+    }
+
+    /// "Waiting for Computer 1 · 0:23" while someone else holds priority, and whether they
+    /// have taken a minute or more.
+    fn waiting_clock(&self, view: &GameView) -> Option<(String, bool)> {
+        if self.ended || self.prompt.is_some() || self.rewind.is_some() {
+            return None;
+        }
+        let (name, since) = self.waiting_for.as_ref()?;
+        let own = view
+            .players
+            .iter()
+            .find(|player| Some(player.id) == self.start.player)
+            .map(|player| player.name.as_str());
+        if name.is_empty() || Some(name.as_str()) == own {
+            return None;
+        }
+        let seconds = since.elapsed().as_secs();
+        Some((
+            format!("Waiting for {name} · {}:{:02}", seconds / 60, seconds % 60),
+            seconds >= 60,
+        ))
+    }
+
     /// The game at an earlier step, read-only, with the game log up to then and the rewind
     /// controls in place of your actions. A new view of the live game keeps arriving underneath.
     fn show_rewind(
@@ -1059,6 +1144,7 @@ impl MatchPanel {
             );
             stack_ui.set_clip_rect(stack_card.shrink(1.0).intersect(ui.clip_rect()));
             let mut stack = BoardInteraction {
+                fresh: HashSet::new(),
                 player,
                 answer: &mut answer,
                 prompt: self.prompt.as_ref().filter(|_| enabled),
@@ -1119,6 +1205,11 @@ impl MatchPanel {
                     .id_salt("match-prompt"),
             );
             prompt_ui.set_clip_rect(panel.expand(4.0).intersect(ui.clip_rect()));
+            let clock = self.waiting_clock(view);
+            if clock.is_some() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(500));
+            }
             egui::ScrollArea::vertical()
                 .id_salt("game-choice")
                 .auto_shrink([false, false])
@@ -1140,8 +1231,16 @@ impl MatchPanel {
                         ui.weak("Looking back. The game goes on meanwhile.");
                     } else if let Some(status) = &self.status {
                         ui.label(status);
-                    } else {
+                    } else if clock.is_none() {
                         ui.weak("Waiting for the game…");
+                    }
+                    // Who you wait for, and for how long, as XMage Nexus shows it.
+                    if let Some((text, late)) = &clock {
+                        ui.label(RichText::new(text).color(if *late {
+                            theme::WARNING
+                        } else {
+                            theme::MUTED
+                        }));
                     }
                     if self.ended && !self.replay {
                         ui.strong("Game ended");
@@ -1190,7 +1289,16 @@ impl MatchPanel {
             egui::Id::new(("table-felt", self.start.game)),
             egui::Sense::click(),
         );
+        let fresh = match (self.rewind, self.shown_recap()) {
+            (None, Some(recap)) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+                recap.fresh.clone()
+            }
+            _ => HashSet::new(),
+        };
         let mut board = BoardInteraction {
+            fresh,
             player,
             answer: &mut answer,
             prompt: self.prompt.as_ref().filter(|_| enabled),
@@ -1480,6 +1588,7 @@ impl MatchPanel {
                 (None, _) => {}
             }
         }
+        self.show_recap(ui.ctx(), seats_area);
         if action.is_none()
             && let (Some(answer), Some(prompt), Some(player_id)) = (answer, &self.prompt, player)
             && prompt.kind.accepts(&answer, &prompt.view, player_id)
@@ -1499,6 +1608,56 @@ impl MatchPanel {
                     answer,
                 }
             });
+        }
+    }
+
+    /// What happened since your last turn, over the top of the table for a while when your
+    /// turn starts, as XMage Nexus shows it; × closes it, and the new permanents stop glowing.
+    fn show_recap(&mut self, context: &egui::Context, table: egui::Rect) {
+        if self.rewind.is_some() {
+            return;
+        }
+        let Some(recap) = self.shown_recap() else {
+            return;
+        };
+        let lines = recap.lines.clone();
+        let mut close = false;
+        egui::Area::new(egui::Id::new(("turn-recap", self.start.game)))
+            // Top right of the table, clear of the opponent's seat and the cards that glow,
+            // which fill rows from the left.
+            .fixed_pos(egui::pos2(table.right() - 10.0, table.top() + 10.0))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .show(context, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme::RAISED.gamma_multiply(0.96))
+                    .show(ui, |ui| {
+                        ui.set_max_width((table.width() * 0.45).max(260.0));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("SINCE YOUR LAST TURN")
+                                    .small()
+                                    .strong()
+                                    .color(theme::WARNING),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    close = ui
+                                        .small_button("×")
+                                        .on_hover_text("Close the recap")
+                                        .clicked();
+                                },
+                            );
+                        });
+                        for line in &lines {
+                            ui.label(RichText::new(line).color(theme::TEXT));
+                        }
+                    });
+            });
+        if close {
+            self.recap = None;
         }
     }
 
@@ -2898,6 +3057,8 @@ struct BoardInteraction<'a> {
     menus: SeatMenus,
     /// A player action chosen from a seat's menu this frame.
     request: Option<PlayerAction>,
+    /// Permanents new since your last turn, glowing while the turn recap shows.
+    fresh: HashSet<Uuid>,
 }
 
 /// What the seat menus offer.
@@ -3172,6 +3333,7 @@ impl BoardInteraction<'_> {
             attacking: self.attackers.contains(&card.id),
             blocking: self.blockers.contains(&card.id),
             battlefield,
+            fresh: battlefield && self.fresh.contains(&card.id),
         }
     }
 
@@ -4664,6 +4826,55 @@ fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, elapsed: f64
 mod tests {
     use super::*;
     use crate::game::Choice;
+
+    #[test]
+    fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
+        let me = Uuid::from_u128(1);
+        let mut panel = MatchPanel::new(
+            StartedGame {
+                table: Uuid::nil(),
+                parent_table: None,
+                game: Uuid::from_u128(9),
+                player: Some(me),
+            },
+            "Duel".into(),
+            false,
+        );
+        let view = |turn: i64, active: u128, priority: &str, life: i64| {
+            let seat = |id: u128, name: &str, life: i64| GamePlayer {
+                id: Uuid::from_u128(id),
+                name: name.into(),
+                life,
+                active: id == active,
+                ..GamePlayer::default()
+            };
+            Arc::new(GameView {
+                turn,
+                step: "UPKEEP".into(),
+                priority_player: priority.into(),
+                players: vec![seat(1, "You", life), seat(2, "Computer 1", 20)],
+                ..GameView::default()
+            })
+        };
+        let mine = view(1, 1, "You", 20);
+        panel.follow_turns(&mine);
+        assert_eq!(panel.waiting_clock(&mine), None, "your own priority");
+        let theirs = view(2, 2, "Computer 1", 20);
+        panel.recording.record_view(&theirs);
+        panel.follow_turns(&theirs);
+        assert_eq!(
+            panel.waiting_clock(&theirs),
+            Some(("Waiting for Computer 1 · 0:00".to_owned(), false))
+        );
+        assert!(panel.recap.is_none());
+        let back = view(3, 1, "You", 17);
+        panel.follow_turns(&back);
+        assert_eq!(
+            panel.shown_recap().map(|recap| recap.lines.clone()),
+            Some(vec!["You lost 3 life (17 now)".to_owned()]),
+            "your turn starts with what happened"
+        );
+    }
 
     #[test]
     fn cards_name_their_types_subtypes_and_colours() {
