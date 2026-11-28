@@ -4,7 +4,7 @@ Watched on 2026-11-28 through screenshots while he played a ranked best-of-one o
 (about forty captures, a few a second apart to catch movement). These are patterns of layout and
 interaction to build in our own style on XMage's data, not Arena's look: no art, frames, sounds or
 visual identity of Arena's are copied. Some go against rules set earlier for this client; they are
-marked **rule** and wait for a decision.
+marked **rule**, and both were decided on 2026-11-28 in favour of the existing rules.
 
 ## The table
 
@@ -16,7 +16,8 @@ marked **rule** and wait for a decision.
   right. Your library and graveyard sit as small card piles in your bottom-left corner, the
   opponent's at their top-right; the top card of a graveyard shows face up.
 - **Tapped cards stay upright**, greyed, with a large circular tap mark over the art, instead of
-  turning sideways; rows keep their width. **rule** (tapped cards turn sideways).
+  turning sideways; rows keep their width. **rule** (tapped cards turn sideways), kept on
+  2026-11-28: tapped cards stay sideways.
 - **Attachments.** An equipped creature shows the equipment tucked behind it, its edge peeking out.
 - **Attackers** step forward and carry a chevron in the attacker's colour (orange for yours, red
   for theirs) pointing at the defender.
@@ -85,6 +86,6 @@ playable cards marked.
 | Drawn card shown large briefly | The new card enlarged at the side before joining the hand | |
 | Resolution drop | A short glow where a permanent lands | Card-level, fits the static board |
 | Attack chevrons | A chevron over each attacker toward its defender | Alongside our arrows |
-| Upright tapped cards | Greyed with a tap mark, as an option | **rule**: tapped sideways today |
+| Upright tapped cards | Greyed with a tap mark, as an option | Decided 2026-11-28: tapped cards stay sideways |
 | Hand under the edge | The hand as a row of half-shown cards over the table | Decided 2026-11-28: the hand stays whole in the dock |
 | Opponent's hand as backs | A row of backs along their edge, known cards face up | |
