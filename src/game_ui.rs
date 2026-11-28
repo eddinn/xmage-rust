@@ -172,6 +172,8 @@ pub struct MatchPanel {
     /// mark on those that entered this turn.
     on_battlefield: Option<HashSet<Uuid>>,
     entered: HashMap<Uuid, i64>,
+    /// When each permanent landed on the battlefield, for a short burst of light.
+    landed: HashMap<Uuid, std::time::Instant>,
     /// The question shown in the middle of the table, and when it came.
     instruction_since: Option<(i64, f64)>,
     /// The latest turn seen, and the banner that announced it.
@@ -380,6 +382,7 @@ impl MatchPanel {
             recap: None,
             on_battlefield: None,
             entered: HashMap::new(),
+            landed: HashMap::new(),
             instruction_since: None,
             seen_turn: 0,
             announcements: Vec::new(),
@@ -501,7 +504,14 @@ impl MatchPanel {
         }
         let newest = self.view_id.is_none_or(|latest| event.message_id >= latest);
         if newest {
+            let before = self.on_battlefield.clone();
             event.view = mark_entered(&event.view, &mut self.on_battlefield, &mut self.entered);
+            if let (Some(before), Some(now)) = (&before, &self.on_battlefield) {
+                let at = std::time::Instant::now();
+                for id in now.difference(before) {
+                    self.landed.insert(*id, at);
+                }
+            }
             if let Some(previous) = &self.view {
                 let cards = drawn_cards(previous, &event.view);
                 if !cards.is_empty() {
@@ -1468,6 +1478,7 @@ impl MatchPanel {
             stack_ui.set_clip_rect(stack_card.shrink(1.0).intersect(ui.clip_rect()));
             let mut stack = BoardInteraction {
                 fresh: HashSet::new(),
+                landed: HashMap::new(),
                 player,
                 answer: &mut answer,
                 prompt: self.prompt.as_ref().filter(|_| enabled),
@@ -1653,8 +1664,24 @@ impl MatchPanel {
             }
             _ => HashSet::new(),
         };
+        // Permanents that landed in the last moment get a burst of light, redrawn while it lasts.
+        self.landed
+            .retain(|_, at| at.elapsed().as_secs_f32() < board::LANDING_SECONDS);
+        let landed: HashMap<Uuid, f32> = if self.rewind.is_none() {
+            self.landed
+                .iter()
+                .map(|(id, at)| (*id, at.elapsed().as_secs_f32()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        if !landed.is_empty() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
         let mut board = BoardInteraction {
             fresh,
+            landed,
             player,
             answer: &mut answer,
             prompt: self.prompt.as_ref().filter(|_| enabled),
@@ -1720,8 +1747,7 @@ impl MatchPanel {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
         }
         self.choice_window(ui.ctx(), seats_area, store, images, enabled, &mut answer);
-        // A right-click, or a click on a card that isn't a choice, opens the inspector, which
-        // follows the card's state until it is closed.
+        // A right-click opens the inspector, which follows the card's state until it is closed.
         let inspected = positions
             .inspected
             .or(self.inspected.as_ref().map(|card| card.id));
@@ -3825,6 +3851,8 @@ struct BoardInteraction<'a> {
     request: Option<PlayerAction>,
     /// Permanents new since your last turn, glowing while the turn recap shows.
     fresh: HashSet<Uuid>,
+    /// Seconds since each permanent landed, for its burst of light.
+    landed: HashMap<Uuid, f32>,
 }
 
 /// The cards of your deck's main section still to draw, by name with how many, and the names
@@ -4184,6 +4212,8 @@ impl BoardInteraction<'_> {
             blocking: self.blockers.contains(&card.id),
             battlefield,
             fresh: battlefield && self.fresh.contains(&card.id),
+            landed: self.landed.get(&card.id).copied().filter(|_| battlefield),
+            step: 0.0,
         }
     }
 
@@ -4681,11 +4711,25 @@ impl BoardInteraction<'_> {
             let areas = board::flow(ui, &sizes, egui::vec2(10.0, 10.0));
             ui.add_space(4.0);
             for (slot, area) in row.iter().zip(areas) {
+                // Attackers step toward the middle of the table: down from the top seat, up
+                // from the bottom one.
+                // Its attachments, tucked behind it, step with it.
+                let step = width * board::CARD_ASPECT * 0.12 * if top { 1.0 } else { -1.0 };
+                let attacking = slot
+                    .pile
+                    .iter()
+                    .any(|card| self.attackers.contains(&card.id));
                 let looks: Vec<_> = slot
                     .attachments
                     .iter()
                     .chain(&slot.pile)
-                    .map(|card| (card.id, self.look(card, true)))
+                    .map(|card| {
+                        let mut look = self.look(card, true);
+                        if attacking {
+                            look.step = step;
+                        }
+                        (card.id, look)
+                    })
                     .collect();
                 let look = |card: &GameCard| {
                     looks

@@ -55,8 +55,7 @@ pub struct Positions {
     pub cards: HashMap<Uuid, Rect>,
     pub players: HashMap<Uuid, Rect>,
     pub hovered: Option<Uuid>,
-    /// The card the player asked to inspect this frame, with a right-click or a click on a card
-    /// that isn't a choice.
+    /// The card the player asked to inspect this frame, with a right-click.
     pub inspected: Option<Uuid>,
 }
 
@@ -71,7 +70,15 @@ pub struct Look {
     pub battlefield: bool,
     /// New on the table since your last turn, as the turn recap tells.
     pub fresh: bool,
+    /// Seconds since the permanent landed on the battlefield, for a short burst of light.
+    pub landed: Option<f32>,
+    /// How far the card stands out of its row, up or down: attackers step toward the
+    /// middle of the table, as in MTG Arena.
+    pub step: f32,
 }
+
+/// How long the burst of light lasts where a permanent lands.
+pub const LANDING_SECONDS: f32 = 0.8;
 
 /// A card's footprint: upright, or landscape when tapped.
 pub fn slot_size(width: f32, tapped: bool) -> Vec2 {
@@ -223,8 +230,8 @@ impl CardDraw<'_> {
         let placed = self.motion.place(card.id, target);
         let rect = placed.rect;
         let tapped = look.battlefield && card.tapped;
-        // Every card takes clicks: a legal choice is chosen, any other card opens the
-        // inspector, and a right-click always does.
+        // Every card takes clicks: a left click chooses a legal choice, and a right-click opens
+        // the inspector.
         let id = ui.id().with(("card", card.id));
         let response = ui.interact(rect, id, sense);
         response.widget_info(|| {
@@ -257,7 +264,9 @@ impl CardDraw<'_> {
             paint_card(&painter, &pose, card, look, texture.as_ref(), lift, time);
         }
         let chosen = look.selectable && response.clicked();
-        if response.secondary_clicked() || (response.clicked() && !look.selectable) {
+        // Only a right-click opens the inspector (the operator, 2026-11-28): a left click is
+        // for playing, so a click that XMage doesn't take does nothing rather than open a window.
+        if response.secondary_clicked() {
             self.positions.inspected = Some(card.id);
         }
         // After the pointer rests on a card a moment, its picture shows enlarged beside its
@@ -288,7 +297,9 @@ impl CardDraw<'_> {
         let (_, rects) = slot_rects(slot, width);
         let mut clicked = None;
         for (card, rect) in slot.attachments.iter().chain(&slot.pile).zip(rects) {
-            if self.card_at(ui, rect.translate(area.min.to_vec2()), card, look(card)) {
+            let look = look(card);
+            let rect = rect.translate(area.min.to_vec2() + vec2(0.0, look.step));
+            if self.card_at(ui, rect, card, look) {
                 clicked = Some(card.id);
             }
         }
@@ -651,6 +662,28 @@ fn paint_card(
             margin,
             2.0 + lift,
             theme::mix(theme::ACCENT, Color32::WHITE, 0.35 * lift).gamma_multiply(breath),
+        );
+    }
+    // Landed on the battlefield just now, as MTG Arena marks a permanent resolving onto its
+    // spot: a flash of light over the card and a gold ring that grows and fades. Drawn last,
+    // over the rings of a choice.
+    if let Some(age) = look.landed.filter(|age| *age < LANDING_SECONDS) {
+        let t = age / LANDING_SECONDS;
+        let fade = (1.0 - t) * (1.0 - t);
+        painter.add(Shape::convex_polygon(
+            pose.corners(0.0),
+            Color32::WHITE.gamma_multiply(0.45 * fade),
+            Stroke::NONE,
+        ));
+        ring(
+            3.0 + 14.0 * t,
+            8.0 * (1.0 - t) + 1.0,
+            theme::WARNING.gamma_multiply(0.35 * fade),
+        );
+        ring(
+            2.0 + 8.0 * t,
+            2.5,
+            theme::WARNING.gamma_multiply(0.95 * fade),
         );
     }
 }
