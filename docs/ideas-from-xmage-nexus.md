@@ -53,9 +53,9 @@ client (marked **rule**), so they wait for a decision.
 
 ## Considered and left out
 
-- **Animations of every event** (spell slams, sequential combat strikes, screen shake, shattering
-  counterspells, dice): they fit a browser with a GPU. Our rule is a static board where only cards
-  move, and WSLg draws in software, so we keep animation to cards and arrows.
+- **Screen-wide effects** (board shakes, flashes and darkening for heavy spells, sweeping waves for
+  board wipes): against the static board; the card-level animations above fit, as cards move and the
+  board stays still. WSLg draws in software, so each animation must cost frames only while it runs.
 - **Invite links** (`#join=` and `#watch=`): natural in a browser. A desktop client would need a
   registered URL scheme on three systems; later, if players ask.
 - **Phone layouts**: a desktop client.
