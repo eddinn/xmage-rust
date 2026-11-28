@@ -88,7 +88,7 @@ pub fn read_uuid(value: &Value) -> Result<Uuid> {
     ))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ChatEvent {
     pub room: Uuid,
     pub message_id: i64,

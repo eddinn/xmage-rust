@@ -35,6 +35,7 @@ mod picture_download;
 mod popular_decks;
 mod preferences_ui;
 mod profanity;
+mod replay;
 mod set_icons;
 mod sounds;
 mod theme;

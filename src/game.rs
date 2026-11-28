@@ -189,7 +189,7 @@ impl ManaColor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerAction {
     NextTurn,
     EndStep,
@@ -528,7 +528,8 @@ impl Amount {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GameView {
     pub player: Option<Uuid>,
     pub turn: i64,
@@ -548,7 +549,8 @@ pub struct GameView {
     pub shown_hands: Vec<CardZone>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GamePlayer {
     pub id: Uuid,
     pub name: String,
@@ -586,7 +588,8 @@ pub struct GamePlayer {
     pub avatar: i32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GameCard {
     pub id: Uuid,
     pub name: String,
@@ -633,13 +636,15 @@ impl GameCard {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CardZone {
     pub label: String,
     pub cards: Vec<GameCard>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CombatGroup {
     /// The attacked player, planeswalker or battle.
     pub defender_id: Option<Uuid>,

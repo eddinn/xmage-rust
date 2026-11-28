@@ -51,6 +51,8 @@ pub struct Lobby {
     last_deck: Option<Deck>,
     /// Every open game, played or watched, in the order they opened.
     games: Vec<MatchPanel>,
+    /// The replay file being chosen with Open replay…, while its dialog is open.
+    replay_file: Option<crate::native_file::Pending>,
     /// The game on screen, or the lobby when none.
     current: Option<Uuid>,
     tournament: Option<TournamentScreen>,
@@ -699,6 +701,7 @@ impl Lobby {
             decks: HashMap::new(),
             last_deck: None,
             games: Vec::new(),
+            replay_file: None,
             current: None,
             tournament: None,
             tournament_chat: RoomChat::default(),
@@ -1592,6 +1595,7 @@ impl Lobby {
             }
             let panel = &mut self.games[index];
             let watching = panel.watching();
+            let replay = panel.is_replay();
             let action = panel.show(
                 ui,
                 MatchSession {
@@ -1605,6 +1609,11 @@ impl Lobby {
                 images,
             );
             match action {
+                Some(MatchAction::Leave) if replay => {
+                    self.games.remove(index);
+                    self.current = None;
+                }
+                Some(_) if replay => {}
                 Some(MatchAction::Leave) if watching => {
                     self.run_action(Request::QuitMatch(id));
                 }
@@ -1720,6 +1729,7 @@ impl Lobby {
             {
                 self.feedback = Some(crate::lobby_session::Feedback::default());
             }
+            self.replay_button(ui);
             if self.busy {
                 ui.spinner();
                 ui.weak("Waiting for XMage…");
@@ -1989,11 +1999,51 @@ impl Lobby {
             });
     }
 
+    /// Open replay…: a replay file saved from a game opens as a tab of its own, with no server.
+    fn replay_button(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .add_enabled(
+                self.replay_file.is_none(),
+                egui::Button::new("Open replay…"),
+            )
+            .on_hover_text("Look through a game saved with Save replay…; no server is needed.")
+            .clicked()
+        {
+            self.replay_file = Some(crate::native_file::open(
+                ui.ctx(),
+                "Open a replay",
+                &[("XMage Rust replay", &[crate::replay::EXTENSION])],
+            ));
+        }
+        let Some(pending) = &self.replay_file else {
+            return;
+        };
+        match pending.answer() {
+            crate::native_file::Answer::Waiting => {}
+            crate::native_file::Answer::Cancelled => self.replay_file = None,
+            crate::native_file::Answer::Chosen(path) => {
+                self.replay_file = None;
+                match crate::replay::Recording::open(&path) {
+                    Ok(recording) => {
+                        let panel = MatchPanel::from_replay(recording);
+                        self.current = Some(panel.game());
+                        self.show_tournament = false;
+                        self.games.push(panel);
+                    }
+                    Err(error) => self.report(error),
+                }
+            }
+        }
+    }
+
     fn show_connection(&mut self, ui: &mut egui::Ui) {
-        ui.weak(format!(
-            "Connect to an XMage {} server.",
-            crate::client::VERSION
-        ));
+        ui.horizontal(|ui| {
+            ui.weak(format!(
+                "Connect to an XMage {} server.",
+                crate::client::VERSION
+            ));
+            self.replay_button(ui);
+        });
         ui.add_space(12.0);
         let mut connect = false;
         const INPUT_WIDTH: f32 = 320.0;

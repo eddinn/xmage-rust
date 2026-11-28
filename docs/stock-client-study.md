@@ -263,7 +263,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 
 ### 3.4a Replays
 
-`TablesPanel` offers **Replay** on finished games: `replayInit` makes the server send `REPLAY_GAME`, and `replayStart`, `replayNext`, `replayPrevious` and `replaySkipForward` step through `REPLAY_INIT` and `REPLAY_UPDATE` views until `REPLAY_DONE`. The server can only replay games it saved, and saving is off unless its `config.xml` sets `saveGameActivated="true"`; the isolated stock server has the default `false`. Rust client: not built, as servers keep no games to replay by default.
+`TablesPanel` offers **Replay** on finished games: `replayInit` makes the server send `REPLAY_GAME`, and `replayStart`, `replayNext`, `replayPrevious` and `replaySkipForward` step through `REPLAY_INIT` and `REPLAY_UPDATE` views until `REPLAY_DONE`. The server can only replay games it saved, and saving is off unless its `config.xml` sets `saveGameActivated="true"`; the isolated stock server has the default `false`. Rust client: XMage's replays not built, as servers keep no games to replay by default; instead, since 2026-11-28, the client records each game itself (the last view of each step, with the game log), rewinds it during play and saves and opens `.xreplay` files, an idea from XMage Nexus (see [ideas-from-xmage-nexus.md](ideas-from-xmage-nexus.md)). A test game against MAD on the isolated stock server recorded 45 views as 17 steps, saved as 2.5 kB and reopened with the same players, life, battlefields and hand.
 
 ### 3.5 Tournament panel
 

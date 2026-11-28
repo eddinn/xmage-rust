@@ -148,6 +148,16 @@ pub struct MatchPanel {
     /// The view last drawn and when it arrived, so clocks count down between views.
     drawn_view: Option<i64>,
     view_at: f64,
+    /// This game as the client saw it, step by step, for rewinding and replay files.
+    recording: crate::replay::Recording,
+    /// The step shown while looking back; none for the live game.
+    rewind: Option<usize>,
+    /// A replay opened from a file: always looking back, with no game on a server.
+    replay: bool,
+    /// Where to save the replay, while the save dialog is open.
+    replay_file: Option<crate::native_file::Pending>,
+    /// What saving the replay did.
+    replay_notice: Option<(String, bool)>,
 }
 
 /// What the lobby tells a match each frame.
@@ -240,6 +250,7 @@ pub enum MatchAction {
 
 impl MatchPanel {
     pub fn new(start: StartedGame, title: String, chat_enabled: bool) -> Self {
+        let title_for_recording = title.clone();
         Self {
             start,
             title,
@@ -292,7 +303,35 @@ impl MatchPanel {
             hand_order: Vec::new(),
             drawn_view: None,
             view_at: 0.0,
+            recording: crate::replay::Recording::new(&title_for_recording),
+            rewind: None,
+            replay: false,
+            replay_file: None,
+            replay_notice: None,
         }
+    }
+
+    /// A replay opened from a file, shown from its first step.
+    pub fn from_replay(recording: crate::replay::Recording) -> Self {
+        let player = recording.steps.last().and_then(|step| step.view.player);
+        let start = StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::new_v4(),
+            player: player.or(Some(Uuid::nil())),
+        };
+        let mut panel = Self::new(start, format!("Replay: {}", recording.title), false);
+        panel.view = recording.steps.last().map(|step| Arc::clone(&step.view));
+        panel.recording = recording;
+        panel.rewind = Some(0);
+        panel.replay = true;
+        panel.ended = true;
+        panel
+    }
+
+    /// A replay opened from a file, not a game on the server.
+    pub fn is_replay(&self) -> bool {
+        self.replay
     }
 
     /// Whether a question arrived since the last call, for the stock "feedback needed" sound.
@@ -340,6 +379,7 @@ impl MatchPanel {
             }
             self.view = Some(Arc::clone(&event.view));
             self.view_id = Some(event.message_id);
+            self.recording.record_view(&event.view);
         }
         match event.kind {
             GameUpdate::Init => sounds::play(Sound::GameStarted),
@@ -580,6 +620,9 @@ impl MatchPanel {
             self.log_links.remove(&old.message_id);
         }
         event.message = plain_text(&event.message);
+        if game {
+            self.recording.record_log(&event);
+        }
         entries.push_back(event);
     }
 
@@ -618,23 +661,41 @@ impl MatchPanel {
         ui.horizontal_wrapped(|ui| {
             ui.heading(&self.title)
                 .on_hover_text(format!("Game {}", self.start.game));
-            if !self.watching() && ui.button("Phase stops").clicked() {
+            if !self.watching() && !self.replay && ui.button("Phase stops").clicked() {
                 self.settings = Some(preferences);
             }
             ui.toggle_value(&mut self.chat_open, "Chat and log");
             if self.result.is_some() && ui.button("Game result").clicked() {
                 self.result_open = true;
             }
-
+            if !self.replay {
+                let steps = self.recording.steps.len();
+                if ui
+                    .add_enabled(
+                        steps > 1,
+                        egui::Button::selectable(self.rewind.is_some(), "Rewind"),
+                    )
+                    .on_hover_text(
+                        "Look back over this game step by step, and save it as a replay. The \
+                         game goes on meanwhile.",
+                    )
+                    .clicked()
+                {
+                    self.rewind = match self.rewind {
+                        Some(_) => None,
+                        None => Some(steps.saturating_sub(2)),
+                    };
+                }
+            }
+            let leave = if self.replay {
+                "Close replay"
+            } else if self.watching() {
+                "Stop watching"
+            } else {
+                "Leave match"
+            };
             if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new(if self.watching() {
-                        "Stop watching"
-                    } else {
-                        "Leave match"
-                    }),
-                )
+                .add_enabled(!busy || self.replay, egui::Button::new(leave))
                 .clicked()
             {
                 action = Some(MatchAction::Leave);
@@ -643,7 +704,11 @@ impl MatchPanel {
                 ui.spinner();
             }
         });
-        if let Some(view) = self.view.clone() {
+        if let Some(index) = self.rewind
+            && !self.recording.steps.is_empty()
+        {
+            self.show_rewind(ui, index, store, images);
+        } else if let Some(view) = self.view.clone() {
             self.show_game(ui, &view, busy, &mut action, store, images);
         } else {
             ui.horizontal(|ui| {
@@ -688,6 +753,117 @@ impl MatchPanel {
             self.show_dialogs(ui.ctx(), &mut action);
         }
         action
+    }
+
+    /// The game at an earlier step, read-only, with the game log up to then and the rewind
+    /// bar over the dock. A new view of the live game keeps arriving underneath.
+    fn show_rewind(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        store: &Store,
+        images: &mut CardImages,
+    ) {
+        let last = self.recording.steps.len() - 1;
+        let index = index.min(last);
+        let step = self.recording.steps[index].clone();
+        let live_view = self.view.replace(Arc::clone(&step.view));
+        let live_prompt = self.prompt.take();
+        let earlier: VecDeque<ChatEvent> = self.recording.log[..step.log].iter().cloned().collect();
+        let live_log = std::mem::replace(&mut self.log, earlier);
+        let mut ignored = None;
+        self.show_game(ui, &step.view, true, &mut ignored, store, images);
+        self.view = live_view;
+        self.prompt = live_prompt;
+        self.log = live_log;
+
+        let context = ui.ctx().clone();
+        let mut chosen = index;
+        let mut back = false;
+        if !self.typing {
+            context.input(|input| {
+                if input.key_pressed(egui::Key::ArrowLeft) {
+                    chosen = chosen.saturating_sub(1);
+                }
+                if input.key_pressed(egui::Key::ArrowRight) {
+                    chosen = (chosen + 1).min(last);
+                }
+                back = input.key_pressed(egui::Key::Escape) && !self.replay;
+            });
+        }
+        egui::Area::new(egui::Id::new(("rewind-bar", self.start.game)))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -12.0))
+            .order(egui::Order::Foreground)
+            .show(&context, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(chosen > 0, egui::Button::new("◀")).clicked() {
+                            chosen -= 1;
+                        }
+                        ui.add(
+                            egui::Slider::new(&mut chosen, 0..=last)
+                                .show_value(false)
+                                .trailing_fill(true),
+                        );
+                        if ui
+                            .add_enabled(chosen < last, egui::Button::new("▶"))
+                            .clicked()
+                        {
+                            chosen += 1;
+                        }
+                        ui.label(RichText::new(crate::replay::step_label(&step.view)).strong());
+                        ui.weak(format!("step {} of {}", index + 1, last + 1));
+                        if ui
+                            .add_enabled(
+                                self.replay_file.is_none(),
+                                egui::Button::new("Save replay…"),
+                            )
+                            .on_hover_text(
+                                "Keep this game as a file, to open later with Open replay… in \
+                                 the lobby. It holds what you saw, your own hand included.",
+                            )
+                            .clicked()
+                        {
+                            self.replay_file = Some(crate::native_file::save(
+                                ui.ctx(),
+                                "Save the replay",
+                                &[("XMage Rust replay", &[crate::replay::EXTENSION])],
+                                &crate::replay::file_name(&self.recording),
+                            ));
+                        }
+                        if !self.replay && ui.add(theme::primary("Back to the game")).clicked() {
+                            back = true;
+                        }
+                    });
+                    if let Some((notice, error)) = &self.replay_notice {
+                        ui.colored_label(if *error { theme::DANGER } else { theme::MUTED }, notice);
+                    } else if !self.replay {
+                        ui.weak("← and → step through the game; Escape goes back to it.");
+                    }
+                });
+            });
+        if let Some(pending) = &self.replay_file {
+            match pending.answer() {
+                crate::native_file::Answer::Waiting => {}
+                crate::native_file::Answer::Cancelled => self.replay_file = None,
+                crate::native_file::Answer::Chosen(mut path) => {
+                    self.replay_file = None;
+                    if path.extension().is_none() {
+                        path.set_extension(crate::replay::EXTENSION);
+                    }
+                    self.replay_notice = Some(match self.recording.save(&path) {
+                        Ok(()) => (format!("Saved as {}", path.display()), false),
+                        Err(error) => (format!("{error:#}"), true),
+                    });
+                }
+            }
+        }
+        if back {
+            self.rewind = None;
+            self.replay_notice = None;
+        } else {
+            self.rewind = Some(chosen);
+        }
     }
 
     fn show_game(
