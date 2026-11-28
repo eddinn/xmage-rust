@@ -225,13 +225,20 @@ fn run(
             context.request_repaint();
         }
     };
+    // Each worker keeps its own connection to the catalogue, opened here one after another so
+    // the openings don't race; writes take turns. With none, the main connection does it all.
+    let worker_stores: Vec<Store> = (0..PARALLEL_DOWNLOADS.min(fast.len()))
+        .map_while(|_| Store::open(directory).ok())
+        .collect();
+    let (fast, slow) = if worker_stores.is_empty() {
+        (Vec::new(), fast.into_iter().chain(slow).collect())
+    } else {
+        (fast, slow)
+    };
     thread::scope(|scope| {
-        for _ in 0..PARALLEL_DOWNLOADS.min(fast.len()) {
-            scope.spawn(|| {
-                // Each worker keeps its own connection to the catalogue; writes take turns.
-                let Ok(store) = Store::open(directory) else {
-                    return;
-                };
+        for store in worker_stores {
+            let (fast, next) = (&fast, &next);
+            scope.spawn(move || {
                 let mut last_fetch = None;
                 while !stop.load(Ordering::Acquire) {
                     let Some(art) = fast.get(next.fetch_add(1, Ordering::Relaxed)) else {
@@ -268,8 +275,25 @@ fn fetch_and_keep(
             .and_then(|(address, any_host)| {
                 card_images::fetch(&address, any_host, last_fetch).bytes()
             })
-            .is_some_and(|bytes| store.cache_art(art, &bytes).is_ok())
+            .is_some_and(|bytes| keep(store, art, &bytes))
     }
+}
+
+/// Keeps a downloaded picture, trying again twice when the catalogue is busy with another
+/// writer; a picture that still can't be kept is logged.
+fn keep(store: &Store, art: &catalogue::CardArt, bytes: &[u8]) -> bool {
+    let mut last_error = None;
+    for attempt in 0..3_u64 {
+        match store.cache_art(art, bytes) {
+            Ok(()) => return true,
+            Err(error) => last_error = Some(error),
+        }
+        thread::sleep(std::time::Duration::from_millis(200 * (attempt + 1)));
+    }
+    if let Some(error) = last_error {
+        eprintln!("A downloaded picture couldn't be kept: {error:#}");
+    }
+    false
 }
 
 /// The dialog, as the stock one: the source, the sets to download, re-downloading, the missing

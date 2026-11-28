@@ -3667,7 +3667,20 @@ fn picture_agent(https_only: bool) -> &'static ureq::Agent {
     static HTTPS: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     static ANY: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let slot = if https_only { &HTTPS } else { &ANY };
-    slot.get_or_init(|| http(Duration::from_secs(30), https_only))
+    // Room for every download worker's connection to stay open between pictures (ureq keeps
+    // three a host unless told otherwise).
+    slot.get_or_init(|| {
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .user_agent(concat!("xmage-rust/", env!("CARGO_PKG_VERSION")))
+                .timeout_global(Some(Duration::from_secs(30)))
+                .timeout_connect(Some(Duration::from_secs(10)))
+                .https_only(https_only)
+                .max_idle_connections(16)
+                .max_idle_connections_per_host(8)
+                .build(),
+        )
+    })
 }
 
 fn fetch_image_bytes(

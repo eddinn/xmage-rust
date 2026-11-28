@@ -454,12 +454,28 @@ impl Fetched {
     }
 }
 
-/// Downloads one picture, waiting out Scryfall's rate limit once. A picture from Scryfall's file
-/// hosts, which have no rate limit, comes at once; from anywhere else (Scryfall's API for other
-/// languages, Gatherer, imgur, your own address) after a polite pause since the last.
+/// Until when every download waits after a server said "too many requests": one pause shared
+/// by all, so several downloads at once don't each wait and then all ask again together.
+static PAUSED_UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Waits out a shared pause, if one is set.
+fn wait_out_pause() {
+    let until = *PAUSED_UNTIL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(until) = until {
+        thread::sleep(until.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// Downloads one picture, waiting out a rate limit up to twice, each time longer. A picture
+/// from Scryfall's file hosts, which have no rate limit, comes at once; from anywhere else
+/// (Scryfall's API for other languages, Gatherer, imgur, your own address) after a polite
+/// pause since the last.
 pub fn fetch(link: &str, any_host: bool, last_fetch: &mut Option<Instant>) -> Fetched {
     let unlimited = catalogue::is_unlimited_picture_host(link);
-    for attempt in 0..2 {
+    for attempt in 0..3_u32 {
+        wait_out_pause();
         if !unlimited {
             if let Some(previous) = *last_fetch {
                 thread::sleep(FETCH_SPACING.saturating_sub(previous.elapsed()));
@@ -468,7 +484,16 @@ pub fn fetch(link: &str, any_host: bool, last_fetch: &mut Option<Instant>) -> Fe
         }
         match catalogue::fetch_picture(link, any_host) {
             Ok(bytes) => return Fetched::Bytes(bytes),
-            Err(ImageFetchError::RateLimited) if attempt == 0 => thread::sleep(RATE_LIMIT_PAUSE),
+            Err(ImageFetchError::RateLimited) if attempt < 2 => {
+                // The first to hear it sets the pause; the others find it set.
+                let until = Instant::now() + RATE_LIMIT_PAUSE * (attempt + 1);
+                let mut paused = PAUSED_UNTIL
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if paused.is_none_or(|set| set < until) {
+                    *paused = Some(until);
+                }
+            }
             Err(ImageFetchError::RateLimited) => {
                 eprintln!("Scryfall is still rate limiting card images; skipping {link}");
                 return Fetched::Failed;
