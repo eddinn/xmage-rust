@@ -21,6 +21,8 @@ pub enum Change {
     Sounds(SoundSettings),
     DraftLog(bool),
     AutoTap(bool),
+    /// The chat filter's level.
+    Profanity(crate::profanity::Level),
     PictureSource(PictureSource),
     /// The language card pictures are shown in, by Scryfall's code.
     PictureLanguage(String),
@@ -36,6 +38,7 @@ pub struct Current<'a> {
     pub sounds: &'a SoundSettings,
     pub draft_log: bool,
     pub auto_tap: bool,
+    pub profanity: crate::profanity::Level,
     pub picture_source: &'a PictureSource,
     pub picture_language: &'a str,
     pub catalogue_address: &'a str,
@@ -143,8 +146,29 @@ impl PreferencesScreen {
                             .color(theme::palette().muted),
                     );
                 }
+                // The stock chat filter, which the stock client sets only by a whisper.
+                let mut profanity = current.profanity;
+                ui.horizontal(|ui| {
+                    ui.label("Chat filter");
+                    egui::ComboBox::from_id_salt("profanity-filter")
+                        .selected_text(profanity.label())
+                        .width(260.0)
+                        .show_ui(ui, |ui| {
+                            for level in crate::profanity::Level::ALL {
+                                ui.selectable_value(&mut profanity, level, level.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "The stock client's filter of other players' chat: marks lines with \
+                             swearing, or hides them with a stricter list. Whispering yourself \
+                             \"profanity 0\", \"profanity 1\" or \"profanity 2\" sets it too.",
+                        );
+                });
                 if auto_tap != current.auto_tap {
                     Some(Change::AutoTap(auto_tap))
+                } else if profanity != current.profanity {
+                    Some(Change::Profanity(profanity))
                 } else if draft_log != current.draft_log {
                     Some(Change::DraftLog(draft_log))
                 } else {

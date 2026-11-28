@@ -251,6 +251,7 @@ impl Viewer {
             Change::Game(preferences) => self.lobby.set_game_preferences(&self.store, preferences),
             Change::Keymap(keymap) => self.lobby.set_keymap(&self.store, keymap),
             Change::AutoTap(on) => self.lobby.set_auto_tap(&self.store, on),
+            Change::Profanity(level) => self.lobby.set_profanity(&self.store, level),
             Change::PictureSource(source) => {
                 self.images.set_source(source.clone());
                 self.images.retry_missing();
@@ -1431,6 +1432,7 @@ impl eframe::App for Viewer {
                                     sounds: &self.sounds,
                                     draft_log: self.draft_log,
                                     auto_tap: self.lobby.auto_tap(),
+                                    profanity: self.lobby.profanity(),
                                     picture_source: &self.picture_source,
                                     catalogue_address: &self.catalogue_address,
                                     picture_language: &self.picture_language,

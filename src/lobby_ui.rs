@@ -62,6 +62,8 @@ pub struct Lobby {
     keymap: Keymap,
     /// Whether lands are tapped for payments without Auto-pay (setting "auto-tap").
     auto_tap: bool,
+    /// The chat filter's level, kept on this device as the stock client keeps it.
+    profanity: crate::profanity::Level,
     /// The deck Play vs computer uses, by id (setting "play-deck"); none for the deck open in
     /// Decks.
     play_deck: Option<String>,
@@ -243,7 +245,9 @@ impl RoomChat {
                     if entry.sender.is_empty() {
                         ui.label(&entry.message);
                     } else {
-                        ui.label(format!("{} · {}", entry.speaker(), entry.message));
+                        crate::profanity::show_line(ui, entry, |ui, text| {
+                            ui.label(text);
+                        });
                     }
                 }
             });
@@ -627,6 +631,8 @@ const TABLE_FILTERS_SETTING: &str = "table-filters";
 pub const KEYMAP: &str = "keymap";
 /// The setting key of tapping lands for payments without Auto-pay.
 const AUTO_TAP: &str = "auto-tap";
+/// The setting key of the chat filter's level.
+const PROFANITY: &str = "profanity-filter";
 /// The setting key of the deck Play vs computer uses.
 const PLAY_DECK: &str = "play-deck";
 
@@ -701,6 +707,11 @@ impl Lobby {
             full_control: false,
             keymap: store.setting(KEYMAP)?.unwrap_or_default(),
             auto_tap: store.setting(AUTO_TAP)?.unwrap_or(false),
+            profanity: {
+                let level = store.setting(PROFANITY)?.unwrap_or_default();
+                crate::profanity::configure(level);
+                level
+            },
             play_deck: store.setting(PLAY_DECK)?.unwrap_or(None),
             play_decks: store.decks()?,
             sideboard: None,
@@ -775,6 +786,33 @@ impl Lobby {
         store.save_setting(AUTO_TAP, &on)?;
         self.auto_tap = on;
         Ok(())
+    }
+
+    pub fn profanity(&self) -> crate::profanity::Level {
+        self.profanity
+    }
+
+    pub fn set_profanity(&mut self, store: &Store, level: crate::profanity::Level) -> Result<()> {
+        store.save_setting(PROFANITY, &level)?;
+        crate::profanity::configure(level);
+        self.profanity = level;
+        Ok(())
+    }
+
+    /// Whether a chat line is shown, not being from someone you ignore. A whisper to yourself
+    /// that starts "profanity 0", "profanity 1" or "profanity 2" sets the chat filter, as in
+    /// the stock client.
+    fn heard(&mut self, store: &Store, event: &ChatEvent) -> bool {
+        if event.kind == "WHISPER_FROM"
+            && event.sender.eq_ignore_ascii_case(self.guest.trim())
+            && let Some(level) = crate::profanity::command(&event.message)
+            && let Err(error) = self.set_profanity(store, level)
+        {
+            self.notice = Some((format!("{error:#}"), true));
+        }
+        !self
+            .ignore
+            .hides(self.server.trim(), &event.kind, &event.sender)
     }
 
     pub fn set_keymap(&mut self, store: &Store, keymap: Keymap) -> Result<()> {
@@ -937,10 +975,7 @@ impl Lobby {
                 }
                 Ok(Some(Event::LobbyChatReady(ready))) => self.lobby_chat.ready = ready,
                 Ok(Some(Event::LobbyChat(event))) => {
-                    if !self
-                        .ignore
-                        .hides(self.server.trim(), &event.kind, &event.sender)
-                    {
+                    if self.heard(store, &event) {
                         self.lobby_chat.receive(event);
                     }
                 }
@@ -949,9 +984,7 @@ impl Lobby {
                     self.lobby_chat.input.clear();
                 }
                 Ok(Some(Event::TableChat(event))) => {
-                    if !self
-                        .ignore
-                        .hides(self.server.trim(), &event.kind, &event.sender)
+                    if self.heard(store, &event)
                         && let Some(waiting) = &mut self.waiting
                     {
                         waiting.chat.receive(event);
@@ -1043,10 +1076,7 @@ impl Lobby {
                     }
                 }
                 Ok(Some(Event::TournamentChat(event))) => {
-                    if !self
-                        .ignore
-                        .hides(self.server.trim(), &event.kind, &event.sender)
-                    {
+                    if self.heard(store, &event) {
                         self.tournament_chat.receive(event);
                     }
                 }
@@ -1273,10 +1303,9 @@ impl Lobby {
                     }
                 }
                 Ok(Some(Event::GameChat(game, event))) => {
-                    let hidden = self
-                        .ignore
-                        .hides(self.server.trim(), &event.kind, &event.sender);
-                    if !hidden && let Some(panel) = self.panel(game) {
+                    if self.heard(store, &event)
+                        && let Some(panel) = self.panel(game)
+                    {
                         panel.receive_chat(event);
                     }
                 }

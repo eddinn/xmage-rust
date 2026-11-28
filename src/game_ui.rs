@@ -2006,11 +2006,9 @@ impl MatchPanel {
                     if entry.sender.is_empty() || self.log_selected {
                         mana::label(ui, &entry.message, |text| RichText::new(text));
                     } else {
-                        mana::label(
-                            ui,
-                            &format!("{} · {}", entry.speaker(), entry.message),
-                            |text| RichText::new(text),
-                        );
+                        crate::profanity::show_line(ui, entry, |ui, text| {
+                            mana::label(ui, &text, |text| RichText::new(text));
+                        });
                     }
                 }
             });

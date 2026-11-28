@@ -169,7 +169,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. Done in the Rust client: F6 and
 - Local commands `/ignore` and `/unignore` keep an ignore list per server; other commands go to the server.
 - Message colours by type: status, personal info, whisper to and from, game messages; a profanity filter preference (off, filter, hide).
 - F12 moves focus into and out of the chat input.
-- Done in the Rust client: the ignore list and its commands, and MTG Arena's per-match mute. The profanity filter (`ChatPanelBasic`: a built-in word list with letter-for-number variants, off by default, `\w yourname profanity 0|1|2`) is not built; the ignore list and mute cover hiding a player.
+- Done in the Rust client: the ignore list and its commands, and MTG Arena's per-match mute. Since 2026-11-28 the profanity filter too (`ChatPanelBasic.containsSwearing`, ported word for word in `src/profanity.rs`: both word lists, the same folding, levels 0 off by default, 1 mark and 2 hide with the stricter list; set on the Preferences screen's Game tab or by `\w yourname profanity 0|1|2`; players' lines and whispers only, as the stock chat skips USER_INFO, GAME and STATUS lines).
 
 ## 2. Deck editor
 
