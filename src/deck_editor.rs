@@ -220,7 +220,7 @@ impl ListSort {
 /// How the Cards view groups the main deck into columns, as the stock deck grid and XMage Nexus
 /// group cards: by mana value (lands last), by card type, by colour, or by rarity. The choice is
 /// kept on this device.
-#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum CardGroup {
     #[default]
     ManaValue,
@@ -244,6 +244,54 @@ impl CardGroup {
 
 /// The setting the Cards view's grouping is kept in.
 const DECK_GROUP: &str = "deck-group";
+
+impl CardGroup {
+    /// The stock deck editor's sort for this grouping, as its layout lines name it.
+    fn stock_sort(self) -> &'static str {
+        match self {
+            Self::ManaValue => "CMC",
+            Self::Type => "CARD_TYPE",
+            Self::Colour => "COLOR",
+            Self::Rarity => "RARITY",
+        }
+    }
+
+    /// The grouping for a stock sort; none for a sort without one (no sort, EDH power level).
+    fn of_stock_sort(sort: &str) -> Option<Self> {
+        match sort {
+            "CMC" => Some(Self::ManaValue),
+            "CARD_TYPE" => Some(Self::Type),
+            "COLOR" | "COLOR_IDENTITY" => Some(Self::Colour),
+            "RARITY" => Some(Self::Rarity),
+            _ => None,
+        }
+    }
+}
+
+/// A stock layout line: one row of stacks, each copy of a card as `[SET:number]`, sorted by
+/// `sort`, as the stock deck editor writes and reads them (`XmageDeckExporter`,
+/// `DckDeckImporter`).
+fn stock_layout(sort: &str, stacks: &[Vec<&Entry>]) -> String {
+    let mut line = format!("(1,{})({sort},false,50)|", stacks.len().max(1));
+    if stacks.is_empty() {
+        line.push_str("()");
+    }
+    for stack in stacks {
+        let copies: Vec<String> = stack
+            .iter()
+            .flat_map(|entry| {
+                std::iter::repeat_n(
+                    format!("[{}:{}]", entry.set_code, entry.number),
+                    usize::from(entry.quantity),
+                )
+            })
+            .collect();
+        line.push('(');
+        line.push_str(&copies.join(","));
+        line.push(')');
+    }
+    line
+}
 
 /// A card's column under a grouping, as an order and a title.
 fn group_of(
@@ -424,6 +472,7 @@ impl Editor {
             }
             Switch::Imported(deck, notice, problems) => {
                 let missing_printings = missing_printings(store, &deck)?;
+                self.adopt_layout(&deck);
                 self.format = deck_format(store, &deck);
                 self.deck = deck;
                 self.revision = None;
@@ -440,6 +489,7 @@ impl Editor {
             }
         };
         let missing_printings = missing_printings(store, &deck)?;
+        self.adopt_layout(&deck);
         self.format = deck_format(store, &deck);
         self.deck = deck;
         self.revision = revision;
@@ -830,7 +880,8 @@ impl Editor {
                         ("Copy as XMage .dck", ExportFormat::Xmage),
                     ] {
                         if ui.button(label).clicked() {
-                            ui.ctx().copy_text(deck_list::export(&self.deck, format));
+                            let deck = self.deck_for_export(store);
+                            ui.ctx().copy_text(deck_list::export(&deck, format));
                             self.notice =
                                 Some((format!("Copied the deck as {}.", format.label()), false));
                             self.problems.clear();
@@ -2438,6 +2489,68 @@ impl Editor {
         Ok(())
     }
 
+    /// Groups the Cards view as a deck's stock layout sorts it, as the stock editor opens a deck
+    /// sorted as it was saved.
+    fn adopt_layout(&mut self, deck: &Deck) {
+        if let Some(group) = deck
+            .section(Zone::Main)
+            .layout_sort()
+            .and_then(CardGroup::of_stock_sort)
+        {
+            self.group = group;
+        }
+    }
+
+    /// The deck to write out, with the stock deck editor's layout of the Cards view: a stack for
+    /// each column of its grouping, and the sideboard as one stack, so the stock editor opens it
+    /// sorted the same way. A layout read from a file and unchanged since stays as it came,
+    /// unless the Cards view is grouped another way now: arranged by hand, or by a sort this
+    /// view lacks, it is kept.
+    fn deck_for_export(&mut self, store: &Store) -> Deck {
+        let mut deck = self.deck.clone();
+        let main = deck.section(Zone::Main);
+        if main.layout().is_some()
+            && main
+                .layout_sort()
+                .and_then(CardGroup::of_stock_sort)
+                .is_none_or(|group| group == self.group)
+        {
+            return deck;
+        }
+        let group = self.group;
+        let (values, kinds) = {
+            let numbers = self.numbers(store);
+            (numbers.values.clone(), numbers.kinds.clone())
+        };
+        let main = &self.deck.section(Zone::Main).entries;
+        let mut columns: Vec<(u32, Vec<&Entry>)> = Vec::new();
+        for (index, entry) in main.iter().enumerate() {
+            let value = values.get(index).copied().flatten();
+            let (type_line, colours, rarity) = kinds.get(index).cloned().unwrap_or_default();
+            let (order, _) = group_of(group, value, &type_line, &colours, &rarity);
+            match columns.iter_mut().find(|(known, _)| *known == order) {
+                Some((_, stack)) => stack.push(entry),
+                None => columns.push((order, vec![entry])),
+            }
+        }
+        columns.sort_by_key(|(order, _)| *order);
+        let stacks: Vec<Vec<&Entry>> = columns.into_iter().map(|(_, stack)| stack).collect();
+        let main_layout = stock_layout(group.stock_sort(), &stacks);
+        let sideboard: Vec<&Entry> = self.deck.section(Zone::Sideboard).entries.iter().collect();
+        let sideboard_layout = stock_layout(
+            "NONE",
+            &if sideboard.is_empty() {
+                Vec::new()
+            } else {
+                vec![sideboard]
+            },
+        );
+        deck.section_mut(Zone::Main).set_layout(Some(main_layout));
+        deck.section_mut(Zone::Sideboard)
+            .set_layout(Some(sideboard_layout));
+        deck
+    }
+
     /// The name, or the name with the first free number after it, as Arena numbers imports.
     fn unused_name(&self, name: &str) -> String {
         let taken = |candidate: &str| self.saved_decks.iter().any(|deck| deck.name == candidate);
@@ -2478,8 +2591,8 @@ impl Editor {
             .into_iter()
             .find(|format| format.extension() == extension)
             .ok_or_else(|| anyhow::anyhow!("choose a .dck, .txt or .mtga file name"))?;
-        self.deck
-            .export_text(&path, &deck_list::export(&self.deck, format), replace)?;
+        let deck = self.deck_for_export(store);
+        deck.export_text(&path, &deck_list::export(&deck, format), replace)?;
         self.notice = Some((format!("Exported {}.", path.display()), false));
         self.problems.clear();
         Ok(())
@@ -3094,6 +3207,42 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layouts_are_written_and_read_as_the_stock_editor_does() -> Result<()> {
+        let entry = |set: &str, number: &str, quantity| Entry {
+            set_code: set.to_owned(),
+            number: number.to_owned(),
+            name: String::new(),
+            quantity,
+        };
+        let (bolt, giant, forest) = (
+            entry("M10", "146", 2),
+            entry("ELD", "115", 1),
+            entry("M10", "246", 3),
+        );
+        let line = stock_layout("CMC", &[vec![&bolt, &giant], vec![&forest]]);
+        assert_eq!(
+            line,
+            "(1,2)(CMC,false,50)|([M10:146],[M10:146],[ELD:115])([M10:246],[M10:246],[M10:246])"
+        );
+        assert_eq!(stock_layout("NONE", &[]), "(1,1)(NONE,false,50)|()");
+        let deck = Deck::parse(
+            &format!("2 [M10:146] Lightning Bolt\nLAYOUT MAIN:{line}\n"),
+            "",
+        )?;
+        let sort = deck.section(Zone::Main).layout_sort();
+        assert_eq!(sort, Some("CMC"));
+        assert_eq!(
+            sort.and_then(CardGroup::of_stock_sort),
+            Some(CardGroup::ManaValue)
+        );
+        for group in CardGroup::ALL {
+            assert_eq!(CardGroup::of_stock_sort(group.stock_sort()), Some(group));
+        }
+        assert_eq!(CardGroup::of_stock_sort("NONE"), None);
+        Ok(())
+    }
 
     #[test]
     fn cards_group_by_value_type_colour_and_rarity() {

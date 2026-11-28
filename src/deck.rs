@@ -60,6 +60,25 @@ impl Entry {
 }
 
 impl Section {
+    /// The stock deck editor's layout line, after `LAYOUT MAIN:` or `LAYOUT SIDEBOARD:`, while
+    /// the section is as the file had it.
+    pub fn layout(&self) -> Option<&str> {
+        self.layout.as_deref()
+    }
+
+    pub fn set_layout(&mut self, layout: Option<String>) {
+        self.layout = layout;
+    }
+
+    /// The sort the stock editor's layout names, such as `CMC` or `CARD_TYPE`.
+    pub fn layout_sort(&self) -> Option<&str> {
+        // "(rows,columns)(SORT,separate creatures,card size)|stacks"
+        let layout = self.layout.as_deref()?;
+        let settings = layout.split_once(')')?.1;
+        let sort = settings.strip_prefix('(')?.split([',', ')']).next()?;
+        (!sort.is_empty()).then_some(sort)
+    }
+
     pub fn total(&self) -> u64 {
         self.entries
             .iter()
