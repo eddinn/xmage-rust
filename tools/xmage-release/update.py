@@ -32,6 +32,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True  # no __pycache__ in the tree, which would count as a change
 import drift  # noqa: E402  (the release's jars, the JDK)
 
 
@@ -87,6 +88,24 @@ def regenerate_data(jars, commit, workspace):
     data = ROOT / "data"
     run(sys.executable, tools / "extract.py", commit, data / "xmage-picture-links.tsv",
         data / "xmage-grabbag-links.tsv", raw, data / "xmage-sets.tsv")
+
+
+def unpack_with_plugins(source, workspace):
+    """The release's server jars and plugin jars, from its archive (fetched once, as drift.py)."""
+    import urllib.parse
+    import zipfile
+    archive = pathlib.Path(source)
+    if urllib.parse.urlparse(source).scheme in ("http", "https"):
+        cache = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache"))
+        archive = cache / "xmage-rust" / "releases" / pathlib.PurePosixPath(urllib.parse.urlparse(source).path).name
+        if not archive.exists():
+            drift.unpack_release(source, workspace / "fetch")
+    target = workspace / "release"
+    with zipfile.ZipFile(archive) as release:
+        members = [m for m in release.namelist()
+                   if ("/mage-server/lib/" in "/" + m or "/mage-server/plugins/" in "/" + m) and m.endswith(".jar")]
+        release.extractall(target, members)
+    return target
 
 
 def changed_files():
@@ -156,8 +175,10 @@ def main():
     # 3. The data built from the release.
     with tempfile.TemporaryDirectory() as directory:
         workspace = pathlib.Path(directory)
-        root = drift.unpack_release(args.zip, workspace) if args.zip else pathlib.Path(args.release_dir)
-        jars = drift.server_jars(root)
+        root = unpack_with_plugins(args.zip, workspace) if args.zip else pathlib.Path(args.release_dir)
+        lib = drift.server_jars(root)
+        # The Standard format's sets live in the deck plugins, beside the server's lib.
+        jars = lib + sorted(lib[0].parent.parent.glob("plugins/*.jar"))
         regenerate_data(jars, commit, workspace)
 
     # 4. A release when the client itself changed.
