@@ -12,8 +12,8 @@ Usage: extract.py COMMIT OUTPUT [GRABBAG_OUTPUT [RAW_SETS SETS_OUTPUT]]
 RAW_SETS is DumpXmageSets.java's output for the same XMage release.
 """
 import re
-import subprocess
 import sys
+import urllib.request
 from urllib.parse import unquote
 
 BASE = "Mage.Client/src/main/java/org/mage/plugins/card/dl/sources/"
@@ -25,10 +25,12 @@ LINK = re.compile(
 
 
 def source(commit, name):
-    return subprocess.run(
-        ["gh", "api", "-H", "Accept: application/vnd.github.raw",
-         f"repos/magefree/mage/contents/{BASE}{name}?ref={commit}"],
-        check=True, capture_output=True, text=True).stdout
+    """A stock client source file at a commit or tag, as GitHub serves it raw (no login)."""
+    request = urllib.request.Request(
+        f"https://raw.githubusercontent.com/magefree/mage/{commit}/{BASE}{name}",
+        headers={"User-Agent": "xmage-rust-picture-links"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8")
 
 
 GRABBAG = re.compile(r'^\s*singleLinks\.put\("([^"]+)",\s*"([^"]+)"\);', re.M)
