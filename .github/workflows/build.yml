@@ -132,3 +132,14 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "XMage Rust ${TAG#v}" \
             --notes-file "$notes" --verify-tag "${pre[@]}" packages/*/*
 
+  # The release's picture index, attached to it (index.yml).
+  index:
+    name: Picture index
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/index.yml
+    with:
+      tag: ${{ github.ref_name }}
+
