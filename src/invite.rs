@@ -249,13 +249,7 @@ fn register_program(program: &std::path::Path) -> Result<String> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn register_program(program: &std::path::Path) -> Result<String> {
     use anyhow::Context;
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".local/share"))
-        })
-        .context("could not find your local data directory")?;
+    let data = crate::linux_desktop::local_data()?;
     let applications = data.join("applications");
     std::fs::create_dir_all(&applications)?;
     let name = "xmage-rust-invite.desktop";
@@ -285,6 +279,16 @@ fn register_program(_program: &std::path::Path) -> Result<String> {
 /// read as a field code.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 fn desktop_entry(program: &std::path::Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=XMage Rust\nExec={} %u\n\
+         NoDisplay=true\nMimeType=x-scheme-handler/xmage;\n",
+        quoted_exec(program)
+    )
+}
+
+/// A program's path for a desktop entry's Exec line, quoted as [`desktop_entry`] describes.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+pub(crate) fn quoted_exec(program: &std::path::Path) -> String {
     let mut quoted = String::new();
     for c in program.display().to_string().chars() {
         if matches!(c, '"' | '`' | '$' | '\\') {
@@ -293,10 +297,7 @@ fn desktop_entry(program: &std::path::Path) -> String {
         quoted.push(c);
     }
     let quoted = quoted.replace('\\', "\\\\").replace('%', "%%");
-    format!(
-        "[Desktop Entry]\nType=Application\nName=XMage Rust\nExec=\"{quoted}\" %u\n\
-         NoDisplay=true\nMimeType=x-scheme-handler/xmage;\n"
-    )
+    format!("\"{quoted}\"")
 }
 
 #[cfg(test)]

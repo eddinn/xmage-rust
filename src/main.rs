@@ -30,6 +30,8 @@ mod keys;
 mod keywords;
 mod lands;
 mod legality;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux_desktop;
 mod lobby;
 mod lobby_session;
 mod lobby_ui;

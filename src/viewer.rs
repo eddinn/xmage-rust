@@ -226,6 +226,16 @@ impl eframe::App for Shell {
 }
 
 fn run(start: Start, start_in_lobby: bool, invite: Option<crate::invite::Invite>) -> Result<()> {
+    // Linux: the icon and menu entry the desktop shows the window with (linux_desktop.rs).
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::thread::spawn(|| match crate::linux_desktop::integrate() {
+        Ok(written) => {
+            for path in written {
+                eprintln!("Wrote {}", path.display());
+            }
+        }
+        Err(error) => eprintln!("The icon and menu entry weren't written: {error:#}"),
+    });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("XMage Rust")

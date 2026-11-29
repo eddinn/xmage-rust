@@ -37,6 +37,9 @@ fix. Kept since 2026-11-28.
       invite, the card inspector. Not yet seen: the others (match form, account, generator, import, unsaved deck,
       leave match, folders, picture download, shortcuts, phase stops, confirmations, game result, card lists).
 
+- [ ] Linux: the client's own icon and menu entry (`~/.local/share`), in the application menu and the taskbar. Seen
+      on archvillain (KDE Plasma, Wayland), 2026-11-29: the client's icon in the title bar and taskbar.
+
 ## Releases
 
 - [ ] A real automatic update for a new XMage release: the release watch's push to main and tag, the mirror

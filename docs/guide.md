@@ -18,7 +18,7 @@ The client runs on Windows, macOS, and Linux. Download the package for your syst
 
 **macOS.** Unzip `xmage-rust-macos-universal.zip` and move **XMage Rust** to Applications. The app runs natively on Apple silicon and Intel Macs. The build isn't signed, so open it the first time with Control-click and **Open**. On GitHub's macOS runner the app's program starts and makes its catalogue (checked on 2026-11-28); the window hasn't been tried on a Mac yet.
 
-**Linux.** Unpack the archive, then install the program, its icon, and a menu entry for your user:
+**Linux.** Unpack the archive and run `xmage-rust`. At each start the client puts its icon in `~/.local/share/icons/hicolor` and a menu entry, `~/.local/share/applications/xmage-rust.desktop`, pointing at itself, when they are missing; the entry follows the program if you move it. Under Wayland the desktop takes the window's icon from that entry, so without it the window shows a generic icon (seen on 2026-11-29 under KDE Plasma: a generic "W" before, the client's icon in the title bar and taskbar after). An entry you write yourself is left alone, as with these steps, which also put the program in `~/.local/bin`:
 
 ```sh
 mkdir -p xmage-rust && tar -xzf xmage-rust-linux-x86_64.tar.gz -C xmage-rust
