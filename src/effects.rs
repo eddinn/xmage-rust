@@ -1,4 +1,4 @@
-//! How much the table moves, set under Preferences → Appearance, as XMage Nexus offers effects
+//! How much the table moves, set under Preferences → Main, as XMage Nexus offers effects
 //! on or off, reduced motion and a speed: every animation asks here. **Full** moves cards and
 //! plays every effect; **Fades only** keeps fades (cards appear and go, banners, announcements
 //! and floating numbers come and go in place) but nothing glides, slides, turns, lifts, rises

@@ -601,7 +601,7 @@ impl Viewer {
         }
     }
 
-    /// Every folder as it is now, for Preferences → Folders.
+    /// Every folder as it is now, for Preferences → Cards and folders.
     fn measure_folders(&self) -> Result<crate::folders_ui::FoldersNow> {
         use crate::locations::Place;
         let catalogue = self.store.catalogue_file()?;

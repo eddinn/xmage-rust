@@ -145,12 +145,12 @@ impl SetupScreen {
                             theme::palette().accent,
                             "XMage Rust's files are there already: the client uses them as \
                              they are, with their folders, settings and decks. Change any \
-                             folder later in Preferences, under Folders.",
+                             folder later in Preferences, under Cards and folders.",
                         );
                     } else {
                         ui.label(RichText::new("The folders").strong());
                         ui.weak(
-                            "Each can be changed now, and later in Preferences, under Folders.",
+                            "Each can be changed now, and later in Preferences, under Cards and folders.",
                         );
                         ui.add_space(4.0);
                         self.folder_rows(ui);

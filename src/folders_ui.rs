@@ -1,4 +1,4 @@
-//! Preferences → Folders: where the client keeps each kind of file, each with Open folder and
+//! Preferences → Cards and folders (its folders): where the client keeps each kind of file, each with Open folder and
 //! Choose folder…. Decks, draft logs and replays change at once, their files moved there or
 //! the folder used as it is (as the stock client's own decks folder); the catalogue and the
 //! downloaded pictures are copied and used from the next start.
@@ -204,33 +204,41 @@ fn stock_row(
             ui.weak("None (read only: its set zips and folders, never written to)");
         }
     }
-    ui.horizontal(|ui| {
-        if let Some(folder) = &now.stock {
+    // The same columns as the other rows: Open folder, then Choose folder… (with Stop using
+    // beside it, in the last column, which may grow).
+    match &now.stock {
+        Some(folder) => {
             if ui.button("Open folder").clicked() {
                 *change = Some(Change::OpenFolder(folder.clone()));
             }
-            if ui
+        }
+        None => {
+            ui.label("");
+        }
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(idle, egui::Button::new("Choose folder…"))
+            .on_hover_text(
+                "The stock client's picture folder (mage-client/plugins/images, or the XMage \
+                 folder itself): its pictures show here before any download, and the download \
+                 dialog leaves them out. The client only reads that folder; new downloads go to \
+                 its own pictures.",
+            )
+            .clicked()
+        {
+            state.picking = Some((
+                Target::Stock,
+                native_file::folder(ui.ctx(), "Choose the stock XMage client's picture folder"),
+            ));
+        }
+        if now.stock.is_some()
+            && ui
                 .add_enabled(idle, egui::Button::new("Stop using"))
                 .clicked()
-            {
-                *change = Some(Change::StockPictures(None));
-            }
+        {
+            *change = Some(Change::StockPictures(None));
         }
     });
-    if ui
-        .add_enabled(idle, egui::Button::new("Choose folder…"))
-        .on_hover_text(
-            "The stock client's picture folder (mage-client/plugins/images, or the XMage folder \
-             itself): its pictures show here before any download, and the download dialog \
-             leaves them out. The client only reads that folder; new downloads go to its own \
-             pictures.",
-        )
-        .clicked()
-    {
-        state.picking = Some((
-            Target::Stock,
-            native_file::folder(ui.ctx(), "Choose the stock XMage client's picture folder"),
-        ));
-    }
     ui.end_row();
 }

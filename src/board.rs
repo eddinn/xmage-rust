@@ -1069,7 +1069,7 @@ fn badge_job(
     painter.galley(rect.min + padding, galley, Color32::WHITE);
 }
 
-/// Whether battlefield cards show as their art with the name (a setting under Appearance).
+/// Whether battlefield cards show as their art with the name (a setting under Preferences → Main).
 static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The art of a modern card picture, in the picture's 0 to 1 coordinates.

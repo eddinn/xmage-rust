@@ -82,11 +82,13 @@ pub struct Current<'a> {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
+    /// Who you are to the other players, and how the client looks.
     #[default]
-    Appearance,
+    Main,
     Game,
     Keys,
     Sounds,
+    /// Card pictures and the catalogue, and every folder.
     Folders,
 }
 
@@ -119,11 +121,11 @@ impl PreferencesScreen {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             for (tab, label) in [
-                (Tab::Appearance, "Appearance"),
+                (Tab::Main, "Main"),
                 (Tab::Game, "Game"),
                 (Tab::Keys, "Keys"),
                 (Tab::Sounds, "Sounds"),
-                (Tab::Folders, "Folders"),
+                (Tab::Folders, "Cards and folders"),
             ] {
                 if ui.selectable_label(self.tab == tab, label).clicked() {
                     self.tab = tab;
@@ -134,17 +136,16 @@ impl PreferencesScreen {
         });
         ui.separator();
         match self.tab {
-            Tab::Appearance => {
-                let changed = appearance(ui, current.appearance);
+            // Who you are to the other players (XMage shows your flag beside your name and your
+            // avatar on your game seat; they go to the server with your game settings), then how
+            // the client looks.
+            Tab::Main => {
+                let mut game = current.game;
+                flag_choice(ui, &mut game.flag);
+                avatar_choice(ui, &mut game.avatar);
                 ui.separator();
-                changed
-                    .or(card_sources(
-                        ui,
-                        current.picture_source,
-                        current.picture_language,
-                        current.catalogue_address,
-                    ))
-                    .or(picture_cache(ui, &current))
+                let changed = appearance(ui, current.appearance);
+                changed.or((game != current.game).then_some(Change::Game(game)))
             }
             Tab::Game => {
                 let mut game = current.game;
@@ -152,9 +153,6 @@ impl PreferencesScreen {
                     "Your stops and game settings, sent to the server as the stock client sends \
                      them. The turn line in a game changes the stops too.",
                 );
-                ui.add_space(4.0);
-                flag_choice(ui, &mut game.flag);
-                avatar_choice(ui, &mut game.avatar);
                 ui.add_space(4.0);
                 game_preferences_form(ui, &mut game);
                 ui.separator();
@@ -271,7 +269,21 @@ impl PreferencesScreen {
             Tab::Keys => self.keys(ui, current.keymap),
             Tab::Sounds => self.sounds(ui, current.sounds),
             Tab::Folders => {
-                crate::folders_ui::show(ui, &mut self.folders, current.folders.as_ref())
+                let changed = card_sources(
+                    ui,
+                    current.picture_source,
+                    current.picture_language,
+                    current.catalogue_address,
+                )
+                .or(picture_download(ui, current.appearance))
+                .or(picture_cache(ui, &current));
+                ui.separator();
+                ui.label(RichText::new("Folders").strong());
+                changed.or(crate::folders_ui::show(
+                    ui,
+                    &mut self.folders,
+                    current.folders.as_ref(),
+                ))
             }
         }
     }
@@ -559,6 +571,17 @@ fn size_text(bytes: u64) -> String {
 }
 
 /// How much disk downloaded pictures may take, how much they take, and a button to remove them.
+/// Whether card pictures are downloaded as cards show, with the card settings.
+fn picture_download(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
+    let mut appearance = current;
+    ui.checkbox(&mut appearance.download_pictures, "Download card pictures")
+        .on_hover_text(
+            "Pictures come from the source above as cards show, and are kept. Off, only \
+             pictures already kept or saved by you show, and other cards keep their text tiles.",
+        );
+    (appearance != current).then_some(Change::Appearance(appearance))
+}
+
 fn picture_cache(ui: &mut egui::Ui, current: &Current<'_>) -> Option<Change> {
     let (limit, size, clearing) = (
         current.picture_cache_limit,
@@ -710,18 +733,6 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                 "As XMage Nexus offers: each permanent shows its art with its name across the \
                  top, and its power and toughness, counters and keywords as usual. Point at a \
                  card for the whole picture and text.",
-            );
-            ui.end_row();
-
-            ui.label("Card pictures");
-            ui.checkbox(
-                &mut appearance.download_pictures,
-                "Download card pictures",
-            )
-            .on_hover_text(
-                "Pictures come from the source chosen below, one at a time, and are kept in the \
-                 catalogue. Off, only pictures already kept or saved by you show, and other \
-                 cards keep their text tiles.",
             );
             ui.end_row();
 
