@@ -196,7 +196,7 @@ pub(super) fn departures(
     found
 }
 
-/// How long the priority ring takes to travel from one seat to the next.
+/// How long the priority ring takes to fade in on the seat priority passes to.
 pub(super) const PRIORITY_MOVE_SECONDS: f32 = 0.45;
 /// How long the Victory or Defeat banner holds before it fades over a second.
 pub(super) const BANNER_SECONDS: f64 = 4.0;

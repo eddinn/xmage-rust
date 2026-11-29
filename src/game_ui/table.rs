@@ -552,43 +552,44 @@ impl MatchPanel {
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
-        // The priority ring travels from the seat that had priority to the one that has it.
-        if let Some((from, to, at)) = self.priority_move {
+        // The priority ring: on the name and life of the player with priority, fading in where
+        // priority arrives (it doesn't travel between seats; the operator, 2026-11-29).
+        let holder = view
+            .players
+            .iter()
+            .find(|seat| seat.priority)
+            .map(|seat| seat.id);
+        if let Some(rect) = holder.and_then(|id| positions.players.get(&id)) {
             let length = crate::effects::seconds_f32(PRIORITY_MOVE_SECONDS);
-            let age = at.elapsed().as_secs_f32();
-            match (positions.players.get(&from), positions.players.get(&to)) {
-                (Some(start), Some(end)) if age < length && crate::effects::moves() => {
-                    let t = egui::emath::easing::cubic_in_out(age / length);
-                    let rect = egui::Rect::from_min_max(
-                        start.min.lerp(end.min, t),
-                        start.max.lerp(end.max, t),
-                    )
-                    .expand(6.0);
-                    let fade = 1.0 - t * t;
-                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-                        egui::Order::Foreground,
-                        egui::Id::new(("priority-ring", self.start.game)),
-                    ));
-                    painter.rect_stroke(
-                        rect.expand(3.0),
-                        12.0_f32,
-                        egui::Stroke::new(
-                            6.0_f32,
-                            theme::WARNING.gamma_multiply(0.18 * fade + 0.1),
-                        ),
-                        egui::StrokeKind::Outside,
-                    );
-                    painter.rect_stroke(
-                        rect,
-                        10.0_f32,
-                        egui::Stroke::new(2.0_f32, theme::WARNING.gamma_multiply(0.5 + 0.5 * fade)),
-                        egui::StrokeKind::Outside,
-                    );
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(16));
+            let fade_in = match self.priority_move {
+                Some((_, to, at)) if Some(to) == holder && crate::effects::moves() => {
+                    (at.elapsed().as_secs_f32() / length).min(1.0)
                 }
-                _ => self.priority_move = None,
+                _ => 1.0,
+            };
+            if fade_in < 1.0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(16));
+            } else {
+                self.priority_move = None;
             }
+            let rect = rect.expand(6.0);
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new(("priority-ring", self.start.game)),
+            ));
+            painter.rect_stroke(
+                rect.expand(3.0),
+                12.0_f32,
+                egui::Stroke::new(6.0_f32, theme::WARNING.gamma_multiply(0.12 * fade_in)),
+                egui::StrokeKind::Outside,
+            );
+            painter.rect_stroke(
+                rect,
+                10.0_f32,
+                egui::Stroke::new(2.0_f32, theme::WARNING.gamma_multiply(0.75 * fade_in)),
+                egui::StrokeKind::Outside,
+            );
         }
         // Cards flying to their graveyard or exile.
         if !self.departures.is_empty() && self.rewind.is_none() {

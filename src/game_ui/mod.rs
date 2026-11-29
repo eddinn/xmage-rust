@@ -226,7 +226,7 @@ pub struct MatchPanel {
     /// Combat damage by each commander to each player, by (player, commander card), kept while
     /// the commander is where its text isn't shown (its library, another hand, the stack).
     commander_damage: HashMap<(Uuid, Uuid), (Uuid, String, i64)>,
-    /// Priority passing between two seats, and when, for the ring that travels between them.
+    /// Priority passing between two seats, and when, for the ring to fade in on the new holder.
     priority_move: Option<(Uuid, Uuid, std::time::Instant)>,
     /// Your deck's cards' type lines by name, read from the catalogue once.
     library_types: Option<HashMap<String, String>>,
@@ -1165,7 +1165,7 @@ impl MatchPanel {
             .as_ref()
             .is_none_or(|(name, _)| name != holder)
         {
-            // Priority passing from one player to another: a ring travels between their seats.
+            // Priority passing from one player to another: the ring fades in on the new holder's seat.
             let seat_of = |name: &str| {
                 view.players
                     .iter()
