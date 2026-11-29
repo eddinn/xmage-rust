@@ -44,8 +44,8 @@ fix. Kept since 2026-11-28.
 
 - [ ] A real automatic update for a new XMage release: the release watch's push to main and tag, the mirror
       carrying them, and the GitHub release (tried on 2026-11-29 on a test branch, without a tag).
-- [ ] The picture index attached at a release by build.yml, and mtg.eddinn.net taking it within the hour (0.1.1-beta,
-      2026-11-29, is the first).
+- [x] The picture index attached at a release by build.yml, and mtg.eddinn.net taking it: seen with 0.1.1-beta on
+      2026-11-29 (built and attached with its .sha256 after the packages; web1 took it on its next run).
 
 ## Decks
 
