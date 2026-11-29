@@ -6,12 +6,15 @@ fix. Kept since 2026-11-28.
 
 ## Files and folders
 
-- [ ] Stock XMage pictures on Windows: Preferences → Folders → Stock XMage pictures pointed at
-      `D:\Stuff\xmage` (the reader was checked against those zips from Linux only).
+- [x] Stock XMage pictures on Windows: Preferences → Folders → Stock XMage pictures pointed at
+      `D:\Stuff\xmage` (the reader was checked against those zips from Linux only). Seen by the owner on
+      Windows, 2026-11-28.
 - [ ] A picture the stock client saves as a loose file shows without a restart (set folders are
       listed again every 3 seconds since 2026-11-28).
-- [ ] Moving the catalogue to another folder (Preferences → Folders → Catalogue and settings).
-- [ ] The deck editor's Save as… dialog.
+- [x] Moving the catalogue to another folder (Preferences → Folders → Catalogue and settings). Seen by the
+      owner on Windows, 2026-11-28: twice through Preferences and once by hand.
+- [x] The deck editor's Save as… dialog. Seen by the owner on Windows: the deck saved as is listed in the
+      deck editor.
 
 ## Games
 
@@ -25,7 +28,7 @@ fix. Kept since 2026-11-28.
 
 ## Decks
 
-- [ ] Importing a deck from the clipboard.
+- [x] Importing a deck from the clipboard. Seen by the owner.
 
 ## Restarting during a game
 
