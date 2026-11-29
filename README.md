@@ -12,7 +12,7 @@ XMage Rust is a front end: XMage's server runs the games and all of Magic's rule
 
 ## Install
 
-Download the package for your system from the [releases page](https://github.com/eddinn/xmage-rust/releases). The current release, **0.1.2-beta**, is a test release.
+Download the package for your system from the [releases page](https://github.com/eddinn/xmage-rust/releases). The current release, **0.1.3-beta**, is a test release.
 
 - **Windows**: unzip and open `xmage-rust.exe`.
 - **macOS**: unzip, move **XMage Rust** to Applications, and open it the first time with Control-click and **Open**.
