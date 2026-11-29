@@ -9,7 +9,8 @@ launcher's config.json on xmage.today, which public servers such as Beta follow)
     python3 tools/xmage-release/watch.py
 
 It prints what it found and exits 0. Under Forgejo or GitHub Actions it also sets the step
-outputs `changed` (true or false), `zip` (the archive to run drift.py against) and `summary`.
+outputs `changed` (true or false), `zip` (the release archive), `summary`, `tag` (the latest
+release) and `launcher` (the launcher's build).
 """
 import json
 import os
@@ -53,7 +54,7 @@ def main():
     elif new_build:
         summary, archive = f"launcher build {build}", full
     else:
-        summary, archive = "nothing new", ""
+        summary, archive = "nothing new", asset or full
     print("New XMage " + summary + ": the client needs an update." if changed else "No new XMage release.")
 
     outputs = os.environ.get("GITHUB_OUTPUT")
@@ -62,6 +63,8 @@ def main():
             out.write(f"changed={'true' if changed else 'false'}\n")
             out.write(f"zip={archive}\n")
             out.write(f"summary={summary}\n")
+            out.write(f"tag={tag}\n")
+            out.write(f"launcher={build}\n")
     return 0
 
 

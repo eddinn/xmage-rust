@@ -1,44 +1,115 @@
-# Forgejo Actions on ci0: once a day, look for an XMage release newer than the one this client
-# speaks. XMage servers accept only their exact client version, so a new release means a client
-# update. When one appears, the run compares the client's protocol with the new release, prints
-# the differences, and fails, which mails the repository owner.
+# Forgejo Actions on ci0: once a day, follow XMage's releases. XMage servers accept only clients of
+# their exact version, so a new XMage release needs a client release. When one appears, the run
+# updates the client (tools/xmage-release/update.py: the protocol check, the XMage version, the
+# data built from the release, the client's version and release notes), runs the same checks as
+# every push, and commits and tags the result on main. The tag reaches GitHub through the mirror,
+# where build.yml tests and packages it on Windows, macOS and Linux and publishes the release.
+#
+# Anything that fails stops the run before it pushes, which mails the repository owner: a
+# protocol change needs code changes by a person, and a failing check needs a look.
+#
+# By hand (Actions, XMage release watch, Run workflow): `force` updates even when nothing new
+# is out, and `branch` pushes to another branch without a tag, for testing the run itself.
 name: XMage release watch
 on:
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Update and check even when no new XMage release is out"
+        type: boolean
+        default: false
+      branch:
+        description: "Push to this branch instead of main, without a tag (a test run)"
+        type: string
+        default: ""
 
 enable-email-notifications: true
 
 jobs:
   watch:
-    name: Look for a new XMage release
+    name: Follow XMage releases
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Compare with the latest release
         id: watch
         run: python3 tools/xmage-release/watch.py
+      - name: Decide
+        id: go
+        run: |
+          if [ "${{ steps.watch.outputs.changed }}" = true ] || [ "${{ inputs.force }}" = true ]; then
+            echo "update=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "update=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install Rust and a JDK
-        if: steps.watch.outputs.changed == 'true'
+        if: steps.go.outputs.update == 'true'
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.100.0
+            | sh -s -- -y --profile minimal --default-toolchain 1.100.0 -c rustfmt -c clippy
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           if ! command -v javac >/dev/null; then
             sudo=$(command -v sudo || true)
             $sudo apt-get update -qq
             $sudo apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless
           fi
-      - name: Compare the protocol with the new release
-        if: steps.watch.outputs.changed == 'true'
+      - name: Update the client
+        id: update
+        if: steps.go.outputs.update == 'true'
         run: |
           cargo build --release --locked
-          python3 tools/xmage-release/drift.py --zip "${{ steps.watch.outputs.zip }}" || true
-      - name: Ask for a client update
-        if: steps.watch.outputs.changed == 'true'
+          python3 tools/xmage-release/update.py --tag "${{ steps.watch.outputs.tag }}" \
+            --zip "${{ steps.watch.outputs.zip }}" --launcher "${{ steps.watch.outputs.launcher }}"
+          git status --short
+      # The same checks as every push (check.yml): a release goes out only when they pass.
+      - name: Format
+        if: steps.update.outputs.release == 'true'
+        run: cargo fmt --check
+      - name: Lint
+        if: steps.update.outputs.release == 'true'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        if: steps.update.outputs.release == 'true'
+        run: cargo test --locked
+      - name: Release build
+        if: steps.update.outputs.release == 'true'
+        run: cargo build --release --locked
+      - name: Commit, tag and push
+        if: steps.go.outputs.update == 'true'
+        env:
+          VERSION: ${{ steps.update.outputs.version }}
+          SUMMARY: ${{ steps.update.outputs.summary }}
+          RELEASE: ${{ steps.update.outputs.release }}
+          BRANCH: ${{ inputs.branch }}
         run: |
-          echo "New XMage ${{ steps.watch.outputs.summary }}: update the client (README: Keeping up with XMage releases)."
-          exit 1
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing changed."
+            exit 0
+          fi
+          # The owner's name, as on every commit of this repository.
+          git config user.name "Edvin Thor"
+          git config user.email "git@eddinn.net"
+          git add --all
+          if [ "$RELEASE" = true ]; then
+            git commit -q -m "Release $VERSION: $SUMMARY" -m "Made by the XMage release watch: the protocol matches the release, the data is rebuilt from it, and every check passed."
+          else
+            git commit -q -m "Release watch: $SUMMARY" -m "Recorded by the XMage release watch; the client itself is unchanged."
+          fi
+          git log --stat -1
+          if [ -n "$BRANCH" ]; then
+            git push --force origin "HEAD:refs/heads/$BRANCH"
+            echo "Pushed to $BRANCH, without a tag (a test run)."
+            exit 0
+          fi
+          git push origin HEAD:main
+          if [ "$RELEASE" = true ]; then
+            git tag -a "v$VERSION" -m "XMage Rust $VERSION: $SUMMARY"
+            git push origin "v$VERSION"
+            echo "Tagged v$VERSION; GitHub builds and publishes the release."
+          fi

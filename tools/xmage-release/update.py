@@ -159,6 +159,14 @@ def main():
     commit = tag_commit(args.tag)
     print(f"XMage {xmage} ({args.tag}, {commit[:12]}), launcher build {args.launcher}; the client speaks {old_xmage}")
 
+    # The launcher (which public servers follow) can be ahead of GitHub's releases; then the
+    # version such servers expect isn't known from a tag, and a person looks.
+    launcher_numbers = re.match(r"(\d+\.\d+\.\d+)", args.launcher)
+    if launcher_numbers and launcher_numbers.group(1) != xmage.split("-")[0]:
+        print(f"The launcher's build {args.launcher} isn't the latest release {args.tag}: "
+              "public servers may run a version without a release yet.")
+        return 1
+
     # 1. The protocol: anything else is a person's work.
     where = ["--zip", args.zip] if args.zip else ["--release-dir", args.release_dir]
     drifted = subprocess.run([sys.executable, HERE / "drift.py", *where, "--client", args.client])
