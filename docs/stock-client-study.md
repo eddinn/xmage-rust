@@ -13,11 +13,11 @@ Paths are relative to `Mage.Client/src/main/java/mage/client/` unless they start
 | Callback | Stock client (`game/GamePanel.java`) | Answer sent | Rust client |
 |---|---|---|---|
 | `GAME_ASK` | Feedback panel, **Yes**/**No**, or the texts in `UI.left.btn.text`/`UI.right.btn.text` (`ask`, line 1769) | boolean | Same. **Always** menu matches the helper's auto-answer menu. |
-| `GAME_TARGET` | Marks the targets on the table. Only when `cardsView1` holds cards (targets off the table) a `ShowCardsDialog` opens. Feedback panel shows no buttons if required, **Cancel** if optional, and **Special** when offered (`pickTarget`, line 2060). | UUID, or `false` | Table targets glow and answer a click, players by their seat (since 28bc0bf). Off-table cards open the choice window. |
+| `GAME_TARGET` | Marks the targets on the table. Only when `cardsView1` holds cards (targets off the table) a `ShowCardsDialog` opens. Feedback panel shows no buttons if required, **Cancel** if optional, and **Special** when offered (`pickTarget`, line 2060). | UUID, or `false` | Table targets glow and answer a click, players by their seat (since 4157173). Off-table cards open the choice window. |
 | `GAME_SELECT` | Priority and combat. Playable objects glow; feedback panel shows **Done** (pass) and **Special** (e.g. **All attack**), plus undo when the player has saved states and the stack is empty. Extra line: "Your turn / step / priority X" (`select`, line 2109). | UUID, `false`, `"special"` | Same, as **Pass priority** / **Confirm combat choices**. |
 | `GAME_PLAY_MANA` | Playable mana sources glow; **Cancel** (`playMana`, line 2156). | UUID, mana type, `false` | Same; pool colours click to pay. |
 | `GAME_PLAY_XMANA` | **OK** / **Cancel** (`playXMana`, line 2164). | `true`/`false` | Same. |
-| `GAME_CHOOSE_ABILITY` | `AbilityPicker` at the mouse position (`pickAbility`, line 2176). | UUID or cancel | Menu at the pointer, number keys, Escape (28bc0bf). |
+| `GAME_CHOOSE_ABILITY` | `AbilityPicker` at the mouse position (`pickAbility`, line 2176). | UUID or cancel | Menu at the pointer, number keys, Escape (4157173). |
 | `GAME_CHOOSE_CHOICE` | `PickChoiceDialog` (`getChoice`, line 2231). See 1.6. | string, `#`-prefixed when the special box is ticked | Choice window with message, sub-message, search, the server's order, card hints and the special box; your deck's entries first. |
 | `GAME_CHOOSE_PILE` | `PickPileDialog`, two card piles (`pickPile`, line 2257). | boolean | Pile window. |
 | `GAME_GET_AMOUNT` | `PickNumberDialog` (`getAmount`, line 2201). | integer, or `false` | Number field. |
@@ -291,7 +291,7 @@ Rust client: **Phase stops** covers the phases-and-priority tab and the mana and
 
 - **Card Viewer** (`deckeditor/collection/viewer/MageBook.java`): browses one set as pages of card images, with page sounds.
 - **Feedback** sends a message to the server's developers.
-- Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. Done in the Rust client: the taskbar entry asks for attention, with the sound, when a game needs you while the window is in the background; the catalogue shows its page as pictures, as MTG Arena's collection does, and a set filter browses one set page by page in collector-number order, as the Card Viewer does, with the other filters still applying; **Feedback…** in the lobby sends the stock form (`serverAddFeedbackMessage`: type, title of up to 100 characters, message of up to 300, optional email).
+- Rust client: header tabs for Lobby, Card catalogue and Decks, game tabs per open game, card images fetched from Scryfall. Done in the Rust client: the taskbar entry asks for attention, with the sound, when a game needs you while the window is in the background; the catalogue shows its page as pictures, as MTG Arena's collection does, and a set filter browses one set page by page in collector-number order, as the Card Viewer does, with the other filters still applying; The stock **Feedback** form (`serverAddFeedbackMessage`) was built and then removed on 2026-11-28 at the owner's request, as only a server's operators read it; a line along the bottom of the window links the project's GitHub page instead.
 
 ## 6. MTG Arena patterns
 
