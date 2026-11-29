@@ -633,7 +633,7 @@ fn departures_fly_to_their_zone_one_after_another() {
 }
 
 #[test]
-fn casts_drops_and_strikes_are_found_between_views() {
+fn casts_and_drops_are_found_between_views() {
     let named = |id: u128, name: &str| GameCard {
         id: Uuid::from_u128(id),
         name: name.into(),
@@ -675,28 +675,6 @@ fn casts_drops_and_strikes_are_found_between_views() {
         [(Uuid::from_u128(30), Uuid::from_u128(20))]
     );
     assert!(own_casts(&cast, &resolved).is_empty());
-    let combat = GameView {
-        combat: vec![
-            crate::game::CombatGroup {
-                attackers: vec![named(40, "A"), named(41, "B")],
-                defender_id: Some(Uuid::from_u128(2)),
-                ..Default::default()
-            },
-            crate::game::CombatGroup {
-                attackers: vec![named(42, "C")],
-                defender_id: Some(Uuid::from_u128(3)),
-                ..Default::default()
-            },
-        ],
-        ..GameView::default()
-    };
-    assert_eq!(
-        attackers_in_order(&combat)
-            .iter()
-            .map(|(attacker, defender)| (attacker.as_u128(), defender.map(|id| id.as_u128())))
-            .collect::<Vec<_>>(),
-        [(40, Some(2)), (41, Some(2)), (42, Some(3))]
-    );
 }
 
 #[test]

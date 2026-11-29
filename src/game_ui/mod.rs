@@ -45,9 +45,6 @@ const DEPART_STAGGER: f32 = 0.22;
 /// How long a cast spell rises to the middle of the table, and holds there.
 const CAST_RISE_SECONDS: f32 = 0.25;
 const CAST_HOLD_SECONDS: f32 = 0.3;
-/// How long an attacker's strike lasts, and the gap between one attacker's and the next.
-const STRIKE_SECONDS: f64 = 0.3;
-const STRIKE_GAP: f64 = 0.35;
 
 mod changes;
 mod dialogs;
@@ -218,11 +215,6 @@ pub struct MatchPanel {
     /// with the spell they came from.
     pending_slides: Vec<Uuid>,
     pending_drops: Vec<(Uuid, egui::Rect)>,
-    /// Attackers striking one at a time at combat damage (attacker, when it strikes), and when
-    /// each defender is hit last, so life changes with the hit; the step they were made for.
-    strikes: HashMap<Uuid, f64>,
-    hits: HashMap<Uuid, f64>,
-    strike_step: Option<(i64, String)>,
     /// Combat damage by each commander to each player, by (player, commander card), kept while
     /// the commander is where its text isn't shown (its library, another hand, the stack).
     commander_damage: HashMap<(Uuid, Uuid), (Uuid, String, i64)>,
@@ -443,9 +435,6 @@ impl MatchPanel {
             casts: Vec::new(),
             pending_slides: Vec::new(),
             pending_drops: Vec::new(),
-            strikes: HashMap::new(),
-            hits: HashMap::new(),
-            strike_step: None,
             departures: Vec::new(),
             library_types: None,
             smart_stops: false,

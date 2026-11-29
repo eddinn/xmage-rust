@@ -3,8 +3,6 @@
 use super::*;
 
 pub(super) struct BoardInteraction<'a> {
-    /// Attackers striking at combat damage, and when each strikes.
-    pub(super) strikes: HashMap<Uuid, f64>,
     /// Cards not to draw this frame, as a spell rising to the middle of the table.
     pub(super) hidden: HashSet<Uuid>,
     /// Combat damage each commander dealt each player: the player, the commander, the amount.
@@ -395,8 +393,6 @@ impl BoardInteraction<'_> {
             battlefield,
             fresh: battlefield && self.fresh.contains(&card.id),
             landed: self.landed.get(&card.id).copied().filter(|_| battlefield),
-            step: 0.0,
-            lunge: 0.0,
             pop: 0.0,
         }
     }
@@ -1064,40 +1060,13 @@ impl BoardInteraction<'_> {
             let areas = board::flow(ui, &sizes, egui::vec2(10.0, 10.0));
             ui.add_space(4.0);
             for (slot, area) in row.iter().zip(areas) {
-                // Attackers step toward the middle of the table: down from the top seat, up
-                // from the bottom one.
-                // Its attachments, tucked behind it, step with it.
-                let step = width * board::CARD_ASPECT * 0.12 * if top { 1.0 } else { -1.0 };
-                let attacking = slot
-                    .pile
-                    .iter()
-                    .any(|card| self.attackers.contains(&card.id));
-                // At combat damage, each attacker lunges at its defender in its turn.
-                let length = crate::effects::seconds(STRIKE_SECONDS);
-                let lunge = slot
-                    .pile
-                    .iter()
-                    .find_map(|card| self.strikes.get(&card.id))
-                    .map_or(0.0, |start| {
-                        let p = ((self.now - start) / length) as f32;
-                        if (0.0..1.0).contains(&p) {
-                            (p * std::f32::consts::PI).sin() * step * 2.5
-                        } else {
-                            0.0
-                        }
-                    });
                 let looks: Vec<_> = slot
                     .attachments
                     .iter()
                     .chain(&slot.pile)
-                    .map(|card| {
-                        let mut look = self.look(card, true);
-                        if attacking {
-                            look.step = step;
-                            look.lunge = lunge;
-                        }
-                        (card.id, look)
-                    })
+                    // Attackers keep their place in the row (the operator, 2026-11-29: no step
+                    // forward and no lunge at combat damage); their frame and arrows mark them.
+                    .map(|card| (card.id, self.look(card, true)))
                     .collect();
                 let look = |card: &GameCard| {
                     looks

@@ -16,30 +16,6 @@ impl MatchPanel {
         if self.drawn_view != self.view_id {
             self.drawn_view = self.view_id;
             self.view_at = now;
-            // At combat damage the attackers strike one after another, and each defender's
-            // life changes as the last strike at them lands.
-            let damage = matches!(view.step.as_str(), "COMBAT_DAMAGE" | "FIRST_COMBAT_DAMAGE");
-            let key = (view.turn, view.step.clone());
-            if damage
-                && crate::effects::moves()
-                && self.rewind.is_none()
-                && self.strike_step.as_ref() != Some(&key)
-            {
-                self.strike_step = Some(key);
-                self.strikes.clear();
-                self.hits.clear();
-                let gap = crate::effects::seconds(STRIKE_GAP);
-                let length = crate::effects::seconds(STRIKE_SECONDS);
-                for (index, (attacker, defender)) in
-                    attackers_in_order(view).into_iter().enumerate()
-                {
-                    let start = now + gap * index as f64;
-                    self.strikes.insert(attacker, start);
-                    if let Some(defender) = defender {
-                        self.hits.insert(defender, start + length * 0.5);
-                    }
-                }
-            }
         }
         let clock_elapsed = now - self.view_at;
         self.motion.begin(now);
@@ -50,17 +26,10 @@ impl MatchPanel {
                 at: f64::NEG_INFINITY,
             });
             if mark.value != seat.life {
-                // When attackers are striking this player, the change comes with the last hit.
-                let at = self
-                    .hits
-                    .get(&seat.id)
-                    .copied()
-                    .filter(|hit| *hit > now)
-                    .unwrap_or(now);
                 *mark = LifeMark {
                     value: seat.life,
                     change: seat.life - mark.value,
-                    at,
+                    at: now,
                 };
             }
         }
@@ -249,7 +218,6 @@ impl MatchPanel {
                 fresh: HashSet::new(),
                 landed: HashMap::new(),
                 commander_damage: Vec::new(),
-                strikes: HashMap::new(),
                 hidden: cast_hidden,
                 player,
                 answer: &mut answer,
@@ -471,7 +439,6 @@ impl MatchPanel {
         }
         let slides = std::mem::take(&mut self.pending_slides);
         let mut board = BoardInteraction {
-            strikes: self.strikes.clone(),
             hidden: HashSet::new(),
             commander_damage: {
                 let mut known: Vec<(Uuid, String, i64)> = self
@@ -621,12 +588,6 @@ impl MatchPanel {
                 );
                 draw.floating(ui.ctx(), &flight.card, rect, Look::default());
             }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
-        }
-        // Strikes keep the screen moving while they run.
-        let strike_end = crate::effects::seconds(STRIKE_SECONDS);
-        if self.strikes.values().any(|start| now < start + strike_end) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }

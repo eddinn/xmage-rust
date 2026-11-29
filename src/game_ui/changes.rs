@@ -71,19 +71,6 @@ pub(super) fn drops(before: &GameView, after: &GameView) -> Vec<(Uuid, Uuid)> {
     found
 }
 
-/// The attackers in combat, in order, each with the player or permanent it attacks.
-pub(super) fn attackers_in_order(view: &GameView) -> Vec<(Uuid, Option<Uuid>)> {
-    view.combat
-        .iter()
-        .flat_map(|group| {
-            group
-                .attackers
-                .iter()
-                .map(move |card| (card.id, group.defender_id))
-        })
-        .collect()
-}
-
 /// A card leaving for a graveyard or exile.
 pub(super) struct Departure {
     pub(super) card: GameCard,

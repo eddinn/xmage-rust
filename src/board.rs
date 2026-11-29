@@ -76,11 +76,6 @@ pub struct Look {
     pub fresh: bool,
     /// Seconds since the permanent landed on the battlefield, for a short burst of light.
     pub landed: Option<f32>,
-    /// How far the card stands out of its row, up or down: attackers step toward the
-    /// middle of the table, as in MTG Arena.
-    pub step: f32,
-    /// A quick lunge on top of where the card glides to, as an attacker strikes.
-    pub lunge: f32,
     /// How far a card in your hand pops out under the pointer, 0 to 1: it grows and rises
     /// from its bottom edge.
     pub pop: f32,
@@ -289,7 +284,7 @@ impl CardDraw<'_> {
         sense: Sense,
     ) -> (bool, egui::Response) {
         let placed = self.motion.place(card.id, target);
-        let rect = popped(placed.rect.translate(vec2(0.0, look.lunge)), look.pop);
+        let rect = popped(placed.rect, look.pop);
         let tapped = look.battlefield && card.tapped;
         // Every card takes clicks: a left click chooses a legal choice, and a right-click opens
         // the inspector.
@@ -374,7 +369,7 @@ impl CardDraw<'_> {
         let mut clicked = None;
         for (card, rect) in slot.attachments.iter().chain(&slot.pile).zip(rects) {
             let look = look(card);
-            let rect = rect.translate(area.min.to_vec2() + vec2(0.0, look.step));
+            let rect = rect.translate(area.min.to_vec2());
             if self.card_at(ui, rect, card, look) {
                 clicked = Some(card.id);
             }
