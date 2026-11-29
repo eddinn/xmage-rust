@@ -1,0 +1,139 @@
+<!doctype html>
+<!--
+  The project page at https://mtg.eddinn.net/. web1 fills in the @…@ fields from the newest
+  GitHub release every hour (homelab-ansible, role mtg_index_sync), and copies the screenshots
+  and data files beside it, so a release updates the page by itself.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XMage Rust</title>
+<meta name="description" content="A desktop client for XMage, the free Magic: The Gathering game server. Windows, macOS and Linux, no Java needed.">
+<link rel="icon" type="image/png" href="xmage-rust/icon-64.png">
+<style>
+:root {
+  --bg: #0b0e12; --panel: #141a21; --border: #232c36; --text: #e6e9ee; --muted: #9aa5b1;
+  --accent: #34d399; --accent-text: #052e1f;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg: #f6f8fa; --panel: #ffffff; --border: #d9dee4; --text: #1d2329; --muted: #5d6874;
+    --accent: #0f9f6e; --accent-text: #ffffff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 60rem; margin: 0 auto; padding: 2.5rem 1rem 3rem; }
+a { color: var(--accent); }
+header { display: flex; align-items: center; gap: 0.9rem; }
+header img { width: 56px; height: 56px; }
+h1 { font-size: 2.1rem; margin: 0; line-height: 1.2; }
+.tagline { color: var(--muted); margin: 0.2rem 0 0; }
+h2 { font-size: 1.3rem; margin: 2.4rem 0 0.8rem; }
+.lead { font-size: 1.08rem; margin: 1.6rem 0; }
+.downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.8rem; }
+.download { display: block; padding: 0.9rem 1rem; border-radius: 10px; text-decoration: none;
+  background: var(--panel); border: 1px solid var(--border); color: var(--text); }
+.download:hover { border-color: var(--accent); }
+.download.yours { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.download strong { display: block; font-size: 1.05rem; }
+.download span { font-size: 0.88rem; opacity: 0.8; }
+.release { color: var(--muted); font-size: 0.92rem; margin-top: 0.7rem; }
+.shot { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); margin-top: 1.6rem; }
+.shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0.8rem; margin-top: 0.8rem; }
+.shots img { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }
+ul { padding-left: 1.2rem; }
+li { margin: 0.25rem 0; }
+.note { color: var(--muted); font-size: 0.9rem; }
+footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.85rem; }
+code { font-size: 0.92em; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <img src="xmage-rust/icon-256.png" alt="">
+  <div>
+    <h1>XMage Rust</h1>
+    <p class="tagline">A desktop client for XMage, the free Magic: The Gathering game server.</p>
+  </div>
+</header>
+
+<p class="lead">XMage Rust is a front end: XMage's server runs the games and all of Magic's rules, and this client is
+the window you play in. It connects to XMage <strong>@XMAGE@</strong> servers, the public ones included, and plays
+alongside the stock XMage client. One program for Windows, macOS and Linux, with nothing else to install (no Java).</p>
+
+<h2>Download</h2>
+<div class="downloads">
+  <a class="download" data-os="windows" href="@WINDOWS_URL@"><strong>Windows</strong><span>x86-64 · .zip · @WINDOWS_SIZE@</span></a>
+  <a class="download" data-os="mac" href="@MACOS_URL@"><strong>macOS</strong><span>Apple silicon and Intel · .zip · @MACOS_SIZE@</span></a>
+  <a class="download" data-os="linux" href="@LINUX_URL@"><strong>Linux</strong><span>x86-64 · .tar.gz · @LINUX_SIZE@</span></a>
+</div>
+<p class="release"><strong>@VERSION@</strong>, released @RELEASED@ · <a href="@NOTES_URL@">What's new</a> ·
+<a href="https://github.com/eddinn/xmage-rust/releases">All releases</a> · A test release: feedback is welcome.</p>
+<p class="note">Windows: unzip and open <code>xmage-rust.exe</code>. macOS: unzip, move XMage Rust to Applications, and
+open it the first time with Control-click and Open. Linux: unpack and run <code>xmage-rust</code>. The builds aren't
+signed yet, so Windows and macOS may warn about an unknown publisher.</p>
+
+<img class="shot" src="xmage-rust/game.jpg" alt="A game against the computer: both players' seats, the stack in the right column, and your hand along the bottom" width="1600" height="867">
+
+<h2>Features</h2>
+<ul>
+  <li><strong>Play</strong> on XMage Beta, on a server on your own computer, or on any other: matches against people or the
+    computer, and Constructed, Draft, Sealed and Jumpstart tournaments.</li>
+  <li><strong>A modern game table</strong>: card pictures, arrows for attacks and targets, one main button (Space),
+    auto-pay for mana, phase stops and full control.</li>
+  <li><strong>Rewind and replays</strong>, and several games at once, each in its own tab.</li>
+  <li><strong>Card catalogue</strong> with fast search and filters; card pictures from Scryfall in 11 languages, or
+    straight from a stock XMage install's pictures.</li>
+  <li><strong>Deck editor</strong> with format checks, test hands, land suggestions, popular decks and a random
+    generator; decks are XMage <code>.dck</code> files, and every stock import format and MTG Arena lists read in.</li>
+</ul>
+
+<div class="shots">
+  <img src="xmage-rust/deck-editor.jpg" alt="The deck editor: the deck as card pictures under its mana curve" width="1600" height="867" loading="lazy">
+  <img src="xmage-rust/catalogue.jpg" alt="The card catalogue searching for dragons" width="1600" height="867" loading="lazy">
+  <img src="xmage-rust/surveil.jpg" alt="A surveil choice in a game" width="1600" height="867" loading="lazy">
+</div>
+
+<h2>More</h2>
+<ul>
+  <li><a href="https://github.com/eddinn/xmage-rust">Source code on GitHub</a> (MIT licence) and
+    <a href="https://github.com/eddinn/xmage-rust/blob/main/docs/guide.md">the full guide</a>.</li>
+  <li>Found a bug or have an idea? <a href="https://github.com/eddinn/xmage-rust/issues">Open an issue</a>.</li>
+</ul>
+
+<h2>Thanks</h2>
+<p>XMage Rust exists because of <a href="https://github.com/magefree/mage">XMage</a> and the many people who have built
+it over the years: its rules engine, its thousands of cards, its servers and its client. Thank you to the
+<a href="https://github.com/magefree/mage/graphs/contributors">XMage developers and contributors</a> for a free, open
+game that anyone can play and build on. Thanks also to <a href="https://github.com/Adamychen/xmage-nexus">XMage Nexus</a>
+for ideas, <a href="https://scryfall.com/">Scryfall</a> for card data and pictures, and
+<a href="https://mtgjson.com/">MTGJSON</a> for the Commander precon lists.</p>
+
+<h2>Data for the client</h2>
+<p class="note">The client fetches these by itself; card pictures stay where they are (Scryfall, Wizards' Gatherer, imgur).</p>
+<ul class="note">
+  <li><a href="xmage-rust/xmage-pictures.tsv.gz"><code>xmage-pictures.tsv.gz</code></a>: every card, token, emblem, plane and dungeon of XMage @XMAGE@ with the address of its picture.</li>
+  <li><a href="xmage-rust/picture-links.tsv"><code>picture-links.tsv</code></a> and <a href="xmage-rust/grabbag-links.tsv"><code>grabbag-links.tsv</code></a>: the stock client's picture tables.</li>
+  <li><a href="xmage-rust/xmage-sets.tsv"><code>xmage-sets.tsv</code></a>: XMage's sets and the picture sources for each.</li>
+  <li><a href="xmage-rust/popular-decks.json"><code>popular-decks.json</code></a>: the client's popular decks.</li>
+</ul>
+
+<footer>
+XMage Rust is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions
+of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC. Not affiliated with Scryfall.
+</footer>
+</main>
+<script>
+// The download for the visitor's system stands out.
+(function () {
+  var agent = navigator.userAgent.toLowerCase();
+  var os = agent.indexOf("windows") >= 0 ? "windows" : agent.indexOf("mac") >= 0 ? "mac"
+    : agent.indexOf("linux") >= 0 && agent.indexOf("android") < 0 ? "linux" : "";
+  var link = os && document.querySelector('.download[data-os="' + os + '"]');
+  if (link) link.className += " yours";
+})();
+</script>
+</body>
+</html>
