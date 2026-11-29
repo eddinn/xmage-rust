@@ -74,7 +74,7 @@ jobs:
         shell: bash
         run: |
           cargo build --profile dist --locked
-          # The archive carries a desktop entry and the icon; the README shows where they go.
+          # The archive carries a desktop entry and the icon; docs/guide.md shows where they go.
           tar -czf xmage-rust-linux-x86_64.tar.gz --transform 's/xmage-rust-256.png/xmage-rust.png/' \
             -C target/dist xmage-rust -C ../.. README.md LICENSE \
             -C packaging/linux xmage-rust.desktop -C ../icons xmage-rust-256.png
