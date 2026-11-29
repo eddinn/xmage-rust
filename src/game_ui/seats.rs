@@ -397,14 +397,17 @@ impl BoardInteraction<'_> {
             landed: self.landed.get(&card.id).copied().filter(|_| battlefield),
             step: 0.0,
             lunge: 0.0,
+            pop: 0.0,
         }
     }
 
-    /// Your hand as a fan, sized to the dock's height: cards sit side by side while they fit and
-    /// overlap evenly as the hand grows. The card under the pointer lifts above its neighbours.
-    /// Your hand, in the order you arranged it. Click a card to play it, or drag it onto the
-    /// table as in MTG Arena; drop it elsewhere in the hand to move it there, as the stock
-    /// client allows. New cards join at the right.
+    /// Your hand, in the order you arranged it, sized to the dock's height. Cards sit side by
+    /// side while they fit and overlap evenly as the hand grows, each still showing its name
+    /// strip; past that the hand scrolls sideways (the mouse wheel over it, or the bar under
+    /// it). The card under the pointer pops out: it grows and rises above its neighbours, over
+    /// the table. Click a card to play it, or drag it onto the table as in MTG Arena; drop it
+    /// elsewhere in the hand to move it there, as the stock client allows. New cards join at the
+    /// right.
     pub(super) fn hand(&mut self, ui: &mut egui::Ui, cards: &[GameCard], order: &mut Vec<Uuid>) {
         if cards.is_empty() {
             ui.weak("No cards in hand");
@@ -421,32 +424,143 @@ impl BoardInteraction<'_> {
             .filter_map(|id| cards.iter().find(|card| card.id == *id))
             .collect();
         let room = ui.available_size();
-        let width = ((room.y - 10.0).max(40.0) / board::CARD_ASPECT)
-            .floor()
-            .min(200.0);
-        let size = board::slot_size(width, false);
         let (_, area) = ui.allocate_space(room);
-        let rects: Vec<egui::Rect> = board::fan_offsets(room.x, shown.len(), size.x, 8.0)
-            .into_iter()
-            .map(|offset| {
+        let layout = hand_layout(room, shown.len());
+        let size = board::slot_size(layout.width, false);
+        let memory = ui.id().with("hand-scroll");
+        let mut scroll: f32 = ui.data(|data| data.get_temp(memory)).unwrap_or(0.0);
+        let most = (layout.content - room.x).max(0.0);
+        let before = scroll;
+        let pointer = ui.input(|input| input.pointer.latest_pos());
+        let hover = ui.input(|input| input.pointer.hover_pos());
+        // The wheel over the hand scrolls it, either way the wheel turns.
+        if most > 0.0 && hover.is_some_and(|at| area.contains(at)) {
+            let delta = ui.input(|input| input.smooth_scroll_delta);
+            if delta != egui::Vec2::ZERO {
+                scroll -= delta.x + delta.y;
+                ui.ctx()
+                    .input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+            }
+        }
+        // The bar under the hand: its thumb shows the part in view; drag it or click the track.
+        if most > 0.0 {
+            let track = egui::Rect::from_min_max(
+                egui::pos2(area.left(), area.bottom() - HAND_BAR),
+                area.right_bottom(),
+            )
+            .shrink2(egui::vec2(0.0, 1.5));
+            let bar = ui.interact(
+                track,
+                ui.id().with("hand-bar"),
+                egui::Sense::click_and_drag(),
+            );
+            let thumb_width = (track.width() * room.x / layout.content).max(30.0);
+            let travel = (track.width() - thumb_width).max(1.0);
+            if bar.dragged() {
+                scroll += bar.drag_delta().x * most / travel;
+            } else if bar.clicked()
+                && let Some(at) = bar.interact_pointer_pos()
+            {
+                scroll = (at.x - track.left() - thumb_width / 2.0) / travel * most;
+            }
+            scroll = scroll.clamp(0.0, most);
+            let thumb = egui::Rect::from_min_size(
+                egui::pos2(track.left() + scroll / most * travel, track.top()),
+                egui::vec2(thumb_width, track.height()),
+            );
+            let painter = ui.painter();
+            painter.rect_filled(track, 3.0_f32, theme::palette().border.gamma_multiply(0.5));
+            let thumb_colour = if bar.hovered() || bar.dragged() {
+                theme::palette().text
+            } else {
+                theme::palette().muted
+            };
+            painter.rect_filled(thumb, 3.0_f32, thumb_colour.gamma_multiply(0.7));
+        }
+        scroll = scroll.clamp(0.0, most);
+        ui.data_mut(|data| data.insert_temp(memory, scroll));
+        let bottom = area.bottom() - if most > 0.0 { HAND_BAR + 2.0 } else { 0.0 };
+        let rects: Vec<egui::Rect> = (0..shown.len())
+            .map(|index| {
                 egui::Rect::from_min_size(
-                    egui::pos2(area.left() + offset, area.bottom() - size.y),
+                    egui::pos2(
+                        area.left() + layout.step * index as f32 - scroll,
+                        bottom - size.y,
+                    ),
                     size,
                 )
             })
             .collect();
-        let pointer = ui.input(|input| input.pointer.latest_pos());
-        let raised = ui
-            .input(|input| input.pointer.hover_pos())
-            .and_then(|pointer| rects.iter().rposition(|rect| rect.contains(pointer)));
+        if scroll != before {
+            for (card, rect) in shown.iter().zip(&rects) {
+                self.draw.motion.snap(card.id, *rect);
+            }
+        }
+        // The popped card stays popped while the pointer is on any part of it, or while a card
+        // is dragged; otherwise it is the topmost card under the pointer, in view.
+        let raised_memory = ui.id().with("hand-raised");
+        let kept: Option<(Uuid, egui::Rect)> = ui.data(|data| data.get_temp(raised_memory));
+        let dragging = ui.ctx().dragged_id().is_some();
+        let raised = kept
+            .filter(|(_, rect)| dragging || hover.is_some_and(|at| rect.contains(at)))
+            .and_then(|(id, _)| shown.iter().position(|card| card.id == id))
+            .or_else(|| {
+                hover
+                    .filter(|at| area.contains(*at))
+                    .and_then(|at| rects.iter().rposition(|rect| rect.contains(at)))
+            })
+            .filter(|_| !dragging || kept.is_some());
+        match raised {
+            Some(index) => ui.data_mut(|data| {
+                data.insert_temp(
+                    raised_memory,
+                    (shown[index].id, board::popped(rects[index], 1.0)),
+                );
+            }),
+            None => ui.data_mut(|data| data.remove::<(Uuid, egui::Rect)>(raised_memory)),
+        }
+        // Cards draw inside the hand; the popped one on a layer above, free to rise over the
+        // table. Both share an ID, so a card keeps its drag as it pops in and out.
+        let mut row = ui.new_child(egui::UiBuilder::new().id_salt("hand-cards").max_rect(area));
+        row.set_clip_rect(area.intersect(ui.clip_rect()));
+        let mut above = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("hand-cards")
+                .max_rect(area)
+                .layer_id(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    ui.id().with("hand-popped"),
+                )),
+        );
+        above.set_clip_rect(ui.ctx().content_rect());
         let draw_order = (0..shown.len())
             .filter(|index| Some(*index) != raised)
             .chain(raised);
         let mut dropped = None;
         for index in draw_order {
             let card = shown[index];
-            let look = self.look(card, false);
-            let (chosen, response) = self.draw.draggable_card_at(ui, rects[index], card, look);
+            if Some(index) != raised && !rects[index].intersects(area) {
+                continue;
+            }
+            let mut look = self.look(card, false);
+            let pop = ui.ctx().animate_bool_with_time(
+                ui.id().with(("hand-pop", card.id)),
+                Some(index) == raised,
+                crate::effects::seconds_f32(0.12),
+            );
+            look.pop = if crate::effects::moves() {
+                pop
+            } else {
+                f32::from(u8::from(Some(index) == raised))
+            };
+            let target = if Some(index) == raised {
+                &mut above
+            } else {
+                &mut row
+            };
+            let (chosen, response) = self
+                .draw
+                .draggable_card_at(target, rects[index], card, look);
             if chosen {
                 *self.answer = Some(Answer::Choose(card.id));
             }
@@ -1078,4 +1192,53 @@ pub(super) fn opening_hand_rect(table: egui::Rect, count: usize) -> egui::Rect {
         LABEL + width * board::CARD_ASPECT + 10.0,
     );
     egui::Rect::from_center_size(table.center(), size)
+}
+
+/// How much of each card in a crowded hand shows under the next one: enough for its name.
+pub(super) const HAND_STRIP: f32 = 0.45;
+
+/// The height of the scroll bar under a hand too long to show at once.
+const HAND_BAR: f32 = 8.0;
+
+/// How a hand of `count` cards lies in a dock of `room`: the card width, the step from one card
+/// to the next, and the width of the whole row (wider than `room` when it scrolls).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct HandLayout {
+    pub(super) width: f32,
+    pub(super) step: f32,
+    pub(super) content: f32,
+}
+
+pub(super) fn hand_layout(room: egui::Vec2, count: usize) -> HandLayout {
+    let width_for = |height: f32| {
+        ((height - 10.0).max(40.0) / board::CARD_ASPECT)
+            .floor()
+            .min(200.0)
+    };
+    // Each card shows at least its name strip under the next one.
+    let readable = |width: f32| (width * HAND_STRIP).max(30.0);
+    let spread = |width: f32| {
+        if count <= 1 {
+            width
+        } else {
+            ((room.x - width) / (count - 1) as f32).min(width + 8.0)
+        }
+    };
+    let width = width_for(room.y);
+    let step = spread(width);
+    if count <= 1 || step >= readable(width) {
+        return HandLayout {
+            width,
+            step,
+            content: width + step * count.saturating_sub(1) as f32,
+        };
+    }
+    // Too many to show readably: the row scrolls, with room for its bar.
+    let width = width_for(room.y - HAND_BAR - 2.0);
+    let step = readable(width);
+    HandLayout {
+        width,
+        step,
+        content: width + step * (count - 1) as f32,
+    }
 }

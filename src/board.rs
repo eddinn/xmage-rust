@@ -81,6 +81,29 @@ pub struct Look {
     pub step: f32,
     /// A quick lunge on top of where the card glides to, as an attacker strikes.
     pub lunge: f32,
+    /// How far a card in your hand pops out under the pointer, 0 to 1: it grows and rises
+    /// from its bottom edge.
+    pub pop: f32,
+}
+
+/// How much a popped hand card grows, and how far it rises, as parts of its size.
+pub const POP_GROW: f32 = 0.22;
+pub const POP_RISE: f32 = 0.28;
+
+/// A hand card's rectangle popped out by `pop` (0 to 1): larger, standing on its bottom centre
+/// and lifted.
+pub fn popped(rect: Rect, pop: f32) -> Rect {
+    if pop <= 0.0 {
+        return rect;
+    }
+    let size = rect.size() * (1.0 + POP_GROW * pop);
+    Rect::from_min_size(
+        pos2(
+            rect.center().x - size.x / 2.0,
+            rect.bottom() - size.y - rect.height() * POP_RISE * pop,
+        ),
+        size,
+    )
 }
 
 /// How long the burst of light lasts where a permanent lands.
@@ -266,7 +289,7 @@ impl CardDraw<'_> {
         sense: Sense,
     ) -> (bool, egui::Response) {
         let placed = self.motion.place(card.id, target);
-        let rect = placed.rect.translate(vec2(0.0, look.lunge));
+        let rect = popped(placed.rect.translate(vec2(0.0, look.lunge)), look.pop);
         let tapped = look.battlefield && card.tapped;
         // Every card takes clicks: a left click chooses a legal choice, and a right-click opens
         // the inspector.
@@ -475,16 +498,6 @@ pub fn fit_sections(area: Vec2, counts: &[usize], title: f32, largest: f32) -> f
             })
             .sum()
     })
-}
-
-/// Left offsets for a hand of `count` cards in `available` width: side by side with `gap`
-/// when they fit, otherwise overlapping evenly so the last card ends at the edge.
-pub fn fan_offsets(available: f32, count: usize, width: f32, gap: f32) -> Vec<f32> {
-    if count <= 1 {
-        return vec![0.0; count];
-    }
-    let step = ((available - width) / (count - 1) as f32).clamp(12.0, width + gap);
-    (0..count).map(|index| index as f32 * step).collect()
 }
 
 /// Places boxes left to right in lines that wrap at `width`, each aligned to the bottom of
@@ -2185,17 +2198,6 @@ mod tests {
             assert!(vertex.pos.distance(rect.left_top()) > 1.0);
         }
         assert_eq!(mesh.indices.len() % 3, 0);
-    }
-
-    #[test]
-    fn a_crowded_hand_overlaps_instead_of_shrinking() {
-        assert_eq!(fan_offsets(1000.0, 3, 100.0, 8.0), vec![0.0, 108.0, 216.0]);
-        // Ten cards of 100 in 640 points overlap evenly and end exactly at the edge.
-        let crowded = fan_offsets(640.0, 10, 100.0, 8.0);
-        assert_eq!(crowded.len(), 10);
-        assert!((crowded[9] + 100.0 - 640.0).abs() < 0.01);
-        assert_eq!(fan_offsets(640.0, 1, 100.0, 8.0), vec![0.0]);
-        assert!(fan_offsets(640.0, 0, 100.0, 8.0).is_empty());
     }
 
     #[test]

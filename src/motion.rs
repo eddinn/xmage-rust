@@ -130,6 +130,15 @@ impl Motion {
         Placed { rect, opacity }
     }
 
+    /// Puts a card at `to` at once, without gliding there, as hand cards follow a scroll.
+    pub fn snap(&mut self, id: Uuid, to: Rect) {
+        if let Some(track) = self.cards.get_mut(&id) {
+            track.from = to;
+            track.to = to;
+            track.start = self.now - 10.0;
+        }
+    }
+
     /// Makes a card's next placement glide in from `from`, as a card drawn from the library or
     /// a permanent coming down from the stack does.
     pub fn seed(&mut self, id: Uuid, from: Rect) {

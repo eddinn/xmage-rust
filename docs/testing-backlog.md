@@ -26,6 +26,12 @@ fix. Kept since 2026-11-28.
 - [ ] Double-faced cards.
 - [ ] The power/toughness triangles on a busy board.
 
+## Your hand
+
+- [ ] A big hand (say 30 cards): cards overlap showing about half of each, the hand scrolls sideways (wheel, bar),
+      and the hovered card grows and pops up out of the row. Seen on archvillain, 2026-11-29, with a replay whose
+      hand was made 45 cards; not yet in a real game with a big hand, nor dragging a card while scrolled.
+
 ## Connecting and Preferences
 
 - [ ] The connect screen's server choice on Windows: XMage Beta, This computer (with a server started from the

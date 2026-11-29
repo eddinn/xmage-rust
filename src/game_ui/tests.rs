@@ -314,3 +314,26 @@ fn all_attack_is_the_main_button_until_attackers_are_chosen() {
     assert_eq!(prompt.all_attack(), None);
     assert!(matches!(prompt.confirm_key(), Some(Answer::Boolean(false))));
 }
+
+#[test]
+fn a_big_hand_keeps_its_names_readable_and_scrolls() {
+    use super::seats::hand_layout;
+    let room = egui::vec2(490.0, 100.0);
+    // Seven cards sit side by side or overlap a little, ending at the edge.
+    let seven = hand_layout(room, 7);
+    assert!(seven.content <= room.x + 0.5, "{seven:?}");
+    // Thirty overlap but each shows its name strip; forty-five scroll.
+    for count in [30, 45] {
+        let layout = hand_layout(room, count);
+        assert!(
+            layout.step >= layout.width * super::seats::HAND_STRIP - 0.01,
+            "{count}: {layout:?}"
+        );
+        assert!(layout.content > room.x, "{count} scroll: {layout:?}");
+        let last = layout.step * (count - 1) as f32;
+        assert!((last + layout.width - layout.content).abs() < 0.01);
+    }
+    // One card, and none.
+    assert_eq!(hand_layout(room, 1).content, hand_layout(room, 1).width);
+    assert!(hand_layout(room, 0).content > 0.0);
+}
