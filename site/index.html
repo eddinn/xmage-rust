@@ -8,9 +8,63 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>XMage Rust</title>
-<meta name="description" content="A desktop client for XMage, the free Magic: The Gathering game server. Windows, macOS and Linux, no Java needed.">
-<link rel="icon" type="image/png" href="xmage-rust/icon-64.png">
+<title>XMage Rust: a desktop client for XMage, the free Magic: The Gathering game server</title>
+<meta name="description" content="XMage Rust is a free, open-source desktop client for XMage, the free Magic: The Gathering rules engine and game server. Play matches, drafts and tournaments on Windows, macOS and Linux, with no Java needed.">
+<meta name="keywords" content="XMage, XMage client, Magic: The Gathering, MTG, MTG online, free MTG, Magic online client, MTG draft, MTG deck builder, Rust">
+<meta name="author" content="Edvin Thor">
+<meta name="robots" content="index, follow">
+<meta name="theme-color" content="#0b0e12">
+<link rel="canonical" href="https://mtg.eddinn.net/">
+<link rel="icon" type="image/png" sizes="64x64" href="xmage-rust/icon-64.png">
+<link rel="icon" type="image/png" sizes="256x256" href="xmage-rust/icon-256.png">
+<link rel="apple-touch-icon" href="xmage-rust/icon-256.png">
+
+<!-- Link previews (Reddit, Discord, Facebook, Slack, X and others). -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="XMage Rust">
+<meta property="og:url" content="https://mtg.eddinn.net/">
+<meta property="og:title" content="XMage Rust: a desktop client for XMage">
+<meta property="og:description" content="Play Magic: The Gathering on XMage servers with a modern, free desktop client. Windows, macOS and Linux, no Java needed. Version @VERSION@.">
+<meta property="og:image" content="https://mtg.eddinn.net/xmage-rust/game.jpg">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="867">
+<meta property="og:image:alt" content="An XMage Rust game against the computer: both players' boards, the stack and your hand">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="XMage Rust: a desktop client for XMage">
+<meta name="twitter:description" content="Play Magic: The Gathering on XMage servers with a modern, free desktop client. Windows, macOS and Linux.">
+<meta name="twitter:image" content="https://mtg.eddinn.net/xmage-rust/game.jpg">
+<meta name="twitter:image:alt" content="An XMage Rust game against the computer">
+
+<!-- What search engines read about the program. -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "XMage Rust",
+  "description": "A free, open-source desktop client for XMage, the free Magic: The Gathering rules engine and game server.",
+  "url": "https://mtg.eddinn.net/",
+  "image": "https://mtg.eddinn.net/xmage-rust/game.jpg",
+  "screenshot": [
+    "https://mtg.eddinn.net/xmage-rust/game.jpg",
+    "https://mtg.eddinn.net/xmage-rust/deck-editor.jpg",
+    "https://mtg.eddinn.net/xmage-rust/catalogue.jpg"
+  ],
+  "applicationCategory": "GameApplication",
+  "applicationSubCategory": "Card game",
+  "operatingSystem": "Windows, macOS, Linux",
+  "softwareVersion": "@VERSION@",
+  "datePublished": "@RELEASED@",
+  "downloadUrl": "@NOTES_URL@",
+  "releaseNotes": "@NOTES_URL@",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+  "author": {"@type": "Person", "name": "Edvin Thor", "url": "https://github.com/eddinn"},
+  "codeRepository": "https://github.com/eddinn/xmage-rust",
+  "sameAs": ["https://github.com/eddinn/xmage-rust"]
+}
+</script>
 <style>
 :root {
   --bg: #0b0e12; --panel: #141a21; --border: #232c36; --text: #e6e9ee; --muted: #9aa5b1;

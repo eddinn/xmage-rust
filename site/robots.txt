@@ -1,0 +1,5 @@
+# mtg.eddinn.net: the XMage Rust project page. Everything may be read.
+User-agent: *
+Allow: /
+
+Sitemap: https://mtg.eddinn.net/sitemap.xml
