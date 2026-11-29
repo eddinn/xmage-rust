@@ -31,8 +31,42 @@ use crate::tournament_ui::{DraftScreen, LimitedEditor, TournamentScreen};
 use crate::wire::{ChatEvent, JoinedTable};
 
 const BETA: &str = "beta.xmage.today:17171";
+/// A server on this computer, as the XMage launcher starts one.
+const LOCAL: &str = "localhost:17171";
+
+/// The servers the connection screen offers, as the stock client's connect dialog offers its BETA
+/// and LOCAL buttons (its xmage.de, US, EU and Other buttons are off in 1.4.63-V2, and those
+/// servers didn't answer on 2026-11-29): name, address, and what it is.
+const STANDARD_SERVERS: [(&str, &str, &str); 2] = [
+    (
+        "XMage Beta",
+        BETA,
+        "The public XMage server: play with anyone, as a guest under any name or with an account.",
+    ),
+    (
+        "This computer",
+        LOCAL,
+        "An XMage server running on this computer, such as one the XMage launcher starts; it has \
+         computer opponents.",
+    ),
+];
+
+/// Which of the standard servers an address is, if any.
+fn standard_server(address: &str) -> Option<usize> {
+    let address = address.trim();
+    let local = ["localhost:17171", "127.0.0.1:17171", "[::1]:17171"];
+    STANDARD_SERVERS.iter().position(|(_, standard, _)| {
+        address.eq_ignore_ascii_case(standard)
+            || (*standard == LOCAL
+                && local
+                    .iter()
+                    .any(|alias| address.eq_ignore_ascii_case(alias)))
+    })
+}
 
 pub struct Lobby {
+    /// Another server chosen on the connection screen, its address still to be typed.
+    other_server: bool,
     server: String,
     guest: String,
     password: String,
@@ -739,6 +773,7 @@ impl Lobby {
         let last = profiles.first();
         Ok(Self {
             server: last.map_or_else(|| BETA.into(), |profile| profile.server.clone()),
+            other_server: false,
             guest: last.map_or_else(String::new, |profile| profile.username.clone()),
             password: String::new(),
             profiles,
@@ -2321,15 +2356,39 @@ impl Lobby {
                     });
             }
             ui.label("Server");
-            let address = ui.add(
-                egui::TextEdit::singleline(&mut self.server)
-                    .background_color(theme::palette().input)
-                    .hint_text("Host and port")
-                    .desired_width(INPUT_WIDTH)
-                    .char_limit(256),
-            );
-            if address.changed() {
+            // The standard servers in one click, or any other by its address.
+            let chosen = standard_server(&self.server);
+            for (index, (name, address, about)) in STANDARD_SERVERS.iter().enumerate() {
+                if ui
+                    .radio(chosen == Some(index), *name)
+                    .on_hover_text(format!("{address}. {about}"))
+                    .clicked()
+                    && chosen != Some(index)
+                {
+                    self.server = (*address).to_owned();
+                    self.other_server = false;
+                    self.password.clear();
+                }
+            }
+            let other = chosen.is_none() || self.other_server;
+            if ui.radio(other, "Another server").clicked() && !other {
+                self.other_server = true;
+                self.server.clear();
                 self.password.clear();
+            }
+            if other {
+                let address = ui.add(
+                    egui::TextEdit::singleline(&mut self.server)
+                        .background_color(theme::palette().input)
+                        .hint_text("Host and port, such as xmage.example.org:17171")
+                        .desired_width(INPUT_WIDTH)
+                        .char_limit(256),
+                );
+                if address.changed() {
+                    self.password.clear();
+                }
+            } else if let Some((_, address, about)) = chosen.map(|index| STANDARD_SERVERS[index]) {
+                ui.weak(format!("{address} · {about}"));
             }
             ui.add_space(7.0);
             ui.label("Username");
@@ -4513,6 +4572,20 @@ fn rating_cell(ui: &mut egui::Ui, rating: i64) {
 #[cfg(test)]
 mod rating_tests {
     use super::*;
+
+    #[test]
+    fn the_standard_servers_are_known_by_their_addresses() {
+        assert_eq!(standard_server("beta.xmage.today:17171"), Some(0));
+        assert_eq!(standard_server(" BETA.xmage.today:17171 "), Some(0));
+        assert_eq!(standard_server("localhost:17171"), Some(1));
+        assert_eq!(standard_server("127.0.0.1:17171"), Some(1));
+        assert_eq!(
+            standard_server("127.0.0.1:27171"),
+            None,
+            "another port is another server"
+        );
+        assert_eq!(standard_server("xmage.example.org:17171"), None);
+    }
 
     #[test]
     fn ratings_get_a_tier() {

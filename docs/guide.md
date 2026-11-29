@@ -78,7 +78,7 @@ cargo build --release --locked
 
 Open **Lobby** and enter a username. Include a password to sign in on a server that requires an account. Leave the password empty to connect as a guest on servers that allow it. **Create account** and **Reset password** use the selected server's email service. The client remembers the server and username locally after a sign-in. It keeps the password in memory for the active session.
 
-On a fresh install, the server field starts at XMage Beta. Enter another compatible host and port or choose a saved entry under **Recent servers**. If the connection drops, the client reconnects by itself, as MTG Arena does: after 1, 3, 10, 30 and 60 seconds, with a countdown, and XMage restores the waiting room or match. **Reconnect now** tries at once, and **Disconnect** gives up. After five failed tries it waits for you. The server can expire disconnected sessions.
+Under **Server**, choose **XMage Beta** (`beta.xmage.today:17171`, the public server, where any guest name works), **This computer** (`localhost:17171`, a server you run yourself, as the XMage launcher starts one, with computer opponents), or **Another server** to type a host and port; these are the stock connect dialog's BETA and LOCAL buttons (its xmage.de, US and EU buttons are off in 1.4.63-V2, and those servers didn't answer on 2026-11-29). A fresh install starts on XMage Beta, and **Recent servers** lists the ones you used. If the connection drops, the client reconnects by itself, as MTG Arena does: after 1, 3, 10, 30 and 60 seconds, with a countdown, and XMage restores the waiting room or match. **Reconnect now** tries at once, and **Disconnect** gives up. After five failed tries it waits for you. The server can expire disconnected sessions.
 
 **Players** lists who is online with their ratings and flags, each rating with a tier as XMage Nexus shows them: Bronze below 1000 (new players start at 800), Silver from 1000, Gold from 1200, Platinum from 1400, Diamond from 1600 and Master from 1800; **Whisper** starts a whisper to them in the lobby chat (the server's `\w name text`), and **Ignore** or **Unignore** changes your ignore list. Whispers show as "Whisper from" and "Whisper to", as in the stock chat. The stock client's chat filter is on the Preferences screen's Game tab as **Chat filter**: off (the default, as in the stock client), marking other players' lines with swearing (small and grey, with "Profanity detected."), or hiding them behind "name: Profanity detected." with a stricter list. It is the stock filter word for word, its lists and its folding of a line (i and l read as 1, e as 3, 0 as o, repeated letters as one, punctuation dropped), and covers the lobby, table, tournament and game chats and whispers, not the game log or the server's notices. As in the stock client, whispering yourself "profanity 0", "profanity 1" or "profanity 2" sets it too.
 
@@ -239,7 +239,14 @@ Select **Preferences** in the header. Changes apply at once and are saved on thi
 
 XMage servers accept only clients of their exact version, and XMage releases every few weeks: 1.4.62-V1 on 2026-10-03, 1.4.63-V1 on 2026-10-31, and 1.4.63-V2 on 2026-11-17. Each release therefore needs a client update. The release the client speaks is `VERSION` in `src/client.rs`, recorded with the launcher's build name in `tools/xmage-release/known.json`. A test keeps the two in step.
 
-Once a day the **XMage release watch** workflow on ci0 compares them with the latest release on GitHub and with the build the XMage launcher installs from `xmage.today`, which public servers such as Beta follow. When either is newer, the run compares the client's protocol with that release, prints the differences, and fails, so its owner gets mail. The same check runs by hand:
+Once a day the **XMage release watch** workflow on ci0 (`.forgejo/workflows/xmage-release.yml`) compares them with the latest release on GitHub and with the build the XMage launcher installs from `xmage.today`, which public servers such as Beta follow. When either is newer, the client is updated and released with nobody's hands on it, as long as everything passes (the owner, 2026-11-29: "it should release if all tests and ci pass"):
+
+1. `tools/xmage-release/update.py` runs the drift check below; a protocol change stops the run, since it needs code changes.
+2. It sets the XMage version the client speaks and `known.json`, and rebuilds the data made from the release: `data/xmage-sets.tsv` (DumpXmageSets.java on its jars) and the stock picture tables (`extract.py` at the release's commit).
+3. When the client changed, it steps the client's version up (0.1.0-beta to 0.1.1-beta) and writes the README's version and release notes in `docs/releases/`.
+4. The run checks the result as every push is checked (format, lints, tests, a release build), commits it on `main` as the owner, tags it, and pushes both. The tag reaches GitHub through the mirror, where `build.yml` tests and packages it on Windows, macOS and Linux, publishes the release, and attaches the picture index (`index.yml`, below).
+
+Anything that fails stops the run before it pushes, and the owner gets mail: a protocol change, a launcher build ahead of the latest release (public servers may then run a version without a release), or a failing check. Those are a person's work, and the steps after the run below cover them. By hand, **Run workflow** takes `force` (update even when nothing new is out) and `branch` (push to that branch without a tag, a test run; tried on 2026-11-29 with a branch pretending to speak 1.4.63-V1: it came back as "Release 0.1.1-beta: XMage 1.4.63-V2" with every check passed). The watch alone:
 
 ```sh
 python3 tools/xmage-release/watch.py
@@ -252,6 +259,8 @@ Launcher build:   1.4.63-dev (2026-11-17 18-06)
 No new XMage release.
 ```
 
+The picture index (`tools/picture-links/build-index.py`) is built on GitHub by `index.yml`: XMage's card scanner on the release's jars (`ScanXmageCards.java`, the same 94,932 cards as a server's own database), its token list, a fresh catalogue from Scryfall made by the client, then the index. It is attached to each release with a `.sha256`, rebuilt weekly for the newest release as Scryfall adds pictures, and runs by hand. mtg.eddinn.net fetches it, and the data files, from the newest release every hour on its own (homelab-ansible's `mtg_index_sync` role on web1); checked on 2026-11-29, when the index built this way matched the one built by hand row for row (97,640 rows).
+
 The drift check lists every class the client writes whose serialization ID, stream flags, parent, or fields differ in a release, and every enum constant the client sends that the release lacks. It needs a JDK, version 8 or later, and downloads the release archive once, about 255 MB, into `~/.cache/xmage-rust/releases`. XMage is MIT-licensed.
 
 ```sh
@@ -263,13 +272,12 @@ python3 tools/xmage-release/drift.py --zip https://github.com/magefree/mage/rele
 No differences: 43 classes and 69 enum constants match the release.
 ```
 
-`--release-dir` takes an unpacked XMage install instead. When a release arrives:
+`--release-dir` takes an unpacked XMage install instead. When the watch stops on a protocol change:
 
 1. Run `drift.py` against the archive the watch run names.
-2. Set `VERSION` in `src/client.rs` to the new version, such as `1.4.64-V1`. The login handshake and the lobby text take the version from it.
-3. Update the class descriptors in `src/jwrite.rs` that the report names, and handle any new enum constants. Run `drift.py` again until it reports no differences.
-4. Record the new tag and launcher build in `tools/xmage-release/known.json` and update the version in this README.
-5. Run `cargo test --locked`, play a game against the new release's stock server and on Beta, then commit and push.
+2. Update the class descriptors in `src/jwrite.rs` that the report names, and handle any new enum constants. Run `drift.py` again until it reports no differences.
+3. Play a game against the new release's stock server, then commit and push.
+4. Run the release watch by hand: with the protocol matching, it makes the rest of the update and the release as above.
 
 ## Verify
 
