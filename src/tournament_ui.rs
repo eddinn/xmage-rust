@@ -99,7 +99,7 @@ impl TournamentScreen {
         if self.confirm_quit {
             let mut cancel = false;
             let dialog =
-                egui::Modal::new(egui::Id::new("withdraw-tournament")).show(ui.ctx(), |ui| {
+                crate::theme::modal(ui.ctx(), egui::Id::new("withdraw-tournament"), |ui| {
                     ui.heading("Withdraw from tournament?");
                     ui.label("XMage will remove you from the event and any current pairing.");
                     ui.horizontal(|ui| {

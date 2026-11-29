@@ -505,6 +505,68 @@ pub fn brand_mark(context: &egui::Context) -> egui::TextureHandle {
     )
 }
 
+/// A modal dialog with an X in its top-right corner. As far as its caller goes it closes
+/// (`should_close`) on the X, on a click beside it (on the dimmed backdrop), or on Escape.
+pub struct Dialog<R> {
+    pub inner: R,
+    closing: bool,
+}
+
+impl<R> Dialog<R> {
+    pub fn should_close(&self) -> bool {
+        self.closing
+    }
+}
+
+/// Shows a modal dialog with its X; see [`Dialog`].
+pub fn modal<R>(
+    context: &egui::Context,
+    id: egui::Id,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Dialog<R> {
+    let shown = egui::Modal::new(id).show(context, add_contents);
+    let x = close_x(context, id, shown.response.rect);
+    // Asked once: it takes Escape only when this dialog is the topmost.
+    let closing = shown.should_close() || x;
+    Dialog {
+        inner: shown.inner,
+        closing,
+    }
+}
+
+/// An X in the top-right corner of a dialog or window `frame`; true when clicked.
+pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool {
+    const SIZE: f32 = 22.0;
+    egui::Area::new(id.with("close-x"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(frame.right_top() + egui::vec2(-SIZE - 6.0, 6.0))
+        .show(context, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::click());
+            let hovered = response.hovered();
+            if hovered {
+                ui.painter()
+                    .rect_filled(rect, 5.0_f32, palette().border.gamma_multiply(0.8));
+            }
+            let colour = if hovered {
+                palette().text
+            } else {
+                palette().muted
+            };
+            let arm = rect.shrink(6.5);
+            let stroke = egui::Stroke::new(1.6_f32, colour);
+            ui.painter()
+                .line_segment([arm.left_top(), arm.right_bottom()], stroke);
+            ui.painter()
+                .line_segment([arm.right_top(), arm.left_bottom()], stroke);
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Close (Esc)")
+                .clicked()
+        })
+        .inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

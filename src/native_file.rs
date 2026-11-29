@@ -281,7 +281,7 @@ fn system_dialogs() -> bool {
 
 /// The typed stand-in. Returns the answer once there is one.
 fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathBuf>> {
-    let modal = egui::Modal::new(egui::Id::new("typed-file-path")).show(context, |ui| {
+    let modal = crate::theme::modal(context, egui::Id::new("typed-file-path"), |ui| {
         ui.set_width(495.0);
         ui.heading(&typed.request.title);
         ui.label(

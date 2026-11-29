@@ -348,51 +348,43 @@ impl MatchPanel {
         // A double-faced card shows both faces side by side, the one in play first.
         let other = card.other_face.as_deref();
         let other_texture = other.and_then(|face| images.texture(face));
-        let mut open = true;
-        // Inside the table, sized to fit it, so it never covers your dock and its answers.
+        // Sized to fit the table; a click beside it, its X or Escape closes it.
         let pictures = 1.0 + f32::from(u8::from(other_texture.is_some()));
         let picture = ((area.height() - 110.0) / board::CARD_ASPECT)
             .min((area.width() - 360.0) / pictures - 10.0)
             .clamp(150.0, 320.0);
-        egui::Window::new(RichText::new(&card.name).strong())
-            .id(egui::Id::new("card-inspector"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos(area.center())
-            .pivot(egui::Align2::CENTER_CENTER)
-            .constrain_to(area)
-            .show(context, |ui| {
-                ui.horizontal_top(|ui| {
-                    for texture in [&texture, &other_texture].into_iter().flatten() {
-                        ui.add(
-                            egui::Image::new((
-                                texture.id(),
-                                egui::vec2(picture, (picture * board::CARD_ASPECT).round()),
-                            ))
-                            .corner_radius(picture * board::CORNER_RADIUS),
+        let shown = crate::theme::modal(context, egui::Id::new("card-inspector"), |ui| {
+            ui.heading(&card.name);
+            ui.horizontal_top(|ui| {
+                for texture in [&texture, &other_texture].into_iter().flatten() {
+                    ui.add(
+                        egui::Image::new((
+                            texture.id(),
+                            egui::vec2(picture, (picture * board::CARD_ASPECT).round()),
+                        ))
+                        .corner_radius(picture * board::CORNER_RADIUS),
+                    );
+                }
+                ui.vertical(|ui| {
+                    ui.set_width(300.0);
+                    board::card_text(ui, card);
+                    if let Some(face) = other {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(if card.transformed {
+                                "Front face"
+                            } else {
+                                "Other face"
+                            })
+                            .small()
+                            .color(theme::MUTED),
                         );
+                        board::card_text(ui, face);
                     }
-                    ui.vertical(|ui| {
-                        ui.set_width(300.0);
-                        board::card_text(ui, card);
-                        if let Some(face) = other {
-                            ui.separator();
-                            ui.label(
-                                RichText::new(if card.transformed {
-                                    "Front face"
-                                } else {
-                                    "Other face"
-                                })
-                                .small()
-                                .color(theme::MUTED),
-                            );
-                            board::card_text(ui, face);
-                        }
-                    });
                 });
             });
-        if !open || context.input(|input| input.key_pressed(Key::Escape)) {
+        });
+        if shown.should_close() {
             self.inspected = None;
         }
     }
@@ -578,7 +570,7 @@ impl MatchPanel {
         action: &mut Option<MatchAction>,
     ) {
         if self.shortcuts_open {
-            let modal = egui::Modal::new(egui::Id::new("game-shortcuts")).show(context, |ui| {
+            let modal = crate::theme::modal(context, egui::Id::new("game-shortcuts"), |ui| {
                 ui.heading("Keyboard shortcuts");
                 ui.label(
                     RichText::new("Change them on the Preferences screen's Keys tab.")
@@ -623,7 +615,7 @@ impl MatchPanel {
             }
         }
         if let Some(settings) = &mut self.settings {
-            let response = egui::Modal::new(egui::Id::new("phase-stops")).show(context, |ui| {
+            let response = crate::theme::modal(context, egui::Id::new("phase-stops"), |ui| {
                 ui.heading("Phase stops and priority");
                 egui::ScrollArea::vertical()
                     .max_height(520.0)
@@ -642,7 +634,7 @@ impl MatchPanel {
         }
         if let Some(command) = self.confirmation {
             let response =
-                egui::Modal::new(egui::Id::new("confirm-game-action")).show(context, |ui| {
+                crate::theme::modal(context, egui::Id::new("confirm-game-action"), |ui| {
                     ui.heading(command.label());
                     let message = match command {
                         PlayerAction::Rollback(0) => {
@@ -669,7 +661,7 @@ impl MatchPanel {
                 self.confirmation = None;
             }
         } else if let Some(error) = &self.error {
-            let response = egui::Modal::new(egui::Id::new("game-error")).show(context, |ui| {
+            let response = crate::theme::modal(context, egui::Id::new("game-error"), |ui| {
                 ui.heading("XMage reported a game error");
                 ui.label(
                     "The server hit an error while running this game. \
@@ -695,7 +687,7 @@ impl MatchPanel {
                 self.error = None;
             }
         } else if let Some(message) = self.messages.front() {
-            let response = egui::Modal::new(egui::Id::new("game-message")).show(context, |ui| {
+            let response = crate::theme::modal(context, egui::Id::new("game-message"), |ui| {
                 ui.heading("Game message");
                 ui.label(message);
                 ui.button("OK").clicked()
@@ -712,7 +704,7 @@ impl MatchPanel {
                         .banner_since
                         .is_none_or(|since| now - since < BANNER_SECONDS + 1.0))
         }) {
-            let response = egui::Modal::new(egui::Id::new("game-result")).show(context, |ui| {
+            let response = crate::theme::modal(context, egui::Id::new("game-result"), |ui| {
                 let heading = RichText::new(if result.game_info.is_empty() {
                     "Game over"
                 } else {
@@ -828,30 +820,26 @@ impl MatchPanel {
         let Some(list) = &self.card_list else {
             return;
         };
-        let mut open = true;
-        egui::Window::new(&list.title)
-            .id(egui::Id::new("match-card-list"))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(320.0)
-            .show(context, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(440.0)
-                    .show(ui, |ui| {
-                        for section in &list.sections {
-                            ui.strong(format!("{} · {}", section.label, section.total()));
-                            if section.cards.is_empty() {
-                                ui.weak("No cards");
-                            }
-                            for card in &section.cards {
-                                ui.label(format!("{} × {}", card.copies, card.name))
-                                    .on_hover_text(format!("[{}:{}]", card.set, card.number));
-                            }
-                            ui.add_space(6.0);
+        let shown = crate::theme::modal(context, egui::Id::new("match-card-list"), |ui| {
+            ui.set_width(320.0);
+            ui.heading(&list.title);
+            egui::ScrollArea::vertical()
+                .max_height(440.0)
+                .show(ui, |ui| {
+                    for section in &list.sections {
+                        ui.strong(format!("{} · {}", section.label, section.total()));
+                        if section.cards.is_empty() {
+                            ui.weak("No cards");
                         }
-                    });
-            });
-        if !open {
+                        for card in &section.cards {
+                            ui.label(format!("{} × {}", card.copies, card.name))
+                                .on_hover_text(format!("[{}:{}]", card.set, card.number));
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+        });
+        if shown.should_close() {
             self.card_list = None;
         }
     }

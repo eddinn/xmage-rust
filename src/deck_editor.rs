@@ -1902,7 +1902,7 @@ impl Editor {
     ) {
         const WIDTH: f32 = 140.0;
         let mut close = false;
-        egui::Modal::new(egui::Id::new("deck-test-hand")).show(context, |ui| {
+        let shown = crate::theme::modal(context, egui::Id::new("deck-test-hand"), |ui| {
             ui.set_width((WIDTH + 8.0) * 7.0);
             ui.heading("Test hand");
             let status = if hand.to_bottom > 0 {
@@ -1918,7 +1918,11 @@ impl Editor {
                     hand.hand.len(),
                     hand.library.len(),
                     if hand.mulligans > 0 {
-                        format!(", after {} mulligan{}", hand.mulligans, if hand.mulligans == 1 { "" } else { "s" })
+                        format!(
+                            ", after {} mulligan{}",
+                            hand.mulligans,
+                            if hand.mulligans == 1 { "" } else { "s" }
+                        )
                     } else {
                         String::new()
                     }
@@ -1985,7 +1989,7 @@ impl Editor {
                 close = ui.button("Close").clicked();
             });
         });
-        if !close && !context.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if !close && !shown.should_close() {
             self.dialog = Some(Dialog::TestHand(Box::new(hand)));
         }
     }
@@ -2000,7 +2004,7 @@ impl Editor {
     ) {
         let mut generate = false;
         let mut use_popular = false;
-        let modal = egui::Modal::new(egui::Id::new("deck-generator")).show(context, |ui| {
+        let modal = crate::theme::modal(context, egui::Id::new("deck-generator"), |ui| {
             ui.set_width(if dialog.popular { 760.0 } else { 460.0 });
             ui.heading("Generate a deck");
             ui.horizontal(|ui| {
@@ -2270,7 +2274,7 @@ impl Editor {
     fn show_lands(&mut self, context: &egui::Context, store: &Store, mut lands: LandsDialog) {
         let main = self.deck.section(Zone::Main).total();
         let mut suggest = false;
-        let modal = egui::Modal::new(egui::Id::new("deck-lands-dialog")).show(context, |ui| {
+        let modal = crate::theme::modal(context, egui::Id::new("deck-lands-dialog"), |ui| {
             ui.set_width(420.0);
             ui.heading("Add basic lands");
             ui.weak(format!("The main deck has {main} cards."));
@@ -2393,7 +2397,7 @@ impl Editor {
     fn list_dialog(&mut self, context: &egui::Context, store: &Store, mut text: String) {
         let id = egui::Id::new("deck-list-text");
         let opening = context.memory(|memory| memory.data.get_temp::<bool>(id).is_none());
-        let modal = egui::Modal::new(egui::Id::new("deck-list-dialog")).show(context, |ui| {
+        let modal = crate::theme::modal(context, egui::Id::new("deck-list-dialog"), |ui| {
             ui.set_width(560.0);
             ui.heading("Import a deck list");
             ui.label(
@@ -2423,7 +2427,8 @@ impl Editor {
                 // The clipboard fills the box, as in the stock dialog.
                 field.request_focus();
                 if text.is_empty() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
             }
             if !text.trim().is_empty() {
@@ -2729,7 +2734,7 @@ impl Editor {
     }
 
     fn confirm_switch(&mut self, context: &egui::Context, store: &Store, action: Switch) {
-        let modal = egui::Modal::new(egui::Id::new("unsaved-deck-dialog")).show(context, |ui| {
+        let modal = crate::theme::modal(context, egui::Id::new("unsaved-deck-dialog"), |ui| {
             ui.heading("Save changes to this deck?");
             if let Some((message, true)) = &self.notice {
                 ui.colored_label(ui.visuals().error_fg_color, message);

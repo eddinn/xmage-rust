@@ -2463,7 +2463,7 @@ impl Lobby {
         let pending = self.account_job.is_some();
         let mut action = None;
         let mut close = false;
-        let response = egui::Modal::new(egui::Id::new("xmage-account")).show(context, |ui| {
+        let response = crate::theme::modal(context, egui::Id::new("xmage-account"), |ui| {
             ui.heading(if dialog.register {
                 "Create XMage account"
             } else {
@@ -2805,43 +2805,39 @@ impl Lobby {
 
         // Join from invite: a pasted link becomes the invite.
         if let Some(entry) = &mut self.invite_entry {
-            let mut open = true;
             let mut chosen = None;
-            egui::Window::new("Join from invite")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ui.ctx(), |ui| {
-                    ui.label("Paste the link a friend sent you:");
-                    let field = ui.add(
-                        egui::TextEdit::singleline(entry)
-                            .hint_text("xmage://join/…")
-                            .desired_width(420.0)
-                            .char_limit(512),
-                    );
-                    // Ready for Ctrl+V as it opens.
-                    if entry.is_empty() && ui.memory(|memory| memory.focused().is_none()) {
-                        field.request_focus();
-                    }
-                    let parsed = crate::invite::parse(entry);
-                    if !entry.trim().is_empty() && parsed.is_none() {
-                        ui.colored_label(theme::palette().warning, "That isn't an invite link.");
-                    }
-                    let enter =
-                        field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if ui
-                        .add_enabled(parsed.is_some(), theme::primary("Join"))
-                        .clicked()
-                        || (enter && parsed.is_some())
-                    {
-                        chosen = parsed;
-                    }
-                });
+            let shown = crate::theme::modal(ui.ctx(), egui::Id::new("join-from-invite"), |ui| {
+                ui.heading("Join from invite");
+                ui.label("Paste the link a friend sent you:");
+                let field = ui.add(
+                    egui::TextEdit::singleline(entry)
+                        .hint_text("xmage://join/…")
+                        .desired_width(420.0)
+                        .char_limit(512),
+                );
+                // Ready for Ctrl+V as it opens.
+                if entry.is_empty() && ui.memory(|memory| memory.focused().is_none()) {
+                    field.request_focus();
+                }
+                let parsed = crate::invite::parse(entry);
+                if !entry.trim().is_empty() && parsed.is_none() {
+                    ui.colored_label(theme::palette().warning, "That isn't an invite link.");
+                }
+                let enter =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if ui
+                    .add_enabled(parsed.is_some(), theme::primary("Join"))
+                    .clicked()
+                    || (enter && parsed.is_some())
+                {
+                    chosen = parsed;
+                }
+            });
             if let Some(invite) = chosen {
                 self.invite = Some(invite);
                 self.invite_missed = None;
                 self.invite_entry = None;
-            } else if !open {
+            } else if shown.should_close() {
                 self.invite_entry = None;
             }
         }
@@ -3154,7 +3150,7 @@ impl Lobby {
                 _ => self.games.iter().all(MatchPanel::watching),
             };
             let tournament = matches!(intent, LeaveMatch::CloseTournament);
-            let dialog = egui::Modal::new(egui::Id::new("leave-live-match")).show(context, |ui| {
+            let dialog = crate::theme::modal(context, egui::Id::new("leave-live-match"), |ui| {
                 ui.heading(if tournament {
                     "Withdraw and close?"
                 } else if watching {
@@ -3213,7 +3209,7 @@ impl Lobby {
             return;
         };
         let mut form_notice = self.form_notice.take();
-        let modal = egui::Modal::new(egui::Id::new("match-form")).show(context, |ui| {
+        let modal = crate::theme::modal(context, egui::Id::new("match-form"), |ui| {
             ui.set_width(510.0);
             let (ready, submit_label) = match &mut dialog {
                 Dialog::Create {

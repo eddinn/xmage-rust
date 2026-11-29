@@ -26,6 +26,24 @@ fix. Kept since 2026-11-28.
 - [ ] Double-faced cards.
 - [ ] The power/toughness triangles on a busy board.
 
+## Connecting and Preferences
+
+- [ ] The connect screen's server choice on Windows: XMage Beta, This computer (with a server started from the
+      XMage launcher), Another server. Seen on archvillain, 2026-11-29.
+- [ ] Preferences opens on Main (flag and avatar, then the look); card picture and catalogue settings under Cards
+      and folders. Seen on archvillain, 2026-11-29.
+- [ ] Every dialog closes with its X, a click beside it, or Escape, and a click beside it does nothing else (a click
+      beside the card inspector on Pass didn't pass). Seen on archvillain, 2026-11-29: Test hand, Lands, Join from
+      invite, the card inspector. Not yet seen: the others (match form, account, generator, import, unsaved deck,
+      leave match, folders, picture download, shortcuts, phase stops, confirmations, game result, card lists).
+
+## Releases
+
+- [ ] A real automatic update for a new XMage release: the release watch's push to main and tag, the mirror
+      carrying them, and the GitHub release (tried on 2026-11-29 on a test branch, without a tag).
+- [ ] The picture index attached at a release by build.yml, and mtg.eddinn.net taking it within the hour (0.1.1-beta,
+      2026-11-29, is the first).
+
 ## Decks
 
 - [x] Importing a deck from the clipboard. Seen by the owner.

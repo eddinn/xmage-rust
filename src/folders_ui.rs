@@ -153,7 +153,7 @@ pub fn show(
         }
     }
     if let Some((place, folder)) = state.asking.clone() {
-        let modal = egui::Modal::new(egui::Id::new("folder-move-or-use")).show(ui.ctx(), |ui| {
+        let modal = crate::theme::modal(ui.ctx(), egui::Id::new("folder-move-or-use"), |ui| {
             ui.heading(place.label());
             ui.label(format!(
                 "Move the {} files there, or use {} as it is?",
