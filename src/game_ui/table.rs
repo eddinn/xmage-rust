@@ -552,7 +552,6 @@ impl MatchPanel {
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
-        self.hand_edges(ui, view, player, seats_area, images);
         // The priority ring travels from the seat that had priority to the one that has it.
         if let Some((from, to, at)) = self.priority_move {
             let length = crate::effects::seconds_f32(PRIORITY_MOVE_SECONDS);
