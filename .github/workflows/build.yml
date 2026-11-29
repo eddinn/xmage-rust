@@ -65,7 +65,9 @@ jobs:
           lipo -create -output "$app/Contents/MacOS/xmage-rust" \
             target/aarch64-apple-darwin/dist/xmage-rust \
             target/x86_64-apple-darwin/dist/xmage-rust
-          sed "s/@VERSION@/$(cargo pkgid | sed 's/.*#//')/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          # macOS wants plain numbers here: 0.1.0 for 0.1.0-beta.
+          version="$(cargo pkgid | sed 's/.*[#@]//; s/-.*//')"
+          sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           ditto -c -k --keepParent "$app" xmage-rust-macos-universal.zip
       - name: Build and package for Linux
         if: matrix.package == 'linux'
@@ -102,3 +104,31 @@ jobs:
             xmage-rust-*.zip
             xmage-rust-*.tar.gz
           if-no-files-found: error
+
+  # A version tag publishes the three packages as a GitHub release, with the notes in
+  # docs/releases/<tag>.md; a tag with a suffix (v0.1.0-beta) is a pre-release.
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes="docs/releases/$TAG.md"
+          test -f "$notes"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir packages
+          find packages -type f
+          pre=()
+          case "$TAG" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "XMage Rust ${TAG#v}" \
+            --notes-file "$notes" --verify-tag "${pre[@]}" packages/*/*
+
