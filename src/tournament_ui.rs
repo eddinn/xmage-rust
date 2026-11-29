@@ -240,6 +240,35 @@ impl CardDetails {
         })
     }
 
+    /// The card's picture beside its text, as a card shows on hover everywhere else.
+    fn show_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        printing: &PrintingRef,
+        store: &Store,
+        images: &mut CardImages,
+    ) {
+        let name = self.get(printing, store).name.clone();
+        ui.horizontal_top(|ui| {
+            let width = 220.0;
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(width, width * board::CARD_ASPECT),
+                egui::Sense::hover(),
+            );
+            board::printing_picture(
+                ui,
+                rect,
+                &name,
+                (&printing.set, &printing.number, false),
+                images,
+            );
+            ui.vertical(|ui| {
+                ui.set_max_width(260.0);
+                self.show(ui, printing, store);
+            });
+        });
+    }
+
     fn show(&mut self, ui: &mut egui::Ui, printing: &PrintingRef, store: &Store) {
         let detail = self.get(printing, store);
         ui.strong(&detail.name);
@@ -248,11 +277,15 @@ impl CardDetails {
             if detail.faces.len() > 1 {
                 ui.strong(&face.name);
             }
-            ui.label(format!("{}  {}", face.type_line, face.mana_cost));
+            crate::mana::label(
+                ui,
+                &format!("{}  {}", face.type_line, face.mana_cost),
+                |text| egui::RichText::new(text),
+            );
             if !face.stats.is_empty() {
                 ui.weak(&face.stats);
             }
-            ui.label(&face.rules);
+            crate::mana::label(ui, &face.rules, |text| egui::RichText::new(text));
         }
         if detail.faces.is_empty() {
             ui.weak("Printing details are unavailable in the local catalogue.");
@@ -556,7 +589,7 @@ impl DraftScreen {
                                 for reason in &reasons {
                                     ui.colored_label(theme::palette().info, format!("• {reason}"));
                                 }
-                                details.show(ui, &card.printing, store);
+                                details.show_card(ui, &card.printing, store, images);
                             });
                         }
                     });
@@ -565,7 +598,7 @@ impl DraftScreen {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(picks_width);
-                self.picks_panel(ui, store, details);
+                self.picks_panel(ui, store, details, images);
             });
         });
         picked
@@ -574,7 +607,13 @@ impl DraftScreen {
     /// Your picks in pick order with their costs, the coloured symbols they ask for, and the
     /// stock draft's hiding: a right-click hides a pick, which then stays in the sideboard
     /// when the deck is built.
-    fn picks_panel(&mut self, ui: &mut egui::Ui, store: &Store, details: &mut CardDetails) {
+    fn picks_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        store: &Store,
+        details: &mut CardDetails,
+        images: &mut CardImages,
+    ) {
         let shown: Vec<&DraftCard> = self
             .picks
             .iter()
@@ -624,7 +663,7 @@ impl DraftScreen {
             .max_height(520.0)
             .show(ui, |ui| {
                 for card in &shown {
-                    let response = pick_row(ui, details, store, card, false);
+                    let response = pick_row(ui, details, store, images, card, false);
                     response.context_menu(|ui| {
                         if ui.button("Hide this card").clicked() {
                             toggle = Some(card.id);
@@ -644,7 +683,7 @@ impl DraftScreen {
                         .show(ui, |ui| {
                             ui.weak("Hidden picks stay in your sideboard when you build.");
                             for card in hidden {
-                                let response = pick_row(ui, details, store, card, true);
+                                let response = pick_row(ui, details, store, images, card, true);
                                 response.context_menu(|ui| {
                                     if ui.button("Show this card").clicked() {
                                         toggle = Some(card.id);
@@ -675,6 +714,7 @@ fn pick_row(
     ui: &mut egui::Ui,
     details: &mut CardDetails,
     store: &Store,
+    images: &mut CardImages,
     card: &DraftCard,
     hidden: bool,
 ) -> egui::Response {
@@ -701,7 +741,7 @@ fn pick_row(
             });
         })
         .response;
-    response.on_hover_ui(|ui| details.show(ui, &card.printing, store))
+    response.on_hover_ui(|ui| details.show_card(ui, &card.printing, store, images))
 }
 
 /// A pack card's first reason on a dark strip along its foot, with "+n" for the others.
@@ -965,6 +1005,7 @@ impl LimitedEditor {
                 editing,
                 store,
                 details,
+                images,
                 &mut moved,
                 &mut removed,
             );
@@ -1075,6 +1116,7 @@ impl LimitedEditor {
         editing: bool,
         store: &Store,
         details: &mut CardDetails,
+        images: &mut CardImages,
         moved: &mut Option<(Zone, usize)>,
         removed: &mut Option<usize>,
     ) {
@@ -1121,7 +1163,9 @@ impl LimitedEditor {
                             ui.push_id(index, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(format!("{} × {}", entry.quantity, entry.name))
-                                        .on_hover_ui(|ui| details.show(ui, &printing, store));
+                                        .on_hover_ui(|ui| {
+                                            details.show_card(ui, &printing, store, images);
+                                        });
                                     if ui
                                         .add_enabled(editing && can_move, egui::Button::new(action))
                                         .clicked()
@@ -1316,7 +1360,7 @@ pub(crate) fn picture_columns<T: Copy>(
                         if let Some((_, hint)) = choice {
                             ui.colored_label(theme::palette().accent, hint);
                         }
-                        details.show(ui, &printing, store);
+                        details.show_card(ui, &printing, store, images);
                     });
                     if response.clicked()
                         && let Some((choice, _)) = choice

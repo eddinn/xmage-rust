@@ -32,6 +32,12 @@ fix. Kept since 2026-11-28.
       and the hovered card grows and pops up out of the row. Seen on archvillain, 2026-11-29, with a replay whose
       hand was made 45 cards; not yet in a real game with a big hand, nor dragging a card while scrolled.
 
+## Draft and sideboarding
+
+- [ ] Hovering a card on the sideboard screen, a draft pack, the picks and the deck-building lists shows its
+      picture beside its text, as elsewhere. Seen on archvillain, 2026-11-29: the sideboard screen between games
+      of a best of three.
+
 ## Connecting and Preferences
 
 - [ ] The connect screen's server choice on Windows: XMage Beta, This computer (with a server started from the
