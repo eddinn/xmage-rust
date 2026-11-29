@@ -1422,24 +1422,45 @@ impl Editor {
                             let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
                             let mut hovered = None;
                             let mut rects = Vec::new();
-                            for (row, index) in indices.iter().enumerate() {
-                                let rect = egui::Rect::from_min_size(
+                            // Cards overlap, so the pointer can be over several: only the
+                            // topmost one under it (the last in the column there) shows its
+                            // picture and text and takes clicks.
+                            let row_rect = |row: usize| {
+                                egui::Rect::from_min_size(
                                     area.min + egui::vec2(0.0, STRIP * row as f32),
                                     egui::vec2(WIDTH, height),
-                                );
+                                )
+                            };
+                            let under =
+                                ui.input(|input| input.pointer.hover_pos()).and_then(|at| {
+                                    (0..indices.len())
+                                        .rev()
+                                        .find(|row| row_rect(*row).contains(at))
+                                });
+                            for (row, index) in indices.iter().enumerate() {
+                                let rect = row_rect(row);
+                                let topmost = Some(row) == under;
                                 let response = ui.interact(
                                     rect,
                                     ui.id().with(("deck-card", *index)),
-                                    egui::Sense::click(),
+                                    if topmost {
+                                        egui::Sense::click()
+                                    } else {
+                                        egui::Sense::hover()
+                                    },
                                 );
-                                if response.hovered() {
+                                if response.hovered() && topmost {
                                     hovered = Some(rects.len());
                                 }
                                 // Hover shows the card whole with its text; a click, left or
                                 // right, opens its menu.
-                                let response = response.on_hover_ui(|ui| {
-                                    entry_preview(ui, &entries[*index], store, images)
-                                });
+                                let response = if topmost {
+                                    response.on_hover_ui(|ui| {
+                                        entry_preview(ui, &entries[*index], store, images)
+                                    })
+                                } else {
+                                    response
+                                };
                                 card_menu(&response).show(|ui| {
                                     let entry = &entries[*index];
                                     ui.label(RichText::new(&entry.name).strong());

@@ -1333,6 +1333,18 @@ pub(crate) fn picture_columns<T: Copy>(
                 let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
                 let mut hovered = None;
                 let mut rects = Vec::new();
+                // Cards overlap, so the pointer can be over several: only the topmost one under
+                // it (the last in the column there) shows its picture and text.
+                let pointer = ui.input(|input| input.pointer.hover_pos());
+                let under = pointer.and_then(|at| {
+                    (0..indices.len()).rev().find(|row| {
+                        egui::Rect::from_min_size(
+                            area.min + egui::vec2(0.0, STRIP * *row as f32),
+                            egui::vec2(WIDTH, height),
+                        )
+                        .contains(at)
+                    })
+                });
                 for (row, index) in indices.iter().enumerate() {
                     let entry = &entries[*index];
                     let rect = egui::Rect::from_min_size(
@@ -1349,20 +1361,26 @@ pub(crate) fn picture_columns<T: Copy>(
                             egui::Sense::hover()
                         },
                     );
-                    if response.hovered() {
+                    let topmost = Some(row) == under;
+                    if response.hovered() && topmost {
                         hovered = Some(rects.len());
                     }
                     let printing = PrintingRef {
                         set: entry.set_code.clone(),
                         number: entry.number.clone(),
                     };
-                    let response = response.on_hover_ui(|ui| {
-                        if let Some((_, hint)) = choice {
-                            ui.colored_label(theme::palette().accent, hint);
-                        }
-                        details.show_card(ui, &printing, store, images);
-                    });
+                    let response = if topmost {
+                        response.on_hover_ui(|ui| {
+                            if let Some((_, hint)) = choice {
+                                ui.colored_label(theme::palette().accent, hint);
+                            }
+                            details.show_card(ui, &printing, store, images);
+                        })
+                    } else {
+                        response
+                    };
                     if response.clicked()
+                        && topmost
                         && let Some((choice, _)) = choice
                     {
                         chosen = Some((*index, choice));
