@@ -2703,29 +2703,33 @@ impl Lobby {
         if self.filters_open {
             ui.add_space(6.0);
             let mut changed = false;
-            egui::Grid::new("table-filters")
-                .num_columns(2)
-                .spacing([12.0, 6.0])
-                .show(ui, |ui| {
-                    for (group, toggles) in TABLE_FILTERS {
-                        ui.label(RichText::new(group).small().color(theme::palette().muted));
-                        ui.horizontal_wrapped(|ui| {
-                            for toggle in toggles {
-                                if ui
-                                    .selectable_label(
-                                        self.table_filter.is_on(toggle.key),
-                                        toggle.label,
-                                    )
-                                    .clicked()
-                                {
-                                    self.table_filter.toggle(toggle.key);
-                                    changed = true;
-                                }
+            // Each group a row of its own: its name in a fixed column, its toggles wrapping beside
+            // it, and a wrapped row pushes the next one down (a grid didn't make room for it).
+            const NAME_WIDTH: f32 = 64.0;
+            for (group, toggles) in TABLE_FILTERS {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(NAME_WIDTH, 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(NAME_WIDTH);
+                            ui.label(RichText::new(group).small().color(theme::palette().muted));
+                        },
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for toggle in toggles {
+                            if ui
+                                .selectable_label(self.table_filter.is_on(toggle.key), toggle.label)
+                                .clicked()
+                            {
+                                self.table_filter.toggle(toggle.key);
+                                changed = true;
                             }
-                        });
-                        ui.end_row();
-                    }
+                        }
+                    });
                 });
+                ui.add_space(2.0);
+            }
             if !self.table_filter.is_default() && ui.button("Show every table").clicked() {
                 self.table_filter = TableFilter::default();
                 changed = true;
