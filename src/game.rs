@@ -618,6 +618,9 @@ pub struct GameCard {
     /// A permanent that came onto the battlefield this turn, as the client saw it (XMage
     /// sends no such mark); set by the match view, not decoded.
     pub entered: bool,
+    /// A commander on the battlefield: a permanent named as one of its controller's commanders
+    /// in their command zone earlier in the game; set by the match view, not decoded.
+    pub commander: bool,
     pub stats: String,
     pub attached_to: Option<Uuid>,
     pub damage: i64,
@@ -646,6 +649,13 @@ impl GameCard {
 
     pub fn is_creature(&self) -> bool {
         self.types.split_whitespace().any(|kind| kind == "CREATURE")
+    }
+
+    /// A planeswalker or battle: a permanent players attack besides creatures.
+    pub fn is_attackable(&self) -> bool {
+        self.types
+            .split_whitespace()
+            .any(|kind| kind == "PLANESWALKER" || kind == "BATTLE")
     }
 }
 
@@ -1158,6 +1168,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         tapped: field_bool(card, "tapped"),
         summoning_sickness: field_bool(card, "summoningSickness"),
         entered: false,
+        commander: false,
         stats,
         attached_to: field_uuid(card, "attachedTo"),
         damage: field_number(card, "damage"),

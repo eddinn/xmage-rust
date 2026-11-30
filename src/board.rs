@@ -85,6 +85,8 @@ pub struct Look {
     /// the battlefield never scrolls; a hand card only while it glides or pops, as the hand
     /// scrolls and hides what is out of view.
     pub table: bool,
+    /// Drawn faintly: a hand card being dragged, in the place it would drop into.
+    pub ghost: bool,
 }
 
 /// How much a popped hand card grows, and how far it rises, as parts of its size.
@@ -351,7 +353,7 @@ impl CardDraw<'_> {
             let pose = Pose::new(rect, tapped, turn).translate(vec2(0.0, -6.0 * lift));
             let mut painter = ui.painter().clone();
             painter.set_clip_rect(clip);
-            painter.multiply_opacity(placed.opacity);
+            painter.multiply_opacity(placed.opacity * if look.ghost { 0.3 } else { 1.0 });
             let time = context.input(|input| input.time);
             paint_card(&painter, &pose, card, look, texture.as_ref(), lift, time);
         }
@@ -543,6 +545,39 @@ pub fn flow_rects(width: f32, sizes: &[Vec2], gap: Vec2) -> (Vec<Rect>, f32) {
         top + line_height
     };
     (rects, height)
+}
+
+/// [`flow_rects`] with the items marked `right` (a run at the end) moved to the right edge of
+/// each line they share, so one row keeps two groups apart: the others from the left, these
+/// from the right. The lines and the height are those of `flow_rects`.
+pub fn split_flow_rects(width: f32, sizes: &[Vec2], right: &[bool], gap: Vec2) -> (Vec<Rect>, f32) {
+    let (mut rects, height) = flow_rects(width, sizes, gap);
+    let mut start = 0;
+    while start < rects.len() {
+        // A line runs to the next item that starts at the left edge again.
+        let end = (start + 1..rects.len())
+            .find(|index| rects[*index].min.x <= 0.0)
+            .unwrap_or(rects.len());
+        if let Some(first) = (start..end).find(|index| right.get(*index) == Some(&true)) {
+            let shift = (width - rects[end - 1].max.x).max(0.0);
+            for rect in &mut rects[first..end] {
+                *rect = rect.translate(Vec2::new(shift, 0.0));
+            }
+        }
+        start = end;
+    }
+    (rects, height)
+}
+
+/// Allocates the space [`split_flow_rects`] needs and returns screen rectangles.
+pub fn split_flow(ui: &mut egui::Ui, sizes: &[Vec2], right: &[bool], gap: Vec2) -> Vec<Rect> {
+    let width = ui.available_width().max(1.0);
+    let (rects, height) = split_flow_rects(width, sizes, right, gap);
+    let (_, area) = ui.allocate_space(Vec2::new(width, height));
+    rects
+        .into_iter()
+        .map(|rect| rect.translate(area.min.to_vec2()))
+        .collect()
 }
 
 /// Allocates the space `flow_rects` needs in the current layout and returns screen rectangles.
@@ -1511,10 +1546,14 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
 pub struct Slot<'a> {
     pub pile: Vec<&'a GameCard>,
     pub attachments: Vec<&'a GameCard>,
+    /// Laid out from the row's right edge: commanders, planeswalkers, battles, artifacts and
+    /// enchantments, apart from the creatures on the left.
+    pub right: bool,
 }
 
-/// Arranges a seat's permanents as XMage does: creatures (with other non-land permanents to
-/// their right) and lands, with lands at the edge nearest the player. Seats drawn above the
+/// Arranges a seat's permanents in two rows, with lands at the edge nearest the player. The other
+/// row holds the creatures on the left, and on the right commanders, planeswalkers and battles,
+/// then artifacts, enchantments and the rest at the far right (the owner's layout, 2026-11-30). Seats drawn above the
 /// local player are mirrored. `role` tells piles apart by their part in combat.
 pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> Vec<Vec<Slot<'a>>> {
     let by_id: HashMap<Uuid, &GameCard> = seat
@@ -1543,13 +1582,16 @@ pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> V
         }
     }
     let tucked: HashSet<Uuid> = attached.values().flatten().map(|card| card.id).collect();
-    let (mut creatures, mut lands, mut others) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut creatures, mut lands, mut leaders, mut others) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for card in seat
         .battlefield
         .iter()
         .filter(|card| !tucked.contains(&card.id))
     {
-        let row = if card.is_creature() {
+        let row = if card.commander || card.is_attackable() {
+            &mut leaders
+        } else if card.is_creature() {
             &mut creatures
         } else if card.is_land() {
             &mut lands
@@ -1563,6 +1605,10 @@ pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> V
             &role,
         );
     }
+    for slot in leaders.iter_mut().chain(others.iter_mut()) {
+        slot.right = true;
+    }
+    creatures.extend(leaders);
     creatures.extend(others);
     let rows = if top {
         [lands, creatures]
@@ -1600,6 +1646,7 @@ fn place<'a>(
     row.push(Slot {
         pile: vec![card],
         attachments,
+        right: false,
     });
 }
 
@@ -2039,6 +2086,66 @@ mod tests {
     }
 
     #[test]
+    fn creatures_go_left_and_walkers_then_artifacts_right() {
+        let mut commander = card(4, "Atraxa", "CREATURE");
+        commander.commander = true;
+        let seat = GamePlayer {
+            battlefield: vec![
+                card(1, "Signet", "ARTIFACT"),
+                card(2, "Bear", "CREATURE"),
+                card(3, "Jace", "PLANESWALKER"),
+                commander,
+                card(5, "Anthem", "ENCHANTMENT"),
+                card(6, "Elf", "CREATURE"),
+                card(7, "Forest", "LAND"),
+            ],
+            ..GamePlayer::default()
+        };
+        let row: Vec<(&str, bool)> = rows(&seat, false, |_| 0)[0]
+            .iter()
+            .map(|slot| (slot.pile[0].name.as_str(), slot.right))
+            .collect();
+        assert_eq!(
+            row,
+            [
+                ("Bear", false),
+                ("Elf", false),
+                ("Jace", true),
+                ("Atraxa", true),
+                ("Signet", true),
+                ("Anthem", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_right_group_keeps_to_the_right_edge_of_its_lines() {
+        let size = Vec2::new(100.0, 140.0);
+        // Two creatures and an artifact on one line of 500: the artifact ends at the edge.
+        let (rects, height) = split_flow_rects(
+            500.0,
+            &[size; 3],
+            &[false, false, true],
+            Vec2::new(10.0, 10.0),
+        );
+        assert_eq!(rects[0].min.x, 0.0);
+        assert_eq!(rects[1].min.x, 110.0);
+        assert_eq!(rects[2].max.x, 500.0);
+        assert_eq!(height, 140.0);
+        // Too many for a line: lines break as before, and the right group's part of each line
+        // moves right.
+        let (rects, height) = split_flow_rects(
+            350.0,
+            &[size; 5],
+            &[false, false, false, true, true],
+            Vec2::new(10.0, 10.0),
+        );
+        assert_eq!(height, 290.0);
+        assert_eq!(rects[2].min.x, 220.0, "creatures stay at the left");
+        assert_eq!((rects[3].min.x, rects[4].max.x), (0.0 + 140.0, 350.0));
+    }
+
+    #[test]
     fn rows_mirror_for_opponents_pile_twins_and_tuck_attachments() {
         let bear = |id| card(id, "Bear", "CREATURE");
         let mut aura = card(5, "Aura", "ENCHANTMENT");
@@ -2090,6 +2197,10 @@ mod tests {
             ]
         );
         assert_eq!(bottom[0][2].pile[0].id, Uuid::from_u64_pair(0, 4));
+        assert!(
+            !bottom[0][3].right && bottom[0][4].right,
+            "the Relic goes right"
+        );
         let top = rows(&seat, true, |_| 0);
         assert_eq!(top[0][0].pile[0].name, "Forest");
         // Attackers never share a pile with creatures that stay home.
@@ -2130,6 +2241,7 @@ mod tests {
         let pile = Slot {
             pile: vec![&one, &two],
             attachments: Vec::new(),
+            right: false,
         };
         let (size, rects) = slot_rects(&pile, 100.0);
         assert!((rects[1].min - Pos2::new(7.0, 13.9)).length() < 0.01);
@@ -2137,6 +2249,7 @@ mod tests {
         let host = Slot {
             pile: vec![&one],
             attachments: vec![&two],
+            right: false,
         };
         let (size, rects) = slot_rects(&host, 100.0);
         assert!(

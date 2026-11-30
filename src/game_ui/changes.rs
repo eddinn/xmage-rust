@@ -260,6 +260,56 @@ pub(super) fn number_changes(before: &CardNumbers, after: &CardNumbers) -> Vec<(
     changes
 }
 
+/// Whether an object in a command zone is a commander, a card, rather than an emblem, a dungeon,
+/// a plane or the like.
+pub(super) fn is_commander(object: &GameCard) -> bool {
+    object.types.split_whitespace().any(|kind| {
+        matches!(
+            kind,
+            "CREATURE" | "PLANESWALKER" | "INSTANT" | "SORCERY" | "ARTIFACT"
+        )
+    }) && !object.type_line.to_lowercase().contains("emblem")
+}
+
+/// The view with each player's commanders on the battlefield marked, for the battlefield's
+/// layout. XMage's permanents carry no such mark, so `known` keeps the names each player's
+/// command zone has shown as commanders this game, as a commander leaves it when cast; a
+/// permanent of that player's with one of those names, not a token, is their commander.
+pub(super) fn mark_commanders(
+    view: &Arc<GameView>,
+    known: &mut HashMap<Uuid, HashSet<String>>,
+) -> Arc<GameView> {
+    for seat in &view.players {
+        for object in seat.command.iter().filter(|object| is_commander(object)) {
+            known
+                .entry(seat.id)
+                .or_default()
+                .insert(object.name.clone());
+        }
+    }
+    let commander = |seat: Uuid, card: &GameCard| {
+        !card.token
+            && known
+                .get(&seat)
+                .is_some_and(|names| names.contains(&card.name))
+    };
+    if !view
+        .players
+        .iter()
+        .any(|seat| seat.battlefield.iter().any(|card| commander(seat.id, card)))
+    {
+        return Arc::clone(view);
+    }
+    let mut marked = (**view).clone();
+    for seat in &mut marked.players {
+        let id = seat.id;
+        for card in &mut seat.battlefield {
+            card.commander = commander(id, card);
+        }
+    }
+    Arc::new(marked)
+}
+
 /// The view with the permanents that came onto the battlefield this turn marked, from the
 /// battlefield of the view before: a permanent that wasn't there before entered in this view's
 /// turn. One that changes sides keeps its object and isn't new; one that leaves and comes back
@@ -491,14 +541,7 @@ pub(super) fn mechanics(view: &GameView) -> Vec<Mechanic> {
             );
         }
         for object in &seat.command {
-            let kind = object.type_line.to_lowercase();
-            let commander = object.types.split_whitespace().any(|kind| {
-                matches!(
-                    kind,
-                    "CREATURE" | "PLANESWALKER" | "INSTANT" | "SORCERY" | "ARTIFACT"
-                )
-            }) && !kind.contains("emblem");
-            if commander || object.name.is_empty() {
+            if is_commander(object) || object.name.is_empty() {
                 continue;
             }
             let first = object.rules.lines().next().unwrap_or_default();

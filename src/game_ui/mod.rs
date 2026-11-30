@@ -188,6 +188,9 @@ pub struct MatchPanel {
     /// mark on those that entered this turn.
     on_battlefield: Option<HashSet<Uuid>>,
     entered: HashMap<Uuid, i64>,
+    /// The names each player's command zone has shown as commanders this game, to mark their
+    /// commanders on the battlefield.
+    commander_names: HashMap<Uuid, HashSet<String>>,
     /// When each permanent landed on the battlefield, for a short burst of light.
     landed: HashMap<Uuid, std::time::Instant>,
     /// The question shown in the middle of the table, and when it came.
@@ -420,6 +423,7 @@ impl MatchPanel {
             recap: None,
             on_battlefield: None,
             entered: HashMap::new(),
+            commander_names: HashMap::new(),
             landed: HashMap::new(),
             instruction_since: None,
             card_numbers: HashMap::new(),
@@ -553,6 +557,7 @@ impl MatchPanel {
         if newest {
             let before = self.on_battlefield.clone();
             event.view = mark_entered(&event.view, &mut self.on_battlefield, &mut self.entered);
+            event.view = mark_commanders(&event.view, &mut self.commander_names);
             if let (Some(before), Some(now)) = (&before, &self.on_battlefield) {
                 let at = std::time::Instant::now();
                 for id in now.difference(before) {

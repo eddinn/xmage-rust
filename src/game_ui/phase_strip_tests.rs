@@ -785,3 +785,65 @@ fn a_creature_dead_of_damage_stays_a_moment_before_it_flies() {
     // goes at once.
     assert_eq!(found, [(20, true, true), (21, false, false)]);
 }
+
+#[test]
+fn commanders_are_known_on_the_battlefield_by_their_command_zone_names() {
+    let me = Uuid::from_u128(1);
+    let card = |id: u128, name: &str, types: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        types: types.into(),
+        ..GameCard::default()
+    };
+    let mut known = HashMap::new();
+    // Turn 1: Atraxa waits in the command zone beside an emblem.
+    let first = Arc::new(GameView {
+        players: vec![GamePlayer {
+            id: me,
+            command: vec![
+                card(10, "Atraxa, Praetors' Voice", "CREATURE"),
+                card(11, "Emblem Jace", ""),
+            ],
+            battlefield: vec![card(20, "Forest", "LAND")],
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    });
+    assert!(!mark_commanders(&first, &mut known).players[0].battlefield[0].commander);
+    // Cast: it left the command zone, and is known on the battlefield; a token copy isn't.
+    let mut copy = card(31, "Atraxa, Praetors' Voice", "CREATURE");
+    copy.token = true;
+    let later = Arc::new(GameView {
+        players: vec![GamePlayer {
+            id: me,
+            battlefield: vec![card(30, "Atraxa, Praetors' Voice", "CREATURE"), copy],
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    });
+    let marked = mark_commanders(&later, &mut known);
+    let flags: Vec<bool> = marked.players[0]
+        .battlefield
+        .iter()
+        .map(|card| card.commander)
+        .collect();
+    assert_eq!(flags, [true, false]);
+}
+
+#[test]
+fn a_card_dragged_along_the_hand_opens_its_place() {
+    let layout = HandLayout {
+        width: 100.0,
+        step: 60.0,
+        content: 340.0,
+    };
+    // Centres at 50, 110, 170, 230, 290.
+    assert_eq!(hand_spot(0.0, layout, 5), 0);
+    assert_eq!(hand_spot(175.0, layout, 5), 2);
+    assert_eq!(hand_spot(900.0, layout, 5), 4);
+    assert_eq!(hand_places(5, None), [0, 1, 2, 3, 4]);
+    // The first card held over the fourth place: the three after it shift left to open it.
+    assert_eq!(hand_places(5, Some((0, 3))), [3, 0, 1, 2, 4]);
+    // The last card held over the second place: those from there shift right.
+    assert_eq!(hand_places(5, Some((4, 1))), [0, 2, 3, 4, 1]);
+}

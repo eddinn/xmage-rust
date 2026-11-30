@@ -395,6 +395,7 @@ impl BoardInteraction<'_> {
             landed: self.landed.get(&card.id).copied().filter(|_| battlefield),
             pop: 0.0,
             table: false,
+            ghost: false,
         }
     }
 
@@ -479,15 +480,30 @@ impl BoardInteraction<'_> {
         }
         scroll = scroll.clamp(0.0, most);
         ui.data_mut(|data| data.insert_temp(memory, scroll));
+        // A card dragged along the hand: the others slide apart to open the place it would drop
+        // into, and it waits there faintly while it follows the pointer (the owner, 2026-11-30).
+        let held_memory = ui.id().with("hand-held");
+        let held: Option<Uuid> = if ui.ctx().dragged_id().is_some() {
+            ui.data(|data| data.get_temp(held_memory))
+        } else {
+            None
+        };
+        let from = held.and_then(|id| shown.iter().position(|card| card.id == id));
+        let base = area.left() + HAND_INSET - scroll;
+        let spot = match (from, pointer) {
+            (Some(from), Some(at)) if area.expand(12.0).contains(at) => {
+                Some((from, hand_spot(at.x - base, layout, shown.len())))
+            }
+            _ => None,
+        };
+        let places = hand_places(shown.len(), spot);
         // The layout leaves 10 points of height beside the card: half below it, half above.
         let bottom = area.bottom() - 5.0 - if most > 0.0 { HAND_BAR + 2.0 } else { 0.0 };
-        let rects: Vec<egui::Rect> = (0..shown.len())
-            .map(|index| {
+        let rects: Vec<egui::Rect> = places
+            .iter()
+            .map(|place| {
                 egui::Rect::from_min_size(
-                    egui::pos2(
-                        area.left() + HAND_INSET + layout.step * index as f32 - scroll,
-                        bottom - size.y,
-                    ),
+                    egui::pos2(base + layout.step * *place as f32, bottom - size.y),
                     size,
                 )
             })
@@ -510,7 +526,9 @@ impl BoardInteraction<'_> {
                     .filter(|at| area.contains(*at))
                     .and_then(|at| rects.iter().rposition(|rect| rect.contains(at)))
             })
-            .filter(|_| !dragging || kept.is_some());
+            .filter(|_| !dragging || kept.is_some())
+            // A card moved along the hand doesn't pop; it shows where it would drop.
+            .filter(|_| from.is_none());
         match raised {
             Some(index) => ui.data_mut(|data| {
                 data.insert_temp(
@@ -534,7 +552,11 @@ impl BoardInteraction<'_> {
                 )),
         );
         above.set_clip_rect(ui.ctx().content_rect());
-        let draw_order = (0..shown.len())
+        // From left to right as the cards lie, so each overlaps the one before it.
+        let mut by_place: Vec<usize> = (0..shown.len()).collect();
+        by_place.sort_by_key(|index| places[*index]);
+        let draw_order = by_place
+            .into_iter()
             .filter(|index| Some(*index) != raised)
             .chain(raised);
         let mut dropped = None;
@@ -545,6 +567,7 @@ impl BoardInteraction<'_> {
             }
             let mut look = self.look(card, false);
             look.table = true;
+            look.ghost = from == Some(index);
             let pop = ui.ctx().animate_bool_with_time(
                 ui.id().with(("hand-pop", card.id)),
                 Some(index) == raised,
@@ -568,15 +591,27 @@ impl BoardInteraction<'_> {
             if chosen {
                 *self.answer = Some(Answer::Choose(card.id));
             }
+            if response.drag_started() {
+                ui.data_mut(|data| data.insert_temp(held_memory, card.id));
+            }
             if response.dragged()
                 && let Some(pointer) = pointer
             {
                 let lifted = egui::Rect::from_center_size(pointer, rects[index].size() * 1.06);
-                self.draw.floating(ui.ctx(), card, lifted, look);
+                self.draw.floating(
+                    ui.ctx(),
+                    card,
+                    lifted,
+                    Look {
+                        ghost: false,
+                        ..look
+                    },
+                );
             }
             if response.drag_stopped()
                 && let Some(pointer) = pointer
             {
+                ui.data_mut(|data| data.remove::<Uuid>(held_memory));
                 dropped = Some((index, pointer, look.selectable));
             }
         }
@@ -587,15 +622,10 @@ impl BoardInteraction<'_> {
                     *self.answer = Some(Answer::Choose(shown[index].id));
                 }
             } else if area.expand(12.0).contains(pointer) {
-                let target = rects
-                    .iter()
-                    .enumerate()
-                    .min_by(|(_, a), (_, b)| {
-                        (a.center().x - pointer.x)
-                            .abs()
-                            .total_cmp(&(b.center().x - pointer.x).abs())
-                    })
-                    .map_or(index, |(target, _)| target);
+                // It glides from under the pointer into the place opened for it.
+                let target = hand_spot(pointer.x - base, layout, shown.len());
+                let lifted = egui::Rect::from_center_size(pointer, size * 1.06);
+                self.draw.motion.seed(shown[index].id, lifted);
                 let moved = order.remove(index);
                 order.insert(target.min(order.len()), moved);
             }
@@ -1065,7 +1095,8 @@ impl BoardInteraction<'_> {
                 .iter()
                 .map(|slot| board::slot_rects(slot, width).0)
                 .collect();
-            let areas = board::flow(ui, &sizes, egui::vec2(10.0, 10.0));
+            let right: Vec<bool> = row.iter().map(|slot| slot.right).collect();
+            let areas = board::split_flow(ui, &sizes, &right, egui::vec2(10.0, 10.0));
             ui.add_space(4.0);
             for (slot, area) in row.iter().zip(areas) {
                 let looks: Vec<_> = slot
@@ -1182,6 +1213,31 @@ pub(super) const HAND_STRIP: f32 = 0.45;
 
 /// The height of the scroll bar under a hand too long to show at once.
 const HAND_BAR: f32 = 8.0;
+
+/// The place in a hand of `count` cards nearest `x` points from the first card's left edge.
+pub(super) fn hand_spot(x: f32, layout: HandLayout, count: usize) -> usize {
+    if count <= 1 || layout.step <= 0.0 {
+        return 0;
+    }
+    ((x - layout.width / 2.0) / layout.step)
+        .round()
+        .clamp(0.0, (count - 1) as f32) as usize
+}
+
+/// The place of each card in a hand of `count`, with the card at the first of `moving` moved to
+/// the second and the cards between shifted over to make room.
+pub(super) fn hand_places(count: usize, moving: Option<(usize, usize)>) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    if let Some((from, to)) = moving.filter(|(from, _)| *from < count) {
+        let card = order.remove(from);
+        order.insert(to.min(count - 1), card);
+    }
+    let mut places = vec![0; count];
+    for (place, card) in order.into_iter().enumerate() {
+        places[card] = place;
+    }
+    places
+}
 
 /// The room left at each side of the hand: as far as a card's outer glow reaches (a legal
 /// choice's soft ring, 9 points past the card).
