@@ -1,6 +1,6 @@
 [package]
 name = "xmage-rust"
-version = "0.1.5-beta"
+version = "0.1.6-beta"
 edition = "2024"
 # rfd, the file dialogs, needs Rust 1.92.
 rust-version = "1.92"
