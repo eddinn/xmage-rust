@@ -79,6 +79,12 @@ pub struct Look {
     /// How far a card in your hand pops out under the pointer, 0 to 1: it grows and rises
     /// from its bottom edge.
     pub pop: f32,
+    /// On the table: a permanent, or a card in your hand. Such a card is drawn past the edge of
+    /// the area it sits in (its seat, the hand), so its glow, a lift under the pointer, the ring
+    /// where it lands and a glide from elsewhere aren't cut off there. A permanent always is, as
+    /// the battlefield never scrolls; a hand card only while it glides or pops, as the hand
+    /// scrolls and hides what is out of view.
+    pub table: bool,
 }
 
 /// How much a popped hand card grows, and how far it rises, as parts of its size.
@@ -266,7 +272,13 @@ impl CardDraw<'_> {
         );
         paint_card(
             &painter,
-            &Pose::new(rect, false, 0.0),
+            // A tapped permanent flies as it lay, sideways, rather than stretched upright into
+            // its landscape footprint.
+            &if card.tapped && rect.width() > rect.height() {
+                Pose::new(rect, true, 1.0)
+            } else {
+                Pose::new(rect, false, 0.0)
+            },
             card,
             look,
             texture.as_ref(),
@@ -286,6 +298,14 @@ impl CardDraw<'_> {
         let placed = self.motion.place(card.id, target);
         let rect = popped(placed.rect, look.pop);
         let tapped = look.battlefield && card.tapped;
+        let gliding = (placed.rect.min - target.min).length() > 0.5
+            || (placed.rect.max - target.max).length() > 0.5;
+        let free = look.table && (look.battlefield || gliding || look.pop > 0.0);
+        let clip = if free {
+            ui.ctx().content_rect()
+        } else {
+            ui.clip_rect()
+        };
         // Every card takes clicks: a left click chooses a legal choice, and a right-click opens
         // the inspector.
         let id = ui.id().with(("card", card.id));
@@ -293,7 +313,7 @@ impl CardDraw<'_> {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, look.selectable, &card.name)
         });
-        let visible = ui.is_rect_visible(rect);
+        let visible = ui.is_visible() && clip.intersects(rect.expand(12.0));
         let texture = if visible {
             self.positions.cards.insert(card.id, rect);
             self.images.texture(card)
@@ -330,6 +350,7 @@ impl CardDraw<'_> {
             };
             let pose = Pose::new(rect, tapped, turn).translate(vec2(0.0, -6.0 * lift));
             let mut painter = ui.painter().clone();
+            painter.set_clip_rect(clip);
             painter.multiply_opacity(placed.opacity);
             let time = context.input(|input| input.time);
             paint_card(&painter, &pose, card, look, texture.as_ref(), lift, time);

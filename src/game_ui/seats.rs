@@ -394,6 +394,7 @@ impl BoardInteraction<'_> {
             fresh: battlefield && self.fresh.contains(&card.id),
             landed: self.landed.get(&card.id).copied().filter(|_| battlefield),
             pop: 0.0,
+            table: false,
         }
     }
 
@@ -543,6 +544,7 @@ impl BoardInteraction<'_> {
                 continue;
             }
             let mut look = self.look(card, false);
+            look.table = true;
             let pop = ui.ctx().animate_bool_with_time(
                 ui.id().with(("hand-pop", card.id)),
                 Some(index) == raised,
@@ -553,7 +555,9 @@ impl BoardInteraction<'_> {
             } else {
                 f32::from(u8::from(Some(index) == raised))
             };
-            let target = if Some(index) == raised {
+            // A card settling back stays on the layer above until it is down, so its top isn't
+            // cut off by the hand's edge as it shrinks.
+            let target = if Some(index) == raised || look.pop > 0.0 {
                 &mut above
             } else {
                 &mut row
@@ -1070,7 +1074,13 @@ impl BoardInteraction<'_> {
                     .chain(&slot.pile)
                     // Attackers keep their place in the row (the operator, 2026-11-29: no step
                     // forward and no lunge at combat damage); their frame and arrows mark them.
-                    .map(|card| (card.id, self.look(card, true)))
+                    .map(|card| {
+                        let look = Look {
+                            table: true,
+                            ..self.look(card, true)
+                        };
+                        (card.id, look)
+                    })
                     .collect();
                 let look = |card: &GameCard| {
                     looks
