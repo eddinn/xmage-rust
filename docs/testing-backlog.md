@@ -25,6 +25,10 @@ fix. Kept since 2026-11-28.
 - [ ] Commander damage.
 - [ ] Double-faced cards.
 - [ ] The power/toughness triangles on a busy board.
+- [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
+      printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in a game against the
+      computer: Shock on my own Wall of Stone read 0/6 in red with "2 damage marked" in its text, and 0/8 again
+      in the computer's next turn.
 
 ## Your hand
 

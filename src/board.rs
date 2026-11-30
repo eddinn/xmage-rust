@@ -637,7 +637,10 @@ fn paint_card(
             font,
         );
     }
-    if card.damage > 0 {
+    // Damage counts against toughness on the stats badge (below); a badge of its own only
+    // where the stats aren't plain numbers.
+    let damaged = damaged_stats(card);
+    if card.damage > 0 && damaged.is_none() {
         badge(
             painter,
             point(0.6, 0.885),
@@ -650,9 +653,20 @@ fn paint_card(
     if let Some((text, fill)) = stats_badge(&card.stats) {
         // Power and toughness above the printed card's are green and below it red, as XMage
         // Nexus marks them, each with a small triangle up or down; the printed values show on
-        // hover.
-        match (stat_changes(card), text.split_once('/')) {
-            (Some(changes), Some(numbers)) => {
+        // hover. Damage lowers the toughness shown, in red, until XMage clears it at the end of
+        // the turn.
+        match (damaged, stat_changes(card), text.split_once('/')) {
+            (Some((power, toughness, power_change)), _, _) => {
+                marked_stats_badge(
+                    painter,
+                    point(0.85, 0.885),
+                    (&power, &toughness),
+                    (power_change, std::cmp::Ordering::Less),
+                    fill,
+                    font,
+                );
+            }
+            (None, Some(changes), Some(numbers)) => {
                 marked_stats_badge(painter, point(0.85, 0.885), numbers, changes, fill, font);
             }
             _ => badge(
@@ -953,6 +967,23 @@ pub fn stat_changes(card: &GameCard) -> Option<(std::cmp::Ordering, std::cmp::Or
     let now = numbers(&card.stats)?;
     let printed = numbers(card.original_stats.as_deref()?)?;
     Some((now.0.cmp(&printed.0), now.1.cmp(&printed.1)))
+}
+
+/// A damaged creature's power and toughness as the badge shows them: the toughness less its
+/// damage, and how the power compares with the printed card's (the same when nothing printed
+/// came). None without damage, or when the stats aren't plain numbers.
+pub fn damaged_stats(card: &GameCard) -> Option<(String, String, std::cmp::Ordering)> {
+    if card.damage <= 0 {
+        return None;
+    }
+    let (power, toughness) = card.stats.split_once('/')?;
+    let toughness = toughness.trim().parse::<i64>().ok()?;
+    let power_change = stat_changes(card).map_or(std::cmp::Ordering::Equal, |(power, _)| power);
+    Some((
+        power.trim().to_owned(),
+        (toughness - card.damage).to_string(),
+        power_change,
+    ))
 }
 
 /// Green above the printed value, red below it, white the same.
@@ -1791,6 +1822,39 @@ mod tests {
         // Nearly the whole art window, not a zoomed slice of it.
         assert!(part.width() / ART_WINDOW.width() > 0.98, "{part:?}");
         assert!(part.height() / ART_WINDOW.height() > 0.98, "{part:?}");
+    }
+
+    #[test]
+    fn damage_lowers_the_toughness_shown() {
+        let card = |stats: &str, printed: Option<&str>, damage: i64| GameCard {
+            stats: stats.into(),
+            original_stats: printed.map(str::to_owned),
+            damage,
+            ..GameCard::default()
+        };
+        use std::cmp::Ordering::{Equal, Greater};
+        assert_eq!(
+            damaged_stats(&card("0/2", Some("0/2"), 1)),
+            Some(("0".into(), "1".into(), Equal))
+        );
+        assert_eq!(
+            damaged_stats(&card("3/3", Some("2/2"), 2)),
+            Some(("3".into(), "1".into(), Greater))
+        );
+        assert_eq!(
+            damaged_stats(&card("2/2", None, 1)),
+            Some(("2".into(), "1".into(), Equal))
+        );
+        assert_eq!(damaged_stats(&card("2/2", None, 0)), None, "undamaged");
+        assert_eq!(
+            damaged_stats(&card("*/3", None, 1)).map(|(_, t, _)| t),
+            Some("2".into())
+        );
+        assert_eq!(
+            damaged_stats(&card("4 loyalty", None, 1)),
+            None,
+            "not a creature's stats"
+        );
     }
 
     #[test]
