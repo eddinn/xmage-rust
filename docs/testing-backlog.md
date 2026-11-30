@@ -26,9 +26,10 @@ fix. Kept since 2026-11-28.
 - [ ] Double-faced cards.
 - [ ] The power/toughness triangles on a busy board.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
-      printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in a game against the
-      computer: Shock on my own Wall of Stone read 0/6 in red with "2 damage marked" in its text, and 0/8 again
-      in the computer's next turn.
+      printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the
+      computer: Shock on my own Wall of Stone read 0/6 in red, and 0/8 again in the next turn; Shock on an
+      indestructible Darksteel Myr read 0/-1 in red, its text "0/-1 (0/1 with 2 damage marked)", and 0/1 again
+      in the next turn; Shock on a Goblin Piker held it in place at 2/-1 in red before it flew to the graveyard.
 
 ## Your hand
 

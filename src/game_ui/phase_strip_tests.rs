@@ -742,3 +742,46 @@ fn full_control_stops_everywhere_and_keeps_the_rest() {
     assert!(full.stop_new_stack && full.stop_no_blockers && !full.pass_after_cast);
     assert!(!full.automatic_mana, "mana settings stay");
 }
+
+#[test]
+fn a_creature_dead_of_damage_stays_a_moment_before_it_flies() {
+    let me = Uuid::from_u128(1);
+    let creature = |id: u128, damage: i64| GameCard {
+        id: Uuid::from_u128(id),
+        name: "Kor Spiritdancer".into(),
+        stats: "0/2".into(),
+        damage,
+        ..GameCard::default()
+    };
+    // XMage's view after the damage, then the one after it checked what died.
+    let before = GameView {
+        players: vec![GamePlayer {
+            id: me,
+            battlefield: vec![creature(20, 3), creature(21, 1)],
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    };
+    let after = GameView {
+        players: vec![GamePlayer {
+            id: me,
+            graveyard: vec![creature(20, 0), creature(21, 0)],
+            ..GamePlayer::default()
+        }],
+        ..GameView::default()
+    };
+    let now = std::time::Instant::now();
+    let found: Vec<(u128, bool, bool)> = departures(&before, &after, now)
+        .iter()
+        .map(|departure| {
+            (
+                departure.card.id.as_u128(),
+                departure.held,
+                departure.start > now,
+            )
+        })
+        .collect();
+    // The one at 0/-1 waits where it was; the one damaged but not to death (sacrificed, say)
+    // goes at once.
+    assert_eq!(found, [(20, true, true), (21, false, false)]);
+}

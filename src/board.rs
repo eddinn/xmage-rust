@@ -1421,7 +1421,21 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     if !card.set.is_empty() {
         facts.push(format!("{} #{}", card.set, card.number));
     }
-    if !card.stats.is_empty() {
+    let damaged = damaged_stats(card);
+    if let Some((power, toughness, _)) = &damaged {
+        let printed = match (stat_changes(card), &card.original_stats) {
+            (Some(changes), Some(printed))
+                if changes != (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) =>
+            {
+                format!("; printed {printed}")
+            }
+            _ => String::new(),
+        };
+        facts.push(format!(
+            "{power}/{toughness} ({} with {} damage marked{printed})",
+            card.stats, card.damage
+        ));
+    } else if !card.stats.is_empty() {
         match (stat_changes(card), &card.original_stats) {
             (Some(changes), Some(printed))
                 if changes != (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) =>
@@ -1451,7 +1465,7 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     if card.tapped {
         facts.push("Tapped".into());
     }
-    if card.damage > 0 {
+    if card.damage > 0 && damaged.is_none() {
         facts.push(format!("{} damage marked", card.damage));
     }
     for (name, count) in &card.counters {
@@ -1846,6 +1860,11 @@ mod tests {
             Some(("2".into(), "1".into(), Equal))
         );
         assert_eq!(damaged_stats(&card("2/2", None, 0)), None, "undamaged");
+        // Lethal damage shows below zero, as on an indestructible creature or one about to die.
+        assert_eq!(
+            damaged_stats(&card("0/2", Some("0/2"), 3)),
+            Some(("0".into(), "-1".into(), Equal))
+        );
         assert_eq!(
             damaged_stats(&card("*/3", None, 1)).map(|(_, t, _)| t),
             Some("2".into())

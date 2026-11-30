@@ -418,7 +418,20 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
         let game = read_uuid(callback.field("objectId")?)?;
         let message_id = callback.field("messageId")?.integer()?;
         let event = match GameEvent::decode(method, game, message_id, payload) {
-            Ok(view) => Callback::Game(view),
+            Ok(view) => {
+                if trace() {
+                    // Damage marked on permanents, to tell which views show it.
+                    for card in view.view.players.iter().flat_map(|seat| &seat.battlefield) {
+                        if card.damage > 0 {
+                            eprintln!(
+                                "[trace]     {} {} with {} damage",
+                                card.name, card.stats, card.damage
+                            );
+                        }
+                    }
+                }
+                Callback::Game(view)
+            }
             Err(error) => Callback::GameIssue {
                 game,
                 message: format!("{method}: {error:#}"),

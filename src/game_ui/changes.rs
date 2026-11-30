@@ -79,7 +79,13 @@ pub(super) struct Departure {
     pub(super) start: std::time::Instant,
     /// Where the card was last drawn, read once when the flight begins.
     pub(super) from: Option<egui::Rect>,
+    /// Whether it stays where it was until it starts, as a creature that died of damage does,
+    /// so its toughness left ("0/-1", in red) shows before it goes.
+    pub(super) held: bool,
 }
+
+/// How long a creature that died with damage marked stays on the table before it flies.
+pub(super) const DAMAGE_HOLD_SECONDS: f32 = 0.8;
 
 pub(super) enum DepartureKind {
     /// To this seat's Graveyard or Exile button.
@@ -162,6 +168,7 @@ pub(super) fn departures(
                 kind: DepartureKind::Zone(seat, zone),
                 start,
                 from: None,
+                held: false,
             });
         }
     }
@@ -172,11 +179,24 @@ pub(super) fn departures(
         .chain(&before.hand);
     for card in elsewhere {
         if let Some((seat, zone)) = destination(card.id) {
+            // XMage sends the view with the damage before it checks what died, so a creature
+            // that died of damage was last seen with its toughness at or below zero.
+            let held = crate::board::damaged_stats(card)
+                .and_then(|(_, toughness, _)| toughness.parse::<i64>().ok())
+                .is_some_and(|toughness| toughness <= 0);
+            let start = if held {
+                now + std::time::Duration::from_secs_f32(crate::effects::seconds_f32(
+                    DAMAGE_HOLD_SECONDS,
+                ))
+            } else {
+                now
+            };
             found.push(Departure {
                 card: card.clone(),
                 kind: DepartureKind::Zone(seat, zone),
-                start: now,
+                start,
                 from: None,
+                held,
             });
         }
     }

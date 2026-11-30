@@ -1118,6 +1118,11 @@ impl MatchPanel {
         let mut keep = Vec::new();
         for departure in std::mem::take(&mut self.departures) {
             let Some(age) = now.checked_duration_since(departure.start) else {
+                if departure.held
+                    && let Some(from) = departure.from
+                {
+                    draw.floating(ui.ctx(), &departure.card, from, Look::default());
+                }
                 keep.push(departure);
                 continue;
             };
