@@ -421,11 +421,14 @@ impl BoardInteraction<'_> {
             .collect();
         let room = ui.available_size();
         let (_, area) = ui.allocate_space(room);
-        let layout = hand_layout(room, shown.len());
+        // The cards keep clear of the hand's edges by the reach of their glow, so the rings of
+        // the first and last cards aren't cut off where the hand is clipped.
+        let row_width = (room.x - 2.0 * HAND_INSET).max(0.0);
+        let layout = hand_layout(egui::vec2(row_width, room.y), shown.len());
         let size = board::slot_size(layout.width, false);
         let memory = ui.id().with("hand-scroll");
         let mut scroll: f32 = ui.data(|data| data.get_temp(memory)).unwrap_or(0.0);
-        let most = (layout.content - room.x).max(0.0);
+        let most = (layout.content - row_width).max(0.0);
         let before = scroll;
         let pointer = ui.input(|input| input.pointer.latest_pos());
         let hover = ui.input(|input| input.pointer.hover_pos());
@@ -450,7 +453,7 @@ impl BoardInteraction<'_> {
                 ui.id().with("hand-bar"),
                 egui::Sense::click_and_drag(),
             );
-            let thumb_width = (track.width() * room.x / layout.content).max(30.0);
+            let thumb_width = (track.width() * row_width / layout.content).max(30.0);
             let travel = (track.width() - thumb_width).max(1.0);
             if bar.dragged() {
                 scroll += bar.drag_delta().x * most / travel;
@@ -475,12 +478,13 @@ impl BoardInteraction<'_> {
         }
         scroll = scroll.clamp(0.0, most);
         ui.data_mut(|data| data.insert_temp(memory, scroll));
-        let bottom = area.bottom() - if most > 0.0 { HAND_BAR + 2.0 } else { 0.0 };
+        // The layout leaves 10 points of height beside the card: half below it, half above.
+        let bottom = area.bottom() - 5.0 - if most > 0.0 { HAND_BAR + 2.0 } else { 0.0 };
         let rects: Vec<egui::Rect> = (0..shown.len())
             .map(|index| {
                 egui::Rect::from_min_size(
                     egui::pos2(
-                        area.left() + layout.step * index as f32 - scroll,
+                        area.left() + HAND_INSET + layout.step * index as f32 - scroll,
                         bottom - size.y,
                     ),
                     size,
@@ -1168,6 +1172,10 @@ pub(super) const HAND_STRIP: f32 = 0.45;
 
 /// The height of the scroll bar under a hand too long to show at once.
 const HAND_BAR: f32 = 8.0;
+
+/// The room left at each side of the hand: as far as a card's outer glow reaches (a legal
+/// choice's soft ring, 9 points past the card).
+const HAND_INSET: f32 = 9.0;
 
 /// How a hand of `count` cards lies in a dock of `room`: the card width, the step from one card
 /// to the next, and the width of the whole row (wider than `room` when it scrolls).
