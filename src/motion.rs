@@ -20,6 +20,17 @@ struct Track {
     seen: f64,
     /// The frame it was last drawn in.
     seen_frame: u64,
+    /// Whether the card lay tapped where it was last placed; unknown for one seeded to glide in.
+    tapped: Option<bool>,
+}
+
+/// A card's footprint turned the other way about the bottom-left corner it keeps, as a card
+/// tapping or untapping turns: the same card, landscape for portrait or the other way round.
+fn turned(rect: Rect) -> Rect {
+    Rect::from_min_size(
+        eframe::egui::pos2(rect.left(), rect.bottom() - rect.width()),
+        eframe::egui::vec2(rect.height(), rect.width()),
+    )
 }
 
 /// How long a glide takes at the chosen speed; none while animations don't move.
@@ -92,8 +103,13 @@ impl Motion {
             .retain(|_, (_, seen, seen_frame)| now - *seen < 0.5 || frame - *seen_frame < 3);
     }
 
-    /// Where to draw a card whose layout puts it at `target` this frame.
-    pub fn place(&mut self, id: Uuid, target: Rect) -> Placed {
+    /// Where to draw a card whose layout puts it at `target` this frame, tapped or not.
+    ///
+    /// A card that taps or untaps changes its footprint's shape. Its glide is turned with it, so
+    /// it moves as the same card while it turns: gliding from the old shape to the new one would
+    /// squash it into the new shape at once, the card turning inside that (tapping lands from a
+    /// pile into the tapped pile did, 2026-11-30).
+    pub fn place(&mut self, id: Uuid, target: Rect, tapped: bool) -> Placed {
         let now = self.now;
         let fresh = !self.cards.contains_key(&id);
         let track = self.cards.entry(id).or_insert(Track {
@@ -103,7 +119,18 @@ impl Motion {
             appeared: now,
             seen: now - 1.0,
             seen_frame: self.frame,
+            tapped: Some(tapped),
         });
+        if track.tapped.is_some_and(|was| was != tapped) {
+            let current = turned(track.current(now));
+            *track = Track {
+                from: current,
+                to: turned(track.to),
+                start: now,
+                ..*track
+            };
+        }
+        track.tapped = Some(tapped);
         let opacity = progress(now - track.appeared, appear_seconds());
         // The same card can show in two places at once, such as a player's exile and a revealed
         // zone. Only its first place this frame glides; others are drawn where they belong, so
@@ -152,6 +179,7 @@ impl Motion {
                 appeared: long_ago,
                 seen: self.now - 1.0,
                 seen_frame: self.frame,
+                tapped: None,
             },
         );
     }
@@ -191,13 +219,17 @@ mod tests {
         let mut motion = Motion::default();
         let id = Uuid::from_u128(5);
         motion.begin(10.0);
-        motion.place(id, at(0.0));
+        motion.place(id, at(0.0), false);
         motion.begin(10.0 + APPEAR_SECONDS);
-        motion.place(id, at(0.0));
+        motion.place(id, at(0.0), false);
         // Twenty seconds without a frame, as while the client waits for you.
         motion.begin(30.0);
         assert!(motion.last_rect(id).is_some(), "still remembered");
-        assert_eq!(motion.place(id, at(0.0)).opacity, 1.0, "no fade-in again");
+        assert_eq!(
+            motion.place(id, at(0.0), false).opacity,
+            1.0,
+            "no fade-in again"
+        );
         // Gone from the screen for a few frames and a while: forgotten.
         for step in 1..=4 {
             motion.begin(30.0 + f64::from(step));
@@ -211,11 +243,11 @@ mod tests {
         motion.begin(10.0);
         let id = Uuid::from_u128(7);
         motion.seed(id, at(0.0));
-        let first = motion.place(id, at(100.0));
+        let first = motion.place(id, at(100.0), false);
         assert_eq!(first.rect, at(0.0), "it starts at the seed");
         assert_eq!(first.opacity, 1.0, "no fade-in");
         motion.begin(10.0 + MOVE_SECONDS);
-        assert_eq!(motion.place(id, at(100.0)).rect, at(100.0));
+        assert_eq!(motion.place(id, at(100.0), false).rect, at(100.0));
     }
 
     #[test]
@@ -223,27 +255,27 @@ mod tests {
         let id = Uuid::from_u64_pair(1, 1);
         let mut motion = Motion::default();
         motion.begin(10.0);
-        let first = motion.place(id, at(0.0));
+        let first = motion.place(id, at(0.0), false);
         assert_eq!((first.rect, first.opacity), (at(0.0), 0.0));
         assert!(motion.animating());
 
         motion.begin(10.0 + APPEAR_SECONDS);
-        assert_eq!(motion.place(id, at(0.0)).opacity, 1.0);
+        assert_eq!(motion.place(id, at(0.0), false).opacity, 1.0);
         motion.begin(11.0);
-        let steady = motion.place(id, at(0.0));
+        let steady = motion.place(id, at(0.0), false);
         assert_eq!(steady.rect, at(0.0));
         assert!(!motion.animating());
 
         // A new place in the next frame starts a glide from the old one that ends exactly on
         // the target.
         motion.begin(11.1);
-        let start = motion.place(id, at(300.0));
+        let start = motion.place(id, at(300.0), false);
         assert_eq!(start.rect, at(0.0));
         motion.begin(11.1 + MOVE_SECONDS / 2.0);
-        let middle = motion.place(id, at(300.0)).rect.min.x;
+        let middle = motion.place(id, at(300.0), false).rect.min.x;
         assert!(middle > 150.0 && middle < 300.0, "{middle}");
         motion.begin(11.1 + MOVE_SECONDS);
-        assert_eq!(motion.place(id, at(300.0)).rect, at(300.0));
+        assert_eq!(motion.place(id, at(300.0), false).rect, at(300.0));
     }
 
     #[test]
@@ -251,12 +283,12 @@ mod tests {
         let id = Uuid::from_u64_pair(1, 3);
         let mut motion = Motion::default();
         motion.begin(1.0);
-        motion.place(id, at(0.0));
-        assert_eq!(motion.place(id, at(400.0)).rect, at(400.0));
+        motion.place(id, at(0.0), false);
+        assert_eq!(motion.place(id, at(400.0), false).rect, at(400.0));
         for frame in 1..=10 {
             motion.begin(2.0 + f64::from(frame) * 0.016);
-            assert_eq!(motion.place(id, at(0.0)).rect, at(0.0));
-            assert_eq!(motion.place(id, at(400.0)).rect, at(400.0));
+            assert_eq!(motion.place(id, at(0.0), false).rect, at(0.0));
+            assert_eq!(motion.place(id, at(400.0), false).rect, at(400.0));
         }
         assert!(!motion.animating());
     }
@@ -266,13 +298,13 @@ mod tests {
         let id = Uuid::from_u64_pair(1, 2);
         let mut motion = Motion::default();
         motion.begin(1.0);
-        motion.place(id, at(0.0));
+        motion.place(id, at(0.0), false);
         // Frames without it, for longer than it is remembered.
         for frame in 1..=3 {
             motion.begin(1.0 + f64::from(frame) * 0.1);
         }
         motion.begin(1.0 + FORGET_SECONDS + 0.1);
-        let back = motion.place(id, at(500.0));
+        let back = motion.place(id, at(500.0), false);
         assert_eq!((back.rect, back.opacity), (at(500.0), 0.0));
     }
 
@@ -290,5 +322,24 @@ mod tests {
         }
         motion.begin(6.0);
         assert_eq!(motion.arrow_age(a, b), 0.0);
+    }
+
+    #[test]
+    fn a_card_that_taps_turns_its_glide_with_it() {
+        let mut motion = Motion::default();
+        let id = Uuid::from_u128(9);
+        motion.begin(10.0);
+        motion.place(id, at(0.0), false);
+        motion.begin(11.0);
+        motion.place(id, at(0.0), false);
+        // Tapped, and moved to the tapped pile 200 points on: its footprint turns landscape.
+        let tapped = Rect::from_min_size(Pos2::new(200.0, 39.0), Vec2::new(139.0, 100.0));
+        motion.begin(12.0);
+        let start = motion.place(id, tapped, true).rect;
+        // It starts where it was, already the tapped card's shape, rather than squashed there.
+        assert_eq!(start, turned(at(0.0)));
+        assert_eq!(start.size(), tapped.size());
+        motion.begin(13.0);
+        assert_eq!(motion.place(id, tapped, true).rect, tapped);
     }
 }

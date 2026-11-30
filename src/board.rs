@@ -295,9 +295,9 @@ impl CardDraw<'_> {
         look: Look,
         sense: Sense,
     ) -> (bool, egui::Response) {
-        let placed = self.motion.place(card.id, target);
-        let rect = popped(placed.rect, look.pop);
         let tapped = look.battlefield && card.tapped;
+        let placed = self.motion.place(card.id, target, tapped);
+        let rect = popped(placed.rect, look.pop);
         let gliding = (placed.rect.min - target.min).length() > 0.5
             || (placed.rect.max - target.max).length() > 0.5;
         let free = look.table && (look.battlefield || gliding || look.pop > 0.0);
