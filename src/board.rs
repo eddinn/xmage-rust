@@ -463,7 +463,8 @@ pub fn seat_height(
         .iter()
         .map(|row| {
             let sizes: Vec<_> = row.iter().map(|slot| slot_rects(slot, width).0).collect();
-            flow_rects(inner, &sizes, ROW_GAP).1 + ROW_CHROME
+            let sections: Vec<u8> = row.iter().map(|slot| slot.section).collect();
+            section_flow_rects(inner, &sizes, &sections, ROW_GAP).1 + ROW_CHROME
         })
         .sum();
     let zones: f32 = open_zones
@@ -547,32 +548,58 @@ pub fn flow_rects(width: f32, sizes: &[Vec2], gap: Vec2) -> (Vec<Rect>, f32) {
     (rects, height)
 }
 
-/// [`flow_rects`] with the items marked `right` (a run at the end) moved to the right edge of
-/// each line they share, so one row keeps two groups apart: the others from the left, these
-/// from the right. The lines and the height are those of `flow_rects`.
-pub fn split_flow_rects(width: f32, sizes: &[Vec2], right: &[bool], gap: Vec2) -> (Vec<Rect>, f32) {
-    let (mut rects, height) = flow_rects(width, sizes, gap);
-    let mut start = 0;
-    while start < rects.len() {
-        // A line runs to the next item that starts at the left edge again.
-        let end = (start + 1..rects.len())
-            .find(|index| rects[*index].min.x <= 0.0)
-            .unwrap_or(rects.len());
-        if let Some(first) = (start..end).find(|index| right.get(*index) == Some(&true)) {
-            let shift = (width - rects[end - 1].max.x).max(0.0);
-            for rect in &mut rects[first..end] {
-                *rect = rect.translate(Vec2::new(shift, 0.0));
-            }
+/// The extra room between two sections of a battlefield row (creatures; commanders,
+/// planeswalkers and battles; artifacts, enchantments and the rest), on top of the usual gap.
+pub const SECTION_GAP: f32 = 22.0;
+
+/// [`flow_rects`] for a row in sections: each item names its section, and where one section
+/// follows another on a line there is [`SECTION_GAP`] more room between them, so the sections
+/// read as zones one after another from the left (the owner, 2026-12-01: pinning one to the right
+/// edge left a gap in a wide window). Lines wrap as `flow_rects` wraps.
+pub fn section_flow_rects(
+    width: f32,
+    sizes: &[Vec2],
+    sections: &[u8],
+    gap: Vec2,
+) -> (Vec<Rect>, f32) {
+    let mut rects: Vec<Rect> = Vec::with_capacity(sizes.len());
+    let (mut x, mut top, mut line_height, mut line_start) = (0.0_f32, 0.0_f32, 0.0_f32, 0);
+    let settle = |rects: &mut [Rect], height: f32| {
+        for rect in rects {
+            *rect = rect.translate(Vec2::new(0.0, height - rect.height()));
         }
-        start = end;
+    };
+    for (index, size) in sizes.iter().enumerate() {
+        let new_section = index > 0 && sections.get(index) != sections.get(index - 1);
+        let extra = if x > 0.0 && new_section {
+            SECTION_GAP
+        } else {
+            0.0
+        };
+        if x > 0.0 && x + extra + size.x > width {
+            settle(&mut rects[line_start..], line_height);
+            top += line_height + gap.y;
+            (x, line_height, line_start) = (0.0, 0.0, rects.len());
+        } else {
+            x += extra;
+        }
+        rects.push(Rect::from_min_size(egui::pos2(x, top), *size));
+        x += size.x + gap.x;
+        line_height = line_height.max(size.y);
     }
+    settle(&mut rects[line_start..], line_height);
+    let height = if sizes.is_empty() {
+        0.0
+    } else {
+        top + line_height
+    };
     (rects, height)
 }
 
-/// Allocates the space [`split_flow_rects`] needs and returns screen rectangles.
-pub fn split_flow(ui: &mut egui::Ui, sizes: &[Vec2], right: &[bool], gap: Vec2) -> Vec<Rect> {
+/// Allocates the space [`section_flow_rects`] needs and returns screen rectangles.
+pub fn section_flow(ui: &mut egui::Ui, sizes: &[Vec2], sections: &[u8], gap: Vec2) -> Vec<Rect> {
     let width = ui.available_width().max(1.0);
-    let (rects, height) = split_flow_rects(width, sizes, right, gap);
+    let (rects, height) = section_flow_rects(width, sizes, sections, gap);
     let (_, area) = ui.allocate_space(Vec2::new(width, height));
     rects
         .into_iter()
@@ -1546,14 +1573,15 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
 pub struct Slot<'a> {
     pub pile: Vec<&'a GameCard>,
     pub attachments: Vec<&'a GameCard>,
-    /// Laid out from the row's right edge: commanders, planeswalkers, battles, artifacts and
-    /// enchantments, apart from the creatures on the left.
-    pub right: bool,
+    /// The slot's section of its row, laid out one after another from the left with room
+    /// between: 0 creatures (and lands), 1 commanders, planeswalkers and battles, 2 artifacts,
+    /// enchantments and the rest.
+    pub section: u8,
 }
 
 /// Arranges a seat's permanents in two rows, with lands at the edge nearest the player. The other
-/// row holds the creatures on the left, and on the right commanders, planeswalkers and battles,
-/// then artifacts, enchantments and the rest at the far right (the owner's layout, 2026-11-30). Seats drawn above the
+/// row holds three sections from the left: creatures, then commanders, planeswalkers and
+/// battles, then artifacts, enchantments and the rest (the owner's layout, 2026-11-30/12-01). Seats drawn above the
 /// local player are mirrored. `role` tells piles apart by their part in combat.
 pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> Vec<Vec<Slot<'a>>> {
     let by_id: HashMap<Uuid, &GameCard> = seat
@@ -1605,8 +1633,11 @@ pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> V
             &role,
         );
     }
-    for slot in leaders.iter_mut().chain(others.iter_mut()) {
-        slot.right = true;
+    for slot in &mut leaders {
+        slot.section = 1;
+    }
+    for slot in &mut others {
+        slot.section = 2;
     }
     creatures.extend(leaders);
     creatures.extend(others);
@@ -1646,7 +1677,7 @@ fn place<'a>(
     row.push(Slot {
         pile: vec![card],
         attachments,
-        right: false,
+        section: 0,
     });
 }
 
@@ -2101,48 +2132,42 @@ mod tests {
             ],
             ..GamePlayer::default()
         };
-        let row: Vec<(&str, bool)> = rows(&seat, false, |_| 0)[0]
+        let row: Vec<(&str, u8)> = rows(&seat, false, |_| 0)[0]
             .iter()
-            .map(|slot| (slot.pile[0].name.as_str(), slot.right))
+            .map(|slot| (slot.pile[0].name.as_str(), slot.section))
             .collect();
         assert_eq!(
             row,
             [
-                ("Bear", false),
-                ("Elf", false),
-                ("Jace", true),
-                ("Atraxa", true),
-                ("Signet", true),
-                ("Anthem", true),
+                ("Bear", 0),
+                ("Elf", 0),
+                ("Jace", 1),
+                ("Atraxa", 1),
+                ("Signet", 2),
+                ("Anthem", 2),
             ]
         );
     }
 
     #[test]
-    fn the_right_group_keeps_to_the_right_edge_of_its_lines() {
+    fn sections_follow_one_another_with_room_between() {
         let size = Vec2::new(100.0, 140.0);
-        // Two creatures and an artifact on one line of 500: the artifact ends at the edge.
-        let (rects, height) = split_flow_rects(
-            500.0,
-            &[size; 3],
-            &[false, false, true],
-            Vec2::new(10.0, 10.0),
+        let gap = Vec2::new(10.0, 10.0);
+        // Two creatures, a planeswalker and an artifact in a wide row: they follow from the
+        // left, with more room where a section starts, and nothing pinned to the right edge.
+        let (rects, height) = section_flow_rects(1000.0, &[size; 4], &[0, 0, 1, 2], gap);
+        let lefts: Vec<f32> = rects.iter().map(|rect| rect.min.x).collect();
+        assert_eq!(
+            lefts,
+            [0.0, 110.0, 220.0 + SECTION_GAP, 330.0 + 2.0 * SECTION_GAP]
         );
-        assert_eq!(rects[0].min.x, 0.0);
-        assert_eq!(rects[1].min.x, 110.0);
-        assert_eq!(rects[2].max.x, 500.0);
         assert_eq!(height, 140.0);
-        // Too many for a line: lines break as before, and the right group's part of each line
-        // moves right.
-        let (rects, height) = split_flow_rects(
-            350.0,
-            &[size; 5],
-            &[false, false, false, true, true],
-            Vec2::new(10.0, 10.0),
-        );
+        // A section that doesn't fit wraps to the next line, starting at the left edge without
+        // the extra room.
+        let (rects, height) = section_flow_rects(330.0, &[size; 4], &[0, 0, 0, 2], gap);
+        assert_eq!(rects[2].min.x, 220.0);
+        assert_eq!((rects[3].min.x, rects[3].min.y), (0.0, 150.0));
         assert_eq!(height, 290.0);
-        assert_eq!(rects[2].min.x, 220.0, "creatures stay at the left");
-        assert_eq!((rects[3].min.x, rects[4].max.x), (0.0 + 140.0, 350.0));
     }
 
     #[test]
@@ -2198,8 +2223,8 @@ mod tests {
         );
         assert_eq!(bottom[0][2].pile[0].id, Uuid::from_u64_pair(0, 4));
         assert!(
-            !bottom[0][3].right && bottom[0][4].right,
-            "the Relic goes right"
+            bottom[0][3].section == 0 && bottom[0][4].section == 2,
+            "the Relic goes in a section of its own"
         );
         let top = rows(&seat, true, |_| 0);
         assert_eq!(top[0][0].pile[0].name, "Forest");
@@ -2241,7 +2266,7 @@ mod tests {
         let pile = Slot {
             pile: vec![&one, &two],
             attachments: Vec::new(),
-            right: false,
+            section: 0,
         };
         let (size, rects) = slot_rects(&pile, 100.0);
         assert!((rects[1].min - Pos2::new(7.0, 13.9)).length() < 0.01);
@@ -2249,7 +2274,7 @@ mod tests {
         let host = Slot {
             pile: vec![&one],
             attachments: vec![&two],
-            right: false,
+            section: 0,
         };
         let (size, rects) = slot_rects(&host, 100.0);
         assert!(

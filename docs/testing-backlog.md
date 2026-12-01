@@ -25,9 +25,9 @@ fix. Kept since 2026-11-28.
 - [ ] Commander damage.
 - [ ] Double-faced cards.
 - [ ] The power/toughness triangles on a busy board.
-- [ ] The battlefield's groups: creatures on the left, commanders, planeswalkers and battles then artifacts and
-      enchantments on the right. Seen on archvillain, 2026-11-30, in a replay with Jace, Garruk, Howling Mine and
-      Glorious Anthem; not yet with a commander in a real Commander game.
+- [ ] The battlefield's sections, from the left with room between: creatures, then commanders, planeswalkers and
+      battles, then artifacts and enchantments. Seen on archvillain, 2026-12-01, maximized, in a replay with Jace,
+      Garruk, Howling Mine and Glorious Anthem; not yet with a commander in a real Commander game.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
       printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the
       computer: Shock on my own Wall of Stone read 0/6 in red, and 0/8 again in the next turn; Shock on an

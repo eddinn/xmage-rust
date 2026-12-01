@@ -1095,8 +1095,21 @@ impl BoardInteraction<'_> {
                 .iter()
                 .map(|slot| board::slot_rects(slot, width).0)
                 .collect();
-            let right: Vec<bool> = row.iter().map(|slot| slot.right).collect();
-            let areas = board::split_flow(ui, &sizes, &right, egui::vec2(10.0, 10.0));
+            let sections: Vec<u8> = row.iter().map(|slot| slot.section).collect();
+            let areas = board::section_flow(ui, &sizes, &sections, egui::vec2(10.0, 10.0));
+            // A faint line in the room between two sections on a line marks the zones.
+            for (index, pair) in areas.windows(2).enumerate() {
+                let (before, after) = (pair[0], pair[1]);
+                if sections[index] != sections[index + 1] && after.min.x > before.max.x {
+                    let x = (before.max.x + after.min.x) / 2.0;
+                    let top = before.top().min(after.top()) + 6.0;
+                    let bottom = before.bottom().max(after.bottom()) - 6.0;
+                    ui.painter().line_segment(
+                        [egui::pos2(x, top), egui::pos2(x, bottom)],
+                        egui::Stroke::new(1.0_f32, theme::palette().border.gamma_multiply(0.7)),
+                    );
+                }
+            }
             ui.add_space(4.0);
             for (slot, area) in row.iter().zip(areas) {
                 let looks: Vec<_> = slot
