@@ -117,11 +117,11 @@ def changed_files():
 def notes(version, xmage, summary):
     base = f"https://github.com/eddinn/xmage-rust/releases/download/v{version}/"
     files = [
-        ("Windows (x86-64)", "xmage-rust-windows-x86_64.zip",
+        ("Windows (x86-64)", f"xmage-rust-{version}-windows-x86_64.zip",
          "Unzip, open `xmage-rust.exe`. Windows may warn about an unknown publisher: the build isn't signed."),
-        ("macOS (Apple silicon and Intel)", "xmage-rust-macos-universal.zip",
+        ("macOS (Apple silicon and Intel)", f"xmage-rust-{version}-macos-universal.zip",
          "Unzip, move **XMage Rust** to Applications, open it the first time with Control-click and **Open** (not signed)."),
-        ("Linux (x86-64)", "xmage-rust-linux-x86_64.tar.gz",
+        ("Linux (x86-64)", f"xmage-rust-{version}-linux-x86_64.tar.gz",
          "Unpack and run `xmage-rust`; the [guide](https://github.com/eddinn/xmage-rust/blob/main/docs/guide.md#install) shows how to add it to the menu."),
     ]
     rows = "\n".join(f"| {system} | [{name}]({base}{name}) | {how} |" for system, name, how in files)

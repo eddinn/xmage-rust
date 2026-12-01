@@ -45,6 +45,11 @@ jobs:
       - name: Test
         shell: bash
         run: cargo test --locked
+      # Each package is named with the version (xmage-rust-0.1.11-beta-windows-x86_64.zip), so a
+      # download says which release it is (the owner, 2026-12-01).
+      - name: Version
+        shell: bash
+        run: echo "VERSION=$(cargo pkgid | sed 's/.*[#@]//')" >> "$GITHUB_ENV"
       - name: Build and package for Windows
         if: matrix.package == 'windows'
         shell: pwsh
@@ -52,7 +57,7 @@ jobs:
           cargo build --profile dist --locked
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/dist/xmage-rust.exe, README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath xmage-rust-windows-x86_64.zip
+          Compress-Archive -Path dist/* -DestinationPath "xmage-rust-$env:VERSION-windows-x86_64.zip"
       - name: Build and package for macOS
         if: matrix.package == 'macos'
         shell: bash
@@ -66,16 +71,15 @@ jobs:
             target/aarch64-apple-darwin/dist/xmage-rust \
             target/x86_64-apple-darwin/dist/xmage-rust
           # macOS wants plain numbers here: 0.1.0 for 0.1.0-beta.
-          version="$(cargo pkgid | sed 's/.*[#@]//; s/-.*//')"
-          sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
-          ditto -c -k --keepParent "$app" xmage-rust-macos-universal.zip
+          sed "s/@VERSION@/${VERSION%%-*}/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          ditto -c -k --keepParent "$app" "xmage-rust-$VERSION-macos-universal.zip"
       - name: Build and package for Linux
         if: matrix.package == 'linux'
         shell: bash
         run: |
           cargo build --profile dist --locked
           # The archive carries a desktop entry and the icon; docs/guide.md shows where they go.
-          tar -czf xmage-rust-linux-x86_64.tar.gz --transform 's/xmage-rust-256.png/xmage-rust.png/' \
+          tar -czf "xmage-rust-$VERSION-linux-x86_64.tar.gz" --transform 's/xmage-rust-256.png/xmage-rust.png/' \
             -C target/dist xmage-rust -C ../.. README.md LICENSE \
             -C packaging/linux xmage-rust.desktop -C ../icons xmage-rust-256.png
       # The packaged program itself, started headless on its own system: it makes a catalogue
