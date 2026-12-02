@@ -28,6 +28,11 @@ fix. Kept since 2026-11-28.
 - [ ] The battlefield's sections, from the left with room between: creatures, then commanders, planeswalkers and
       battles, then artifacts and enchantments. Seen on archvillain, 2026-12-01, maximized, in a replay with Jace,
       Garruk, Howling Mine and Glorious Anthem; not yet with a commander in a real Commander game.
+- [ ] Several arrows at once (attackers and blockers, a spell's targets): the pulses flow smoothly for four
+      seconds and then fade into still arrows that don't jump when the clock ticks or the pointer moves. Seen on
+      archvillain, 2026-12-02, with Shock's target arrow and the aiming arrow; not yet with several combat arrows
+      or on Windows, where the stutter was reported.
+- [ ] Sounds on Windows still play at the right moments now that they play on a thread of their own.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
       printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the
       computer: Shock on my own Wall of Stone read 0/6 in red, and 0/8 again in the next turn; Shock on an

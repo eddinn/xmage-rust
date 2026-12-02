@@ -1911,6 +1911,7 @@ fn toggle<T: PartialEq>(values: &mut Vec<T>, value: T) {
 
 impl eframe::App for Viewer {
     fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        crate::frame_probe::start();
         theme::follow(context);
         // Ctrl and + or − change the size anywhere; the new size is kept for next time.
         let zoom = context.zoom_factor();
@@ -1948,9 +1949,12 @@ impl eframe::App for Viewer {
             context.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         self.poll_download(context);
+        crate::frame_probe::mark("jobs");
         self.images.poll(context);
+        crate::frame_probe::mark("images");
         let active = self.lobby.in_game() || self.lobby.in_tournament();
         self.lobby.poll(context, &self.store);
+        crate::frame_probe::mark("events");
         let focused = context.input(|input| input.focused);
         // Coming back to the window may follow a change made in the system's settings.
         if focused && !self.focused {
@@ -1993,6 +1997,7 @@ impl eframe::App for Viewer {
             self.picture_cache_size = self.store.picture_cache_bytes().ok();
             self.folders_now = self.measure_folders().ok();
         }
+        crate::frame_probe::mark("panels");
         // A game keeps the dark table and its controls in either theme.
         let game = self.screen == Screen::Lobby && self.lobby.in_game();
         egui::CentralPanel::default()
@@ -2081,9 +2086,11 @@ impl eframe::App for Viewer {
                         }
                     });
             });
+        crate::frame_probe::mark("screen");
         self.deck_editor
             .show_dialog(context, &self.store, &mut self.images);
         self.lobby.show_dialog(context, &self.store);
         native_file::show(context, frame);
+        crate::frame_probe::end(context.has_requested_repaint(), frame.info().cpu_usage);
     }
 }

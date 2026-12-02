@@ -156,6 +156,7 @@ impl CardImages {
         let Some((_, results)) = &self.worker else {
             return;
         };
+        let mut uploaded = 0;
         while let Ok((key, outcome)) = results.try_recv() {
             if let Ok(mut wanted) = self.wanted.lock() {
                 wanted.cards.remove(&key);
@@ -173,17 +174,23 @@ impl CardImages {
                 }
             };
             let slot = match image {
-                Some(image) => Slot::Ready {
-                    texture: context.load_texture(
-                        format!("card {} {} {}", key.set, key.number, key.name),
-                        image,
-                        TextureOptions::LINEAR,
-                    ),
-                    used: self.frame,
-                },
+                Some(image) => {
+                    uploaded += 1;
+                    Slot::Ready {
+                        texture: context.load_texture(
+                            format!("card {} {} {}", key.set, key.number, key.name),
+                            image,
+                            TextureOptions::LINEAR,
+                        ),
+                        used: self.frame,
+                    }
+                }
                 None => Slot::Missing(None),
             };
             self.slots.insert(key, slot);
+        }
+        if uploaded > 0 && crate::wire::trace() {
+            eprintln!("[images] {uploaded} uploaded");
         }
         self.evict();
     }

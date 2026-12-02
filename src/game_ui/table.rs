@@ -13,6 +13,14 @@ impl MatchPanel {
     ) {
         let player = self.start.player;
         let now = ui.ctx().input(|input| input.time);
+        let lively = match &self.prompt {
+            Some(prompt) if crate::effects::fades() => {
+                liveliness(prompt.since.elapsed().as_secs_f32())
+            }
+            _ => 0.0,
+        };
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(glow_id(), lively));
         if self.drawn_view != self.view_id {
             self.drawn_view = self.view_id;
             self.view_at = now;
@@ -248,7 +256,7 @@ impl MatchPanel {
             let waiting = enabled && self.prompt.is_some();
             glass(ui.painter(), dock, false);
             if waiting {
-                let breath = 0.5 + 0.5 * (now * 2.2).sin() as f32;
+                let breath = breath(ui, 2.2);
                 let tint = phase_tint(&view.step);
                 ui.painter()
                     .rect_filled(dock, 14.0_f32, tint.gamma_multiply(0.07 + 0.04 * breath));
@@ -667,14 +675,20 @@ impl MatchPanel {
             }
         }
         let mut youngest_arrow = f64::MAX;
+        let mut aiming = false;
         for arrow in &arrows {
             let age = self.motion.arrow_age(arrow.from_id, arrow.to_id);
             youngest_arrow = youngest_arrow.min(age);
             // Without movement an arrow is drawn whole and still.
             if crate::effects::moves() {
-                board::paint_arrow(painter, arrow, now, age);
+                let flow = if crate::effects::fades() {
+                    liveliness(age as f32)
+                } else {
+                    0.0
+                };
+                board::paint_arrow(painter, arrow, now, age, flow);
             } else {
-                board::paint_arrow(painter, arrow, 0.0, 10.0);
+                board::paint_arrow(painter, arrow, 0.0, 10.0, 0.0);
             }
         }
         // MTG Arena's aiming arrow: while you choose a target on the table, an arrow runs from
@@ -705,8 +719,11 @@ impl MatchPanel {
                     to,
                     color: board::AIM,
                 };
-                // Fully drawn at once: it follows the pointer rather than growing.
-                board::paint_arrow(painter, &aim, now, 10.0);
+                // Fully drawn at once: it follows the pointer rather than growing, and flows
+                // while you aim.
+                let flow = if crate::effects::fades() { 1.0 } else { 0.0 };
+                board::paint_arrow(painter, &aim, now, 10.0, flow);
+                aiming = flow > 0.0;
             }
         }
         // Another player's spell, large over the left of the table for a moment.
@@ -931,12 +948,14 @@ impl MatchPanel {
                 .as_ref()
                 .is_some_and(|prompt| prompt.since.elapsed().as_secs_f32() < GLOW_SECONDS)
             && crate::effects::fades();
-        let flowing = youngest_arrow < f64::from(GLOW_SECONDS) && crate::effects::fades();
-        // Movement runs at up to 60 frames a second; the glow of arrows and choices at 30.
-        if self.motion.animating() || flashing {
+        let flowing =
+            (youngest_arrow < f64::from(GLOW_SECONDS) && crate::effects::fades()) || aiming;
+        // Movement and flowing arrows run at up to 60 frames a second; the glow of choices,
+        // slower, at 30.
+        if self.motion.animating() || flashing || flowing {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
-        } else if flowing || breathing {
+        } else if breathing {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }

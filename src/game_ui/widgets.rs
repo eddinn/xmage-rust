@@ -228,7 +228,7 @@ pub(super) fn primary_answer(
     }
     let response = ui.add(button);
     if ui.is_enabled() {
-        let breath = 0.5 + 0.5 * (ui.input(|input| input.time) * 2.2).sin() as f32;
+        let breath = breath(ui, 2.2);
         ui.painter().set(
             glow,
             egui::Shape::rect_filled(

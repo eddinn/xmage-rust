@@ -337,3 +337,20 @@ fn a_big_hand_keeps_its_names_readable_and_scrolls() {
     assert_eq!(hand_layout(room, 1).content, hand_layout(room, 1).width);
     assert!(hand_layout(room, 0).content > 0.0);
 }
+
+#[test]
+fn glows_and_arrows_settle_still_by_the_end_of_their_time() {
+    assert_eq!(liveliness(0.0), 1.0);
+    assert_eq!(liveliness(GLOW_SECONDS - SETTLE_SECONDS), 1.0);
+    let middle = liveliness(GLOW_SECONDS - SETTLE_SECONDS / 2.0);
+    assert!(middle > 0.0 && middle < 1.0, "{middle}");
+    assert_eq!(liveliness(GLOW_SECONDS), 0.0);
+    // Still from then on, however late the screen is drawn again.
+    assert_eq!(liveliness(GLOW_SECONDS + 60.0), 0.0);
+    let mut previous = 1.0;
+    for step in 0..=100 {
+        let now = liveliness(GLOW_SECONDS * step as f32 / 100.0);
+        assert!(now <= previous);
+        previous = now;
+    }
+}

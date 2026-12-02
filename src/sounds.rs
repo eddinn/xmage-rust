@@ -215,9 +215,32 @@ pub fn play(sound: Sound) {
         player.last.push((sound, now));
         folder.join(sound.file())
     };
-    if path.is_file() {
-        play_file(&path);
+    // The file is read and played on a thread of its own: on Windows `PlaySound` loads the
+    // file and stops the sound before it, which the window should never wait for.
+    if let Some(queue) = queue() {
+        let _ = queue.send(path);
     }
+}
+
+/// The sound thread's queue, started on the first sound; without a thread there is no sound.
+fn queue() -> Option<&'static std::sync::mpsc::Sender<PathBuf>> {
+    static QUEUE: OnceLock<Option<std::sync::mpsc::Sender<PathBuf>>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (sender, receiver) = std::sync::mpsc::channel::<PathBuf>();
+            std::thread::Builder::new()
+                .name("sounds".into())
+                .spawn(move || {
+                    for path in receiver {
+                        if path.is_file() {
+                            play_file(&path);
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        })
+        .as_ref()
 }
 
 /// Plays a sound whatever the settings say, to try a folder.

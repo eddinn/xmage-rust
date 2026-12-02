@@ -20,6 +20,7 @@ mod draft_reasons;
 mod effects;
 mod flags;
 mod folders_ui;
+mod frame_probe;
 mod game;
 mod game_ui;
 mod ignore;

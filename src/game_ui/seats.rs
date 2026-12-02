@@ -169,7 +169,7 @@ impl BoardInteraction<'_> {
             });
             self.seat_sidebar(&mut side_ui, seat, Some(seat.id) == self.player);
             if let Some(choice) = choice {
-                let breath = 0.5 + 0.5 * (self.now * 4.0).sin() as f32;
+                let breath = breath(ui, 4.0);
                 let outline = sidebar.expand(3.0);
                 let painter = ui.painter();
                 if choice.hovered() {
@@ -1025,7 +1025,7 @@ impl BoardInteraction<'_> {
                 let painter = ui.painter();
                 let fill = mana_fill(color);
                 if payable {
-                    let breath = 0.5 + 0.5 * (self.now * 4.0).sin() as f32;
+                    let breath = breath(ui, 4.0);
                     painter.circle_filled(
                         rect.center(),
                         11.5,

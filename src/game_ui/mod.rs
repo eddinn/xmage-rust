@@ -251,6 +251,31 @@ const ANNOUNCE_SECONDS: f32 = 5.0;
 const DRAWN_SECONDS: f32 = 1.6;
 /// How long a new question's glow breathes and new arrows flow before they hold still.
 const GLOW_SECONDS: f32 = 4.0;
+/// The last part of that time, over which the breathing and flowing ease out.
+const SETTLE_SECONDS: f32 = 0.8;
+
+/// How lively a glow or arrow `age` seconds old still is: fully at first, easing to nothing at
+/// the end of [`GLOW_SECONDS`]. Once still, a glow looks the same whenever the screen is next
+/// drawn, so a late redraw (the clock's, a pointer move) can't make it jump.
+fn liveliness(age: f32) -> f32 {
+    let left = ((GLOW_SECONDS - age) / SETTLE_SECONDS).clamp(0.0, 1.0);
+    left * left * (3.0 - 2.0 * left)
+}
+
+fn glow_id() -> egui::Id {
+    egui::Id::new("game-glow-liveliness")
+}
+
+/// A breathing glow's strength this frame, 0 to 1, swinging `speed` radians a second around
+/// the middle while the question is new and holding at the middle after.
+fn breath(ui: &egui::Ui, speed: f64) -> f32 {
+    let lively = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(glow_id()))
+        .unwrap_or(0.0);
+    let time = ui.input(|input| input.time);
+    0.5 + 0.5 * lively * (time * speed).sin() as f32
+}
 
 /// A new turn as the banner across the table announces it.
 struct TurnBanner {

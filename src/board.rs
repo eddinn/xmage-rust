@@ -1861,8 +1861,9 @@ pub fn arrow_reach(age: f64) -> f32 {
 
 /// Draws an arrow as light: a layered glow under a bright core that draws itself out from the
 /// acting card, pulses of light flowing toward the target, a breathing head and a ripple
-/// where it lands.
-pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) {
+/// where it lands. `flow`, 0 to 1, is how lively the pulses, head and ripple are: at 0 the
+/// arrow is still and looks the same at any `time`.
+pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64, flow: f32) {
     const SAMPLES: usize = 48;
     const PULSES: usize = 5;
     let curve = arrow_curve(arrow.from, arrow.to);
@@ -1884,12 +1885,12 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
     painter.add(Shape::line(path.clone(), Stroke::new(2.8_f32, core)));
 
     // Pulses travel from source to target and fade in and out at the ends.
-    for index in 0..PULSES {
+    for index in (0..PULSES).filter(|_| flow > 0.0) {
         let along = (time * 0.55 + index as f64 / PULSES as f64).fract() as f32;
         if along > reach {
             continue;
         }
-        let fade = (along * 6.0).min((1.0 - along) * 6.0).clamp(0.0, 1.0);
+        let fade = (along * 6.0).min((1.0 - along) * 6.0).clamp(0.0, 1.0) * flow;
         let at = bezier(&curve, along);
         painter.circle_filled(at, 9.0, color.gamma_multiply(0.24 * fade));
         painter.circle_filled(
@@ -1901,7 +1902,7 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
 
     let tip = *path.last().unwrap_or(&arrow.to);
     let behind = bezier(&curve, (reach - 0.05).max(0.0));
-    let breath = 1.0 + 0.1 * (time * 5.0).sin() as f32;
+    let breath = 1.0 + 0.1 * flow * (time * 5.0).sin() as f32;
     painter.add(Shape::convex_polygon(
         arrow_head(behind, tip, 26.0 * breath).to_vec(),
         color.gamma_multiply(0.25),
@@ -1912,12 +1913,12 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64) 
         core,
         Stroke::new(1.5_f32, Color32::from_black_alpha(150)),
     ));
-    if reach >= 1.0 {
+    if reach >= 1.0 && flow > 0.0 {
         let ripple = (time * 0.9).fract() as f32;
         painter.circle_stroke(
             arrow.to,
             9.0 + 20.0 * ripple,
-            Stroke::new(2.0_f32, color.gamma_multiply(0.7 * (1.0 - ripple))),
+            Stroke::new(2.0_f32, color.gamma_multiply(0.7 * (1.0 - ripple) * flow)),
         );
     }
     painter.circle_filled(arrow.from, 7.0, color.gamma_multiply(0.3));
