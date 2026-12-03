@@ -163,7 +163,8 @@ impl PreferencesScreen {
                     "Tap my lands for a cost as soon as they can pay it, as MTG Arena does",
                 )
                 .on_hover_text(
-                    "Lands that make one kind of mana pay without pressing Auto-pay. Leave it \
+                    "Lands that make one kind of mana pay without pressing Auto-pay. Hold Shift \
+                     as you cast or activate something to choose its lands yourself. Leave it \
                      off to choose your lands, with Auto-pay or Space when you want them tapped \
                      for you.",
                 );

@@ -603,6 +603,10 @@ impl MatchPanel {
                                 "Keep priority after casting",
                                 "Ctrl+click (Cmd+click on a Mac)",
                             ),
+                            (
+                                "Pay a cost yourself while lands are tapped for you",
+                                "Shift+click",
+                            ),
                             ("Inspect a card, or the table's menu", "Right-click"),
                             ("Write in the chat", "F12"),
                             ("Interface size", "Ctrl and + or −, Ctrl+0"),

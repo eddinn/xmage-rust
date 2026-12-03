@@ -1035,6 +1035,7 @@ impl MatchPanel {
             self.auto_paid_message = None;
         }
         if self.auto_tap
+            && !self.pay_yourself
             && !self.auto_paying
             && let Some(prompt) = &self.prompt
             && let Some(player_id) = player
@@ -1074,6 +1075,11 @@ impl MatchPanel {
             && let (Some(answer), Some(prompt), Some(player_id)) = (answer, &self.prompt, player)
             && prompt.kind.accepts(&answer, &prompt.view, player_id)
         {
+            // Shift while casting or activating (an answer at priority) pays that cost
+            // yourself, with tapping for you on.
+            if matches!(prompt.kind, GamePrompt::Select { .. }) {
+                self.pay_yourself = ui.input(|input| input.modifiers.shift);
+            }
             // Ctrl+click (Cmd+click on macOS) also holds priority, so you keep it after casting
             // or activating, as in the stock client. It's sent before the answer.
             let hold = !self.holding && ui.input(|input| input.modifiers.command);

@@ -22,12 +22,16 @@ pub enum Symbol {
 }
 
 /// A mana source you may tap: its object and the kind of mana it makes (W, U, B, R, G or C),
-/// or one of two colours.
+/// or one of two colours; how much one tap makes (Urza's Tower with the other two Urza's lands
+/// makes three), and whether the land has an ability besides making mana, such as Ghost
+/// Quarter's, which is kept untapped where the cost allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
     pub id: Uuid,
     pub makes: char,
     pub also: Option<char>,
+    pub amount: u32,
+    pub utility: bool,
 }
 
 impl Source {
@@ -166,31 +170,120 @@ pub fn colours_in(mana: &str) -> Vec<char> {
     colours
 }
 
+/// A rules line without XMage's italics and the parentheses of reminder text.
+fn plain(line: &str) -> String {
+    line.replace("<i>", "")
+        .replace("</i>", "")
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .trim()
+        .to_owned()
+}
+
+/// Whether a land has an activated ability besides making mana ("{T}, Sacrifice Ghost
+/// Quarter: Destroy target land." or a land that becomes a creature).
+pub fn has_other_ability(rules: &str) -> bool {
+    rules.lines().map(plain).any(|line| {
+        line.split_once(": ").is_some_and(|(cost, effect)| {
+            cost.contains('{') && !effect.trim_start().starts_with("Add ")
+        })
+    })
+}
+
+/// How much mana one tap of a land makes: more than one when its ability says so on a
+/// condition met now, as Urza's Tower's "If you control an Urza's Mine and an Urza's
+/// Power-Plant, add {C}{C}{C} instead." with both on your side (`yours` are the type lines of
+/// your permanents). One otherwise.
+pub fn land_amount(rules: &str, yours: &[&str]) -> u32 {
+    // XMage's type line comes from subtype constants ("Urzas Power Plant"), the rules from
+    // the card ("Urza's Power-Plant"): words compare without apostrophes or hyphens.
+    let words = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .replace(['\'', '\u{2019}'], "")
+            .split(|c: char| c.is_whitespace() || c == '-' || c == '\u{2014}')
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let lines: Vec<String> = rules.lines().map(plain).collect();
+    for line in &lines {
+        let Some(at) = line.find("If you control ") else {
+            continue;
+        };
+        let rest = &line[at + "If you control ".len()..];
+        let Some((condition, effect)) = rest.split_once(", add ") else {
+            continue;
+        };
+        let Some(produced) = effect
+            .strip_suffix(" instead.")
+            .or(effect.strip_suffix(" instead"))
+        else {
+            continue;
+        };
+        let amount = produced.matches('{').count() as u32;
+        if amount < 2 || produced.matches("{C}").count() as u32 != amount {
+            continue;
+        }
+        let met = condition.split(" and ").all(|part| {
+            let part = part.trim();
+            let name = part
+                .strip_prefix("an ")
+                .or_else(|| part.strip_prefix("a "))
+                .unwrap_or(part);
+            let wanted = words(name);
+            !wanted.is_empty()
+                && yours.iter().any(|type_line| {
+                    let have = words(type_line);
+                    wanted.iter().all(|word| have.contains(word))
+                })
+        });
+        if met {
+            return amount;
+        }
+    }
+    1
+}
+
+/// How a set of lands pays, lower first: lands with other abilities, duals, kept colours,
+/// coloured lands, mana wasted, lands, and how scarce their colours are.
+type Score = (u32, u32, u32, u32, u32, u32, usize);
+
 /// The lands to tap for the whole cost, in order, or none when these sources can't pay it
 /// plainly. Coloured symbols take the sources of their colour first, hybrids the colour there
-/// is more of, and generic mana what is left, colourless first and then the colour there is
-/// most of, keeping scarce colours for later. Colours in `keep` (those of the instants and
-/// flash cards still in hand, as XMage Nexus's solver keeps them open) are spent last where
-/// the cost allows: a hybrid takes the other colour, and generic mana other lands first.
+/// is more of. Colourless symbols and generic mana are then paid together by the set of the
+/// remaining lands that is best, in this order: lands with other abilities left untapped,
+/// duals left untapped, colours in `keep` (those of the instants and flash cards still in
+/// hand, as XMage Nexus's solver keeps them open) left untapped, as few coloured lands as can
+/// be, as little mana wasted as can be (a Tower that makes three doesn't pay {1}), as few
+/// lands as can be, and the colours there are most of. A land that makes several mana
+/// counts them all.
 pub fn plan(cost: &[Symbol], sources: &[Source], keep: &[char]) -> Option<Vec<Uuid>> {
     let kept = |source: &Source| {
         keep.contains(&source.makes) || source.also.is_some_and(|also| keep.contains(&also))
     };
     let mut left: Vec<Source> = sources.to_vec();
     let mut chosen = Vec::new();
-    // A one-kind source of this kind, or else a two-colour one that makes it.
-    let take = |left: &mut Vec<Source>, kind: char| -> Option<Uuid> {
+    // Mana beyond the symbol a coloured land paid, which goes to the generic part.
+    let mut spare = 0;
+    // A one-kind source of this colour without other abilities, then any one-kind source,
+    // then a two-colour one that makes it.
+    let take = |left: &mut Vec<Source>, kind: char| -> Option<Source> {
         let index = left
             .iter()
-            .position(|source| source.makes == kind && source.also.is_none())
+            .position(|source| source.makes == kind && source.also.is_none() && !source.utility)
+            .or_else(|| {
+                left.iter()
+                    .position(|source| source.makes == kind && source.also.is_none())
+            })
             .or_else(|| left.iter().position(|source| source.makes(kind)))?;
-        Some(left.remove(index).id)
+        Some(left.remove(index))
     };
     for symbol in cost {
-        match symbol {
-            Symbol::Colour(colour) => chosen.push(take(&mut left, *colour)?),
-            Symbol::Colourless => chosen.push(take(&mut left, 'C')?),
-            Symbol::Hybrid(..) | Symbol::Generic(_) => {}
+        if let Symbol::Colour(colour) = symbol {
+            let source = take(&mut left, *colour)?;
+            spare += source.amount.saturating_sub(1);
+            chosen.push(source.id);
         }
     }
     for symbol in cost {
@@ -202,39 +295,130 @@ pub fn plan(cost: &[Symbol], sources: &[Source], keep: &[char]) -> Option<Vec<Uu
                 _ if count(*first) >= count(*second) => *first,
                 _ => *second,
             };
-            chosen.push(take(&mut left, colour)?);
+            let source = take(&mut left, colour)?;
+            spare += source.amount.saturating_sub(1);
+            chosen.push(source.id);
         }
     }
+    let colourless = cost
+        .iter()
+        .filter(|symbol| **symbol == Symbol::Colourless)
+        .count() as u32;
     let generic: u32 = cost
         .iter()
         .map(|symbol| match symbol {
             Symbol::Generic(amount) => *amount,
             _ => 0,
         })
-        .sum();
-    for _ in 0..generic {
-        let index = left
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, source)| {
-                let same = left
-                    .iter()
-                    .filter(|other| other.makes == source.makes && other.also.is_none())
-                    .count();
-                // One-kind sources first, colourless before colours, colours kept open for
-                // instants after the others, then the colour there is most of; two-colour
-                // lands last, as XMage may ask which colour they give.
-                (
-                    source.also.is_some(),
-                    source.makes != 'C',
-                    kept(source),
-                    std::cmp::Reverse(same),
-                )
-            })
-            .map(|(index, _)| index)?;
-        chosen.push(left.remove(index).id);
+        .sum::<u32>()
+        .saturating_sub(spare);
+    let need = colourless + generic;
+    if need == 0 {
+        return Some(chosen);
     }
-    Some(chosen)
+    // Lands alike are interchangeable: group them, keeping the table's order.
+    let mut groups: Vec<Vec<Source>> = Vec::new();
+    for source in left {
+        let alike = |other: &Source| {
+            other.makes == source.makes
+                && other.also == source.also
+                && other.amount == source.amount
+                && other.utility == source.utility
+        };
+        match groups.iter_mut().find(|group| alike(&group[0])) {
+            Some(group) => group.push(source),
+            None => groups.push(vec![source]),
+        }
+    }
+    // The colours there are most of rank first.
+    let plenty = |colour: char| {
+        groups
+            .iter()
+            .filter(|group| group[0].also.is_none() && group[0].makes == colour)
+            .map(|group| group.len())
+            .sum::<usize>()
+    };
+    let mut ranked: Vec<char> = COLOURS.to_vec();
+    ranked.sort_by_key(|colour| std::cmp::Reverse(plenty(*colour)));
+    let rank = |source: &Source| {
+        ranked
+            .iter()
+            .position(|colour| *colour == source.makes)
+            .unwrap_or(0)
+    };
+    let combinations: u64 = groups.iter().map(|group| group.len() as u64 + 1).product();
+    if combinations > 200_000 {
+        return None;
+    }
+    let mut counts = vec![0usize; groups.len()];
+    let mut best: Option<(Score, Vec<usize>)> = None;
+    loop {
+        let (mut total, mut plain_colourless) = (0, 0);
+        let mut score = (0, 0, 0, 0, 0, 0, 0);
+        for (group, &count) in groups.iter().zip(&counts) {
+            let source = &group[0];
+            let count = count as u32;
+            total += source.amount * count;
+            if source.makes == 'C' && source.also.is_none() {
+                plain_colourless += source.amount * count;
+            }
+            score.0 += u32::from(source.utility) * count;
+            score.1 += u32::from(source.also.is_some()) * count;
+            score.2 += u32::from(kept(source)) * count;
+            score.3 += u32::from(source.makes != 'C') * count;
+            score.5 += count;
+            score.6 += rank(source) * count as usize;
+        }
+        if total >= need && plain_colourless >= colourless {
+            score.4 = total - need;
+            // Ties keep the table's order: the most lands from the earliest groups.
+            let better = match &best {
+                None => true,
+                Some((known, known_counts)) => {
+                    score < *known
+                        || (score == *known
+                            && counts
+                                .iter()
+                                .zip(known_counts)
+                                .find(|(a, b)| a != b)
+                                .is_some_and(|(a, b)| a > b))
+                }
+            };
+            if better {
+                best = Some((score, counts.clone()));
+            }
+        }
+        // The next combination of counts.
+        let mut index = 0;
+        loop {
+            if index == groups.len() {
+                let (_, counts) = best?;
+                let mut picked: Vec<&Source> = groups
+                    .iter()
+                    .zip(&counts)
+                    .flat_map(|(group, &count)| group.iter().take(count))
+                    .collect();
+                // Colourless lands that make the most first, then the rest in the order above.
+                picked.sort_by_key(|source| {
+                    (
+                        source.utility,
+                        source.also.is_some(),
+                        source.makes != 'C',
+                        kept(source),
+                        std::cmp::Reverse(source.amount),
+                    )
+                });
+                chosen.extend(picked.iter().map(|source| source.id));
+                return Some(chosen);
+            }
+            if counts[index] < groups[index].len() {
+                counts[index] += 1;
+                break;
+            }
+            counts[index] = 0;
+            index += 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -246,6 +430,8 @@ mod tests {
             id: Uuid::from_u128(id),
             makes,
             also: None,
+            amount: 1,
+            utility: false,
         }
     }
 
@@ -346,6 +532,8 @@ mod tests {
             id: Uuid::from_u128(id),
             makes: first,
             also: Some(second),
+            amount: 1,
+            utility: false,
         };
         let lands = [dual(1, 'R', 'G'), source(2, 'R'), dual(3, 'R', 'G')];
         assert_eq!(
@@ -404,5 +592,118 @@ mod tests {
             Some(vec![Uuid::from_u128(2)]),
             "the colour there is more of"
         );
+    }
+
+    const TOWER: &str = "{T}: Add {C}. If you control an Urza's Mine and an Urza's Power-Plant, add {C}{C}{C} instead.";
+    const MINE: &str = "{T}: Add {C}. If you control an Urza's Power-Plant and an Urza's Tower, add {C}{C} instead.";
+    const QUARTER: &str = "{T}: Add {C}.\n{T}, Sacrifice Ghost Quarter: Destroy target land. Its controller may search their library for a basic land card, put it onto the battlefield, then shuffle.";
+
+    fn made(id: u128, makes: char, amount: u32, utility: bool) -> Source {
+        Source {
+            id: Uuid::from_u128(id),
+            makes,
+            also: None,
+            amount,
+            utility,
+        }
+    }
+
+    fn ids(plan: Option<Vec<Uuid>>) -> Vec<u128> {
+        plan.expect("payable")
+            .iter()
+            .map(|id| id.as_u128())
+            .collect()
+    }
+
+    #[test]
+    fn urzas_lands_make_more_with_the_other_two() {
+        // As the client builds type lines from XMage's subtype constants.
+        let all = [
+            "Land — Urzas Tower",
+            "Land — Urzas Mine",
+            "Land — Urzas Power Plant",
+        ];
+        assert_eq!(land_amount(TOWER, &all), 3);
+        assert_eq!(land_amount(MINE, &all), 2);
+        assert_eq!(
+            land_amount(
+                TOWER,
+                &[
+                    "Land — Urza\u{2019}s Tower",
+                    "Land — Urza\u{2019}s Mine",
+                    "Land — Urza\u{2019}s Power-Plant"
+                ]
+            ),
+            3,
+            "apostrophes and hyphens as the rules write them"
+        );
+        assert_eq!(
+            land_amount(TOWER, &["Land — Urzas Tower", "Land — Urzas Mine"]),
+            1,
+            "without a Power-Plant"
+        );
+        assert_eq!(land_amount("{T}: Add {C}.", &all), 1);
+        assert_eq!(land_mana("Land — Urza's Tower", TOWER), Some(('C', None)));
+        assert_eq!(land_mana("Land", QUARTER), Some(('C', None)));
+    }
+
+    #[test]
+    fn lands_with_other_abilities_are_told_apart() {
+        assert!(has_other_ability(QUARTER));
+        assert!(has_other_ability(
+            "{T}: Add {C}.\n{2}{C}, {T}: Draw a card. Activate only if you have no cards in hand."
+        ));
+        assert!(!has_other_ability(TOWER));
+        assert!(!has_other_ability("<i>({T}: Add {C}.)</i>"));
+        assert!(!has_other_ability(
+            "Rootbound Crag enters tapped unless you control a Mountain or a Forest.\n{T}: Add {R}.\n{T}: Add {G}."
+        ));
+    }
+
+    #[test]
+    fn tron_pays_without_waste_and_keeps_ghost_quarter() {
+        // Ghost Quarter, Wastes, Urza's Tower (3), Urza's Mine (2), in that order on the table.
+        let lands = [
+            made(1, 'C', 1, true),
+            made(2, 'C', 1, false),
+            made(3, 'C', 3, false),
+            made(4, 'C', 2, false),
+        ];
+        assert_eq!(
+            ids(plan(&[Symbol::Generic(1)], &lands, &[])),
+            [2],
+            "{{1}} from Wastes"
+        );
+        assert_eq!(
+            ids(plan(&[Symbol::Generic(2)], &lands, &[])),
+            [4],
+            "{{2}} from the Mine alone"
+        );
+        assert_eq!(
+            ids(plan(&[Symbol::Generic(3)], &lands, &[])),
+            [3],
+            "{{3}} from the Tower alone"
+        );
+        assert_eq!(
+            ids(plan(&[Symbol::Generic(5)], &lands, &[])),
+            [3, 4],
+            "{{5}}: Tower and Mine, the Tower first"
+        );
+        assert_eq!(
+            ids(plan(&[Symbol::Generic(6)], &lands, &[])),
+            [3, 4, 2],
+            "Ghost Quarter only when nothing else will do"
+        );
+        assert_eq!(ids(plan(&[Symbol::Generic(7)], &lands, &[])), [3, 4, 2, 1]);
+        assert_eq!(plan(&[Symbol::Generic(8)], &lands, &[]), None);
+        // Thought-Knot Seer, {3}{C}: the Tower pays the {C} and two generic.
+        assert_eq!(
+            ids(plan(&[Symbol::Generic(3), Symbol::Colourless], &lands, &[])),
+            [3, 2],
+            "{{3}}{{C}}: Tower and Wastes, Ghost Quarter untapped"
+        );
+        // A {C} symbol needs a colourless land, not a coloured one.
+        let swamp_only = [made(1, 'B', 1, false), made(2, 'B', 1, false)];
+        assert_eq!(plan(&[Symbol::Colourless], &swamp_only, &[]), None);
     }
 }

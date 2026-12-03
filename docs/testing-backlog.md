@@ -39,6 +39,13 @@ fix. Kept since 2026-11-28.
 - [x] Remove… in the waiting room. Seen on archvillain, 2026-12-03: Beta removed Rude, the table opened again with
       Rude gone and "Opened the table again without Rude" shown to Beta; Rude was back in the lobby, and joining
       the new table was refused with the added reason; a table created afterwards let Rude in.
+- [x] Lands tapped for you pay with the best set: Urza's lands count their Tron amounts and lands with other
+      abilities stay untapped. Seen on archvillain, 2026-12-03, against the computer with a Tron deck: with
+      Tower, Mine and Power Plant out, Matter Reshaper ({2}{C}) tapped Urza's Tower alone.
+- [x] Shift+click when casting pays that cost yourself. Seen on archvillain, 2026-12-03: Shift on Matter
+      Reshaper left "Pay {2}{C}" waiting; after one land tapped by hand, "Pay {1}" stayed waiting until Auto-pay;
+      the next cast without Shift was paid for me again.
+- [ ] The same land choices on Windows, and with two-colour lands and hybrid costs in a real game.
 - [ ] Remove… on a server with real players, and in a table of three or more, where the others must join again.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
       printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the

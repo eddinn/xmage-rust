@@ -31,6 +31,11 @@ impl Prompt {
         };
         let cost = crate::autopay::remaining_cost(message)?;
         let seat = self.view.players.iter().find(|seat| seat.id == player)?;
+        let yours: Vec<&str> = seat
+            .battlefield
+            .iter()
+            .map(|card| card.type_line.as_str())
+            .collect();
         let sources: Vec<crate::autopay::Source> = seat
             .battlefield
             .iter()
@@ -41,6 +46,8 @@ impl Prompt {
                         id: card.id,
                         makes,
                         also,
+                        amount: crate::autopay::land_amount(&card.rules, &yours),
+                        utility: crate::autopay::has_other_ability(&card.rules),
                     }
                 })
             })

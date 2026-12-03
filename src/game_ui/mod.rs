@@ -160,6 +160,9 @@ pub struct MatchPanel {
     auto_paid_message: Option<String>,
     /// Tapping for every payment without Auto-pay, from the session.
     auto_tap: bool,
+    /// The spell or ability last cast or activated with Shift held: its payment is yours to
+    /// make, without tapping for you, until the next one.
+    pay_yourself: bool,
     /// The objects each game log line names, by message, for the card on hover.
     log_links: HashMap<i64, Vec<LogPiece>>,
     keymap: Keymap,
@@ -447,6 +450,7 @@ impl MatchPanel {
             auto_paid: None,
             auto_paid_message: None,
             auto_tap: false,
+            pay_yourself: false,
             log_links: HashMap::new(),
             keymap: Keymap::default(),
             chord: Chord::default(),
