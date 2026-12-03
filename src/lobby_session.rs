@@ -52,6 +52,12 @@ pub enum Request {
     },
     /// Leave one of the tables you wait at.
     Leave(Uuid),
+    /// XMage has no way to take one player off a table, so a match you created here is
+    /// removed and created again with the same settings, `without` that player banned from it.
+    Reopen {
+        table: Uuid,
+        without: String,
+    },
     /// Start the match or tournament of a table you host.
     StartMatch(Uuid),
     WatchMatch(Uuid),
@@ -243,6 +249,8 @@ struct WaitingSeat {
     tournament: bool,
     /// Whether XMage seated you here again after a reconnect.
     restored: bool,
+    /// How you created this match here, to open it again without a player.
+    created: Option<Box<(MatchOptions, Deck)>>,
 }
 
 /// Where in the list you wait at the table.
@@ -1437,6 +1445,45 @@ fn handle_request(
                 message: None,
             });
         }
+        Request::Reopen { table, without } => {
+            let index = seat_at(waiting, table).context("there is no waiting table to reopen")?;
+            let (mut options, deck) = waiting[index].created.as_deref().cloned().context(
+                "only a match created in this session can be reopened; leave it and create \
+                     it again",
+            )?;
+            let room = client
+                .waiting_table(table)?
+                .context("XMage closed the table")?;
+            ensure!(
+                room.table.is_waiting(),
+                "the match is starting; a player can't be removed now"
+            );
+            let computers: Vec<String> = (1..=options.computers.len())
+                .map(|number| format!("Computer {number}"))
+                .collect();
+            ensure!(
+                !computers.iter().any(|name| name == &without),
+                "{without} is a computer seat; create a new table for other computers"
+            );
+            reopen_without(&mut options, &without);
+            // XMage removes a waiting table when its owner leaves it.
+            client.leave_table(table)?;
+            drop_seat(client, waiting, table);
+            emit(Event::LeftTable {
+                table,
+                message: None,
+            });
+            let seat = client.create_and_join(&options, &deck, guest)?;
+            let table = seat.table;
+            enter_waiting(client, guest, waiting, seat, Some(deck.clone()), emit);
+            if let Some(index) = seat_at(waiting, table) {
+                waiting[index].created = Some(Box::new((options, deck)));
+            }
+            // After the new waiting room, which clears older notices.
+            emit(Event::Notice(format!(
+                "Opened the table again without {without}; the other players join again."
+            )));
+        }
         Request::StartMatch(table) => {
             let WaitingSeat {
                 start_deadline,
@@ -1706,8 +1753,16 @@ fn handle_request(
                 matches!(place, Place::Lobby) && tournament.is_none(),
                 "leave your current table before taking another seat"
             );
+            let created = match &match_request {
+                Request::Create(options, deck) => Some(Box::new((options.clone(), deck.clone()))),
+                _ => None,
+            };
             let (seat, deck) = join(client, guest, snapshot, match_request)?;
+            let table = seat.table;
             enter_waiting(client, guest, waiting, seat, deck, emit);
+            if let Some(index) = seat_at(waiting, table) {
+                waiting[index].created = created;
+            }
         }
     }
     Ok(())
@@ -1757,6 +1812,14 @@ fn accepts_start(
     }
 }
 
+/// The match's settings with `without` banned from it, once.
+pub(crate) fn reopen_without(options: &mut MatchOptions, without: &str) {
+    let banned = &mut options.rules.banned;
+    if !banned.iter().any(|name| name.eq_ignore_ascii_case(without)) {
+        banned.push(without.to_owned());
+    }
+}
+
 fn enter_waiting(
     client: &mut Client,
     guest: &str,
@@ -1776,6 +1839,7 @@ fn enter_waiting(
         chat: chat_id,
         tournament: seat.tournament,
         restored: true,
+        created: None,
     };
     match seat_at(waiting, seat.table) {
         Some(index) => waiting[index] = entry,
@@ -1906,6 +1970,7 @@ mod tests {
             chat: None,
             tournament: false,
             restored: true,
+            created: None,
         };
         let waiting = [seat(5), seat(6)];
         assert_eq!(seat_at(&waiting, Uuid::from_u64_pair(1, 6)), Some(1));

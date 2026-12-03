@@ -243,6 +243,7 @@ impl MatchPanel {
                 clock_elapsed,
                 menus: SeatMenus::default(),
                 request: None,
+                talk: None,
             };
             stack.stack_column(&mut stack_ui, view, &self.hands);
         }
@@ -482,8 +483,11 @@ impl MatchPanel {
                     .iter()
                     .map(|hand| hand.label.clone())
                     .collect(),
+                muted: self.muted_players.clone(),
+                ignored: self.ignored.clone(),
             },
             request: None,
+            talk: None,
         };
         board.seats(ui, view, local, seats_area);
         // Cards you just drew slide out of your library into your hand.
@@ -526,6 +530,20 @@ impl MatchPanel {
         ui.allocate_rect(area, egui::Sense::hover());
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
+        }
+        match board.talk {
+            Some(SeatTalk::Mute(name, true)) => {
+                self.muted_players.insert(name);
+            }
+            Some(SeatTalk::Mute(name, false)) => {
+                self.muted_players.remove(&name);
+            }
+            // The lobby keeps the ignore list; its reply shows in this chat.
+            Some(SeatTalk::Ignore(name, on)) => {
+                let command = if on { "/ignore" } else { "/unignore" };
+                *action = Some(MatchAction::Chat(format!("{command} {name}")));
+            }
+            None => {}
         }
         // The priority ring: on the name and life of the player with priority, fading in where
         // priority arrives (it doesn't travel between seats; the operator, 2026-11-29).
@@ -1501,6 +1519,13 @@ impl MatchPanel {
             ui.close();
         }
         ui.separator();
+        if ui
+            .checkbox(&mut self.muted, "Mute opponents")
+            .on_hover_text("Hide what the other players say in this match's chat.")
+            .changed()
+        {
+            ui.close();
+        }
         if ui
             .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))
             .clicked()

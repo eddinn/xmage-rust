@@ -68,6 +68,20 @@ fn muted_line(entry: &ChatEvent, me: Option<&str>) -> bool {
     entry.kind == "TALK" && !entry.sender.is_empty() && Some(entry.sender.as_str()) != me
 }
 
+/// Whether a chat line comes from a player muted on their own.
+fn muted_player(entry: &ChatEvent, muted: &HashSet<String>) -> bool {
+    entry.kind == "TALK" && muted.contains(&entry.sender)
+}
+
+/// A choice from another player's seat menu about what they say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SeatTalk {
+    /// Hide (true) or show again what the player says in this match.
+    Mute(String, bool),
+    /// Put the player on your ignore list for this server (true), or take them off.
+    Ignore(String, bool),
+}
+
 /// How long another player's spell shows large after they cast it.
 const REVEAL_SECONDS: f32 = 2.2;
 
@@ -131,6 +145,10 @@ pub struct MatchPanel {
     log_selected: bool,
     /// MTG Arena's mute: other players' talk in this match is hidden.
     muted: bool,
+    /// Players muted one by one, by name, for this match.
+    muted_players: HashSet<String>,
+    /// The players on your ignore list for this server, as the lobby keeps it.
+    ignored: Vec<String>,
     /// Whether the list of keyboard shortcuts is open (F1).
     shortcuts_open: bool,
     /// MTG Arena's tapping for you: while on, each payment prompt is answered with the next
@@ -297,6 +315,8 @@ pub struct MatchSession<'a> {
     pub smart_stops: bool,
     /// Start your turn with a recap of the other players' turns.
     pub turn_recap: bool,
+    /// The players on your ignore list for this server.
+    pub ignored: Vec<String>,
 }
 
 /// A player action that turns a mode on or off.
@@ -420,6 +440,8 @@ impl MatchPanel {
             log: VecDeque::new(),
             log_selected: false,
             muted: false,
+            muted_players: HashSet::new(),
+            ignored: Vec::new(),
             shortcuts_open: false,
             auto_paying: false,
             auto_paid: None,
@@ -1026,7 +1048,9 @@ impl MatchPanel {
             auto_tap,
             smart_stops,
             turn_recap,
+            ignored,
         } = session;
+        self.ignored = ignored;
         self.auto_tap = auto_tap;
         self.smart_stops = smart_stops;
         // Turned off mid-game, the recap showing goes too.

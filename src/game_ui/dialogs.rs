@@ -528,6 +528,10 @@ impl MatchPanel {
         let muted = self.muted && !self.log_selected;
         if muted {
             ui.weak("Opponents are muted.");
+        } else if !self.log_selected && !self.muted_players.is_empty() {
+            let mut names: Vec<&str> = self.muted_players.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            ui.weak(format!("Muted: {}", names.join(", ")));
         }
         egui::ScrollArea::vertical()
             .id_salt(("match-activity-scroll", self.log_selected))
@@ -535,7 +539,9 @@ impl MatchPanel {
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 for entry in entries {
-                    if muted && muted_line(entry, me.as_deref()) {
+                    if muted && muted_line(entry, me.as_deref())
+                        || !self.log_selected && muted_player(entry, &self.muted_players)
+                    {
                         continue;
                     }
                     if self.log_selected

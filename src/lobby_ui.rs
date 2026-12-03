@@ -226,6 +226,8 @@ struct Waiting {
     owner: bool,
     details: Option<WaitingTable>,
     chat: RoomChat,
+    /// The player you are asked to confirm opening the table again without.
+    removing: Option<String>,
 }
 
 #[derive(Default)]
@@ -770,6 +772,13 @@ fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[
         });
 }
 
+/// Whether a seat's name is one of the computers a table of this client seats, "Computer 1"
+/// and on.
+fn is_computer_name(name: &str) -> bool {
+    name.strip_prefix("Computer ")
+        .is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
 fn deck_choice(ui: &mut egui::Ui, decks: &[DeckSummary], selected: &mut usize) {
     let name = decks
         .get(*selected)
@@ -1179,6 +1188,7 @@ impl Lobby {
                     let waiting = Waiting {
                         joined: seat,
                         owner,
+                        removing: None,
                         details: None,
                         chat: RoomChat {
                             ready: chat_enabled,
@@ -1854,6 +1864,7 @@ impl Lobby {
                     message,
                 );
             }
+            let ignored = self.banned();
             let panel = &mut self.games[index];
             let watching = panel.watching();
             let replay = panel.is_replay();
@@ -1867,6 +1878,7 @@ impl Lobby {
                     auto_tap: self.auto_tap,
                     smart_stops: self.smart_stops,
                     turn_recap: self.turn_recap,
+                    ignored,
                 },
                 store,
                 images,
@@ -2998,6 +3010,7 @@ impl Lobby {
 
     fn show_waiting(&mut self, ui: &mut egui::Ui, index: usize) {
         let mut swap = None;
+        let mut reopen = None;
         let waiting = &mut self.waiting[index];
         let table_id = waiting.joined.table;
         if let Some(details) = &waiting.details {
@@ -3049,8 +3062,50 @@ impl Lobby {
                                     });
                                 }
                             }
+                            // XMage can't take one player off; a match is opened again
+                            // without them.
+                            let removable = you.is_empty()
+                                && details.players[index].is_some()
+                                && !waiting.joined.tournament
+                                && !is_computer_name(player);
+                            if removable
+                                && ui
+                                    .add_enabled(!self.busy, egui::Button::new("Remove…"))
+                                    .on_hover_text(format!(
+                                        "Open this table again without {player}"
+                                    ))
+                                    .clicked()
+                            {
+                                waiting.removing = Some(player.to_owned());
+                            }
                         }
                     });
+                    if waiting.removing.as_deref() == Some(player) {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.label(format!(
+                                "XMage can't take one player off a table. Open it again without \
+                                 {player}? The table closes and opens at once with the same \
+                                 settings; {player} can't join it, and the others join again."
+                            ));
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !self.busy,
+                                        theme::primary(&format!("Reopen without {player}")),
+                                    )
+                                    .clicked()
+                                {
+                                    reopen = Some(Request::Reopen {
+                                        table: table_id,
+                                        without: player.to_owned(),
+                                    });
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    waiting.removing = None;
+                                }
+                            });
+                        });
+                    }
                 });
             }
             if table.is_waiting() && table.occupied_seats < table.total_seats {
@@ -3156,7 +3211,7 @@ impl Lobby {
         } else {
             None
         };
-        if let Some(request) = request.or(swap).or(chat) {
+        if let Some(request) = request.or(swap).or(reopen).or(chat) {
             self.run_action(request);
         }
     }
@@ -4611,6 +4666,32 @@ mod rating_tests {
         assert_eq!(rating_tier(1000).map(|(tier, _)| tier), Some("Silver"));
         assert_eq!(rating_tier(1450).map(|(tier, _)| tier), Some("Platinum"));
         assert_eq!(rating_tier(2100).map(|(tier, _)| tier), Some("Master"));
+    }
+
+    #[test]
+    fn only_other_people_can_be_removed_from_a_table() {
+        assert!(is_computer_name("Computer 1"));
+        assert!(is_computer_name("Computer 12"));
+        assert!(!is_computer_name("Computer"));
+        assert!(!is_computer_name("Computer Whiz"));
+        assert!(!is_computer_name("elchapo"));
+    }
+
+    #[test]
+    fn a_reopened_table_bans_the_player_once() {
+        let mode = crate::lobby::Mode {
+            name: "Two Player Duel".into(),
+            min_seats: 2,
+            max_seats: 2,
+            use_attack: false,
+            use_range: false,
+        };
+        let mut options = default_match(&mode, "Constructed - Modern".into());
+        options.rules.banned = vec!["Troll".into()];
+        crate::lobby_session::reopen_without(&mut options, "elchapo");
+        crate::lobby_session::reopen_without(&mut options, "ElChapo");
+        crate::lobby_session::reopen_without(&mut options, "troll");
+        assert_eq!(options.rules.banned, ["Troll", "elchapo"]);
     }
 
     #[test]

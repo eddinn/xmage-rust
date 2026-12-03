@@ -51,6 +51,11 @@ fn mute_hides_only_other_players_talk() {
         !muted_line(&line("WHISPER_FROM", "Friend"), Some("Me")),
         "whispers stay"
     );
+    // A player muted on their own: only their talk goes.
+    let muted: HashSet<String> = ["Rude".to_owned()].into();
+    assert!(muted_player(&line("TALK", "Rude"), &muted));
+    assert!(!muted_player(&line("TALK", "Friend"), &muted));
+    assert!(!muted_player(&line("STATUS", "Rude"), &muted));
 }
 
 /// Draws the strip for a few frames, clicking the Upkeep step, and returns the change.

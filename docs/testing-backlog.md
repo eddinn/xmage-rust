@@ -33,6 +33,13 @@ fix. Kept since 2026-11-28.
       archvillain, 2026-12-02, with Shock's target arrow and the aiming arrow; not yet with several combat arrows
       or on Windows, where the stutter was reported.
 - [ ] Sounds on Windows still play at the right moments now that they play on a thread of their own.
+- [x] Muting one player and ignoring them from their seat's … menu. Seen on archvillain, 2026-12-03, with two
+      clients (Beta and Rude) on the lab server: Mute Rude hid Rude's "hi" and showed "Muted: Rude"; Ignore Rude
+      on this server and Stop ignoring Rude got the server's added and removed replies.
+- [x] Remove… in the waiting room. Seen on archvillain, 2026-12-03: Beta removed Rude, the table opened again with
+      Rude gone and "Opened the table again without Rude" shown to Beta; Rude was back in the lobby, and joining
+      the new table was refused with the added reason; a table created afterwards let Rude in.
+- [ ] Remove… on a server with real players, and in a table of three or more, where the others must join again.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
       printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the
       computer: Shock on my own Wall of Stone read 0/6 in red, and 0/8 again in the next turn; Shock on an

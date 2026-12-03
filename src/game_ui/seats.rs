@@ -21,6 +21,8 @@ pub(super) struct BoardInteraction<'a> {
     pub(super) menus: SeatMenus,
     /// A player action chosen from a seat's menu this frame.
     pub(super) request: Option<PlayerAction>,
+    /// A mute or ignore chosen from another player's seat menu this frame.
+    pub(super) talk: Option<SeatTalk>,
     /// Permanents new since your last turn, glowing while the turn recap shows.
     pub(super) fresh: HashSet<Uuid>,
     /// Seconds since each permanent landed, for its burst of light.
@@ -80,6 +82,10 @@ pub(super) struct SeatMenus {
     pub(super) modes: PlayModes,
     /// Players whose hands you already see.
     pub(super) shown: Vec<String>,
+    /// Players muted in this match.
+    pub(super) muted: HashSet<String>,
+    /// Players on your ignore list for this server.
+    pub(super) ignored: Vec<String>,
 }
 
 /// One game's mana payment and hand request settings, which XMage keeps per game.
@@ -928,9 +934,12 @@ impl BoardInteraction<'_> {
             && self.menus.hand_requests
             && !self.menus.shown.contains(&seat.name);
         let own = local && self.menus.player_actions;
-        if !(decks || ask || own) {
+        // What another person says can be muted for the match or ignored on the server.
+        let talk = !local && seat.human;
+        if !(decks || ask || own || talk) {
             return;
         }
+        let mut talk_choice = None;
         let modes = self.menus.modes;
         let mut chosen = None;
         let menu = ui.menu_button(RichText::new(label).small(), |ui| {
@@ -946,6 +955,39 @@ impl BoardInteraction<'_> {
             }
             if ask {
                 button(ui, PlayerAction::RequestHand(seat.id));
+            }
+            if talk {
+                ui.separator();
+                let mut muted = self.menus.muted.contains(&seat.name);
+                if ui
+                    .checkbox(&mut muted, format!("Mute {}", seat.name))
+                    .on_hover_text("Hide what this player says in this match's chat.")
+                    .changed()
+                {
+                    talk_choice = Some(SeatTalk::Mute(seat.name.clone(), muted));
+                    ui.close();
+                }
+                let ignored = self
+                    .menus
+                    .ignored
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&seat.name));
+                let (label, hint) = if ignored {
+                    (
+                        format!("Stop ignoring {}", seat.name),
+                        "Take this player off your ignore list for this server.",
+                    )
+                } else {
+                    (
+                        format!("Ignore {} on this server", seat.name),
+                        "Hide what this player says everywhere on this server and keep them \
+                         out of tables you create, as /ignore does.",
+                    )
+                };
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    talk_choice = Some(SeatTalk::Ignore(seat.name.clone(), !ignored));
+                    ui.close();
+                }
             }
             if own {
                 ui.separator();
@@ -997,6 +1039,9 @@ impl BoardInteraction<'_> {
         }
         if chosen.is_some() {
             self.request = chosen;
+        }
+        if talk_choice.is_some() {
+            self.talk = talk_choice;
         }
     }
 

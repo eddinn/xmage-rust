@@ -1036,7 +1036,7 @@ impl Client {
                     return Ok(joined);
                 }
                 Some(Callback::Notice { title, message }) if !accepted => {
-                    bail!("{title}: {message}")
+                    bail!("{}", refusal(&title, &message))
                 }
                 Some(
                     event @ (Callback::Started(_)
@@ -1318,4 +1318,32 @@ fn timestamp() -> Result<String> {
         .duration_since(UNIX_EPOCH)?
         .as_millis()
         .to_string())
+}
+
+/// XMage refuses a banned name with the same words it uses when no seat is
+/// left for a person, so the likely reason is added.
+fn refusal(title: &str, message: &str) -> String {
+    if message.contains("Human player can't join this table") {
+        format!(
+            "{title}: {message} If seats are open, the host has removed you from this table or ignores you."
+        )
+    } else {
+        format!("{title}: {message}")
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::refusal;
+
+    #[test]
+    fn a_banned_join_says_why() {
+        let text = refusal("Join Table", "A Human player can't join this table.");
+        assert!(text.starts_with("Join Table: A Human player can't join this table."));
+        assert!(text.contains("removed you"));
+        assert_eq!(
+            refusal("Join Table", "Wrong password."),
+            "Join Table: Wrong password."
+        );
+    }
 }
