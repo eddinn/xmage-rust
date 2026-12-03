@@ -549,10 +549,8 @@ impl MatchPanel {
                 self.priority_move = None;
             }
             let rect = rect.expand(6.0);
-            let painter = ui.ctx().layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::new(("priority-ring", self.start.game)),
-            ));
+            // On the table's own layer, over the seat but under menus and windows.
+            let painter = ui.painter();
             painter.rect_stroke(
                 rect.expand(3.0),
                 12.0_f32,

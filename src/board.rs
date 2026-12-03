@@ -704,10 +704,14 @@ fn paint_card(
         );
     }
     let loyalty = card.stats.ends_with("loyalty");
+    // A card without power and toughness, loyalty or defense shows its counter's number in
+    // that corner, as Chalice of the Void's charge counters; the name is in its text.
+    let corner = corner_counter(card);
     for (index, (name, count)) in card
         .counters
         .iter()
         .filter(|(name, _)| !(loyalty && name.eq_ignore_ascii_case("loyalty")))
+        .filter(|(name, _)| corner.is_none_or(|(corner, _)| corner != name))
         .take(4)
         .enumerate()
     {
@@ -730,6 +734,16 @@ fn paint_card(
             Align2::CENTER_CENTER,
             &format!("{} dmg", card.damage),
             Color32::from_rgb(185, 38, 38),
+            font,
+        );
+    }
+    if let Some((_, count)) = corner {
+        badge(
+            painter,
+            point(0.85, 0.885),
+            Align2::CENTER_CENTER,
+            &count.to_string(),
+            Color32::from_rgb(24, 24, 24),
             font,
         );
     }
@@ -952,6 +966,16 @@ fn picture_part_mesh(texture: egui::TextureId, rect: Rect, part: Rect) -> Mesh {
         mesh.add_triangle(0, index, index % rim + 1);
     }
     mesh
+}
+
+/// The counter a card shows in its stats corner: its first, when it has no stats there.
+fn corner_counter(card: &GameCard) -> Option<(&str, i64)> {
+    if !card.stats.is_empty() {
+        return None;
+    }
+    card.counters
+        .first()
+        .map(|(name, count)| (name.as_str(), *count))
 }
 
 fn stats_badge(stats: &str) -> Option<(String, Color32)> {
@@ -1936,6 +1960,22 @@ mod tests {
         // Nearly the whole art window, not a zoomed slice of it.
         assert!(part.width() / ART_WINDOW.width() > 0.98, "{part:?}");
         assert!(part.height() / ART_WINDOW.height() > 0.98, "{part:?}");
+    }
+
+    #[test]
+    fn a_card_without_stats_shows_its_counter_in_the_corner() {
+        let chalice = GameCard {
+            counters: vec![("charge".into(), 1)],
+            ..GameCard::default()
+        };
+        assert_eq!(corner_counter(&chalice), Some(("charge", 1)));
+        // Cards with stats keep them there, and their counters as tags.
+        let walker = GameCard {
+            stats: "3 loyalty".into(),
+            ..chalice.clone()
+        };
+        assert_eq!(corner_counter(&walker), None);
+        assert_eq!(corner_counter(&GameCard::default()), None);
     }
 
     #[test]

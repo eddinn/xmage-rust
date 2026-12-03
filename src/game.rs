@@ -1091,6 +1091,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
     };
     let art_visible = |key| if hidden { "" } else { field_text(art, key) };
     let types = listed("cardTypes", " ");
+    let has_type = |wanted: &str| types.split_whitespace().any(|kind| kind == wanted);
     let stats = match (
         field_text(card, "power"),
         field_text(card, "toughness"),
@@ -1100,14 +1101,17 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         (power, toughness, _, _)
             if !power.is_empty()
                 && !toughness.is_empty()
-                && (power != "0"
-                    || toughness != "0"
-                    || types.split_whitespace().any(|kind| kind == "CREATURE")) =>
+                && (power != "0" || toughness != "0" || has_type("CREATURE")) =>
         {
             format!("{power}/{toughness}")
         }
-        (_, _, loyalty, _) if !loyalty.is_empty() => format!("{loyalty} loyalty"),
-        (_, _, _, defense) if !defense.is_empty() => format!("{defense} defense"),
+        // XMage fills both on any permanent with counters, as 0 where there are none.
+        (_, _, loyalty, _) if !loyalty.is_empty() && has_type("PLANESWALKER") => {
+            format!("{loyalty} loyalty")
+        }
+        (_, _, _, defense) if !defense.is_empty() && has_type("BATTLE") => {
+            format!("{defense} defense")
+        }
         _ => String::new(),
     };
     let counters = counter_list(card);
@@ -1901,6 +1905,34 @@ mod tests {
             vec![("value", Value::Integer(number))],
             vec![],
         )
+    }
+
+    #[test]
+    fn loyalty_and_defense_count_only_on_planeswalkers_and_battles() {
+        // XMage sends loyalty and defense of 0 on any permanent with counters.
+        let permanent = |kind: &str, loyalty: &str, defense: &str| {
+            let types = Value::test_object(
+                "java.util.ArrayList",
+                None,
+                vec![("size", Value::Integer(1))],
+                vec![Value::Enum(kind.into())],
+            );
+            let card = Value::test_object(
+                "mage.view.PermanentView",
+                None,
+                vec![
+                    ("name", Value::Text("Card".into())),
+                    ("cardTypes", types),
+                    ("loyalty", Value::Text(loyalty.into())),
+                    ("defense", Value::Text(defense.into())),
+                ],
+                vec![],
+            );
+            decode_card(Uuid::from_u128(1), &card).stats
+        };
+        assert_eq!(permanent("ARTIFACT", "0", "0"), "");
+        assert_eq!(permanent("PLANESWALKER", "4", "0"), "4 loyalty");
+        assert_eq!(permanent("BATTLE", "0", "5"), "5 defense");
     }
 
     #[test]
