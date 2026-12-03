@@ -588,13 +588,23 @@ struct DeckPicker {
     xmage: Option<(usize, Option<Vec<crate::catalogue::MissingPrinting>>)>,
 }
 
+/// The setting key of the deck last chosen for a table, by its saved deck's ID.
+const TABLE_DECK: &str = "table-deck";
+
 impl DeckPicker {
+    /// Starts at the deck chosen for a table last time, else the deck open in Decks, else the
+    /// newest.
     fn new(store: &Store) -> Result<Self> {
         let decks = store.decks()?;
-        let selected = store
-            .active_deck()?
-            .and_then(|(deck, _)| decks.iter().position(|item| item.id == deck.id))
-            .unwrap_or_default();
+        let position = |id: &str| decks.iter().position(|item| item.id == id);
+        let last: Option<String> = store.setting(TABLE_DECK)?.flatten();
+        let selected = match last.as_deref().and_then(position) {
+            Some(index) => index,
+            None => store
+                .active_deck()?
+                .and_then(|(deck, _)| position(&deck.id))
+                .unwrap_or_default(),
+        };
         Ok(Self {
             decks,
             selected,
@@ -603,17 +613,24 @@ impl DeckPicker {
         })
     }
 
-    fn show(&mut self, ui: &mut egui::Ui) {
+    fn show(&mut self, ui: &mut egui::Ui, store: &Store) {
+        let before = self.selected;
         deck_choice(ui, &self.decks, &mut self.selected);
         if self.decks.is_empty() {
             ui.weak("Save a deck in the Decks tab first.");
+        }
+        // Kept for the next table; a failed save only means the choice isn't remembered.
+        if self.selected != before
+            && let Some(deck) = self.decks.get(self.selected)
+        {
+            let _ = store.save_setting(TABLE_DECK, &Some(&deck.id));
         }
     }
 
     /// The deck choice with the chosen deck's legality in the table's format, as MTG Arena
     /// marks a deck that can't enter a queue: XMage checks the deck again when you sit down.
     fn show_for_format(&mut self, ui: &mut egui::Ui, store: &Store, deck_format: &str) {
-        self.show(ui);
+        self.show(ui, store);
         // Whether the server will find every printing, before you sit down with the deck.
         if self
             .xmage
@@ -4594,5 +4611,26 @@ mod rating_tests {
         assert_eq!(rating_tier(1000).map(|(tier, _)| tier), Some("Silver"));
         assert_eq!(rating_tier(1450).map(|(tier, _)| tier), Some("Platinum"));
         assert_eq!(rating_tier(2100).map(|(tier, _)| tier), Some("Master"));
+    }
+
+    #[test]
+    fn a_table_starts_with_the_deck_chosen_for_one_last() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let (bogles, _) = store.save_deck(&Deck::new("Bogles".into()), None)?;
+        // Saving makes a deck the one open in Decks, so the newest saved comes first.
+        store.save_deck(&Deck::new("Selesnya Aggro".into()), None)?;
+        let chosen = |store: &Store| -> Result<String> {
+            let picker = DeckPicker::new(store)?;
+            Ok(picker.decks[picker.selected].name.clone())
+        };
+        assert_eq!(chosen(&store)?, "Selesnya Aggro");
+        // The deck chosen for a table last time wins.
+        store.save_setting(TABLE_DECK, &Some(&bogles))?;
+        assert_eq!(chosen(&store)?, "Bogles");
+        // One since deleted falls back as before.
+        store.save_setting(TABLE_DECK, &Some("gone"))?;
+        assert_eq!(chosen(&store)?, "Selesnya Aggro");
+        Ok(())
     }
 }
