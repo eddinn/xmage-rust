@@ -2627,8 +2627,11 @@ impl Lobby {
         let mut refresh = false;
         let mut quick = false;
         ui.horizontal_wrapped(|ui| {
-            // MTG Arena's Play: straight into a game against the computer.
-            quick = ui
+            // MTG Arena's Play: straight into a game against the computer, with its deck in
+            // one frame so the deck isn't taken for Create match's.
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    quick = ui
                 .add_enabled(
                     !self.busy
                         && !snapshot.game_modes.is_empty()
@@ -2640,45 +2643,52 @@ impl Lobby {
                      started at once.",
                 )
                 .clicked();
-            // The deck to play, as MTG Arena's Play screen chooses one; read when opened.
-            let chosen = self
-                .play_deck
-                .as_ref()
-                .and_then(|id| self.play_decks.iter().find(|deck| &deck.id == id))
-                .map_or("Deck open in Decks", |deck| deck.name.as_str())
-                .to_owned();
-            let mut picked = None;
-            egui::ComboBox::from_id_salt("play-deck")
-                .selected_text(chosen)
-                .width(170.0)
-                .show_ui(ui, |ui| {
-                    // The decks folder is read as the list opens, not on every frame it shows.
-                    let now = ui.input(|input| input.time);
-                    if now - self.play_decks_read > 2.0
-                        && let Ok(decks) = store.decks()
-                    {
-                        self.play_decks = decks;
-                    }
-                    self.play_decks_read = now;
-                    if ui
-                        .selectable_label(self.play_deck.is_none(), "Deck open in Decks")
-                        .clicked()
-                    {
-                        picked = Some(None);
-                    }
-                    for deck in &self.play_decks {
-                        let selected = self.play_deck.as_deref() == Some(deck.id.as_str());
-                        if ui.selectable_label(selected, &deck.name).clicked() {
-                            picked = Some(Some(deck.id.clone()));
+                    // The deck to play, as MTG Arena's Play screen chooses one; read when opened.
+                    let chosen = self
+                        .play_deck
+                        .as_ref()
+                        .and_then(|id| self.play_decks.iter().find(|deck| &deck.id == id))
+                        .map_or("Deck open in Decks", |deck| deck.name.as_str())
+                        .to_owned();
+                    let mut picked = None;
+                    egui::ComboBox::from_id_salt("play-deck")
+                        .selected_text(chosen)
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            // The decks folder is read as the list opens, not on every frame it shows.
+                            let now = ui.input(|input| input.time);
+                            if now - self.play_decks_read > 2.0
+                                && let Ok(decks) = store.decks()
+                            {
+                                self.play_decks = decks;
+                            }
+                            self.play_decks_read = now;
+                            if ui
+                                .selectable_label(self.play_deck.is_none(), "Deck open in Decks")
+                                .clicked()
+                            {
+                                picked = Some(None);
+                            }
+                            for deck in &self.play_decks {
+                                let selected = self.play_deck.as_deref() == Some(deck.id.as_str());
+                                if ui.selectable_label(selected, &deck.name).clicked() {
+                                    picked = Some(Some(deck.id.clone()));
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "The deck Play vs computer plays. Create match and Create tournament \
+                     choose theirs in their own forms.",
+                        );
+                    if let Some(deck) = picked {
+                        self.play_deck = deck;
+                        if let Err(error) = store.save_setting(PLAY_DECK, &self.play_deck) {
+                            self.notice = Some((format!("{error:#}"), true));
                         }
                     }
                 });
-            if let Some(deck) = picked {
-                self.play_deck = deck;
-                if let Err(error) = store.save_setting(PLAY_DECK, &self.play_deck) {
-                    self.notice = Some((format!("{error:#}"), true));
-                }
-            }
+            });
             create = ui
                 .add_enabled(
                     !self.busy
