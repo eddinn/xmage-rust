@@ -15,7 +15,9 @@ release) and `launcher` (the launcher's build).
 import json
 import os
 import pathlib
+import re
 import sys
+import urllib.parse
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -30,6 +32,29 @@ def fetch_json(url):
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+# What the release data may look like before the workflow uses it: it comes from GitHub's API and
+# xmage.today, so anything else (a newline, a quote, another site) stops the run instead.
+TAG = re.compile(r"[A-Za-z0-9._-]{1,64}")
+BUILD = re.compile(r"[A-Za-z0-9 ._():-]{1,64}")
+ARCHIVE = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._~/%+-]*\.zip")
+HOSTS = ("github.com", "xmage.today")
+
+
+def checked(tag, build, archive):
+    """Raises ValueError unless the release data is plain: a tag, a launcher build, and an https
+    address of a zip on GitHub or xmage.today (or none)."""
+    if not TAG.fullmatch(tag):
+        raise ValueError(f"unexpected release tag {tag!r}")
+    if not BUILD.fullmatch(build):
+        raise ValueError(f"unexpected launcher build {build!r}")
+    if archive:
+        host = urllib.parse.urlsplit(archive).hostname or ""
+        if not ARCHIVE.fullmatch(archive) or not any(
+            host == allowed or host.endswith("." + allowed) for allowed in HOSTS
+        ):
+            raise ValueError(f"unexpected release archive {archive!r}")
 
 
 def main():
@@ -55,6 +80,7 @@ def main():
         summary, archive = f"launcher build {build}", full
     else:
         summary, archive = "nothing new", asset or full
+    checked(tag, build, archive)
     print("New XMage " + summary + ": the client needs an update." if changed else "No new XMage release.")
 
     outputs = os.environ.get("GITHUB_OUTPUT")

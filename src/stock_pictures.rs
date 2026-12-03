@@ -121,7 +121,10 @@ fn locate(
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()?;
-    if set.is_empty() || name.is_empty() {
+    // The set code comes from the server and names a folder and a zip: only a plain code
+    // (letters, digits, `-` and `_`) is looked up, so a server can't point the lookup at
+    // `..`, an absolute path or a network share.
+    if !plain_set_code(set) || name.is_empty() {
         return None;
     }
     let set = match set.to_uppercase().as_str() {
@@ -175,6 +178,15 @@ fn locate(
             Some((path.clone(), entry.clone()))
         })
     })
+}
+
+/// Whether a set code is one XMage could name a picture folder with: 1 to 16 ASCII letters,
+/// digits, `-` or `_` (XMage's codes are such as M10, PLST and DD3_DVD).
+fn plain_set_code(set: &str) -> bool {
+    (1..=16).contains(&set.len())
+        && set
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// A stock client's file name for a card name, without the characters Windows refuses
@@ -398,6 +410,29 @@ mod tests {
         out.extend_from_slice(&start.to_le_bytes());
         out.extend_from_slice(&0_u16.to_le_bytes());
         File::create(path)?.write_all(&out)
+    }
+
+    #[test]
+    fn only_plain_set_codes_name_a_folder() {
+        for set in ["M10", "zzt", "PLST", "DD3_DVD", "UGL-2"] {
+            assert!(plain_set_code(set), "{set}");
+        }
+        for set in [
+            "",
+            "..",
+            "../..",
+            "M10/..",
+            "..\\..",
+            "C:",
+            "C:\\Windows",
+            "/etc",
+            "\\\\host\\share",
+            "M10 ",
+            "ZZTZZTZZTZZTZZTZZ",
+            "Ä10",
+        ] {
+            assert!(!plain_set_code(set), "{set}");
+        }
     }
 
     #[test]

@@ -30,6 +30,14 @@ use crate::tournament::{
 use crate::tournament_ui::{DraftScreen, LimitedEditor, TournamentScreen};
 use crate::wire::{ChatEvent, JoinedTable};
 
+/// Said beside a password: XMage servers take sign-ins over plain TCP (JBoss Remoting's
+/// bisocket, with no encryption to offer), so the client can't encrypt them either.
+const UNENCRYPTED: &str = "XMage servers don't encrypt the connection: use a password you use \
+                           nowhere else, or a guest name.";
+const UNENCRYPTED_WHY: &str = "The XMage server protocol sends passwords and reset codes as \
+                               plain text, as the stock client does too; anyone who can see the \
+                               traffic between you and the server could read them.";
+
 const BETA: &str = "beta.xmage.today:17171";
 /// A server on this computer, as the XMage launcher starts one.
 const LOCAL: &str = "localhost:17171";
@@ -2438,6 +2446,11 @@ impl Lobby {
                     .desired_width(INPUT_WIDTH)
                     .char_limit(250),
             );
+            if !self.password.is_empty() {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(egui::RichText::new(UNENCRYPTED).small().weak()).wrap())
+                    .on_hover_text(UNENCRYPTED_WHY);
+            }
             ui.add_space(10.0);
             let button = ui.add_enabled(
                 !self.server.trim().is_empty() && !self.guest.trim().is_empty(),
@@ -2499,6 +2512,8 @@ impl Lobby {
                 "Reset XMage password"
             });
             ui.weak(self.server.trim());
+            ui.add(egui::Label::new(egui::RichText::new(UNENCRYPTED).small().weak()).wrap())
+                .on_hover_text(UNENCRYPTED_WHY);
             ui.add_enabled_ui(!pending, |ui| {
                 if dialog.register {
                     ui.label("Username");

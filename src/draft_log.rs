@@ -14,6 +14,9 @@ pub const SETTING: &str = "draft-log";
 /// The folder in the data directory, as the stock client's `gamelogs`.
 pub const FOLDER: &str = "draft-logs";
 
+/// The extension of a draft log's file name, as the stock client names them.
+pub const EXTENSION: &str = "draft";
+
 pub struct DraftLog {
     path: PathBuf,
     draft: Uuid,
@@ -55,7 +58,7 @@ impl DraftLog {
     /// A log for a draft in `folder`, named as the stock client names it. A draft rejoined
     /// after a restart carries on in the file it already has.
     pub fn new(folder: &Path, draft: Uuid, now: SystemTime) -> Self {
-        let suffix = format!("_{draft}.draft");
+        let suffix = format!("_{draft}.{EXTENSION}");
         let existing = std::fs::read_dir(folder).ok().and_then(|entries| {
             entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))

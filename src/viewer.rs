@@ -563,7 +563,7 @@ impl Viewer {
             Change::FolderMove(place, folder) => self
                 .store
                 .folder(place)
-                .and_then(|old| crate::locations::move_contents(&old, &folder))
+                .and_then(|old| crate::locations::move_contents(place, &old, &folder))
                 .and_then(|()| self.store.set_folder(place, &folder))
                 .map(|()| self.folder_changed(place, &folder, "Moved to")),
             Change::OpenFolder(folder) => crate::locations::open_folder(&folder),

@@ -8,6 +8,13 @@
 # Anything that fails stops the run before it pushes, which mails the repository owner: a
 # protocol change needs code changes by a person, and a failing check needs a look.
 #
+# Two jobs: `watch` updates and checks the client, running XMage's downloaded Java code (the
+# drift check and the data dump), so it holds no credentials; its change goes on as a patch.
+# `publish` runs nothing downloaded: it applies the patch to the same commit, lets through only
+# what the watch makes (tools/xmage-release/allowed.py), then commits, tags and pushes. The
+# release data from GitHub and xmage.today is checked by watch.py and reaches the shell only
+# through environment variables.
+#
 # By hand (Actions, XMage release watch, Run workflow): `force` updates even when nothing new
 # is out, and `branch` pushes to another branch without a tag, for testing the run itself.
 name: XMage release watch
@@ -32,18 +39,28 @@ jobs:
     name: Follow XMage releases
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      changed: ${{ steps.keep.outputs.changed }}
+      release: ${{ steps.update.outputs.release }}
+      version: ${{ steps.update.outputs.version }}
+      summary: ${{ steps.update.outputs.summary }}
+      commit: ${{ steps.keep.outputs.commit }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Compare with the latest release
         id: watch
         run: python3 tools/xmage-release/watch.py
       - name: Decide
         id: go
+        env:
+          CHANGED: ${{ steps.watch.outputs.changed }}
+          FORCE: ${{ inputs.force }}
         run: |
-          if [ "${{ steps.watch.outputs.changed }}" = true ] || [ "${{ inputs.force }}" = true ]; then
+          if [ "$CHANGED" = true ] || [ "$FORCE" = true ]; then
             echo "update=true" >> "$GITHUB_OUTPUT"
           else
             echo "update=false" >> "$GITHUB_OUTPUT"
@@ -62,10 +79,13 @@ jobs:
       - name: Update the client
         id: update
         if: steps.go.outputs.update == 'true'
+        env:
+          TAG: ${{ steps.watch.outputs.tag }}
+          ZIP: ${{ steps.watch.outputs.zip }}
+          LAUNCHER: ${{ steps.watch.outputs.launcher }}
         run: |
           cargo build --release --locked
-          python3 tools/xmage-release/update.py --tag "${{ steps.watch.outputs.tag }}" \
-            --zip "${{ steps.watch.outputs.zip }}" --launcher "${{ steps.watch.outputs.launcher }}"
+          python3 tools/xmage-release/update.py --tag "$TAG" --zip "$ZIP" --launcher "$LAUNCHER"
           git status --short
       # The same checks as every push (check.yml): a release goes out only when they pass.
       - name: Format
@@ -80,22 +100,62 @@ jobs:
       - name: Release build
         if: steps.update.outputs.release == 'true'
         run: cargo build --release --locked
-      - name: Commit, tag and push
+      - name: Keep the change
+        id: keep
         if: steps.go.outputs.update == 'true'
-        env:
-          VERSION: ${{ steps.update.outputs.version }}
-          SUMMARY: ${{ steps.update.outputs.summary }}
-          RELEASE: ${{ steps.update.outputs.release }}
-          BRANCH: ${{ inputs.branch }}
         run: |
-          if [ -z "$(git status --porcelain)" ]; then
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git add --all
+          if git diff --cached --quiet; then
             echo "Nothing changed."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          git diff --cached --stat
+          mkdir -p "$RUNNER_TEMP/change"
+          git diff --cached --binary > "$RUNNER_TEMP/change/change.patch"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Hand the change on
+        if: steps.keep.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change
+          path: ${{ runner.temp }}/change/change.patch
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Commit, tag and push
+    needs: watch
+    if: needs.watch.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the watched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.watch.outputs.commit }}
+          fetch-depth: 0
+      - name: Fetch the change
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: change
+          path: ${{ runner.temp }}/change
+      - name: Apply only what the watch makes
+        run: |
+          git apply --index "$RUNNER_TEMP/change/change.patch"
+          git diff --cached --stat
+          python3 tools/xmage-release/allowed.py
+      - name: Commit, tag and push
+        env:
+          VERSION: ${{ needs.watch.outputs.version }}
+          SUMMARY: ${{ needs.watch.outputs.summary }}
+          RELEASE: ${{ needs.watch.outputs.release }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
           # The owner's name, as on every commit of this repository.
           git config user.name "Edvin Thor"
           git config user.email "git@eddinn.net"
-          git add --all
           if [ "$RELEASE" = true ]; then
             git commit -q -m "Release $VERSION: $SUMMARY" -m "Made by the XMage release watch: the protocol matches the release, the data is rebuilt from it, and every check passed."
           else

@@ -66,6 +66,23 @@ impl Place {
             Self::Replays => "Replays",
         }
     }
+
+    /// Whether a file is one the client keeps in this folder, which a move takes along:
+    /// decks in the formats the deck list reads, draft logs, replays. Pictures are kept in
+    /// a database and never moved file by file.
+    pub fn holds(self, file: &Path) -> bool {
+        let extension = || {
+            file.extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase)
+        };
+        match self {
+            Self::Pictures => false,
+            Self::Decks => crate::deck_list::Format::of_path(file).is_some(),
+            Self::Logs => extension().as_deref() == Some(crate::draft_log::EXTENSION),
+            Self::Replays => extension().as_deref() == Some(crate::replay::EXTENSION),
+        }
+    }
 }
 
 /// What the pointer file holds.
@@ -435,20 +452,28 @@ impl Moves {
         Ok(())
     }
 
-    /// Moves every file of a folder into another, keeping the folders inside; a name taken
-    /// there already stops the move.
-    fn folder(&mut self, from: &Path, to: &Path) -> Result<()> {
+    /// Moves the files of a folder that `keep` takes into another, keeping the folders
+    /// inside; a name taken there already stops the move. Symbolic links (and Windows
+    /// junctions) are neither followed nor moved, and other files stay where they are.
+    fn folder(&mut self, from: &Path, to: &Path, keep: &dyn Fn(&Path) -> bool) -> Result<()> {
         if !from.is_dir() || from == to {
             return Ok(());
         }
-        std::fs::create_dir_all(to)?;
+        anyhow::ensure!(
+            !inside(to, from),
+            "{} is inside {}; choose a folder outside it",
+            to.display(),
+            from.display()
+        );
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
             let source = entry.path();
             let target = to.join(entry.file_name());
-            if source.is_dir() {
-                self.folder(&source, &target)?;
-            } else {
+            // The entry's own type: a link reports itself, not what it points at.
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                self.folder(&source, &target, keep)?;
+            } else if kind.is_file() && keep(&source) {
                 self.file(&source, &target)?;
             }
         }
@@ -496,13 +521,15 @@ fn settle_database(file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Moves a folder's contents into another, all or nothing; the emptied folder goes.
-pub fn move_contents(from: &Path, to: &Path) -> Result<()> {
+/// Moves the files a place keeps (`Place::holds`) from its folder into another, all or
+/// nothing; folders left empty go, and anything else stays where it was.
+pub fn move_contents(place: Place, from: &Path, to: &Path) -> Result<()> {
     if from == to {
         return Ok(());
     }
+    std::fs::create_dir_all(to)?;
     let mut moves = Moves::default();
-    if let Err(error) = moves.folder(from, to) {
+    if let Err(error) = moves.folder(from, to, &|file| place.holds(file)) {
         moves.undo();
         return Err(error);
     }
@@ -510,11 +537,29 @@ pub fn move_contents(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes a folder and the folders inside it while they are empty.
+/// Whether `folder` is `outer` or lies inside it, compared as given and, where both exist,
+/// with links resolved.
+fn inside(folder: &Path, outer: &Path) -> bool {
+    if folder.starts_with(outer) {
+        return true;
+    }
+    // The folder may not exist yet: its nearest existing parent decides.
+    let existing = folder.ancestors().find(|path| path.exists());
+    match (
+        existing.map(std::fs::canonicalize),
+        std::fs::canonicalize(outer),
+    ) {
+        (Some(Ok(folder)), Ok(outer)) => folder.starts_with(outer),
+        _ => false,
+    }
+}
+
+/// Removes a folder and the folders inside it while they are empty; a link to a folder is
+/// never followed.
 fn remove_empty(folder: &Path) {
     if let Ok(entries) = std::fs::read_dir(folder) {
         for entry in entries.flatten() {
-            if entry.path().is_dir() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 remove_empty(&entry.path());
             }
         }
@@ -599,7 +644,9 @@ pub fn move_one_folder(old: &Path, layout: &Layout) -> Result<()> {
                 let _ = std::fs::remove_file(old.join(format!("{name}{side}")));
             }
         }
-        moves.folder(&old.join(crate::draft_log::FOLDER), &layout.logs)
+        moves.folder(&old.join(crate::draft_log::FOLDER), &layout.logs, &|file| {
+            Place::Logs.holds(file)
+        })
     })();
     match moved {
         Ok(()) => {
@@ -624,7 +671,9 @@ pub fn move_back(old: &Path, layout: &Layout) {
     ] {
         let _ = moves.file(&folder.join(name), &old.join(name));
     }
-    let _ = moves.folder(&layout.logs, &old.join(crate::draft_log::FOLDER));
+    let _ = moves.folder(&layout.logs, &old.join(crate::draft_log::FOLDER), &|file| {
+        Place::Logs.holds(file)
+    });
 }
 
 #[cfg(test)]
@@ -744,6 +793,77 @@ mod tests {
         assert!(move_one_folder(old.path(), &layout).is_err());
         assert!(old.path().join("catalogue.sqlite3").is_file(), "put back");
         assert!(!layout.catalogue.join("catalogue.sqlite3").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_move_takes_only_the_folders_own_files() -> Result<()> {
+        let old = tempfile::tempdir()?;
+        let decks = old.path().join("decks");
+        std::fs::create_dir_all(decks.join("modern"))?;
+        std::fs::write(decks.join("Tron.dck"), b"deck")?;
+        std::fs::write(decks.join("modern/Burn.DEK"), b"deck")?;
+        std::fs::write(decks.join("notes.docx"), b"not a deck")?;
+        std::fs::create_dir_all(decks.join("photos"))?;
+        std::fs::write(decks.join("photos/cat.jpg"), b"not a deck")?;
+        let new = tempfile::tempdir()?;
+        let to = new.path().join("decks");
+        move_contents(Place::Decks, &decks, &to)?;
+        assert!(to.join("Tron.dck").is_file());
+        assert!(to.join("modern/Burn.DEK").is_file());
+        assert!(!decks.join("modern").exists(), "the emptied folder goes");
+        assert!(decks.join("notes.docx").is_file(), "other files stay");
+        assert!(decks.join("photos/cat.jpg").is_file());
+        assert!(
+            !to.join("photos").exists(),
+            "no folder made for files that stay"
+        );
+        // Replays and draft logs take only their own kind.
+        assert!(Place::Replays.holds(Path::new("a.xreplay")));
+        assert!(!Place::Replays.holds(Path::new("a.dck")));
+        assert!(Place::Logs.holds(Path::new("Draft_1.DRAFT")));
+        assert!(!Place::Logs.holds(Path::new("server.log")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_move_refuses_a_folder_inside_itself() -> Result<()> {
+        let old = tempfile::tempdir()?;
+        std::fs::write(old.path().join("a.xreplay"), b"r")?;
+        let error = move_contents(Place::Replays, old.path(), &old.path().join("new"))
+            .expect_err("a folder inside the old one");
+        assert!(error.to_string().contains("choose a folder outside it"));
+        assert!(old.path().join("a.xreplay").is_file());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_move_never_follows_links() -> Result<()> {
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("elsewhere.dck"), b"someone else's")?;
+        std::fs::create_dir_all(outside.path().join("empty"))?;
+        let old = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(outside.path(), old.path().join("linked"))?;
+        std::os::unix::fs::symlink(
+            outside.path().join("elsewhere.dck"),
+            old.path().join("link.dck"),
+        )?;
+        std::fs::write(old.path().join("mine.dck"), b"deck")?;
+        let new = tempfile::tempdir()?;
+        move_contents(Place::Decks, old.path(), new.path())?;
+        assert!(new.path().join("mine.dck").is_file());
+        assert!(outside.path().join("elsewhere.dck").is_file(), "not moved");
+        assert!(
+            outside.path().join("empty").is_dir(),
+            "not removed through the link"
+        );
+        assert!(!new.path().join("linked").exists());
+        assert!(!new.path().join("link.dck").exists());
+        assert!(
+            old.path().join("link.dck").is_symlink(),
+            "the link itself stays"
+        );
         Ok(())
     }
 

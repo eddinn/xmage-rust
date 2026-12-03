@@ -160,6 +160,11 @@ pub fn show(
                 place.label().to_lowercase(),
                 folder.display()
             ));
+            ui.weak(format!(
+                "Only the {} themselves move; any other files, and links to other folders, \
+                 stay where they are.",
+                place.label().to_lowercase()
+            ));
             ui.horizontal(|ui| {
                 (
                     ui.add(theme::primary("Move them there")).clicked(),
