@@ -49,7 +49,7 @@ const STANDARD_SERVERS: [(&str, &str, &str); 2] = [
     (
         "XMage Beta",
         BETA,
-        "The public XMage server: play with anyone, as a guest under any name or with an account.",
+        "The public XMage server: play with anyone, as a guest under any name.",
     ),
     (
         "This computer",
@@ -2572,6 +2572,25 @@ impl Lobby {
                         });
                     }
                 }
+            });
+            // XMage's server comes with accounts turned off, and the public servers keep them
+            // so: the account buttons only answer that there are none.
+            ui.add_space(4.0);
+            ui.scope(|ui| {
+                ui.set_max_width(INPUT_WIDTH);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Accounts are off on most XMage servers, XMage Beta among them, as \
+                             the stock server comes: leave the password empty and connect as a \
+                             guest under any name. Create account and Reset password work only \
+                             on a server with accounts turned on.",
+                        )
+                        .small()
+                        .color(theme::palette().muted),
+                    )
+                    .wrap(),
+                );
             });
         });
         if self.session.is_some() {

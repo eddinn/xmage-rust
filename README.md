@@ -22,7 +22,7 @@ The builds aren't signed yet, so Windows and macOS may warn about an unknown pub
 
 ## Features
 
-- **Play** on any XMage 1.4.63-V2 server, as a guest or with an account: matches against people or the computer, and Constructed, Draft, Sealed and Jumpstart tournaments.
+- **Play** on any XMage 1.4.63-V2 server, as a guest, or with an account on a server that has accounts turned on: matches against people or the computer, and Constructed, Draft, Sealed and Jumpstart tournaments.
 - **One-click Play vs computer** with your chosen deck.
 - **A modern game table**: card pictures, tapped cards turned sideways, arrows for attacks and targets, a hand dock with one main button (Space), and smooth animations.
 - **Helpers**: auto-pay for mana, phase stops, full control, keyboard shortcuts, a turn recap, a deck tracker and the odds of your next draw.
