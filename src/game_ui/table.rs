@@ -402,14 +402,20 @@ impl MatchPanel {
                         egui::ScrollArea::both()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                prompt.card_choices(
-                                    ui,
-                                    enabled,
-                                    &mut answer,
-                                    action,
-                                    &mut draw,
-                                    CHOICE_CARD_WIDTH,
-                                );
+                                // Room for the rings of the outer cards, which the scrolling
+                                // area would cut off at its edges.
+                                egui::Frame::new()
+                                    .inner_margin(board::RING_REACH)
+                                    .show(ui, |ui| {
+                                        prompt.card_choices(
+                                            ui,
+                                            enabled,
+                                            &mut answer,
+                                            action,
+                                            &mut draw,
+                                            CHOICE_CARD_WIDTH,
+                                        );
+                                    });
                             });
                     });
             }
@@ -1690,6 +1696,8 @@ pub(super) fn card_window_size(table: egui::Rect, cards: usize, stacked: bool) -
     const GAP: f32 = 8.0;
     const EXTRA: f32 = 30.0;
     const HEADER: f32 = 40.0;
+    // The room left around the cards for their rings.
+    const RINGS: f32 = 2.0 * board::RING_REACH;
     let most = (table.width() - 40.0).max(200.0);
     let tallest = (table.height() * 0.85).max(200.0);
     if stacked {
@@ -1698,21 +1706,21 @@ pub(super) fn card_window_size(table: egui::Rect, cards: usize, stacked: bool) -
         let step = (height * prompt::NAME_STRIP).round();
         let columns = cards.div_ceil(prompt::COLUMN_CARDS);
         let rows = cards.min(prompt::COLUMN_CARDS);
-        let width = (columns as f32 * (CHOICE_CARD_WIDTH + prompt::COLUMN_GAP) + 24.0)
+        let width = (columns as f32 * (CHOICE_CARD_WIDTH + prompt::COLUMN_GAP) + 24.0 + RINGS)
             .max(280.0)
             .min(most);
-        let height = (HEADER + 20.0 + height + (rows - 1) as f32 * step).min(tallest);
+        let height = (HEADER + 20.0 + RINGS + height + (rows - 1) as f32 * step).min(tallest);
         return (width, height);
     }
-    let per_row = (((most - 24.0 + GAP) / (CHOICE_CARD_WIDTH + GAP)).floor() as usize)
+    let per_row = (((most - 24.0 - RINGS + GAP) / (CHOICE_CARD_WIDTH + GAP)).floor() as usize)
         .clamp(1, 10)
         .min(cards.max(1));
     // At least wide enough for the message, never wider than the table.
-    let width = (per_row as f32 * (CHOICE_CARD_WIDTH + GAP) + 24.0)
+    let width = (per_row as f32 * (CHOICE_CARD_WIDTH + GAP) + 24.0 + RINGS)
         .max(280.0)
         .min(most);
     let rows = cards.max(1).div_ceil(per_row);
     let row = CHOICE_CARD_WIDTH * board::CARD_ASPECT + GAP + EXTRA;
-    let height = (HEADER + rows as f32 * row).min((table.height() * 0.85).max(200.0));
+    let height = (HEADER + RINGS + rows as f32 * row).min(tallest);
     (width, height)
 }

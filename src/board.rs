@@ -95,6 +95,10 @@ pub const POP_RISE: f32 = 0.28;
 
 /// A hand card's rectangle popped out by `pop` (0 to 1): larger, standing on its bottom centre
 /// and lifted.
+/// How far a card's rings reach outside it: the outer ring of a choice, its margin and stroke.
+/// Whatever holds cards leaves this much room around them, so no ring is cut off.
+pub const RING_REACH: f32 = 12.0;
+
 pub fn popped(rect: Rect, pop: f32) -> Rect {
     if pop <= 0.0 {
         return rect;
