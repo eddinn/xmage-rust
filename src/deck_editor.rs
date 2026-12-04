@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 
 use std::path::PathBuf;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use eframe::egui::{self, RichText};
 
 use crate::card_images::CardImages;
@@ -446,15 +446,19 @@ impl Editor {
         // Saved with the stock editor's layout of the Cards view, as an export is.
         let deck = self.deck_for_export(store);
         let (id, revision) = store.save_deck(&deck, self.revision)?;
-        // A new deck's first save gives it its file: what was kept by its old id follows.
-        if id != self.deck.id {
-            store.rename_deck_settings(&self.deck.id, &id)?;
-            self.deck.id = id;
-        }
+        // The deck is in its file now: the editor follows it there whatever comes after, so
+        // the next save updates that file rather than making another.
+        let old = std::mem::replace(&mut self.deck.id, id.clone());
         self.revision = Some(revision);
         self.dirty = false;
-        self.saved_decks = store.decks()?;
         self.wall_tiles = None;
+        self.saved_decks = store.decks()?;
+        // A new deck's first save gives it its file: what was kept by its old id follows.
+        if old != id {
+            store
+                .rename_deck_settings(&old, &id)
+                .context("the deck is saved, but its format and cover card didn't follow it")?;
+        }
         self.notice = Some(("Deck saved locally.".into(), false));
         Ok(())
     }

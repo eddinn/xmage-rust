@@ -429,6 +429,35 @@ mod tests {
     }
 
     #[test]
+    fn deck_settings_follow_a_new_deck_whatever_deck_is_played() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let mut formats = HashMap::new();
+        formats.insert("new-deck".to_owned(), "Modern".to_owned());
+        store.save_setting("deck-formats", &formats)?;
+        // Play vs computer set to the deck open in the editor, as the lobby saves it.
+        store.save_setting(PLAY_DECK_SETTING, &None::<String>)?;
+        store.rename_deck_settings("new-deck", "Tron.dck")?;
+        let formats: HashMap<String, String> = store.setting("deck-formats")?.unwrap();
+        assert_eq!(formats.get("Tron.dck").map(String::as_str), Some("Modern"));
+        assert_eq!(
+            store.setting::<Option<String>>(PLAY_DECK_SETTING)?,
+            Some(None)
+        );
+        // A deck chosen to play follows its new file.
+        store.save_setting(PLAY_DECK_SETTING, &Some("Tron.dck"))?;
+        store.rename_deck_settings("Tron.dck", "Tron (2).dck")?;
+        assert_eq!(
+            store
+                .setting::<Option<String>>(PLAY_DECK_SETTING)?
+                .flatten()
+                .as_deref(),
+            Some("Tron (2).dck")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn finished_games_make_a_record() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
@@ -2226,7 +2255,9 @@ impl Store {
                 self.save_setting(key, &map)?;
             }
         }
-        if moving && self.setting::<String>(PLAY_DECK_SETTING)?.as_deref() == Some(from) {
+        // The lobby keeps the deck to play as none ("the deck open in the editor") or an id.
+        let play_deck = self.setting::<Option<String>>(PLAY_DECK_SETTING)?.flatten();
+        if moving && play_deck.as_deref() == Some(from) {
             self.save_setting(PLAY_DECK_SETTING, &to)?;
         }
         Ok(())
