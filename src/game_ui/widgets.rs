@@ -957,7 +957,7 @@ pub(super) fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, e
         } else {
             ("Computer", theme::MUTED)
         };
-        let (state, tone) = match clock(seat, elapsed) {
+        let (line, tone) = match clock(seat, elapsed) {
             Some((seconds, buffer)) => {
                 if seat.priority {
                     ui.ctx().request_repaint_after(until_next_second(elapsed));
@@ -971,13 +971,30 @@ pub(super) fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, e
                 } else {
                     tone
                 };
-                (
-                    format!("{state} · {}:{:02}", seconds / 60, seconds % 60),
-                    tone,
-                )
+                let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+                (Some(time), tone)
             }
-            None => (state.to_owned(), tone),
+            None => (None, tone),
         };
-        ui.add(egui::Label::new(RichText::new(state).small().color(tone)).truncate());
+        let full = match &line {
+            Some(time) => format!("{state} · {time}"),
+            None => state.to_owned(),
+        };
+        // A narrow seat keeps the clock whole rather than cut it off: the colour still tells
+        // the state, and the full line shows on hover.
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let width = ui
+            .painter()
+            .layout_no_wrap(full.clone(), font, tone)
+            .size()
+            .x;
+        let shown = match line {
+            Some(time) if width > ui.available_width() => time,
+            _ => full.clone(),
+        };
+        let label = ui.add(egui::Label::new(RichText::new(&shown).small().color(tone)).truncate());
+        if shown != full {
+            label.on_hover_text(full);
+        }
     });
 }

@@ -544,13 +544,14 @@ impl DraftScreen {
                             );
                             if selected || response.hovered() {
                                 ui.painter().rect_stroke(
-                                    rect.expand(2.0),
+                                    rect,
                                     rect.width() * 0.05,
                                     egui::Stroke::new(
                                         if selected { 3.0_f32 } else { 1.5_f32 },
                                         theme::palette().accent,
                                     ),
-                                    egui::StrokeKind::Outside,
+                                    // Inside the picture, where no scrolling edge cuts it off.
+                                    egui::StrokeKind::Inside,
                                 );
                             }
                             // The server's suggestion, as the stock grid's numbered icon.

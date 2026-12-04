@@ -768,13 +768,14 @@ impl Editor {
                             let open = tile.id == self.deck.id;
                             if open || response.hovered() {
                                 ui.painter().rect_stroke(
-                                    rect.expand(2.0),
+                                    rect,
                                     rect.width() * 0.05,
                                     egui::Stroke::new(
                                         if open { 3.0_f32 } else { 1.5_f32 },
                                         palette.accent,
                                     ),
-                                    egui::StrokeKind::Outside,
+                                    // Inside the picture, where no scrolling edge cuts it off.
+                                    egui::StrokeKind::Inside,
                                 );
                             }
                             if response
@@ -1329,13 +1330,18 @@ impl Editor {
                     ui.add_space(18.0);
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
+                            // Each type keeps its count beside it: a label that doesn't fit
+                            // moves whole to the next line rather than breaking there.
                             for (kind, count) in TYPES.iter().zip(stats.types) {
                                 if count > 0 {
-                                    ui.label(format!("{kind} {count}"));
+                                    ui.add(egui::Label::new(format!("{kind} {count}")).extend());
                                 }
                             }
                             if stats.other_types > 0 {
-                                ui.label(format!("Other {}", stats.other_types));
+                                ui.add(
+                                    egui::Label::new(format!("Other {}", stats.other_types))
+                                        .extend(),
+                                );
                             }
                         });
                         let pips: Vec<String> = ['W', 'U', 'B', 'R', 'G']
@@ -1972,10 +1978,11 @@ impl Editor {
                     );
                     if hand.to_bottom > 0 && response.hovered() {
                         ui.painter().rect_stroke(
-                            rect.expand(2.0),
+                            rect,
                             WIDTH * 0.05,
                             egui::Stroke::new(2.0_f32, theme::palette().accent),
-                            egui::StrokeKind::Outside,
+                            // Inside the picture, where no scrolling edge cuts it off.
+                            egui::StrokeKind::Inside,
                         );
                     }
                     if response.on_hover_text(&entry.name).clicked() {

@@ -284,21 +284,27 @@ impl BoardInteraction<'_> {
             .collect();
         // The stack is a pile, the newest object large; the other sections share what is left.
         let others_open = counts.iter().skip(1).any(|count| *count > 0);
+        // The sections sit inside a margin for the rings of their outer cards.
+        let rings = 2.0 * board::RING_REACH;
         let pile_area = egui::vec2(
-            ui.available_width() - 6.0,
+            ui.available_width() - 6.0 - rings,
             (if others_open {
                 ui.available_height() * 0.6
             } else {
                 ui.available_height()
             } - 34.0 * counts.len() as f32
-                - 8.0)
+                - 8.0
+                - rings)
                 .max(120.0),
         );
         let mut grid_counts = counts.clone();
         grid_counts[0] = 0;
         let width = board::fit_sections(
             ui.available_size()
-                - egui::vec2(0.0, 8.0 + if counts[0] > 0 { pile_area.y } else { 0.0 }),
+                - egui::vec2(
+                    rings,
+                    8.0 + rings + if counts[0] > 0 { pile_area.y } else { 0.0 },
+                ),
             &grid_counts,
             34.0,
             150.0,
@@ -308,35 +314,45 @@ impl BoardInteraction<'_> {
             .id_salt("stack-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (index, ((title, cards), mut state)) in
-                    sections.into_iter().zip(states).enumerate()
-                {
-                    // The whole title folds the section, not only its triangle.
-                    let label =
-                        egui::Label::new(RichText::new(title).small().strong().color(theme::MUTED))
-                            .sense(egui::Sense::click());
-                    let clicked = ui
-                        .horizontal(|ui| {
-                            state.show_toggle_button(
-                                ui,
-                                egui::collapsing_header::paint_default_icon,
-                            );
-                            ui.add(label).clicked()
-                        })
-                        .inner;
-                    if clicked {
-                        state.toggle(ui);
-                    }
-                    state.show_body_unindented(ui, |ui| {
-                        if index == 0 {
-                            self.stack_pile(ui, &cards, pile_area);
-                        } else {
-                            self.cards(ui, cards, false, width);
-                        }
+                egui::Frame::new()
+                    .inner_margin(board::RING_REACH)
+                    .show(ui, |ui| {
+                        self.stack_sections(ui, sections, states, pile_area, width)
                     });
-                    state.store(ui.ctx());
+            });
+    }
+
+    /// The stack panel's folding sections: the stack as a pile, then the other cards in rows.
+    fn stack_sections(
+        &mut self,
+        ui: &mut egui::Ui,
+        sections: Vec<(String, Vec<&GameCard>)>,
+        states: Vec<egui::collapsing_header::CollapsingState>,
+        pile_area: egui::Vec2,
+        width: f32,
+    ) {
+        for (index, ((title, cards), mut state)) in sections.into_iter().zip(states).enumerate() {
+            // The whole title folds the section, not only its triangle.
+            let label = egui::Label::new(RichText::new(title).small().strong().color(theme::MUTED))
+                .sense(egui::Sense::click());
+            let clicked = ui
+                .horizontal(|ui| {
+                    state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
+                    ui.add(label).clicked()
+                })
+                .inner;
+            if clicked {
+                state.toggle(ui);
+            }
+            state.show_body_unindented(ui, |ui| {
+                if index == 0 {
+                    self.stack_pile(ui, &cards, pile_area);
+                } else {
+                    self.cards(ui, cards, false, width);
                 }
             });
+            state.store(ui.ctx());
+        }
     }
 
     /// The stack as a pile, as MTG Arena shows it: the newest object large enough to read at
@@ -547,7 +563,12 @@ impl BoardInteraction<'_> {
         // Cards draw inside the hand; the popped one on a layer above, free to rise over the
         // table. Both share an ID, so a card keeps its drag as it pops in and out.
         let mut row = ui.new_child(egui::UiBuilder::new().id_salt("hand-cards").max_rect(area));
-        row.set_clip_rect(area.intersect(ui.clip_rect()));
+        // Up and down the rings may reach past the hand into its edge; sideways the hand stops
+        // at its edge, where a scrolled row is cut off.
+        row.set_clip_rect(
+            area.expand2(egui::vec2(0.0, board::RING_REACH))
+                .intersect(ui.clip_rect()),
+        );
         let mut above = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("hand-cards")
@@ -1330,7 +1351,7 @@ pub(super) fn hand_places(count: usize, moving: Option<(usize, usize)>) -> Vec<u
 
 /// The room left at each side of the hand: as far as a card's outer glow reaches (a legal
 /// choice's soft ring, 9 points past the card).
-const HAND_INSET: f32 = 9.0;
+const HAND_INSET: f32 = board::RING_REACH;
 
 /// How a hand of `count` cards lies in a dock of `room`: the card width, the step from one card
 /// to the next, and the width of the whole row (wider than `room` when it scrolls).
