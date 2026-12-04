@@ -4010,9 +4010,11 @@ fn tournament_fields(
         .clamp(options.mode.min_seats, options.mode.max_seats);
     ui.horizontal_wrapped(|ui| {
         ui.label("Seats");
-        ui.add(
-            egui::DragValue::new(&mut options.seats)
-                .range(options.mode.min_seats..=options.mode.max_seats),
+        crate::stepper::number(
+            ui,
+            &mut options.seats,
+            options.mode.min_seats..=options.mode.max_seats,
+            |value| value,
         );
         ui.weak(format!(
             "{}–{}",
@@ -4020,17 +4022,15 @@ fn tournament_fields(
         ));
         if !options.mode.elimination {
             ui.label("Swiss rounds");
-            ui.add(egui::DragValue::new(&mut options.rounds).range(2..=10));
+            crate::stepper::number(ui, &mut options.rounds, 2..=10, |value| value);
         }
     });
     if options.mode.limited {
         ui.horizontal_wrapped(|ui| {
             ui.label("Deck-building time");
-            ui.add(
-                egui::DragValue::new(&mut options.construction_minutes)
-                    .range(6..=30)
-                    .suffix(" min"),
-            );
+            crate::stepper::number(ui, &mut options.construction_minutes, 6..=30, |value| {
+                value.suffix(" min")
+            });
             if options.mode.draft {
                 ui.label("Pick timer");
                 egui::ComboBox::from_id_salt("draft-timing")
@@ -4168,7 +4168,7 @@ fn tournament_fields(
     egui::CollapsingHeader::new("Pairing options").show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Wins required");
-            ui.add(egui::DragValue::new(&mut options.match_rules.wins).range(1..=5));
+            crate::stepper::number(ui, &mut options.match_rules.wins, 1..=5, |value| value);
         });
         ui.checkbox(&mut options.match_rules.spectators, "Allow spectators");
         ui.checkbox(
@@ -4199,7 +4199,7 @@ fn tournament_computer_fields(
         let mut count = options.computers.len();
         ui.horizontal(|ui| {
             ui.label("Computer seats");
-            ui.add(egui::DragValue::new(&mut count).range(0..=maximum));
+            crate::stepper::number(ui, &mut count, 0..=maximum, |value| value);
             ui.weak(format!("{} human seats", options.seats as usize - count));
         });
         options.computers.resize(
@@ -4227,7 +4227,7 @@ fn tournament_computer_fields(
                         ui.weak("Makes picks and concedes matches");
                     } else {
                         ui.label("Skill");
-                        ui.add(egui::DragValue::new(&mut seat.skill).range(1..=10));
+                        crate::stepper::number(ui, &mut seat.skill, 1..=10, |value| value);
                     }
                 });
             });
@@ -4275,8 +4275,11 @@ fn create_fields(
             if mode.min_seats == mode.max_seats {
                 ui.strong(mode.min_seats.to_string());
             } else {
-                ui.add(
-                    egui::DragValue::new(&mut options.seats).range(mode.min_seats..=mode.max_seats),
+                crate::stepper::number(
+                    ui,
+                    &mut options.seats,
+                    mode.min_seats..=mode.max_seats,
+                    |value| value,
                 );
                 ui.weak(format!("{}–{}", mode.min_seats, mode.max_seats));
             }
@@ -4314,7 +4317,7 @@ fn create_fields(
     egui::CollapsingHeader::new("Match options").show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Wins required");
-            ui.add(egui::DragValue::new(&mut options.wins).range(1..=5));
+            crate::stepper::number(ui, &mut options.wins, 1..=5, |value| value);
         });
         ui.checkbox(&mut options.spectators, "Allow spectators");
         ui.checkbox(&mut options.rollbacks, "Allow rollbacks by agreement");
@@ -4398,7 +4401,7 @@ fn computer_fields(
         let mut count = computers.len();
         ui.horizontal(|ui| {
             ui.label("Computer seats");
-            ui.add(egui::DragValue::new(&mut count).range(0..=maximum));
+            crate::stepper::number(ui, &mut count, 0..=maximum, |value| value);
         });
         computers.resize(
             count,
@@ -4420,7 +4423,7 @@ fn computer_fields(
                             }
                         });
                     ui.label("Skill");
-                    ui.add(egui::DragValue::new(&mut computer.skill).range(1..=10));
+                    crate::stepper::number(ui, &mut computer.skill, 1..=10, |value| value);
                 });
                 deck_choice(ui, &decks.decks, &mut computer.deck_index);
             });
@@ -4486,12 +4489,12 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
             ("Minimum rating", &mut rules.minimum_rating, 0..=3000),
         ] {
             ui.label(label);
-            ui.add(egui::DragValue::new(value).range(range));
+            crate::stepper::number(ui, value, range, |value| value);
             ui.end_row();
         }
         if commander {
             ui.label("Maximum Commander power");
-            ui.add(egui::DragValue::new(&mut rules.commander_power).range(0..=100));
+            crate::stepper::number(ui, &mut rules.commander_power, 0..=100, |value| value);
             ui.end_row();
         }
     });
@@ -4508,7 +4511,7 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
                 *selection = enabled.then_some(default);
             }
             if let Some(value) = selection {
-                ui.add(egui::DragValue::new(value).range(range));
+                crate::stepper::number(ui, value, range, |value| value);
             }
         });
     }

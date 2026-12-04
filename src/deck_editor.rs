@@ -1215,7 +1215,7 @@ impl Editor {
                 printing.number
             ));
             ui.label("Copies");
-            ui.add(egui::DragValue::new(&mut self.copies).range(1..=u16::MAX));
+            crate::stepper::number(ui, &mut self.copies, 1..=u16::MAX, |value| value);
             for (label, zone) in [
                 ("Add to main", Zone::Main),
                 ("Add to sideboard", Zone::Sideboard),
@@ -1840,9 +1840,13 @@ impl Editor {
                                 );
                                 ui.weak(format!("{} #{}", entry.set_code, entry.number));
                                 let mut quantity = entry.quantity;
-                                if ui
-                                    .add(egui::DragValue::new(&mut quantity).range(1..=u16::MAX))
-                                    .changed()
+                                if crate::stepper::number(
+                                    ui,
+                                    &mut quantity,
+                                    1..=u16::MAX,
+                                    |value| value,
+                                )
+                                .changed()
                                 {
                                     edit = Some((index, quantity));
                                 }
@@ -2138,7 +2142,7 @@ impl Editor {
                         ("Lands", &mut options.lands),
                     ] {
                         ui.label(label);
-                        ui.add(egui::DragValue::new(share).range(0..=100).suffix(" %"));
+                        crate::stepper::number(ui, share, 0..=100, |value| value.suffix(" %"));
                     }
                 });
                 let total = options.creatures + options.others + options.lands;
@@ -2313,7 +2317,7 @@ impl Editor {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("Deck size");
-                ui.add(egui::DragValue::new(&mut lands.deck_size).range(1..=250));
+                crate::stepper::number(ui, &mut lands.deck_size, 1..=250, |value| value);
                 suggest = ui
                     .button("Suggest lands")
                     .on_hover_text(
@@ -2332,7 +2336,7 @@ impl Editor {
                             &format!("{{{}}} {name}", lands::COLOURS[index]),
                             |text| RichText::new(text),
                         );
-                        ui.add(egui::DragValue::new(&mut lands.counts[index]).range(0..=99));
+                        crate::stepper::number(ui, &mut lands.counts[index], 0..=99, |value| value);
                         ui.end_row();
                     }
                 });

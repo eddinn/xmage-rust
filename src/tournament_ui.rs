@@ -917,7 +917,7 @@ impl LimitedEditor {
         let mut suggest = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Add basic lands");
-            ui.add(egui::DragValue::new(&mut self.basic_quantity).range(1..=40));
+            crate::stepper::number(ui, &mut self.basic_quantity, 1..=40, |value| value);
             for (name, number) in BASICS {
                 if ui.add_enabled(editing, egui::Button::new(name)).clicked() {
                     added = Some(vec![Entry {

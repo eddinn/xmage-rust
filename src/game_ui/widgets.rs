@@ -261,13 +261,11 @@ pub(super) fn respond(
 /// sight (a long one pushed the box behind the hand).
 pub(super) fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) {
     let field = |ui: &mut egui::Ui, value: &mut i32| {
-        ui.add(
-            egui::DragValue::new(value)
-                .range(amount.min..=amount.max)
-                // A drag across a few hundred points covers the range: fine steps for a
-                // small one, whole numbers quickly for a large one.
-                .speed((f64::from(amount.max - amount.min) / 200.0).clamp(0.05, 1.0)),
-        );
+        crate::stepper::number(ui, value, amount.min..=amount.max, |value| {
+            // A drag across a few hundred points covers the range: fine steps for a small
+            // one, whole numbers quickly for a large one.
+            value.speed((f64::from(amount.max - amount.min) / 200.0).clamp(0.05, 1.0))
+        });
     };
     let label = crate::announce::without_object_tags(&amount.label);
     if label.chars().count() <= 24 {

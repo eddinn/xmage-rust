@@ -742,11 +742,7 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             ui.end_row();
 
             ui.label("Card text appears after");
-            ui.add(
-                egui::Slider::new(&mut appearance.tooltip_delay, 0.0..=2.0)
-                    .step_by(0.1)
-                    .suffix(" s"),
-            );
+            crate::stepper::slider(ui, &mut appearance.tooltip_delay, 0.0..=2.0, 0.1, " s");
             ui.end_row();
 
             ui.label("Animations");
@@ -780,9 +776,11 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             ui.end_row();
 
             ui.label("Animation speed");
-            ui.add_enabled(
+            ui.add_enabled_ui(
                 appearance.effects.resolved() != crate::effects::Effects::Off,
-                egui::Slider::new(&mut appearance.effects_speed, 50..=150).suffix(" %"),
+                |ui| {
+                    crate::stepper::slider(ui, &mut appearance.effects_speed, 50..=150, 1.0, " %");
+                },
             );
             ui.end_row();
 

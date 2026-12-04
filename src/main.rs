@@ -50,6 +50,7 @@ mod replay;
 mod set_icons;
 mod setup_ui;
 mod sounds;
+mod stepper;
 mod stock_pictures;
 mod theme;
 mod tournament;
