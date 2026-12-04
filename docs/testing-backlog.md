@@ -88,8 +88,15 @@ fix. Kept since 2026-11-28.
       and folders. Seen on archvillain, 2026-11-29.
 - [ ] Every dialog closes with its X, a click beside it, or Escape, and a click beside it does nothing else (a click
       beside the card inspector on Pass didn't pass). Seen on archvillain, 2026-11-29: Test hand, Lands, Join from
-      invite, the card inspector. Not yet seen: the others (match form, account, generator, import, unsaved deck,
+      invite, the card inspector; the catalogue's card details, 2026-12-04. Not yet seen: the others (match form, account, generator, import, unsaved deck,
       leave match, folders, picture download, shortcuts, phase stops, confirmations, game result, card lists).
+
+- [ ] Whisper and Ignore on another player's row in **Chat and players** (the test server had only one player,
+      2026-12-04).
+- [ ] The number arrows in the lobby's match and tournament forms and the game's number questions; seen on
+      archvillain, 2026-12-04, in Preferences and the deck editor's Lands dialog (clicks one step, holding by
+      fives).
+- [ ] A card shown large (the inspector, the picture beside card text) drawn from the full downloaded picture.
 
 - [ ] Linux: the client's own icon and menu entry (`~/.local/share`), in the application menu and the taskbar. Seen
       on archvillain (KDE Plasma, Wayland), 2026-11-29: the client's icon in the title bar and taskbar.
