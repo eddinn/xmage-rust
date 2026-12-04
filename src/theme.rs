@@ -200,6 +200,87 @@ pub struct Appearance {
     pub effects_speed: u16,
     /// Battlefield cards as their art with the name, for crowded boards.
     pub compact_cards: bool,
+    /// The size the window opens at, as last chosen in Preferences.
+    pub window: WindowSize,
+}
+
+/// Window sizes offered in Preferences: the client's own size, half again as big, and the
+/// two common screen sizes above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowSize {
+    #[default]
+    Standard,
+    Larger,
+    FullHd,
+    Qhd,
+}
+
+/// Puts the window at `size`: maximized when that size fills the screen (a window as big as
+/// the screen doesn't fit beside its title bar and the taskbar), else restored to it.
+pub fn resize_window(context: &egui::Context, size: WindowSize) {
+    let (pixels_per_point, screen) = screen(context);
+    let wanted = size.logical(pixels_per_point);
+    if screen.is_some_and(|screen| wanted.x >= screen.x - 1.0 || wanted.y >= screen.y - 1.0) {
+        context.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+    } else {
+        // A maximized window keeps its size until it is restored.
+        context.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        context.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
+    }
+}
+
+/// The screen's pixels to a logical pixel, and its size in logical pixels when known.
+pub fn screen(context: &egui::Context) -> (f32, Option<egui::Vec2>) {
+    let zoom = context.zoom_factor();
+    context.input(|input| {
+        let viewport = input.viewport();
+        (
+            viewport.native_pixels_per_point.unwrap_or(1.0),
+            // egui gives it in its own points, which the interface size scales.
+            viewport.monitor_size.map(|size| size * zoom),
+        )
+    })
+}
+
+impl WindowSize {
+    /// Whether the window can take this size on a screen of `screen` logical pixels.
+    pub fn fits(self, pixels_per_point: f32, screen: Option<egui::Vec2>) -> bool {
+        let wanted = self.logical(pixels_per_point);
+        screen.is_none_or(|screen| wanted.x <= screen.x + 1.0 && wanted.y <= screen.y + 1.0)
+    }
+
+    pub const ALL: [Self; 4] = [Self::Standard, Self::Larger, Self::FullHd, Self::Qhd];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Larger => "1.5 ×",
+            Self::FullHd => "Full HD",
+            Self::Qhd => "QHD",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Standard => "1120 × 760, the size the client first opens at",
+            Self::Larger => "1680 × 1140, half again as big",
+            Self::FullHd => "1920 × 1080 screen pixels",
+            Self::Qhd => "2560 × 1440 screen pixels",
+        }
+    }
+
+    /// The window's inner size in the system's logical pixels, on a screen that shows
+    /// `pixels_per_point` pixels to one: Standard and 1.5 × grow with the system's scaling as the
+    /// rest of the client does, Full HD and QHD are screen pixels.
+    pub fn logical(self, pixels_per_point: f32) -> egui::Vec2 {
+        let pixels_per_point = pixels_per_point.max(0.5);
+        match self {
+            Self::Standard => egui::vec2(1120.0, 760.0),
+            Self::Larger => egui::vec2(1680.0, 1140.0),
+            Self::FullHd => egui::vec2(1920.0, 1080.0) / pixels_per_point,
+            Self::Qhd => egui::vec2(2560.0, 1440.0) / pixels_per_point,
+        }
+    }
 }
 
 impl Default for Appearance {
@@ -213,6 +294,7 @@ impl Default for Appearance {
             effects: crate::effects::Effects::System,
             effects_speed: 100,
             compact_cards: false,
+            window: WindowSize::Standard,
         }
     }
 }

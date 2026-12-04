@@ -16,6 +16,9 @@ use crate::theme::{self, Appearance, ThemeChoice};
 /// What changed on the screen this frame.
 pub enum Change {
     Appearance(Appearance),
+    /// Resize the window to this size now and open at it from now on; sent on every click, so
+    /// a window resized by hand can be put back.
+    Window(crate::theme::WindowSize),
     Game(GamePreferences),
     Keymap(Keymap),
     Sounds(SoundSettings),
@@ -645,6 +648,7 @@ fn picture_cache(ui: &mut egui::Ui, current: &Current<'_>) -> Option<Change> {
 
 fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
     let mut appearance = current;
+    let mut window = None;
     egui::Grid::new("appearance")
         .num_columns(2)
         .spacing([18.0, 12.0])
@@ -674,6 +678,38 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                          returns to 100 % (Cmd on a Mac).",
                         appearance.scale * 100.0
                     ))
+                    .small()
+                    .color(theme::palette().muted),
+                );
+            });
+            ui.end_row();
+
+            ui.label("Window size");
+            ui.vertical(|ui| {
+                let (pixels_per_point, screen) = crate::theme::screen(ui.ctx());
+                ui.horizontal_wrapped(|ui| {
+                    for size in crate::theme::WindowSize::ALL {
+                        let fits = size.fits(pixels_per_point, screen);
+                        let response = ui
+                            .add_enabled(
+                                fits,
+                                egui::Button::selectable(appearance.window == size, size.label()),
+                            )
+                            .on_hover_text(size.detail())
+                            .on_disabled_hover_text(format!(
+                                "{}: bigger than this screen",
+                                size.detail()
+                            ));
+                        if response.clicked() {
+                            window = Some(size);
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "Resizes the window now; it opens at this size from now on. A size as \
+                         big as this screen fills it, maximized; a bigger one can't be chosen.",
+                    )
                     .small()
                     .color(theme::palette().muted),
                 );
@@ -779,7 +815,9 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
         )
         .color(theme::palette().muted),
     );
-    (appearance != current).then_some(Change::Appearance(appearance))
+    window
+        .map(Change::Window)
+        .or((appearance != current).then_some(Change::Appearance(appearance)))
 }
 
 /// The key pressed for a capture: `Some(Some(binding))` for a key or chord, `Some(None)` when

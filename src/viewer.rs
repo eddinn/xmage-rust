@@ -241,7 +241,7 @@ fn run(start: Start, start_in_lobby: bool, invite: Option<crate::invite::Invite>
             .with_title("XMage Rust")
             .with_app_id("xmage-rust")
             .with_icon(theme::app_icon())
-            .with_inner_size([1120.0, 760.0])
+            .with_inner_size(theme::WindowSize::Standard.logical(1.0))
             .with_min_inner_size([760.0, 560.0]),
         ..Default::default()
     };
@@ -316,6 +316,9 @@ enum Screen {
 }
 
 struct Viewer {
+    /// Whether the window has been put at the size chosen in Preferences, done on the first
+    /// frame that knows the screen.
+    window_placed: bool,
     directory: PathBuf,
     store: Store,
     images: CardImages,
@@ -490,6 +493,7 @@ impl Viewer {
             picture_cache_size: None,
             download_dialog: None,
             download: None,
+            window_placed: false,
         })
     }
 
@@ -502,6 +506,12 @@ impl Viewer {
                 self.images.set_download(appearance.download_pictures);
                 self.store
                     .save_setting(theme::APPEARANCE_SETTING, &appearance)
+            }
+            Change::Window(size) => {
+                theme::resize_window(context, size);
+                self.appearance.window = size;
+                self.store
+                    .save_setting(theme::APPEARANCE_SETTING, &self.appearance)
             }
             Change::Game(preferences) => self.lobby.set_game_preferences(&self.store, preferences),
             Change::Keymap(keymap) => self.lobby.set_keymap(&self.store, keymap),
@@ -1914,6 +1924,20 @@ impl eframe::App for Viewer {
     fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         crate::frame_probe::start();
         theme::follow(context);
+        // The window opens at the standard size; the size chosen in Preferences follows once
+        // the screen is known, as Full HD and QHD are screen pixels and a size that fills the
+        // screen maximizes the window.
+        if !self.window_placed
+            && context.input(|input| {
+                let viewport = input.viewport();
+                viewport.native_pixels_per_point.is_some() && viewport.monitor_size.is_some()
+            })
+        {
+            self.window_placed = true;
+            if self.appearance.window != theme::WindowSize::Standard {
+                theme::resize_window(context, self.appearance.window);
+            }
+        }
         // Ctrl and + or − change the size anywhere; the new size is kept for next time.
         let zoom = context.zoom_factor();
         if (zoom - self.appearance.scale).abs() > 0.001 {
