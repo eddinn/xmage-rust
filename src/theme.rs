@@ -234,8 +234,19 @@ pub fn resize_window(context: &egui::Context, size: WindowSize) {
     } else {
         // A maximized window keeps its size until it is restored.
         context.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-        context.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
+        context.send_viewport_cmd(egui::ViewportCommand::InnerSize(inner_size_points(
+            wanted,
+            context.zoom_factor(),
+        )));
     }
+}
+
+/// A window size in the system's logical pixels as the points egui's InnerSize takes: egui
+/// multiplies them by the zoom (the interface size times Fit to window), so they are divided by
+/// it here. Sent as logical pixels, a zoom below 1 shrank the window, Fit to window then shrank
+/// the zoom with it, and every change of size shrank the window again.
+fn inner_size_points(logical: egui::Vec2, zoom: f32) -> egui::Vec2 {
+    logical / zoom.max(0.1)
 }
 
 /// The screen's pixels to a logical pixel, and its size in logical pixels when known.
@@ -711,6 +722,16 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_size_comes_out_the_same_at_any_zoom() {
+        let wanted = WindowSize::Larger.logical(1.0);
+        // egui multiplies the points by the zoom: whatever the zoom, the window gets the size.
+        for zoom in [0.58, 1.0, 1.25, 2.0] {
+            let points = inner_size_points(wanted, zoom);
+            assert!((points * zoom - wanted).length() < 0.01, "{zoom}");
+        }
+    }
 
     #[test]
     fn colours_mix_linearly_and_clamp() {
