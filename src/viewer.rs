@@ -349,8 +349,8 @@ struct Viewer {
     appearance: Appearance,
     sounds: SoundSettings,
     preferences: PreferencesScreen,
-    /// Whether the catalogue screen shows the page as pictures.
-    pictures: bool,
+    /// Whether the chosen card's details show, in a popup over the catalogue's pictures.
+    details_open: bool,
     draft_log: bool,
     picture_source: PictureSource,
     /// Where Refresh catalogue reads the catalogue from; empty for Scryfall.
@@ -478,7 +478,7 @@ impl Viewer {
             appearance,
             sounds,
             preferences: PreferencesScreen::default(),
-            pictures: true,
+            details_open: false,
             draft_log,
             picture_source,
             catalogue_address,
@@ -720,8 +720,7 @@ impl Viewer {
         }) {
             self.selected = None;
             self.image_url.clear();
-            // With nothing chosen, the page of results shows as pictures again.
-            self.pictures = true;
+            self.details_open = false;
         }
         Ok(())
     }
@@ -1381,6 +1380,16 @@ impl Viewer {
                                 &printing.set_code,
                                 Some(&printing.number),
                             );
+                            // Pointing at a row shows the card, picture and text, as the deck
+                            // editor's rows do.
+                            let response = response.on_hover_ui(|ui| {
+                                crate::deck_editor::printing_preview(
+                                    ui,
+                                    printing,
+                                    &self.store,
+                                    &mut self.images,
+                                );
+                            });
                             // In the deck editor, a double-click adds a copy as a click does in
                             // MTG Arena's collection, and a right-click offers either section.
                             if decks && !printing.token {
@@ -1410,7 +1419,9 @@ impl Viewer {
                     });
                 if let Some(printing) = selection {
                     match self.select(context, printing) {
-                        Ok(()) => self.pictures = false,
+                        // In the catalogue a card opens its details; in the deck editor it is
+                        // the card the editor adds.
+                        Ok(()) => self.details_open = !decks,
                         Err(error) => self.report(error),
                     }
                 }
@@ -1488,12 +1499,14 @@ impl Viewer {
                         );
                     }
                     let clicked = response.clicked();
-                    response.on_hover_text(format!(
-                        "{}\n{} · #{}",
-                        printing.name,
-                        printing.set_code.to_uppercase(),
-                        printing.number
-                    ));
+                    response.on_hover_ui(|ui| {
+                        crate::deck_editor::printing_preview(
+                            ui,
+                            printing,
+                            &self.store,
+                            &mut self.images,
+                        );
+                    });
                     if clicked {
                         chosen = Some(printing.clone());
                     }
@@ -1502,46 +1515,69 @@ impl Viewer {
         }
         if let Some(printing) = chosen {
             match self.select(context, printing) {
-                Ok(()) => self.pictures = false,
+                Ok(()) => self.details_open = true,
                 Err(error) => self.report(error),
             }
         }
     }
 
+    /// The catalogue's page of results as pictures, as MTG Arena's collection and the stock
+    /// set viewer show them; a card's details open over it in a popup.
     fn card_panel(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
         if let Some((notice, color)) = &self.notice {
             ui.label(RichText::new(notice).color(*color));
             ui.add_space(6.0);
         }
-        // The page of results as pictures, as MTG Arena's collection and the stock set viewer
-        // show them, or the selected printing's details.
         if !self.results.is_empty() {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.pictures, true, "Pictures");
-                ui.add_enabled_ui(self.selected.is_some(), |ui| {
-                    ui.selectable_value(&mut self.pictures, false, "Details");
-                });
-            });
-            ui.add_space(6.0);
-        }
-        if self.pictures && !self.results.is_empty() {
             self.picture_grid(context, ui);
             return;
         }
+        ui.heading("Card catalogue");
+        ui.label(
+            RichText::new(if self.count > 0 {
+                "No printings match the search and filters."
+            } else {
+                "Download the catalogue to start browsing cards and tokens."
+            })
+            .color(theme::palette().muted),
+        );
+    }
+
+    /// The chosen card's details as a popup over the catalogue, closed with its X or Escape.
+    fn show_card_details(&mut self, context: &egui::Context) {
+        if self.screen != Screen::Catalogue {
+            self.details_open = false;
+        }
+        if !self.details_open || self.selected.is_none() {
+            return;
+        }
+        let height = (context.content_rect().height() - 140.0).max(240.0);
+        let shown = theme::modal(context, egui::Id::new("card-details"), |ui| {
+            ui.set_width(760.0);
+            egui::ScrollArea::vertical()
+                .id_salt("card-details")
+                .max_height(height)
+                // A long card fills the height before it scrolls.
+                .min_scrolled_height(height)
+                .show(ui, |ui| self.card_details(context, ui));
+        });
+        if shown.should_close() {
+            self.details_open = false;
+        }
+    }
+
+    /// The chosen printing's details: its name and set, its other printings and faces, its
+    /// picture and text, and a link to save a picture of it from.
+    fn card_details(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
         let Some(card) = &self.selected else {
-            ui.heading("Card viewer");
-            ui.label(
-                RichText::new(if self.count > 0 {
-                    "Select a printing to see its details and save artwork."
-                } else {
-                    "Download the catalogue to start browsing cards and tokens."
-                })
-                .color(theme::palette().muted),
-            );
             return;
         };
         let face = &card.faces[card.face_index];
-        ui.label(RichText::new(&face.name).size(26.0).strong());
+        // Clear of the popup's X in its corner.
+        ui.horizontal(|ui| {
+            ui.set_max_width(ui.available_width() - 34.0);
+            ui.add(egui::Label::new(RichText::new(&face.name).size(26.0).strong()).wrap());
+        });
         ui.horizontal(|ui| {
             self.images.icons.show(
                 ui,
@@ -2113,6 +2149,7 @@ impl eframe::App for Viewer {
                     });
             });
         crate::frame_probe::mark("screen");
+        self.show_card_details(context);
         self.deck_editor
             .show_dialog(context, &self.store, &mut self.images);
         self.lobby.show_dialog(context, &self.store);

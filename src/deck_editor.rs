@@ -3148,24 +3148,54 @@ pub(crate) fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
 
 /// A deck entry's picture beside its text from the catalogue, for hover.
 fn entry_preview(ui: &mut egui::Ui, entry: &Entry, store: &Store, images: &mut CardImages) {
+    card_preview(
+        ui,
+        (&entry.name, &entry.set_code, &entry.number, false),
+        store,
+        images,
+    );
+}
+
+/// A catalogue printing's picture beside its text, for hover: the deck editor's preview, in the
+/// catalogue's list and pictures.
+pub(crate) fn printing_preview(
+    ui: &mut egui::Ui,
+    printing: &crate::catalogue::Printing,
+    store: &Store,
+    images: &mut CardImages,
+) {
+    card_preview(
+        ui,
+        (
+            &printing.name,
+            &printing.set_code,
+            &printing.number,
+            printing.token,
+        ),
+        store,
+        images,
+    );
+}
+
+/// A card's picture beside its text, by name, set, collector number and whether it is a token.
+fn card_preview(
+    ui: &mut egui::Ui,
+    (name, set_code, number, token): (&str, &str, &str, bool),
+    store: &Store,
+    images: &mut CardImages,
+) {
     ui.horizontal_top(|ui| {
         let width = 220.0;
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(width, width * crate::board::CARD_ASPECT),
             egui::Sense::hover(),
         );
-        crate::board::printing_picture(
-            ui,
-            rect,
-            &entry.name,
-            (&entry.set_code, &entry.number, false),
-            images,
-        );
+        crate::board::printing_picture(ui, rect, name, (set_code, number, token), images);
         ui.vertical(|ui| {
             ui.set_max_width(260.0);
-            ui.strong(&entry.name);
+            ui.strong(name);
             let faces = store
-                .card_by_printing(&entry.set_code, &entry.number)
+                .card_by_printing(set_code, number)
                 .ok()
                 .flatten()
                 .map(|(_, faces)| faces)
