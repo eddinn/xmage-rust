@@ -60,6 +60,10 @@ fix. Kept since 2026-11-28.
       computer: Shock on my own Wall of Stone read 0/6 in red, and 0/8 again in the next turn; Shock on an
       indestructible Darksteel Myr read 0/-1 in red, its text "0/-1 (0/1 with 2 damage marked)", and 0/1 again
       in the next turn; Shock on a Goblin Piker held it in place at 2/-1 in red before it flew to the graveyard.
+- [ ] A library search where no card qualifies (Boseiju's channel with only Wastes and nonbasic lands): no card
+      is marked and only Cancel answers; with qualifying cards only those are marked. Unit-tested 2026-12-04.
+- [ ] The rings of selectable cards whole along every edge of the card window and the stack panel (seen whole in
+      the hand on archvillain, 2026-12-04).
 
 ## Your hand
 
