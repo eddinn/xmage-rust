@@ -202,7 +202,6 @@ enum LobbyPage {
     #[default]
     Tables,
     Chat,
-    Players,
     History,
 }
 
@@ -298,21 +297,32 @@ impl RoomChat {
         self.messages.push_back(event);
     }
 
+    /// The messages and the box to write in. `fill` stretches them over the space given, as in
+    /// a frame of their own; otherwise the messages take a moderate height.
     fn show(
         &mut self,
         ui: &mut egui::Ui,
         id: &str,
         placeholder: &str,
         busy: bool,
+        fill: bool,
     ) -> Option<String> {
         if !self.ready {
             ui.weak("Chat is unavailable.");
             return None;
         }
         ui.checkbox(&mut self.show_status, "Show connection notices");
+        // The box to write in, with the spacing above it.
+        let input_row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        let height = if fill {
+            (ui.available_height() - input_row - ui.spacing().item_spacing.y).max(120.0)
+        } else {
+            (ui.available_height() - 70.0).clamp(160.0, 470.0)
+        };
         egui::ScrollArea::vertical()
             .id_salt(id)
-            .max_height((ui.available_height() - 70.0).clamp(160.0, 470.0))
+            .max_height(height)
+            .min_scrolled_height(height)
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
@@ -334,12 +344,15 @@ impl RoomChat {
             .horizontal(|ui| {
                 // Never turned off and always under the same id, so the keyboard stays in
                 // the box while requests come and go.
-                let input = ui.add(
-                    egui::TextEdit::singleline(&mut self.input)
-                        .id(egui::Id::new((id, "input")))
-                        .char_limit(500)
-                        .hint_text(placeholder),
-                );
+                let mut field = egui::TextEdit::singleline(&mut self.input)
+                    .id(egui::Id::new((id, "input")))
+                    .char_limit(500)
+                    .hint_text(placeholder);
+                if fill {
+                    // Across the frame, leaving room for Send.
+                    field = field.desired_width(ui.available_width() - 84.0);
+                }
+                let input = ui.add(field);
                 let enabled = !self.input.trim().is_empty();
                 let submit = ui.add_enabled(enabled, egui::Button::new("Send")).clicked()
                     || (enabled
@@ -2053,8 +2066,7 @@ impl Lobby {
             ui.horizontal_wrapped(|ui| {
                 for (page, label) in [
                     (LobbyPage::Tables, "Tables"),
-                    (LobbyPage::Chat, "Lobby chat"),
-                    (LobbyPage::Players, "Players"),
+                    (LobbyPage::Chat, "Chat and players"),
                     (LobbyPage::History, "Match history"),
                 ] {
                     ui.selectable_value(&mut self.page, page, label);
@@ -2063,8 +2075,7 @@ impl Lobby {
             ui.add_space(6.0);
             match self.page {
                 LobbyPage::Tables => self.show_tables(ui, store),
-                LobbyPage::Chat => self.show_lobby_chat(ui),
-                LobbyPage::Players => self.show_players(ui, previous != self.page),
+                LobbyPage::Chat => self.show_chat_and_players(ui, previous != self.page),
                 LobbyPage::History => self.show_history(ui, store, previous != self.page),
             }
         }
@@ -2108,6 +2119,7 @@ impl Lobby {
                 "tournament-chat",
                 "Message to this tournament",
                 self.busy,
+                false,
             );
             match message.map(|text| (self.ignore.command(&server, &text), text)) {
                 Some((Some(reply), _)) => {
@@ -2135,10 +2147,48 @@ impl Lobby {
         }
     }
 
+    /// The lobby chat with the players online beside it, as the stock lobby keeps its user
+    /// list with the chat: the players on the left in about a third of the width, the chat on
+    /// the right, both in the same frame and height.
+    fn show_chat_and_players(&mut self, ui: &mut egui::Ui, opened: bool) {
+        const GAP: f32 = 12.0;
+        let width = ui.available_width();
+        let height = (ui.available_height() - 8.0).clamp(320.0, 600.0);
+        // A third of the width, but never less than a row of the list needs (name, activity,
+        // both ratings, Whisper and Ignore), while the chat keeps room to read.
+        const LIST: f32 = 580.0;
+        const CHAT: f32 = 360.0;
+        let left = ((width - GAP) / 3.0).max(LIST).min(width - GAP - CHAT);
+        let right = width - GAP - left;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let panel = |ui: &mut egui::Ui,
+                         size: egui::Vec2,
+                         add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        // Filled to the size given, so both frames line up whatever they hold.
+                        let inner = ui.available_size();
+                        ui.set_min_size(inner);
+                        ui.set_max_size(inner);
+                        add(ui);
+                    });
+                });
+            };
+            panel(ui, egui::vec2(left, height), &mut |ui| {
+                self.show_players(ui, opened);
+            });
+            panel(ui, egui::vec2(right, height), &mut |ui| {
+                ui.strong("Lobby chat");
+                self.show_lobby_chat(ui);
+            });
+        });
+    }
+
     fn show_lobby_chat(&mut self, ui: &mut egui::Ui) {
-        if let Some(message) = self
-            .lobby_chat
-            .show(ui, "lobby-chat", "Lobby message", self.busy)
+        if let Some(message) =
+            self.lobby_chat
+                .show(ui, "lobby-chat", "Lobby message", self.busy, true)
         {
             let server = self.server.trim().to_owned();
             match self.ignore.command(&server, &message) {
@@ -2153,9 +2203,12 @@ impl Lobby {
         }
     }
 
+    /// The players online beside the chat: name and flag, what they are doing, the two
+    /// ratings, and Whisper and Ignore.
     fn show_players(&mut self, ui: &mut egui::Ui, opened: bool) {
+        ui.strong("Players");
         let refresh = ui
-            .horizontal_wrapped(|ui| {
+            .horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.player_search)
                         .hint_text("Find a player")
@@ -2168,7 +2221,10 @@ impl Lobby {
         if (refresh || (opened && self.roster.is_none())) && !self.busy {
             self.run_action(Request::RefreshPlayers);
         }
-        let Some(roster) = &self.roster else { return };
+        let Some(roster) = &self.roster else {
+            ui.weak("Asking the server who is online…");
+            return;
+        };
         ui.weak(format!(
             "{} players · {} active games",
             roster.players.len(),
@@ -2179,50 +2235,59 @@ impl Lobby {
         let me = self.guest.trim().to_owned();
         let mut whisper = None;
         let mut toggle_ignore = None;
-        egui::Grid::new("room-players")
-            .striped(true)
+        egui::ScrollArea::vertical()
+            .id_salt("room-players-scroll")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                for heading in ["Player", "Activity", "Constructed", "Limited", ""] {
-                    ui.strong(heading);
-                }
-                ui.end_row();
-                for player in roster
-                    .players
-                    .iter()
-                    .filter(|player| player.name.to_lowercase().contains(&query))
-                {
-                    ui.horizontal(|ui| {
-                        ui.label(&player.name).on_hover_text(format!(
-                            "Matches · {}\nTournaments · {}",
-                            player.match_history, player.tournament_history
-                        ));
-                        crate::flags::show(ui, &player.flag);
-                    });
-                    ui.label(&player.activity);
-                    rating_cell(ui, player.constructed_rating);
-                    rating_cell(ui, player.limited_rating);
-                    // Whisper through the server's \w command, or ignore, as the stock chat
-                    // commands do.
-                    ui.horizontal(|ui| {
-                        if !player.name.eq_ignore_ascii_case(&me) {
-                            if ui.small_button("Whisper").clicked() {
-                                whisper = Some(player.name.clone());
-                            }
-                            let ignored = self.ignore.is_ignored(&server, &player.name);
-                            if ui
-                                .small_button(if ignored { "Unignore" } else { "Ignore" })
-                                .clicked()
-                            {
-                                toggle_ignore = Some((player.name.clone(), ignored));
-                            }
+                egui::Grid::new("room-players")
+                    .striped(true)
+                    .num_columns(5)
+                    .show(ui, |ui| {
+                        for heading in ["Player", "Activity", "Constructed", "Limited", ""] {
+                            ui.strong(heading);
+                        }
+                        ui.end_row();
+                        for player in roster
+                            .players
+                            .iter()
+                            .filter(|player| player.name.to_lowercase().contains(&query))
+                        {
+                            ui.horizontal(|ui| {
+                                ui.label(&player.name).on_hover_text(format!(
+                                    "Matches · {}\nTournaments · {}",
+                                    player.match_history, player.tournament_history
+                                ));
+                                crate::flags::show(ui, &player.flag);
+                            });
+                            ui.label(&player.activity);
+                            rating_cell(ui, player.constructed_rating);
+                            rating_cell(ui, player.limited_rating);
+                            // Whisper through the server's \w command, or ignore, as the stock
+                            // chat commands do.
+                            ui.horizontal(|ui| {
+                                if !player.name.eq_ignore_ascii_case(&me) {
+                                    if ui.small_button("Whisper").clicked() {
+                                        whisper = Some(player.name.clone());
+                                    }
+                                    let ignored = self.ignore.is_ignored(&server, &player.name);
+                                    if ui
+                                        .small_button(if ignored { "Unignore" } else { "Ignore" })
+                                        .clicked()
+                                    {
+                                        toggle_ignore = Some((player.name.clone(), ignored));
+                                    }
+                                }
+                            });
+                            ui.end_row();
                         }
                     });
-                    ui.end_row();
-                }
             });
         if let Some(name) = whisper {
             self.lobby_chat.input = format!("\\w {name} ");
-            self.page = LobbyPage::Chat;
+            // The chat is beside the list: the keyboard goes straight to it.
+            ui.memory_mut(|memory| {
+                memory.request_focus(egui::Id::new(("lobby-chat", "input")));
+            });
         }
         if let Some((name, ignored)) = toggle_ignore {
             let reply = if ignored {
@@ -2689,7 +2754,7 @@ impl Lobby {
                         .play_deck
                         .as_ref()
                         .and_then(|id| self.play_decks.iter().find(|deck| &deck.id == id))
-                        .map_or("Deck open in Decks", |deck| deck.name.as_str())
+                        .map_or("Select deck", |deck| deck.name.as_str())
                         .to_owned();
                     let mut picked = None;
                     egui::ComboBox::from_id_salt("play-deck")
@@ -2719,8 +2784,9 @@ impl Lobby {
                         })
                         .response
                         .on_hover_text(
-                            "The deck Play vs computer plays. Create match and Create tournament \
-                     choose theirs in their own forms.",
+                            "The deck Play vs computer plays; with none selected, the deck open \
+                             in Decks. Create match and Create tournament choose theirs in their \
+                             own forms.",
                         );
                     if let Some(deck) = picked {
                         self.play_deck = deck;
@@ -3247,9 +3313,13 @@ impl Lobby {
             ui.separator();
             ui.strong("Waiting room chat");
             let server = self.server.trim().to_owned();
-            let message = waiting
-                .chat
-                .show(ui, "waiting-chat", "Message to this table", self.busy);
+            let message = waiting.chat.show(
+                ui,
+                "waiting-chat",
+                "Message to this table",
+                self.busy,
+                false,
+            );
             match message.map(|text| (self.ignore.command(&server, &text), text)) {
                 Some((Some(reply), _)) => {
                     self.ignore_changed = true;
