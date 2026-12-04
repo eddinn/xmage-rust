@@ -1302,18 +1302,14 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
             let required = field_bool(value, "flag");
             let cards = decode_cards(value.field("cardsView1")?)?;
             let mut targets = uuid_list(value.field("targets")?)?;
-            // Choosing among cards (a library search), XMage sends them all and names the ones
-            // that may be chosen in the options' possibleTargets, as the stock ShowCardsDialog
-            // reads them; only without either may every shown card be chosen.
             if targets.is_empty() {
-                targets = option("possibleTargets")
+                let possible = option("possibleTargets")
                     .ok()
                     .map(uuid_list)
                     .transpose()?
                     .unwrap_or_default();
-            }
-            if targets.is_empty() {
-                targets.extend(cards.iter().map(|card| card.id));
+                let picking_ability = option_text("queryType") == Some("PICK_ABILITY");
+                targets = choosable_cards(possible, &cards, picking_ability);
             }
             if message.to_ascii_lowercase().contains("starting player") {
                 GamePrompt::StartingPlayer(targets)
@@ -1538,6 +1534,20 @@ fn decode_choice(choice: &Value) -> Result<Choice> {
         search: choice.field("searchEnabled").is_err() || field_bool(choice, "searchEnabled"),
         special,
     })
+}
+
+/// The cards of a card window that may be chosen. Choosing among cards (a library search),
+/// XMage sends them all and names the ones that may be chosen in the options' possibleTargets,
+/// leaving the key out when none qualifies, as the stock ShowCardsDialog reads them: then no
+/// card may be chosen and only cancelling is left. Ordering triggers sends the abilities with
+/// no targets at all, and every one of them may be chosen.
+fn choosable_cards(possible: Vec<Uuid>, cards: &[GameCard], picking_ability: bool) -> Vec<Uuid> {
+    let abilities = !cards.is_empty() && cards.iter().all(|card| card.ability);
+    if possible.is_empty() && (picking_ability || abilities) {
+        cards.iter().map(|card| card.id).collect()
+    } else {
+        possible
+    }
 }
 
 fn uuid_list(value: &Value) -> Result<Vec<Uuid>> {
@@ -1785,6 +1795,30 @@ fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_windows_mark_only_the_cards_that_may_be_chosen() {
+        let card = |n: u128, ability: bool| GameCard {
+            id: Uuid::from_u128(n),
+            ability,
+            ..GameCard::default()
+        };
+        let library = [card(1, false), card(2, false), card(3, false)];
+        // A library search with no qualifying card: nothing may be chosen.
+        assert!(choosable_cards(Vec::new(), &library, false).is_empty());
+        // Only the cards the server names may be chosen.
+        assert_eq!(
+            choosable_cards(vec![Uuid::from_u128(2)], &library, false),
+            vec![Uuid::from_u128(2)]
+        );
+        // Ordering triggers: every ability may be chosen.
+        let triggers = [card(4, true), card(5, true)];
+        assert_eq!(
+            choosable_cards(Vec::new(), &triggers, false),
+            vec![Uuid::from_u128(4), Uuid::from_u128(5)]
+        );
+        assert_eq!(choosable_cards(Vec::new(), &library, true).len(), 3);
+    }
 
     #[test]
     fn card_hints_show_symbols_for_their_icons() {
