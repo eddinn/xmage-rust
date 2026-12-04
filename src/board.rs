@@ -265,7 +265,9 @@ impl CardDraw<'_> {
 
     /// Paints a card under the pointer above everything else, as one being dragged.
     pub fn floating(&mut self, context: &egui::Context, card: &GameCard, rect: Rect, look: Look) {
-        let texture = self.images.texture(card);
+        // A card's picture is as wide as the shorter side, upright or sideways.
+        let pixels = rect.width().min(rect.height()) * context.pixels_per_point();
+        let texture = self.images.texture_for(card, pixels);
         let painter = context.layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             egui::Id::new("dragged-card"),
@@ -322,7 +324,10 @@ impl CardDraw<'_> {
         let visible = ui.is_visible() && clip.intersects(rect.expand(12.0));
         let texture = if visible {
             self.positions.cards.insert(card.id, rect);
-            self.images.texture(card)
+            // A card drawn large (the newest on the stack, a raised hand card) gets the full
+            // picture; its picture is as wide as the shorter side, upright or sideways.
+            let pixels = rect.width().min(rect.height()) * ui.ctx().pixels_per_point();
+            self.images.texture_for(card, pixels)
         } else {
             None
         };
@@ -1457,7 +1462,7 @@ pub fn printing_picture(
     let painter = ui.painter();
     let radius = rect.width() * 0.045;
     painter.rect_filled(rect, radius, egui::Color32::from_black_alpha(90));
-    match images.texture(&card) {
+    match images.texture_for(&card, rect.width() * ui.ctx().pixels_per_point()) {
         Some(texture) => {
             painter.add(
                 egui::epaint::RectShape::filled(rect, radius, egui::Color32::WHITE).with_texture(

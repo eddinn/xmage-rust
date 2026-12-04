@@ -62,12 +62,16 @@ pub struct DownloadDialog {
 }
 
 impl DownloadDialog {
-    /// Opens on Scryfall's normal size and the ALL list, as the stock dialog does, or on the
-    /// player's own address when that is the picture source; in the player's picture language.
+    /// Opens on the ALL list, as the stock dialog does, with the player's picture source when
+    /// it is a Scryfall size or their own address, else Scryfall's large size; in the player's
+    /// picture language.
     pub fn new(source: PictureSource, language: &str) -> Self {
         let source = match source {
-            PictureSource::Custom(_) => source,
-            _ => PictureSource::ScryfallNormal,
+            PictureSource::Custom(_)
+            | PictureSource::ScryfallLarge
+            | PictureSource::ScryfallNormal
+            | PictureSource::ScryfallSmall => source,
+            PictureSource::Gatherer | PictureSource::GrabBag => PictureSource::ScryfallLarge,
         };
         Self {
             source,

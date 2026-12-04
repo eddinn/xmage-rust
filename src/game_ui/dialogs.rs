@@ -346,10 +346,10 @@ impl MatchPanel {
         let Some(card) = &self.inspected else {
             return;
         };
-        let texture = images.texture(card);
+        let texture = images.large_texture(card);
         // A double-faced card shows both faces side by side, the one in play first.
         let other = card.other_face.as_deref();
-        let other_texture = other.and_then(|face| images.texture(face));
+        let other_texture = other.and_then(|face| images.large_texture(face));
         // Sized to fit the table; a click beside it, its X or Escape closes it.
         let pictures = 1.0 + f32::from(u8::from(other_texture.is_some()));
         let picture = ((area.height() - 110.0) / board::CARD_ASPECT)

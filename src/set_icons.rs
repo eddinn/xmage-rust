@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{self, Color32, ColorImage, TextureHandle};
 
 use crate::catalogue::{self, Store};
 use crate::theme;
@@ -55,7 +55,7 @@ impl SetIcons {
                 Some(image) => Slot::Ready(context.load_texture(
                     format!("set {set}"),
                     image,
-                    TextureOptions::LINEAR,
+                    crate::theme::SMOOTH,
                 )),
                 None => Slot::Missing,
             };

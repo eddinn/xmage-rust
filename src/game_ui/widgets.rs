@@ -832,7 +832,7 @@ pub(super) fn log_line(
 /// A card's picture with its text beside the pointer, for hints.
 pub(super) fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut CardImages) {
     ui.set_max_width(260.0);
-    if let Some(texture) = images.texture(card) {
+    if let Some(texture) = images.large_texture(card) {
         let width = 240.0;
         ui.add(
             egui::Image::new(&texture)

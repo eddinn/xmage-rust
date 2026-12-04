@@ -4365,9 +4365,11 @@ pub fn fetch_set_icon(link: &str) -> Result<Vec<u8>> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PictureSource {
     /// Scryfall's normal size, 488 pixels wide: good quality (about 10 GB for every card).
-    #[default]
     ScryfallNormal,
-    /// Scryfall's large size, 672 pixels wide: high quality (about 15 GB).
+    /// Scryfall's large size, 672 pixels wide: high quality (about 15 GB). The default, so
+    /// cards shown large (the inspector, the picture beside card text, a big screen) read
+    /// sharply.
+    #[default]
     ScryfallLarge,
     /// Scryfall's small size, 146 pixels wide: small files, text hard to read (about 1.5 GB).
     ScryfallSmall,

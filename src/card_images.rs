@@ -11,16 +11,21 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{self, ColorImage, TextureHandle};
 use image::imageops::FilterType;
 
 use crate::catalogue::{self, ImageFetchError, PictureSource, Store};
 use crate::game::GameCard;
 
 /// Textures stay sharp on high-density screens at the largest board size without using
-/// Scryfall's full 488-pixel width for every card.
+/// Scryfall's full width for every card on the table.
 const TEXTURE_WIDTH: u32 = 366;
 const MAX_TEXTURES: usize = 240;
+/// A card shown large (the inspector, the picture beside card text) uses the picture as
+/// downloaded, up to Scryfall's PNG width, so its text reads as sharply as the source allows.
+const FULL_WIDTH: u32 = 745;
+/// Pictures kept at full size at once: only the few shown large are.
+const MAX_FULL_TEXTURES: usize = 12;
 const FETCH_SPACING: Duration = Duration::from_millis(100);
 /// Scryfall limits a client for 30 seconds after an HTTP 429 response.
 const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(30);
@@ -37,10 +42,12 @@ struct ArtKey {
     name: String,
     token: bool,
     variant: usize,
+    /// The picture at full size, for a card shown large; else the table's size.
+    full: bool,
 }
 
 impl ArtKey {
-    fn of(card: &GameCard) -> Option<Self> {
+    fn of(card: &GameCard, full: bool) -> Option<Self> {
         let identified = !card.number.is_empty() || card.token;
         (!card.face_down && !card.set.is_empty() && identified).then(|| Self {
             set: card.set.to_ascii_uppercase(),
@@ -48,6 +55,7 @@ impl ArtKey {
             name: card.art_name.clone(),
             token: card.token,
             variant: card.image_number,
+            full,
         })
     }
 }
@@ -180,7 +188,7 @@ impl CardImages {
                         texture: context.load_texture(
                             format!("card {} {} {}", key.set, key.number, key.name),
                             image,
-                            TextureOptions::LINEAR,
+                            crate::theme::SMOOTH,
                         ),
                         used: self.frame,
                     }
@@ -243,9 +251,29 @@ impl CardImages {
             .retain(|_, slot| !matches!(slot, Slot::Missing(_)));
     }
 
-    /// The card's picture once it is loaded. The first call queues it.
+    /// The card's picture once it is loaded, at the table's size. The first call queues it.
     pub fn texture(&mut self, card: &GameCard) -> Option<TextureHandle> {
-        let key = ArtKey::of(card)?;
+        self.texture_of(ArtKey::of(card, false)?)
+    }
+
+    /// The card's picture at full size, for a card shown large; the table's picture shows
+    /// while it loads.
+    pub fn large_texture(&mut self, card: &GameCard) -> Option<TextureHandle> {
+        self.texture_of(ArtKey::of(card, true)?)
+            .or_else(|| self.texture(card))
+    }
+
+    /// The card's picture for drawing `pixels` screen pixels wide: at full size when the
+    /// table's picture would be stretched, else the table's.
+    pub fn texture_for(&mut self, card: &GameCard, pixels: f32) -> Option<TextureHandle> {
+        if pixels > TEXTURE_WIDTH as f32 * 1.05 {
+            self.large_texture(card)
+        } else {
+            self.texture(card)
+        }
+    }
+
+    fn texture_of(&mut self, key: ArtKey) -> Option<TextureHandle> {
         if let Some(Slot::Missing(Some(retry))) = self.slots.get(&key)
             && Instant::now() >= *retry
         {
@@ -279,22 +307,28 @@ impl CardImages {
     }
 
     fn evict(&mut self) {
-        let mut ready: Vec<_> = self
-            .slots
-            .iter()
-            .filter_map(|(key, slot)| match slot {
-                Slot::Ready { used, .. } => Some((*used, key.clone())),
-                _ => None,
-            })
-            .collect();
-        if ready.len() <= MAX_TEXTURES {
-            return;
-        }
-        ready.sort_unstable_by_key(|(used, _)| *used);
-        let excess = ready.len() - MAX_TEXTURES;
-        for (_, key) in ready.into_iter().take(excess) {
-            // An evicted card reloads from the catalogue cache when it is shown again.
-            self.slots.remove(&key);
+        for (full, most) in [(false, MAX_TEXTURES), (true, MAX_FULL_TEXTURES)] {
+            let mut ready: Vec<_> = self
+                .slots
+                .iter()
+                // A picture drawn in this frame stays, however many are: dropping it would
+                // only load it again at once.
+                .filter_map(|(key, slot)| match slot {
+                    Slot::Ready { used, .. } if key.full == full && *used < self.frame => {
+                        Some((*used, key.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if ready.len() <= most {
+                continue;
+            }
+            ready.sort_unstable_by_key(|(used, _)| *used);
+            let excess = ready.len() - most;
+            for (_, key) in ready.into_iter().take(excess) {
+                // An evicted card reloads from the catalogue cache when it is shown again.
+                self.slots.remove(&key);
+            }
         }
     }
 }
@@ -371,7 +405,11 @@ fn load(
         .ok()
         .flatten()
     else {
-        return Outcome::Image(stock_picture(key).as_deref().and_then(texture_image));
+        return Outcome::Image(
+            stock_picture(key)
+                .as_deref()
+                .and_then(|bytes| texture_image(bytes, key.full)),
+        );
     };
     // A failed lookup only means the English picture shows.
     let _ = store.localize(&mut art, settings.source, settings.language);
@@ -386,14 +424,18 @@ fn load(
     }
     let fetching = art.localized.is_some() || (art.bytes.is_none() && art.link.is_some());
     if fetching && !settings.download {
-        return Outcome::Image(art.bytes.as_deref().and_then(texture_image));
+        return Outcome::Image(
+            art.bytes
+                .as_deref()
+                .and_then(|bytes| texture_image(bytes, key.full)),
+        );
     }
     if fetching && !shown() {
         return Outcome::Skipped;
     }
     let download = art.bytes.is_none() && art.link.is_some();
     match fetch_art(store, &art, settings.source, last_fetch, &NEVER_STOPPED)
-        .and_then(|bytes| texture_image(&bytes))
+        .and_then(|bytes| texture_image(&bytes, key.full))
     {
         None if download => Outcome::Failed,
         image => Outcome::Image(image),
@@ -442,13 +484,15 @@ pub fn fetch_art(
     Some(bytes)
 }
 
-/// A picture made ready to upload, no wider than the board needs.
-fn texture_image(bytes: &[u8]) -> Option<ColorImage> {
+/// A picture made ready to upload: no wider than the table needs, or for a card shown large
+/// (`full`), as downloaded up to Scryfall's PNG width.
+fn texture_image(bytes: &[u8], full: bool) -> Option<ColorImage> {
     let image = catalogue::decode_image(bytes).ok()?;
-    let image = if image.width() > TEXTURE_WIDTH {
-        let height = (u64::from(image.height()) * u64::from(TEXTURE_WIDTH)
-            / u64::from(image.width())) as u32;
-        image::imageops::resize(&image, TEXTURE_WIDTH, height.max(1), FilterType::Triangle)
+    let widest = if full { FULL_WIDTH } else { TEXTURE_WIDTH };
+    let image = if image.width() > widest {
+        let height =
+            (u64::from(image.height()) * u64::from(widest) / u64::from(image.width())) as u32;
+        image::imageops::resize(&image, widest, height.max(1), FilterType::Triangle)
     } else {
         image
     };
@@ -575,6 +619,7 @@ mod tests {
             name: name.into(),
             token: false,
             variant: 0,
+            full: false,
         };
         let mut wanted = Wanted {
             frame: 10,
@@ -587,5 +632,31 @@ mod tests {
         assert!(wanted.shown(&key("Just drawn")), "a frame or two of slack");
         assert!(!wanted.shown(&key("Paged away")));
         assert!(!wanted.shown(&key("Never asked")));
+    }
+
+    #[test]
+    fn cards_shown_large_keep_the_downloaded_size() {
+        // Wider than Scryfall's large picture, as its PNG is.
+        let picture = image::RgbaImage::new(900, 1254);
+        let mut bytes = Vec::new();
+        picture
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let table = texture_image(&bytes, false).unwrap();
+        assert_eq!(table.size, [366, 509]);
+        let large = texture_image(&bytes, true).unwrap();
+        assert_eq!(large.size, [745, 1038]);
+        // Scryfall's large picture keeps its own width.
+        let mut bytes = Vec::new();
+        image::RgbaImage::new(672, 936)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert_eq!(texture_image(&bytes, true).unwrap().size, [672, 936]);
     }
 }

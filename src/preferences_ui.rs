@@ -672,9 +672,17 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                         }
                     }
                 });
+                let fitted = if appearance.fit_window {
+                    format!(
+                        ", shown at {:.0} % with Fit to window",
+                        appearance.scale * crate::theme::fit_factor(ui.ctx(), &appearance) * 100.0
+                    )
+                } else {
+                    String::new()
+                };
                 ui.label(
                     RichText::new(format!(
-                        "Now {:.0} %. Ctrl and + or − change it anywhere, and Ctrl and 0 \
+                        "Now {:.0} %{fitted}. Ctrl and + or − change it anywhere, and Ctrl and 0 \
                          returns to 100 % (Cmd on a Mac).",
                         appearance.scale * 100.0
                     ))
@@ -709,6 +717,23 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                     RichText::new(
                         "Resizes the window now; it opens at this size from now on. A size as \
                          big as this screen fills it, maximized; a bigger one can't be chosen.",
+                    )
+                    .small()
+                    .color(theme::palette().muted),
+                );
+            });
+            ui.end_row();
+
+            ui.label("Fit to window");
+            ui.vertical(|ui| {
+                ui.checkbox(
+                    &mut appearance.fit_window,
+                    "Lay the client out as in a Full HD window and scale it to this one",
+                );
+                ui.label(
+                    RichText::new(
+                        "A smaller window then shows the same screen, smaller and still sharp, \
+                         and a bigger one shows it larger; the interface size applies on top.",
                     )
                     .small()
                     .color(theme::palette().muted),

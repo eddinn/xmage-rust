@@ -780,7 +780,7 @@ impl Viewer {
             card.texture = Some(context.load_texture(
                 "card artwork",
                 egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                egui::TextureOptions::LINEAR,
+                theme::SMOOTH,
             ));
         }
     }
@@ -1939,9 +1939,8 @@ impl eframe::App for Viewer {
             }
         }
         // Ctrl and + or − change the size anywhere; the new size is kept for next time.
-        let zoom = context.zoom_factor();
-        if (zoom - self.appearance.scale).abs() > 0.001 {
-            self.appearance.scale = zoom;
+        if let Some(scale) = theme::keyboard_scale(context, &self.appearance) {
+            self.appearance.scale = scale;
             if let Err(error) = self
                 .store
                 .save_setting(theme::APPEARANCE_SETTING, &self.appearance)
@@ -1949,6 +1948,8 @@ impl eframe::App for Viewer {
                 self.report(error);
             }
         }
+        // Fit to window follows the window as it is resized.
+        theme::set_zoom(context, &self.appearance);
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }

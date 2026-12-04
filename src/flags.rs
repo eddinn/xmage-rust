@@ -369,7 +369,7 @@ fn texture(context: &eframe::egui::Context, code: &str) -> Option<eframe::egui::
             Some(context.load_texture(
                 format!("flag {code}"),
                 egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                egui::TextureOptions::LINEAR,
+                crate::theme::SMOOTH,
             ))
         })
         .clone()

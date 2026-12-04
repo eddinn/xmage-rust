@@ -178,6 +178,12 @@ impl ThemeChoice {
     }
 }
 
+/// How pictures are filtered: smoothly, and through mipmaps, the picture kept ready at
+/// half, quarter and smaller sizes, so a card drawn small (a small window, a small interface
+/// size, the stack's name strips) stays smooth and doesn't shimmer as it moves.
+pub const SMOOTH: egui::TextureOptions =
+    egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+
 /// The setting key of [`Appearance`].
 pub const APPEARANCE_SETTING: &str = "appearance";
 
@@ -202,6 +208,9 @@ pub struct Appearance {
     pub compact_cards: bool,
     /// The size the window opens at, as last chosen in Preferences.
     pub window: WindowSize,
+    /// Lay the client out as in a Full HD window and scale that to the window, so a smaller
+    /// window shows the same, smaller and still sharp; the interface size applies on top.
+    pub fit_window: bool,
 }
 
 /// Window sizes offered in Preferences: the client's own size, half again as big, and the
@@ -295,6 +304,7 @@ impl Default for Appearance {
             effects_speed: 100,
             compact_cards: false,
             window: WindowSize::Standard,
+            fit_window: false,
         }
     }
 }
@@ -449,13 +459,62 @@ pub fn apply(context: &egui::Context, appearance: &Appearance) {
         ThemeChoice::Light => egui::ThemePreference::Light,
         ThemeChoice::System => egui::ThemePreference::System,
     });
+    set_zoom(context, appearance);
+    follow(context);
+}
+
+/// The window size Fit to window lays the client out for, in logical pixels.
+const FIT_SIZE: egui::Vec2 = egui::vec2(1920.0, 1080.0);
+/// Where the zoom last set by the client is kept, so a change by Ctrl and + or − shows.
+const APPLIED_ZOOM: &str = "applied-zoom";
+
+/// How much Fit to window scales the client in the window now: the window over Full HD in
+/// the tighter direction; 1 when it is off.
+pub fn fit_factor(context: &egui::Context, appearance: &Appearance) -> f32 {
+    if !appearance.fit_window {
+        return 1.0;
+    }
+    // The window in logical pixels, from this frame's own points and pixels, so a zoom just
+    // set doesn't skew it.
+    let logical = context.input(|input| {
+        let native = input.viewport().native_pixels_per_point.unwrap_or(1.0);
+        input.content_rect().size() * input.pixels_per_point() / native
+    });
+    (logical.x / FIT_SIZE.x)
+        .min(logical.y / FIT_SIZE.y)
+        .clamp(0.3, 4.0)
+}
+
+/// Sets the zoom from the interface size and Fit to window; called every frame, as the window
+/// may have been resized.
+pub fn set_zoom(context: &egui::Context, appearance: &Appearance) {
     let scale = appearance
         .scale
         .clamp(*Appearance::SCALES.start(), *Appearance::SCALES.end());
-    if (context.zoom_factor() - scale).abs() > f32::EPSILON {
-        context.set_zoom_factor(scale);
+    let zoom = (scale * fit_factor(context, appearance)).clamp(0.3, 5.0);
+    if (context.zoom_factor() - zoom).abs() > 0.001 {
+        context.set_zoom_factor(zoom);
     }
-    follow(context);
+    context.data_mut(|data| data.insert_temp(egui::Id::new(APPLIED_ZOOM), zoom));
+}
+
+/// The interface size after Ctrl and + or − changed the zoom since the client last set it,
+/// none when they didn't. Ctrl and 0 returns to 100 %.
+pub fn keyboard_scale(context: &egui::Context, appearance: &Appearance) -> Option<f32> {
+    let applied: f32 = context.data(|data| data.get_temp(egui::Id::new(APPLIED_ZOOM)))?;
+    let zoom = context.zoom_factor();
+    if (zoom - applied).abs() <= 0.001 {
+        return None;
+    }
+    let scale = if (zoom - 1.0).abs() <= 0.001 {
+        1.0
+    } else {
+        appearance.scale * zoom / applied
+    };
+    Some(
+        ((scale * 100.0).round() / 100.0)
+            .clamp(*Appearance::SCALES.start(), *Appearance::SCALES.end()),
+    )
 }
 
 /// Points [`palette`] at the theme egui shows this frame, which can follow the system.
@@ -583,7 +642,7 @@ pub fn brand_mark(context: &egui::Context) -> egui::TextureHandle {
     context.load_texture(
         "brand-mark",
         egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw()),
-        egui::TextureOptions::LINEAR,
+        SMOOTH,
     )
 }
 

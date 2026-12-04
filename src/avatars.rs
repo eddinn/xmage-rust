@@ -58,7 +58,7 @@ pub fn texture(context: &egui::Context, id: i32) -> Option<egui::TextureHandle> 
             Some(context.load_texture(
                 format!("avatar {name}"),
                 egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                egui::TextureOptions::LINEAR,
+                crate::theme::SMOOTH,
             ))
         })
         .clone()
