@@ -243,10 +243,25 @@ struct RoomChat {
     ready: bool,
     messages: VecDeque<ChatEvent>,
     input: String,
+    /// A message sent while the client waited for the server's answer to another request:
+    /// it goes once that answer is in, so the box is never turned off under your typing.
+    queued: Option<String>,
+    /// The message out to the server; the box is cleared on its answer only while it still
+    /// holds that text.
+    in_flight: Option<String>,
     show_status: bool,
 }
 
 impl RoomChat {
+    /// The server took the message out: the box empties unless you have typed on.
+    fn sent(&mut self) {
+        if let Some(sent) = self.in_flight.take()
+            && self.input.trim() == sent.trim()
+        {
+            self.input.clear();
+        }
+    }
+
     /// A reply from this device, such as to /ignore, shown without the server.
     fn reply(&mut self, text: String) {
         self.input.clear();
@@ -317,13 +332,15 @@ impl RoomChat {
             });
         let send = ui
             .horizontal(|ui| {
-                let input = ui.add_enabled(
-                    !busy,
+                // Never turned off and always under the same id, so the keyboard stays in
+                // the box while requests come and go.
+                let input = ui.add(
                     egui::TextEdit::singleline(&mut self.input)
+                        .id(egui::Id::new((id, "input")))
                         .char_limit(500)
                         .hint_text(placeholder),
                 );
-                let enabled = !busy && !self.input.trim().is_empty();
+                let enabled = !self.input.trim().is_empty();
                 let submit = ui.add_enabled(enabled, egui::Button::new("Send")).clicked()
                     || (enabled
                         && input.lost_focus()
@@ -334,7 +351,16 @@ impl RoomChat {
                 submit
             })
             .inner;
-        send.then(|| self.input.clone())
+        if send {
+            self.queued = Some(self.input.clone());
+        }
+        // Sent now, or once the server has answered a request still out.
+        if busy {
+            return None;
+        }
+        let message = self.queued.take()?;
+        self.in_flight = Some(message.clone());
+        Some(message)
     }
 }
 
@@ -1149,7 +1175,7 @@ impl Lobby {
                 }
                 Ok(Some(Event::LobbyChatSent)) => {
                     self.busy = false;
-                    self.lobby_chat.input.clear();
+                    self.lobby_chat.sent();
                 }
                 Ok(Some(Event::TableChat(table, event))) => {
                     if self.heard(store, &event)
@@ -1161,7 +1187,7 @@ impl Lobby {
                 Ok(Some(Event::TableChatSent(table))) => {
                     self.busy = false;
                     if let Some(waiting) = self.waiting_at(table) {
-                        waiting.chat.input.clear();
+                        waiting.chat.sent();
                     }
                 }
                 Ok(Some(Event::LeftTable { table, message })) => {
@@ -1278,7 +1304,7 @@ impl Lobby {
                 }
                 Ok(Some(Event::TournamentChatSent)) => {
                     self.busy = false;
-                    self.tournament_chat.input.clear();
+                    self.tournament_chat.sent();
                 }
                 Ok(Some(Event::TournamentOver(result))) => {
                     if let Some(event) = &mut self.tournament {

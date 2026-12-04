@@ -83,6 +83,10 @@ impl MatchPanel {
             && self.settings.is_none()
             && self.confirmation.is_none()
             && self.request.is_none();
+        // The menus and action buttons stay usable while an answer is out: their items are
+        // always the same, each turned off on its own when it can't be used. Dialogs above
+        // them are modal and block them anyway.
+        let menus = player.is_some() && !self.ended;
         // One fixed line: whose turn it is, the steps, and your priority actions on the right.
         let placed = ui
             .horizontal(|ui| {
@@ -122,7 +126,7 @@ impl MatchPanel {
                     let bar =
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let start = ui.cursor().right();
-                            self.action_bar(ui, enabled, view, local, action);
+                            self.action_bar(ui, menus, view, local, action);
                             start - ui.min_rect().left()
                         });
                     self.action_width = bar.inner.min(ACTION_BAR_LIMIT);
@@ -138,7 +142,7 @@ impl MatchPanel {
         } else if player.is_some() && !placed {
             ui.horizontal(|ui| {
                 let start = ui.cursor().left();
-                self.action_bar(ui, enabled, view, local, action);
+                self.action_bar(ui, menus, view, local, action);
                 self.action_width = (ui.min_rect().right() - start).min(ACTION_BAR_LIMIT);
             });
         }
@@ -185,7 +189,7 @@ impl MatchPanel {
                     .id_salt("match-chat"),
             );
             chat_ui.set_clip_rect(chat_card.intersect(ui.clip_rect()));
-            self.show_chat(&mut chat_ui, busy, action, store, images);
+            self.show_chat(&mut chat_ui, store, images);
             egui::Rect::from_min_max(
                 egui::pos2(column.left(), chat_card.bottom() + LAYOUT_GAP),
                 column.max,
@@ -475,8 +479,8 @@ impl MatchPanel {
             life: &self.life,
             clock_elapsed,
             menus: SeatMenus {
-                player_actions: enabled,
-                hand_requests: !busy && !self.ended,
+                player_actions: menus,
+                hand_requests: !self.ended,
                 modes: self.modes.unwrap_or_default(),
                 shown: view
                     .shown_hands
@@ -656,7 +660,7 @@ impl MatchPanel {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }
-        felt.context_menu(|ui| self.table_menu(ui, view, local, enabled, action));
+        felt.context_menu(|ui| self.table_menu(ui, view, local, menus, enabled, action));
         if enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
         }
@@ -1482,7 +1486,8 @@ impl MatchPanel {
         }
     }
 
-    /// Undo, rollback and concede.
+    /// Undo, rollback and concede: always the same items in the same order, each turned off
+    /// with the reason on hover when it can't be used now, as the stock client's menu stays.
     pub(super) fn game_menu(
         &mut self,
         ui: &mut egui::Ui,
@@ -1492,24 +1497,46 @@ impl MatchPanel {
     ) {
         let undo = egui::Button::new(PlayerAction::Undo.label())
             .shortcut_text(self.keymap.hint(Command::Undo));
-        if ui.add_enabled(self.can_undo(view, local), undo).clicked() {
+        if ui
+            .add_enabled(self.can_undo(view, local), undo)
+            .on_disabled_hover_text(
+                "Undo works while you have priority and nothing is on the stack.",
+            )
+            .clicked()
+        {
             *action = Some(MatchAction::Player(PlayerAction::Undo));
             ui.close();
         }
-        if view.rollback_allowed && local.is_some_and(|entry| entry.priority) {
-            for (turns, label) in [
-                "Current turn",
-                "Previous turn",
-                "Two turns back",
-                "Three turns back",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if ui.button(format!("Rollback · {label}")).clicked() {
-                    self.confirmation = Some(PlayerAction::Rollback(turns as i32));
-                    ui.close();
-                }
+        // XMage takes a rollback request only from the player with priority (GameController).
+        let rollback_off = if !view.rollback_allowed {
+            Some("This table doesn't allow rollbacks: its creator chose that.")
+        } else if !local.is_some_and(|entry| entry.priority) {
+            Some("XMage takes a rollback request only while you have priority.")
+        } else {
+            None
+        };
+        for (turns, label) in [
+            "Current turn",
+            "Previous turn",
+            "Two turns back",
+            "Three turns back",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let button = ui
+                .add_enabled(
+                    rollback_off.is_none(),
+                    egui::Button::new(format!("Rollback · {label}")),
+                )
+                .on_hover_text("Back to the start of that turn, when every other player agrees.");
+            let button = match rollback_off {
+                Some(reason) => button.on_disabled_hover_text(reason),
+                None => button,
+            };
+            if button.clicked() {
+                self.confirmation = Some(PlayerAction::Rollback(turns as i32));
+                ui.close();
             }
         }
         if ui.button(PlayerAction::Concede.label()).clicked() {
@@ -1548,20 +1575,24 @@ impl MatchPanel {
         ui: &mut egui::Ui,
         view: &GameView,
         local: Option<&GamePlayer>,
-        enabled: bool,
+        menus: bool,
+        answering: bool,
         action: &mut Option<MatchAction>,
     ) {
         let Some(local) = local else {
             return;
         };
-        ui.add_enabled_ui(enabled, |ui| {
+        ui.add_enabled_ui(menus, |ui| {
             let confirm = self
                 .prompt
                 .as_ref()
                 .and_then(|prompt| prompt.confirm_key().map(|answer| (prompt.id, answer)));
             let pass = egui::Button::new("Pass priority, or confirm")
                 .shortcut_text(self.keymap.hint(Command::Confirm));
-            if ui.add_enabled(confirm.is_some(), pass).clicked()
+            if ui
+                .add_enabled(answering && confirm.is_some(), pass)
+                .on_disabled_hover_text("Nothing to pass or confirm right now.")
+                .clicked()
                 && let Some((message_id, answer)) = confirm
             {
                 *action = Some(MatchAction::Answer { message_id, answer });

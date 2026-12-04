@@ -46,6 +46,14 @@ fix. Kept since 2026-11-28.
       Reshaper left "Pay {2}{C}" waiting; after one land tapped by hand, "Pay {1}" stayed waiting until Auto-pay;
       the next cast without Shift was paid for me again.
 - [ ] The same land choices on Windows, and with two-colour lands and hybrid costs in a real game.
+- [x] The match chat keeps the keyboard while the game goes on. Seen on archvillain, 2026-12-04, against the
+      computer: "hello there" typed a letter a second through the computer's turn (smart stops answering for
+      me) arrived whole, Enter sent it, and "ok" typed straight after went into the box.
+- [x] Game actions and the seat menus keep their items. Seen on archvillain, 2026-12-04: Game actions lists
+      Undo (greyed, its reason on hover), the four rollbacks, Concede game and Leave match…, also just after a
+      pass; a computer's seat menu shows Mute and Ignore greyed.
+- [ ] The rollbacks greyed with their reason while another player has priority (the computer answers too fast
+      to catch it), and the lobby and waiting-room chat keeping the keyboard while a request is out.
 - [ ] Remove… on a server with real players, and in a table of three or more, where the others must join again.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
       printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the

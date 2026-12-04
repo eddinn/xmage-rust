@@ -129,7 +129,9 @@ impl MatchPanel {
                                 .hint_text("Search")
                                 .desired_width(f32::INFINITY),
                         );
-                        if fresh {
+                        // Ready to type into as it opens, unless you are typing elsewhere,
+                        // such as in the chat.
+                        if fresh && !typing_elsewhere {
                             field.request_focus();
                         }
                     }
@@ -389,14 +391,7 @@ impl MatchPanel {
         }
     }
 
-    pub(super) fn show_chat(
-        &mut self,
-        ui: &mut egui::Ui,
-        busy: bool,
-        action: &mut Option<MatchAction>,
-        store: &Store,
-        images: &mut CardImages,
-    ) {
+    pub(super) fn show_chat(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
         let chat = self.chat_enabled;
         let tracker = self.deck.is_some() && !self.watching();
         // The tabs, then Emotes, wrapping onto a second line when the column is narrow; a
@@ -469,9 +464,11 @@ impl MatchPanel {
             ui.weak("Nothing in the game log yet.");
         }
         if !self.log_selected {
-            let input = ui.add_enabled(
-                !busy,
+            // Never turned off and always under the same id, so whatever happens in the game
+            // the keyboard stays in the box while you type.
+            let input = ui.add(
                 egui::TextEdit::singleline(&mut self.chat_input)
+                    .id(egui::Id::new("match-chat-input"))
                     .char_limit(500)
                     .hint_text("Message"),
             );
@@ -484,33 +481,31 @@ impl MatchPanel {
                 .horizontal(|ui| {
                     let send = ui
                         .add_enabled(
-                            !busy && !self.chat_input.trim().is_empty(),
+                            !self.chat_input.trim().is_empty(),
                             egui::Button::new("Send"),
                         )
                         .clicked();
                     if chat {
-                        ui.add_enabled_ui(!busy, |ui| {
-                            ui.menu_button("Emotes", |ui| {
-                                for phrase in EMOTES {
-                                    if ui.button(phrase).clicked() {
-                                        *action = Some(MatchAction::Chat(phrase.to_owned()));
-                                        ui.close();
-                                    }
+                        ui.menu_button("Emotes", |ui| {
+                            for phrase in EMOTES {
+                                if ui.button(phrase).clicked() {
+                                    self.chat_queued = Some(phrase.to_owned());
+                                    ui.close();
                                 }
-                                ui.separator();
-                                ui.checkbox(&mut self.muted, "Mute opponents")
-                                    .on_hover_text(
-                                        "Hide what the other players say in this match.",
-                                    );
-                            });
+                            }
+                            ui.separator();
+                            ui.checkbox(&mut self.muted, "Mute opponents")
+                                .on_hover_text("Hide what the other players say in this match.");
                         });
                     }
                     send
                 })
                 .inner;
             let enter = input.lost_focus() && ui.input(|state| state.key_pressed(Key::Enter));
-            if (send || enter) && !self.chat_input.trim().is_empty() && !busy {
-                *action = Some(MatchAction::Chat(self.chat_input.clone()));
+            if (send || enter) && !self.chat_input.trim().is_empty() {
+                // Sent at the end of this frame, or once the server has answered a request
+                // still out.
+                self.chat_queued = Some(self.chat_input.clone());
                 input.request_focus();
             }
         }

@@ -140,6 +140,13 @@ pub struct MatchPanel {
     chat_enabled: bool,
     chat_open: bool,
     chat_input: String,
+    /// A message waiting to go out: chat sent while the client waits for the server's answer
+    /// to an earlier request goes once that answer is in, so the message box never has to be
+    /// turned off (which would take the keyboard from it).
+    chat_queued: Option<String>,
+    /// The message sent last, until the server confirms it: the box is cleared only while it
+    /// still holds that text, not what you typed since.
+    chat_in_flight: Option<String>,
     chat: VecDeque<ChatEvent>,
     log: VecDeque<ChatEvent>,
     log_selected: bool,
@@ -439,6 +446,8 @@ impl MatchPanel {
             life: HashMap::new(),
             chat_open: true,
             chat_input: String::new(),
+            chat_queued: None,
+            chat_in_flight: None,
             chat: VecDeque::new(),
             log: VecDeque::new(),
             log_selected: false,
@@ -853,7 +862,11 @@ impl MatchPanel {
     }
 
     pub fn chat_sent(&mut self) {
-        self.chat_input.clear();
+        if let Some(sent) = self.chat_in_flight.take()
+            && self.chat_input.trim() == sent.trim()
+        {
+            self.chat_input.clear();
+        }
     }
 
     /// A reply from this device, such as to /ignore, shown in the chat without the server.
@@ -1199,6 +1212,14 @@ impl MatchPanel {
             });
         } else {
             self.show_dialogs(ui.ctx(), &mut action);
+        }
+        // A message queued while a request was out goes once the server has answered.
+        if action.is_none()
+            && !busy
+            && let Some(text) = self.chat_queued.take()
+        {
+            self.chat_in_flight = Some(text.clone());
+            action = Some(MatchAction::Chat(text));
         }
         action
     }

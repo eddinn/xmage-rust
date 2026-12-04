@@ -927,69 +927,24 @@ impl BoardInteraction<'_> {
         local: bool,
         label: &str,
     ) {
-        let decks = self.menus.player_actions && (local || !seat.human);
-        // Computers always agree; people answer a request XMage shows them.
-        let ask = !local
-            && !seat.left
-            && self.menus.hand_requests
-            && !self.menus.shown.contains(&seat.name);
-        let own = local && self.menus.player_actions;
-        // What another person says can be muted for the match or ignored on the server.
-        let talk = !local && seat.human;
-        if !(decks || ask || own || talk) {
-            return;
-        }
+        // Every seat has its menu, always with the same items: your own seat one list, every
+        // other seat another. What can't be used now is turned off with the reason on hover,
+        // never left out, so the menu doesn't change under you.
+        let acting = self.menus.player_actions;
         let mut talk_choice = None;
         let modes = self.menus.modes;
         let mut chosen = None;
         let menu = ui.menu_button(RichText::new(label).small(), |ui| {
-            let mut button = |ui: &mut egui::Ui, action: PlayerAction| {
-                if ui.button(action.label()).clicked() {
-                    chosen = Some(action);
+            let playing = (!acting).then_some("Only while you play in this game.");
+            if local {
+                if menu_item(ui, PlayerAction::ViewDeck(seat.id).label(), playing) {
+                    chosen = Some(PlayerAction::ViewDeck(seat.id));
                     ui.close();
                 }
-            };
-            if decks {
-                button(ui, PlayerAction::ViewDeck(seat.id));
-                button(ui, PlayerAction::ViewSideboard(seat.id));
-            }
-            if ask {
-                button(ui, PlayerAction::RequestHand(seat.id));
-            }
-            if talk {
-                ui.separator();
-                let mut muted = self.menus.muted.contains(&seat.name);
-                if ui
-                    .checkbox(&mut muted, format!("Mute {}", seat.name))
-                    .on_hover_text("Hide what this player says in this match's chat.")
-                    .changed()
-                {
-                    talk_choice = Some(SeatTalk::Mute(seat.name.clone(), muted));
+                if menu_item(ui, PlayerAction::ViewSideboard(seat.id).label(), playing) {
+                    chosen = Some(PlayerAction::ViewSideboard(seat.id));
                     ui.close();
                 }
-                let ignored = self
-                    .menus
-                    .ignored
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&seat.name));
-                let (label, hint) = if ignored {
-                    (
-                        format!("Stop ignoring {}", seat.name),
-                        "Take this player off your ignore list for this server.",
-                    )
-                } else {
-                    (
-                        format!("Ignore {} on this server", seat.name),
-                        "Hide what this player says everywhere on this server and keep them \
-                         out of tables you create, as /ignore does.",
-                    )
-                };
-                if ui.button(label).on_hover_text(hint).clicked() {
-                    talk_choice = Some(SeatTalk::Ignore(seat.name.clone(), !ignored));
-                    ui.close();
-                }
-            }
-            if own {
                 ui.separator();
                 let toggles = [
                     (
@@ -1015,7 +970,8 @@ impl BoardInteraction<'_> {
                 ];
                 for (label, state, action) in toggles {
                     let mut checked = state;
-                    if ui.checkbox(&mut checked, label).changed() {
+                    let response = ui.add_enabled(acting, egui::Checkbox::new(&mut checked, label));
+                    if response.changed() {
                         chosen = Some(action);
                         ui.close();
                     }
@@ -1027,10 +983,85 @@ impl BoardInteraction<'_> {
                     PlayerAction::ResetTriggerOrder,
                     PlayerAction::ResetAutoAnswers,
                 ] {
-                    if ui.button(action.label()).clicked() {
+                    if menu_item(ui, action.label(), playing) {
                         chosen = Some(action);
                         ui.close();
                     }
+                }
+            } else {
+                // XMage shows a person's deck only to them; a computer's to the players.
+                let decks = if seat.human {
+                    Some("XMage shows a person's deck and sideboard only to them.")
+                } else {
+                    playing
+                };
+                if menu_item(ui, PlayerAction::ViewDeck(seat.id).label(), decks) {
+                    chosen = Some(PlayerAction::ViewDeck(seat.id));
+                    ui.close();
+                }
+                if menu_item(ui, PlayerAction::ViewSideboard(seat.id).label(), decks) {
+                    chosen = Some(PlayerAction::ViewSideboard(seat.id));
+                    ui.close();
+                }
+                // Computers always agree; people answer a request XMage shows them.
+                let ask = if self.menus.shown.contains(&seat.name) {
+                    Some("You see this hand already.")
+                } else if seat.left {
+                    Some("This player has left the game.")
+                } else if !self.menus.hand_requests {
+                    Some("Not once the game is over.")
+                } else {
+                    None
+                };
+                if menu_item(ui, PlayerAction::RequestHand(seat.id).label(), ask) {
+                    chosen = Some(PlayerAction::RequestHand(seat.id));
+                    ui.close();
+                }
+                // What another person says can be muted for the match or ignored on the server.
+                ui.separator();
+                let quiet = (!seat.human).then_some("Computers don't chat.");
+                let mut muted = self.menus.muted.contains(&seat.name);
+                let response = ui
+                    .add_enabled(
+                        seat.human,
+                        egui::Checkbox::new(&mut muted, format!("Mute {}", seat.name)),
+                    )
+                    .on_hover_text("Hide what this player says in this match's chat.");
+                let response = match quiet {
+                    Some(reason) => response.on_disabled_hover_text(reason),
+                    None => response,
+                };
+                if response.changed() {
+                    talk_choice = Some(SeatTalk::Mute(seat.name.clone(), muted));
+                    ui.close();
+                }
+                let ignored = self
+                    .menus
+                    .ignored
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&seat.name));
+                let (label, hint) = if ignored {
+                    (
+                        format!("Stop ignoring {}", seat.name),
+                        "Take this player off your ignore list for this server.",
+                    )
+                } else {
+                    (
+                        format!("Ignore {} on this server", seat.name),
+                        "Hide what this player says everywhere on this server and keep them \
+                         out of tables you create, as /ignore does.",
+                    )
+                };
+                let response = ui
+                    .add_enabled(seat.human, egui::Button::new(label))
+                    .on_hover_text(hint);
+                let response = match quiet {
+                    Some(reason) => response.on_disabled_hover_text(reason),
+                    None => response,
+                };
+                if response.clicked() {
+                    talk_choice = Some(SeatTalk::Ignore(seat.name.clone(), !ignored));
+                    ui.close();
                 }
             }
         });
@@ -1342,4 +1373,15 @@ pub(super) fn hand_layout(room: egui::Vec2, count: usize) -> HandLayout {
         step,
         content: width + step * (count - 1) as f32,
     }
+}
+
+/// A menu item that is turned off, with the reason on hover, when `off` gives one; true when
+/// clicked.
+fn menu_item(ui: &mut egui::Ui, label: &str, off: Option<&str>) -> bool {
+    let button = ui.add_enabled(off.is_none(), egui::Button::new(label));
+    match off {
+        Some(reason) => button.on_disabled_hover_text(reason),
+        None => button,
+    }
+    .clicked()
 }
