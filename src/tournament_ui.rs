@@ -832,6 +832,28 @@ pub struct LimitedEditor {
     warned: Option<Instant>,
 }
 
+/// Names the cards of a deck XMage offered by printing alone ("[SET:NUMBER]") from the
+/// catalogue, and the basic lands added outside a Limited pool from their Dominaria printings;
+/// cards already named keep their names.
+pub fn name_printings(deck: &mut Deck, store: &Store) {
+    for zone in [Zone::Main, Zone::Sideboard] {
+        for entry in &mut deck.section_mut(zone).entries {
+            if !entry.name.starts_with('[') {
+                continue;
+            }
+            if entry.set_code.eq_ignore_ascii_case("DOM")
+                && let Some((name, _)) = BASICS.iter().find(|(_, number)| *number == entry.number)
+            {
+                entry.name = (*name).into();
+            } else if let Ok(Some((name, _))) =
+                store.card_by_printing(&entry.set_code, &entry.number)
+            {
+                entry.name = name;
+            }
+        }
+    }
+}
+
 impl LimitedEditor {
     pub fn new(
         table: Uuid,
@@ -840,20 +862,7 @@ impl LimitedEditor {
         sideboarding: bool,
         store: &Store,
     ) -> Self {
-        for zone in [Zone::Main, Zone::Sideboard] {
-            for entry in &mut deck.section_mut(zone).entries {
-                if entry.set_code.eq_ignore_ascii_case("DOM")
-                    && let Some((name, _)) =
-                        BASICS.iter().find(|(_, number)| *number == entry.number)
-                {
-                    entry.name = (*name).into();
-                } else if let Ok(Some((name, _))) =
-                    store.card_by_printing(&entry.set_code, &entry.number)
-                {
-                    entry.name = name;
-                }
-            }
-        }
+        name_printings(&mut deck, store);
         let original = if sideboarding {
             deck.clone()
         } else {

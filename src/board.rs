@@ -1491,6 +1491,12 @@ pub fn printing_picture(
 }
 
 pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
+    card_text_with(ui, card, true);
+}
+
+/// The card's text; `face_hint` points to the right-click inspector for a double-faced card's
+/// other face, which the inspector itself shows beside it, so it passes false.
+pub fn card_text_with(ui: &mut egui::Ui, card: &GameCard, face_hint: bool) {
     ui.strong(&card.name);
     let types = if card.type_line.is_empty() {
         &card.types
@@ -1561,7 +1567,7 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
             _ => facts.push(card.stats.clone()),
         }
     }
-    if let Some(face) = &card.other_face {
+    if let Some(face) = card.other_face.as_ref().filter(|_| face_hint) {
         facts.push(if card.transformed {
             format!(
                 "Transformed; front face {} (right-click to see it)",
@@ -1570,6 +1576,8 @@ pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
         } else {
             format!("Other face: {} (right-click to see it)", face.name)
         });
+    } else if card.transformed {
+        facts.push("Transformed".into());
     }
     if card.entered {
         facts.push("Entered this turn".into());

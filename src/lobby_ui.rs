@@ -1580,8 +1580,9 @@ impl Lobby {
             Event::Sideboard {
                 game,
                 deadline,
-                deck,
+                mut deck,
             } => {
+                crate::tournament_ui::name_printings(&mut deck, store);
                 self.sideboard = Some(Sideboard {
                     game,
                     original: deck.clone(),
@@ -1959,6 +1960,14 @@ impl Lobby {
                 ui.colored_label(color, message);
             }
             let action = sideboard.show(ui, self.busy, store, images);
+            // The result of the game just ended stays in front until it is closed.
+            if let Some(panel) = self
+                .games
+                .iter_mut()
+                .find(|panel| panel.game() == sideboard.game)
+            {
+                panel.show_result(ui.ctx(), false);
+            }
             match action {
                 Ok(Some(Request::QuitMatch(game))) => {
                     self.leave_match = Some(LeaveMatch::Game(game));

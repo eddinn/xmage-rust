@@ -369,7 +369,7 @@ impl MatchPanel {
                 }
                 ui.vertical(|ui| {
                     ui.set_width(300.0);
-                    board::card_text(ui, card);
+                    board::card_text_with(ui, card, false);
                     if let Some(face) = other {
                         ui.separator();
                         ui.label(
@@ -381,7 +381,7 @@ impl MatchPanel {
                             .small()
                             .color(theme::MUTED),
                         );
-                        board::card_text(ui, face);
+                        board::card_text_with(ui, face, false);
                     }
                 });
             });
@@ -700,11 +700,21 @@ impl MatchPanel {
             if response.inner || response.should_close() {
                 self.messages.pop_front();
             }
-        } else if let Some(result) = self.result.as_ref().filter(|_| {
-            // At the end of a match the Victory or Defeat banner shows first, as in MTG Arena.
+        } else {
+            self.show_result(context, true);
+        }
+    }
+
+    /// The game's result, until it is closed. Between the games of a match it shows over the
+    /// sideboard screen too, as the stock client's GameEndDialog does; there the table and its
+    /// banner are hidden, so `after_banner` is false.
+    pub fn show_result(&mut self, context: &egui::Context, after_banner: bool) {
+        if let Some(result) = self.result.as_ref().filter(|_| {
+            // At the end of a game the Victory or Defeat banner shows first, as in MTG Arena.
             let now = context.input(|input| input.time);
             self.result_open
-                && !(self.ended
+                && !(after_banner
+                    && self.ended
                     && self
                         .banner_since
                         .is_none_or(|since| now - since < BANNER_SECONDS + 1.0))

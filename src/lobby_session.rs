@@ -1517,16 +1517,24 @@ fn sideboard_offer(
     if let Some(game) = games
         .iter_mut()
         .find(|game| game.start.table == offer.table)
-        && let Some(previous) = &game.deck
     {
-        let printings = offer.pool.map(|cards| {
-            cards
-                .into_iter()
-                .map(|card| (card.set, card.number))
-                .collect()
-        });
-        match previous.with_match_view(offer.name, printings) {
+        let deck = match &game.deck {
+            Some(previous) => {
+                let printings = offer.pool.clone().map(|cards| {
+                    cards
+                        .into_iter()
+                        .map(|card| (card.set, card.number))
+                        .collect()
+                });
+                previous.with_match_view(offer.name.clone(), printings)
+            }
+            // A client started again since the match began no longer holds the deck it
+            // submitted: XMage's offer lists the cards, named from the catalogue on screen.
+            None => offer.deck(),
+        };
+        match deck {
             Ok(deck) => {
+                game.deck.get_or_insert_with(|| deck.clone());
                 let deadline = Instant::now() + Duration::from_secs(u64::from(offer.seconds));
                 game.sideboard_deadline = Some(deadline);
                 emit(Event::Sideboard {
@@ -2191,5 +2199,84 @@ mod tests {
             &games,
             &start(8, 8, true)
         ));
+    }
+
+    #[test]
+    fn a_sideboard_offer_after_a_restart_is_built_from_xmages_list() {
+        // Restored after the client started again: the game is open, its submitted deck gone.
+        let mut place = Place::Lobby;
+        let mut waiting = Vec::new();
+        let mut tournament = None;
+        let mut games = vec![ActiveGame::new(start(1, 1, true), None, None)];
+        let mut state = Connection {
+            snapshot: LobbySnapshot {
+                tables: Vec::new(),
+                game_modes: Vec::new(),
+                tournament_modes: Vec::new(),
+                cubes: Vec::new(),
+                deck_formats: Vec::new(),
+                computer_kinds: Vec::new(),
+                draft_bot_available: false,
+            },
+            lobby_chat: None,
+            refresh_at: Instant::now(),
+            seats_refresh_at: Instant::now(),
+            tournament_refresh_at: Instant::now(),
+            early_views: VecDeque::new(),
+            early_draft: VecDeque::new(),
+            restore_deadline: None,
+            reopening_watch: false,
+        };
+        let printing = |set: &str, number: &str| crate::tournament::PrintingRef {
+            set: set.into(),
+            number: number.into(),
+        };
+        let offer = PoolOffer {
+            table: Uuid::from_u64_pair(1, 1),
+            parent: None,
+            seconds: 180,
+            name: "DFC check".into(),
+            pool: [
+                vec![printing("ZNR", "189"), printing("ZNR", "189")],
+                vec![printing("SHM", "211")],
+            ],
+            limited: false,
+        };
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |event| events.borrow_mut().push(event);
+        let here = Where {
+            place: &mut place,
+            waiting: &mut waiting,
+            tournament: &mut tournament,
+            games: &mut games,
+        };
+        sideboard_offer(&emit, here, &mut state, offer).expect("the offer is taken");
+        let events = events.into_inner();
+        let [Event::Sideboard { game, deck, .. }] = events.as_slice() else {
+            panic!("the sideboard screen opens, and nothing else is said");
+        };
+        assert_eq!(*game, Uuid::from_u64_pair(2, 1));
+        let counts = |entries: &[crate::deck::Entry]| -> Vec<(String, String, u16)> {
+            entries
+                .iter()
+                .map(|entry| (entry.set_code.clone(), entry.number.clone(), entry.quantity))
+                .collect()
+        };
+        assert_eq!(
+            counts(&deck.section(crate::deck::Zone::Main).entries),
+            [("ZNR".into(), "189".into(), 2)]
+        );
+        assert_eq!(
+            counts(&deck.section(crate::deck::Zone::Sideboard).entries),
+            [("SHM".into(), "211".into(), 1)]
+        );
+        // The deck is kept, so the submission is checked against the same cards.
+        assert!(
+            games[0]
+                .deck
+                .as_ref()
+                .is_some_and(|kept| kept.same_pool(deck))
+        );
+        assert!(games[0].sideboard_deadline.is_some());
     }
 }
