@@ -57,8 +57,9 @@ fix. Kept since 2026-11-28.
 - [x] Game actions and the seat menus keep their items. Seen on archvillain, 2026-12-04: Game actions lists
       Undo (greyed, its reason on hover), the four rollbacks, Concede game and Leave match…, also just after a
       pass; a computer's seat menu shows Mute and Ignore greyed.
-- [ ] The rollbacks greyed with their reason while another player has priority (the computer answers too fast
-      to catch it), and the lobby and waiting-room chat keeping the keyboard while a request is out.
+- [x] The rollbacks greyed with their reason while another player has priority (the computer answers too fast
+      to catch it). Seen by the owner while playing, as he recalls, 2026-12-05.
+- [ ] The lobby and waiting-room chat keeping the keyboard while a request is out.
 - [ ] Remove… on a server with real players, and in a table of three or more, where the others must join again.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
       printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the
@@ -135,6 +136,7 @@ the search found nothing, as in the stock client. Restarts at a priority questio
 search were then passed through several turns with every answer taken; the stuck game did not
 come back.
 
-- [ ] Watch for a game that stops answering after a restart or reconnect; run the client with
+- [x] Watch for a game that stops answering after a restart or reconnect; run the client with
       `XMAGE_RUST_TRACE=1` and keep its output. 2026-12-05 on archvillain: the connection cut mid-game against the
       computer (`ss -K`), the client reconnected by itself, the game was restored and answered on (trace-62.log).
+      Seen by the owner, 2026-12-05: reconnecting works.
