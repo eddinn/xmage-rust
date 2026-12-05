@@ -470,14 +470,32 @@ pub fn apply(context: &egui::Context, appearance: &Appearance) {
         ThemeChoice::Light => egui::ThemePreference::Light,
         ThemeChoice::System => egui::ThemePreference::System,
     });
-    set_zoom(context, appearance);
+    let game = context
+        .data(|data| data.get_temp(egui::Id::new(GAME_SHOWN)))
+        .unwrap_or(false);
+    set_zoom(context, appearance, game);
     follow(context);
 }
 
 /// The window size Fit to window lays the client out for, in logical pixels.
 const FIT_SIZE: egui::Vec2 = egui::vec2(1920.0, 1080.0);
+/// The least room a game gets, in points: both seats with their whole sidebars, your dock and
+/// the right column, as a 1120 × 760 window shows them at 100 %. A smaller window, or an
+/// interface size that leaves less, shows a game smaller to fit.
+pub const GAME_ROOM: egui::Vec2 = egui::vec2(1120.0, 760.0);
 /// Where the zoom last set by the client is kept, so a change by Ctrl and + or − shows.
 const APPLIED_ZOOM: &str = "applied-zoom";
+/// Whether the last frame showed a game, so the theme applied between frames keeps its zoom.
+const GAME_SHOWN: &str = "zoom-for-a-game";
+
+/// The window in logical pixels, from this frame's own points and pixels, so a zoom just set
+/// doesn't skew it.
+fn window_pixels(context: &egui::Context) -> egui::Vec2 {
+    context.input(|input| {
+        let native = input.viewport().native_pixels_per_point.unwrap_or(1.0);
+        input.content_rect().size() * input.pixels_per_point() / native
+    })
+}
 
 /// How much Fit to window scales the client in the window now: the window over Full HD in
 /// the tighter direction; 1 when it is off.
@@ -485,42 +503,77 @@ pub fn fit_factor(context: &egui::Context, appearance: &Appearance) -> f32 {
     if !appearance.fit_window {
         return 1.0;
     }
-    // The window in logical pixels, from this frame's own points and pixels, so a zoom just
-    // set doesn't skew it.
-    let logical = context.input(|input| {
-        let native = input.viewport().native_pixels_per_point.unwrap_or(1.0);
-        input.content_rect().size() * input.pixels_per_point() / native
-    });
+    let logical = window_pixels(context);
     (logical.x / FIT_SIZE.x)
         .min(logical.y / FIT_SIZE.y)
         .clamp(0.3, 4.0)
 }
 
-/// Sets the zoom from the interface size and Fit to window; called every frame, as the window
-/// may have been resized.
-pub fn set_zoom(context: &egui::Context, appearance: &Appearance) {
+/// The zoom the client is shown at: the interface size, scaled by Fit to window, and for a
+/// game never so large that the window holds less than [`GAME_ROOM`].
+pub fn zoom(context: &egui::Context, appearance: &Appearance, game: bool) -> f32 {
     let scale = appearance
         .scale
         .clamp(*Appearance::SCALES.start(), *Appearance::SCALES.end());
-    let zoom = (scale * fit_factor(context, appearance)).clamp(0.3, 5.0);
+    zoom_in(
+        window_pixels(context),
+        scale * fit_factor(context, appearance),
+        game,
+    )
+}
+
+/// [`zoom`] for a window of `window` logical pixels and a wished-for zoom.
+fn zoom_in(window: egui::Vec2, wished: f32, game: bool) -> f32 {
+    let room = if game {
+        (window.x / GAME_ROOM.x).min(window.y / GAME_ROOM.y)
+    } else {
+        f32::INFINITY
+    };
+    wished.min(room).clamp(0.3, 5.0)
+}
+
+/// Sets the zoom from the interface size, Fit to window and whether a game shows; called
+/// every frame, as the window may have been resized. A frame drawn at a zoom about to change
+/// is redone at the new one rather than shown.
+pub fn set_zoom(context: &egui::Context, appearance: &Appearance, game: bool) {
+    let zoom = zoom(context, appearance, game);
     if (context.zoom_factor() - zoom).abs() > 0.001 {
         context.set_zoom_factor(zoom);
+        context.request_discard("the zoom changed");
     }
-    context.data_mut(|data| data.insert_temp(egui::Id::new(APPLIED_ZOOM), zoom));
+    context.data_mut(|data| {
+        data.insert_temp(egui::Id::new(APPLIED_ZOOM), zoom);
+        data.insert_temp(egui::Id::new(GAME_SHOWN), game);
+    });
 }
 
 /// The interface size after Ctrl and + or − changed the zoom since the client last set it,
 /// none when they didn't. Ctrl and 0 returns to 100 %.
 pub fn keyboard_scale(context: &egui::Context, appearance: &Appearance) -> Option<f32> {
     let applied: f32 = context.data(|data| data.get_temp(egui::Id::new(APPLIED_ZOOM)))?;
-    let zoom = context.zoom_factor();
+    keyed_scale(
+        appearance.scale,
+        applied,
+        context.zoom_factor(),
+        fit_factor(context, appearance),
+    )
+}
+
+/// [`keyboard_scale`] from the interface size, the zoom the client set, the zoom after the
+/// keys and Fit to window's factor. A game shown smaller than the size to have its room
+/// shrinks from the size it shows at, and a step up doesn't lower the size.
+fn keyed_scale(scale: f32, applied: f32, zoom: f32, fit: f32) -> Option<f32> {
     if (zoom - applied).abs() <= 0.001 {
         return None;
     }
+    // The interface size the new zoom stands for.
+    let keyed = zoom / fit;
     let scale = if (zoom - 1.0).abs() <= 0.001 {
         1.0
+    } else if zoom > applied {
+        scale.max(keyed)
     } else {
-        appearance.scale * zoom / applied
+        scale.min(keyed)
     };
     Some(
         ((scale * 100.0).round() / 100.0)
@@ -722,6 +775,43 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_keeps_its_room_and_other_screens_their_size() {
+        let small = egui::vec2(1120.0, 780.0);
+        // 150 % leaves a game 747 × 520 points: it is shown smaller, with all its room.
+        let zoom = zoom_in(small, 1.5, true);
+        let room = small / zoom;
+        assert!(
+            room.x >= GAME_ROOM.x - 0.01 && room.y >= GAME_ROOM.y - 0.01,
+            "{room:?}"
+        );
+        // The width binds first here: 1120 points, the whole window.
+        assert!((zoom - 1.0).abs() < 0.001, "{zoom}");
+        // The lobby and the other screens keep the size asked for.
+        assert!((zoom_in(small, 1.5, false) - 1.5).abs() < 0.001);
+        // A game in a window with room enough keeps it too, as with Fit to window.
+        assert!((zoom_in(egui::vec2(1920.0, 1040.0), 1.0, true) - 1.0).abs() < 0.001);
+        assert!((zoom_in(egui::vec2(1920.0, 1040.0), 1.25, true) - 1.25).abs() < 0.001);
+        assert!((zoom_in(egui::vec2(3840.0, 2100.0), 0.7 * 2.0, true) - 1.4).abs() < 0.001);
+        // 200 % on Full HD is shown as big as a game's room allows.
+        let zoom = zoom_in(egui::vec2(1920.0, 1040.0), 2.0, true);
+        assert!((zoom - 1040.0 / 760.0).abs() < 0.001, "{zoom}");
+    }
+
+    #[test]
+    fn ctrl_and_plus_or_minus_step_from_what_shows() {
+        // Shown as chosen, a step changes the size by the step.
+        assert_eq!(keyed_scale(1.0, 1.0, 1.1, 1.0), Some(1.1));
+        assert_eq!(keyed_scale(1.0, 0.6, 0.54, 0.6), Some(0.9));
+        assert_eq!(keyed_scale(1.0, 1.0, 1.0, 1.0), None);
+        // 150 % in a game shown at 99 % for its room: a step down shows at once,
+        assert_eq!(keyed_scale(1.5, 0.99, 0.891, 1.0), Some(0.89));
+        // and a step up can't grow the game, nor lowers the size.
+        assert_eq!(keyed_scale(1.5, 0.99, 1.089, 1.0), Some(1.5));
+        // Ctrl and 0 returns to 100 %.
+        assert_eq!(keyed_scale(1.5, 0.99, 1.0, 1.0), Some(1.0));
+    }
 
     #[test]
     fn a_window_size_comes_out_the_same_at_any_zoom() {

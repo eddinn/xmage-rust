@@ -701,14 +701,21 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                         }
                     }
                 });
-                let fitted = if appearance.fit_window {
-                    format!(
-                        ", shown at {:.0} % with Fit to window",
-                        appearance.scale * crate::theme::fit_factor(ui.ctx(), &appearance) * 100.0
-                    )
+                let shown = crate::theme::zoom(ui.ctx(), &appearance, false);
+                let mut fitted = if appearance.fit_window {
+                    format!(", shown at {:.0} % with Fit to window", shown * 100.0)
                 } else {
                     String::new()
                 };
+                // A game needs its room: in a window too small for it at this size, games
+                // show smaller.
+                let game = crate::theme::zoom(ui.ctx(), &appearance, true);
+                if game < shown - 0.005 {
+                    fitted.push_str(&format!(
+                        "; games at {:.0} %, as this window is too small for them at this size",
+                        game * 100.0
+                    ));
+                }
                 ui.label(
                     RichText::new(format!(
                         "Now {:.0} %{fitted}. Ctrl and + or − change it anywhere, and Ctrl and 0 \

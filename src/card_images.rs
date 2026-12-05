@@ -17,14 +17,17 @@ use image::imageops::FilterType;
 use crate::catalogue::{self, ImageFetchError, PictureSource, Store};
 use crate::game::GameCard;
 
-/// Textures stay sharp on high-density screens at the largest board size without using
-/// Scryfall's full width for every card on the table.
-const TEXTURE_WIDTH: u32 = 366;
+/// The widths a picture is kept at, each about 0.7 of the one before, from Scryfall's PNG
+/// width down. A card is drawn from the narrowest at least as wide as it shows, so it is
+/// never shrunk to less than 0.7 of its picture and plain smoothing keeps it sharp. (Mipmaps,
+/// blending in the picture at half size whenever a card was drawn smaller than its picture,
+/// made every card a little soft.)
+const WIDTHS: [u32; 9] = [745, 527, 373, 264, 186, 132, 93, 66, 47];
+/// The widest picture a card on the table is drawn from; wider ones are cards shown large
+/// (the inspector, a raised hand card, a big interface size).
+const TABLE_WIDTH: u32 = 373;
 const MAX_TEXTURES: usize = 240;
-/// A card shown large (the inspector, the picture beside card text) uses the picture as
-/// downloaded, up to Scryfall's PNG width, so its text reads as sharply as the source allows.
-const FULL_WIDTH: u32 = 745;
-/// Pictures kept at full size at once: only the few shown large are.
+/// Pictures wider than [`TABLE_WIDTH`] kept at once: only the few shown large are.
 const MAX_FULL_TEXTURES: usize = 12;
 const FETCH_SPACING: Duration = Duration::from_millis(100);
 /// Scryfall limits a client for 30 seconds after an HTTP 429 response.
@@ -42,12 +45,12 @@ struct ArtKey {
     name: String,
     token: bool,
     variant: usize,
-    /// The picture at full size, for a card shown large; else the table's size.
-    full: bool,
+    /// The picture's width, one of [`WIDTHS`].
+    width: u32,
 }
 
 impl ArtKey {
-    fn of(card: &GameCard, full: bool) -> Option<Self> {
+    fn of(card: &GameCard, width: u32) -> Option<Self> {
         let identified = !card.number.is_empty() || card.token;
         (!card.face_down && !card.set.is_empty() && identified).then(|| Self {
             set: card.set.to_ascii_uppercase(),
@@ -55,7 +58,7 @@ impl ArtKey {
             name: card.art_name.clone(),
             token: card.token,
             variant: card.image_number,
-            full,
+            width,
         })
     }
 }
@@ -188,7 +191,9 @@ impl CardImages {
                         texture: context.load_texture(
                             format!("card {} {} {}", key.set, key.number, key.name),
                             image,
-                            crate::theme::SMOOTH,
+                            // Drawn no smaller than 0.7 of its width (see `WIDTHS`), a picture
+                            // needs no mipmaps, which would soften it.
+                            egui::TextureOptions::LINEAR,
                         ),
                         used: self.frame,
                     }
@@ -251,26 +256,29 @@ impl CardImages {
             .retain(|_, slot| !matches!(slot, Slot::Missing(_)));
     }
 
-    /// The card's picture once it is loaded, at the table's size. The first call queues it.
-    pub fn texture(&mut self, card: &GameCard) -> Option<TextureHandle> {
-        self.texture_of(ArtKey::of(card, false)?)
-    }
-
-    /// The card's picture at full size, for a card shown large; the table's picture shows
-    /// while it loads.
-    pub fn large_texture(&mut self, card: &GameCard) -> Option<TextureHandle> {
-        self.texture_of(ArtKey::of(card, true)?)
-            .or_else(|| self.texture(card))
-    }
-
-    /// The card's picture for drawing `pixels` screen pixels wide: at full size when the
-    /// table's picture would be stretched, else the table's.
+    /// The card's picture for drawing `pixels` screen pixels wide, once it is loaded; the
+    /// first call queues it. While it loads, another size of the same picture shows.
     pub fn texture_for(&mut self, card: &GameCard, pixels: f32) -> Option<TextureHandle> {
-        if pixels > TEXTURE_WIDTH as f32 * 1.05 {
-            self.large_texture(card)
-        } else {
-            self.texture(card)
+        let key = ArtKey::of(card, width_for(pixels))?;
+        let wanted = key.width;
+        if let Some(texture) = self.texture_of(key.clone()) {
+            return Some(texture);
         }
+        // The nearest wider picture first, then the nearest narrower one.
+        let mut others: Vec<u32> = WIDTHS.into_iter().filter(|&w| w != wanted).collect();
+        others.sort_by_key(|&width| (width < wanted, width.abs_diff(wanted)));
+        others.into_iter().find_map(|width| {
+            match self.slots.get_mut(&ArtKey {
+                width,
+                ..key.clone()
+            }) {
+                Some(Slot::Ready { texture, used }) => {
+                    *used = self.frame;
+                    Some(texture.clone())
+                }
+                _ => None,
+            }
+        })
     }
 
     fn texture_of(&mut self, key: ArtKey) -> Option<TextureHandle> {
@@ -307,14 +315,16 @@ impl CardImages {
     }
 
     fn evict(&mut self) {
-        for (full, most) in [(false, MAX_TEXTURES), (true, MAX_FULL_TEXTURES)] {
+        for (large, most) in [(false, MAX_TEXTURES), (true, MAX_FULL_TEXTURES)] {
             let mut ready: Vec<_> = self
                 .slots
                 .iter()
                 // A picture drawn in this frame stays, however many are: dropping it would
                 // only load it again at once.
                 .filter_map(|(key, slot)| match slot {
-                    Slot::Ready { used, .. } if key.full == full && *used < self.frame => {
+                    Slot::Ready { used, .. }
+                        if (key.width > TABLE_WIDTH) == large && *used < self.frame =>
+                    {
                         Some((*used, key.clone()))
                     }
                     _ => None,
@@ -408,7 +418,7 @@ fn load(
         return Outcome::Image(
             stock_picture(key)
                 .as_deref()
-                .and_then(|bytes| texture_image(bytes, key.full)),
+                .and_then(|bytes| texture_image(bytes, key.width)),
         );
     };
     // A failed lookup only means the English picture shows.
@@ -427,7 +437,7 @@ fn load(
         return Outcome::Image(
             art.bytes
                 .as_deref()
-                .and_then(|bytes| texture_image(bytes, key.full)),
+                .and_then(|bytes| texture_image(bytes, key.width)),
         );
     }
     if fetching && !shown() {
@@ -435,7 +445,7 @@ fn load(
     }
     let download = art.bytes.is_none() && art.link.is_some();
     match fetch_art(store, &art, settings.source, last_fetch, &NEVER_STOPPED)
-        .and_then(|bytes| texture_image(&bytes, key.full))
+        .and_then(|bytes| texture_image(&bytes, key.width))
     {
         None if download => Outcome::Failed,
         image => Outcome::Image(image),
@@ -484,15 +494,24 @@ pub fn fetch_art(
     Some(bytes)
 }
 
-/// A picture made ready to upload: no wider than the table needs, or for a card shown large
-/// (`full`), as downloaded up to Scryfall's PNG width.
-fn texture_image(bytes: &[u8], full: bool) -> Option<ColorImage> {
+/// The width of picture a card drawn `pixels` screen pixels wide is drawn from: the
+/// narrowest of [`WIDTHS`] at least that wide, or the widest.
+fn width_for(pixels: f32) -> u32 {
+    WIDTHS
+        .into_iter()
+        .rev()
+        .find(|&width| width as f32 >= pixels)
+        .unwrap_or(WIDTHS[0])
+}
+
+/// A picture made ready to upload, no wider than `widest`: shrunk with a sharp filter, so card
+/// text reads as clearly as the size allows.
+fn texture_image(bytes: &[u8], widest: u32) -> Option<ColorImage> {
     let image = catalogue::decode_image(bytes).ok()?;
-    let widest = if full { FULL_WIDTH } else { TEXTURE_WIDTH };
     let image = if image.width() > widest {
         let height =
             (u64::from(image.height()) * u64::from(widest) / u64::from(image.width())) as u32;
-        image::imageops::resize(&image, widest, height.max(1), FilterType::Triangle)
+        image::imageops::resize(&image, widest, height.max(1), FilterType::CatmullRom)
     } else {
         image
     };
@@ -619,7 +638,7 @@ mod tests {
             name: name.into(),
             token: false,
             variant: 0,
-            full: false,
+            width: TABLE_WIDTH,
         };
         let mut wanted = Wanted {
             frame: 10,
@@ -635,7 +654,23 @@ mod tests {
     }
 
     #[test]
-    fn cards_shown_large_keep_the_downloaded_size() {
+    fn a_card_is_drawn_from_the_narrowest_picture_at_least_as_wide() {
+        assert_eq!(width_for(30.0), 47);
+        assert_eq!(width_for(47.0), 47);
+        assert_eq!(width_for(140.0), 186);
+        assert_eq!(width_for(373.0), 373);
+        assert_eq!(width_for(380.0), 527);
+        assert_eq!(width_for(2000.0), 745);
+        // Never shrunk below 0.7 of its picture, for every size from the smallest up.
+        for pixels in (47..=745).map(|p| p as f32) {
+            let ratio = pixels / width_for(pixels) as f32;
+            assert!(ratio > 0.7 && ratio <= 1.0, "{pixels}: {ratio}");
+        }
+        assert!(WIDTHS.windows(2).all(|pair| pair[1] < pair[0]));
+    }
+
+    #[test]
+    fn pictures_shrink_to_their_width_and_keep_a_narrower_one() {
         // Wider than Scryfall's large picture, as its PNG is.
         let picture = image::RgbaImage::new(900, 1254);
         let mut bytes = Vec::new();
@@ -645,10 +680,8 @@ mod tests {
                 image::ImageFormat::Png,
             )
             .unwrap();
-        let table = texture_image(&bytes, false).unwrap();
-        assert_eq!(table.size, [366, 509]);
-        let large = texture_image(&bytes, true).unwrap();
-        assert_eq!(large.size, [745, 1038]);
+        assert_eq!(texture_image(&bytes, 373).unwrap().size, [373, 519]);
+        assert_eq!(texture_image(&bytes, 745).unwrap().size, [745, 1038]);
         // Scryfall's large picture keeps its own width.
         let mut bytes = Vec::new();
         image::RgbaImage::new(672, 936)
@@ -657,6 +690,6 @@ mod tests {
                 image::ImageFormat::Png,
             )
             .unwrap();
-        assert_eq!(texture_image(&bytes, true).unwrap().size, [672, 936]);
+        assert_eq!(texture_image(&bytes, 745).unwrap().size, [672, 936]);
     }
 }

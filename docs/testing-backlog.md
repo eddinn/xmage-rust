@@ -31,6 +31,19 @@ End step before your turn, the running skip lit (also while the game waited for 
       wraps from the left when even that is too narrow. Seen on 2026-12-05 at 100 % and 150 % in the 1120 px
       window and maximized, and with Fit to window at 70 % in both; a click on Next turn worked in the wrapped row.
 
+Found while testing the Auto-pass row, fixed after 0.2.0-rc.2 and seen on archvillain on 2026-12-05:
+
+- [x] A game in a window too small for it at the chosen size (110 % and 150 % in the Standard window) cut the seats'
+      sidebars off and pushed the boards out. A game now always has 1120 × 760 points and shows smaller to fit;
+      the lobby and Preferences keep the size. Seen at 110 % and 150 % in the Standard window (games at 100 %), 200 %
+      maximized on Full HD (games at 138 %), the note in Preferences, Ctrl and − shrinking a fitted game at once,
+      and Ctrl and + leaving it at its room.
+- [x] Cards looked soft at every size (the owner's report): mipmaps blended in each picture at half size. Pictures
+      are now kept at widths from 745 down to 47 pixels, each about 0.7 of the one before, and a card is drawn from
+      the narrowest at least as wide as it shows, without mipmaps. Seen at 110 % maximized against the old build:
+      the hand's rules text readable where it was a blur, 44 % sharper by measure, the battlefield 24 %, the
+      inspector and the hover picture as sharp as before.
+
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
 

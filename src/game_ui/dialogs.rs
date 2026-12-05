@@ -346,15 +346,19 @@ impl MatchPanel {
         let Some(card) = &self.inspected else {
             return;
         };
-        let texture = images.large_texture(card);
+        // Sized to fit the table; a click beside it, its X or Escape closes it.
+        let size = |pictures: f32| {
+            ((area.height() - 110.0) / board::CARD_ASPECT)
+                .min((area.width() - 360.0) / pictures - 10.0)
+                .clamp(150.0, 320.0)
+        };
+        let pixels = context.pixels_per_point();
         // A double-faced card shows both faces side by side, the one in play first.
         let other = card.other_face.as_deref();
-        let other_texture = other.and_then(|face| images.large_texture(face));
-        // Sized to fit the table; a click beside it, its X or Escape closes it.
+        let other_texture = other.and_then(|face| images.texture_for(face, size(2.0) * pixels));
         let pictures = 1.0 + f32::from(u8::from(other_texture.is_some()));
-        let picture = ((area.height() - 110.0) / board::CARD_ASPECT)
-            .min((area.width() - 360.0) / pictures - 10.0)
-            .clamp(150.0, 320.0);
+        let picture = size(pictures);
+        let texture = images.texture_for(card, picture * pixels);
         let shown = crate::theme::modal(context, egui::Id::new("card-inspector"), |ui| {
             ui.heading(&card.name);
             ui.horizontal_top(|ui| {

@@ -1985,8 +1985,12 @@ impl eframe::App for Viewer {
                 self.report(error);
             }
         }
-        // Fit to window follows the window as it is resized.
-        theme::set_zoom(context, &self.appearance);
+        // Fit to window follows the window as it is resized, and a game keeps its room.
+        theme::set_zoom(
+            context,
+            &self.appearance,
+            self.screen == Screen::Lobby && self.lobby.in_game(),
+        );
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }
