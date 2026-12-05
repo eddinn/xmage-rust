@@ -16,11 +16,15 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain 1.100.0 -c rustfmt -c clippy
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Release watch rules
+        run: python3 tools/xmage-release/allowed.py --self-test
       - name: Format
         run: cargo fmt --check
       - name: Lint
