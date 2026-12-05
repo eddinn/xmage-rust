@@ -122,10 +122,21 @@ pub fn land_mana(type_line: &str, rules: &str) -> Option<(char, Option<char>)> {
     match (types.as_slice(), abilities.as_slice()) {
         ([colour], []) => Some((*colour, None)),
         ([first, second], []) => Some((*first, Some(*second))),
-        // XMage lists a dual land's mana as two abilities, "{T}: Add {R}." and "{T}: Add {G}.".
-        ([], [first, second]) => match (ability(first)?, ability(second)?) {
+        // XMage lists a dual land's mana as two abilities, "{T}: Add {R}." and "{T}: Add {G}.",
+        // also for one with both basic types, as Stomping Ground (Mountain Forest).
+        (_, [first, second]) => match (ability(first)?, ability(second)?) {
             ((first, None), (second, None)) if first != second && first != 'C' && second != 'C' => {
-                Some((first, Some(second)))
+                // Basic types must agree with the abilities they bring.
+                match types.as_slice() {
+                    [] => Some((first, Some(second))),
+                    [one, other]
+                        if (*one, *other) == (first, second)
+                            || (*one, *other) == (second, first) =>
+                    {
+                        Some((*one, Some(*other)))
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         },
@@ -523,6 +534,19 @@ mod tests {
             ),
             Some(('R', Some('G'))),
             "a dual land as XMage lists it: two abilities"
+        );
+        assert_eq!(
+            land_mana(
+                "Land — Mountain Forest",
+                "As Stomping Ground enters, you may pay 2 life. If you don't, it enters tapped.\n{T}: Add {R}.\n{T}: Add {G}."
+            ),
+            Some(('R', Some('G'))),
+            "a dual with both basic types lists their abilities too"
+        );
+        assert_eq!(
+            land_mana("Land — Forest Plains", "{T}: Add {R}.\n{T}: Add {G}."),
+            None,
+            "basic types that disagree with the abilities"
         );
     }
 
