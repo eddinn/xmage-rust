@@ -77,7 +77,13 @@ impl TournamentScreen {
             {
                 show_result = Some(Request::RefreshTournament);
             }
-            let watching = self.start.player.is_none() || self.result.is_some();
+            // Nothing to withdraw from once the event is over, as XMage marks a finished
+            // tournament "Finished" in its view also for a player knocked out earlier.
+            let finished = self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.state == "Finished");
+            let watching = self.start.player.is_none() || self.result.is_some() || finished;
             if ui
                 .add_enabled(
                     !busy,

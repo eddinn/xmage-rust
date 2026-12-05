@@ -2191,6 +2191,11 @@ impl Lobby {
         }
         let activity = event.in_activity();
         let request = event.show(ui, self.busy, store, images, self.games.is_empty());
+        // Between the games of a tournament match, the result of the game just ended stays in
+        // front of the sideboard until it is closed, as in a match outside a tournament.
+        if activity && let Some(panel) = self.games.last_mut() {
+            panel.show_result(ui.ctx(), false);
+        }
         if let Some(mark) = event.take_mark()
             && let Err(error) = self.request(mark)
         {
