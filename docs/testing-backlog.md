@@ -11,7 +11,13 @@ are seen working, and the main release follows a few days of play with nothing t
 
 - The land choices on Windows (below, under Games). Double-faced cards, Close game in a best of three and the
   land choices with two-colour lands and hybrid costs were seen on archvillain on 2026-12-05.
-- A tournament or draft on 0.1.20 or later, after the refactor of the game table and the lobby.
+
+Seen on archvillain on 2026-12-05 with 0.1.20 and later: a booster draft tournament (picks, suggestions, Limited
+deck building, a game conceded, the Limited sideboard, game 2 rejoined after a client restart, the match result
+and the finished standings); a Constructed Elimination tournament (the game result over the lobby Sideboard
+screen, Back to lobby once the event is Finished); and a Sealed Swiss tournament (the game result over the
+Limited sideboard). Fixed on the way: the result hidden behind the sideboard, Withdraw offered on a finished
+event, and the sideboard after a restart.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
