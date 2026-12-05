@@ -73,16 +73,51 @@ fn newest(listed: &[Listed], current: &str) -> Option<Release> {
         })
 }
 
-/// A version as (major, minor, patch, released), where a pre-release such as 0.1.0-beta comes
-/// before 0.1.0 itself. Pre-releases of one version count as one.
-fn parse(version: &str) -> Option<(u64, u64, u64, bool)> {
+/// A version in semver's order: 0.1.0-beta before 0.1.0 itself, and pre-releases of one
+/// version in their own order, so 0.2.0-rc.1 comes before 0.2.0-rc.2 and 0.1.20-beta before
+/// 0.2.0-rc.1.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Version {
+    numbers: (u64, u64, u64),
+    /// Set for a release, which comes after every pre-release of its numbers.
+    released: bool,
+    pre: Vec<Identifier>,
+}
+
+/// A dot-separated part of a pre-release: a number counts below any word, numbers compare as
+/// numbers and words as text, as semver orders them.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Identifier {
+    Number(u64),
+    Word(String),
+}
+
+fn parse(version: &str) -> Option<Version> {
     let (numbers, pre) = match version.split_once('-') {
-        Some((numbers, _)) => (numbers, true),
-        None => (version, false),
+        Some((numbers, pre)) => (numbers, Some(pre)),
+        None => (version, None),
     };
     let mut parts = numbers.split('.').map(|part| part.parse::<u64>().ok());
-    let version = (parts.next()??, parts.next()??, parts.next()??, !pre);
-    parts.next().is_none().then_some(version)
+    let numbers = (parts.next()??, parts.next()??, parts.next()??);
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre = match pre {
+        Some(pre) => pre
+            .split('.')
+            .map(|part| match part.parse::<u64>() {
+                Ok(number) => Some(Identifier::Number(number)),
+                Err(_) if !part.is_empty() => Some(Identifier::Word(part.to_owned())),
+                Err(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    Some(Version {
+        numbers,
+        released: pre.is_empty(),
+        pre,
+    })
 }
 
 #[cfg(test)]
@@ -119,6 +154,36 @@ mod tests {
                 .unwrap()
                 .version,
             "0.2.0-beta"
+        );
+        assert_eq!(
+            newest(&[listed("v0.2.0-rc.1")], "0.1.20-beta")
+                .unwrap()
+                .version,
+            "0.2.0-rc.1",
+            "a beta hears of the release candidate"
+        );
+        assert_eq!(
+            newest(
+                &[listed("v0.2.0-rc.2"), listed("v0.2.0-rc.1")],
+                "0.2.0-rc.1"
+            )
+            .unwrap()
+            .version,
+            "0.2.0-rc.2",
+            "one release candidate hears of the next"
+        );
+        assert_eq!(
+            newest(&[listed("v0.2.0-rc.10")], "0.2.0-rc.9")
+                .unwrap()
+                .version,
+            "0.2.0-rc.10",
+            "numbered parts compare as numbers"
+        );
+        assert_eq!(newest(&[listed("v0.2.0-rc.1")], "0.2.0-rc.1"), None);
+        assert_eq!(
+            newest(&[listed("v0.2.0")], "0.2.0-rc.3").unwrap().version,
+            "0.2.0",
+            "the release after its candidates"
         );
         let mut elsewhere = listed("v9.0.0");
         elsewhere.html_url = "https://example.com/v9".to_owned();
