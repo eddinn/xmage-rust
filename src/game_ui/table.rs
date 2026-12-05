@@ -1235,7 +1235,12 @@ impl MatchPanel {
             && !ui.ctx().wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
             && !self.prompt.as_ref().is_some_and(Prompt::opens_window);
+        let amount_question = self.prompt.as_ref().is_some_and(Prompt::asks_amount);
         match command.or(chord).filter(|_| free) {
+            // Enter answers a question of numbers, as Space does, instead of passing the turn.
+            Some(_) if amount_question && ui.input(|input| input.key_pressed(Key::Enter)) => {
+                *answer = self.prompt.as_ref().and_then(Prompt::confirm_key);
+            }
             Some(Command::Confirm) => {
                 *answer = self.prompt.as_ref().and_then(Prompt::confirm_key);
                 // On a payment, Space is Auto-pay when the lands can pay it all.
@@ -1259,7 +1264,9 @@ impl MatchPanel {
                 *action = Some(MatchAction::FullControl(!self.full_control));
             }
             Some(command) => {
-                if let Some((skip, _)) = SKIPS.iter().find(|(_, key)| *key == command) {
+                if amount_question {
+                    // The passes wait until the numbers are answered.
+                } else if let Some((skip, _)) = SKIPS.iter().find(|(_, key)| *key == command) {
                     *action = Some(MatchAction::Player(*skip));
                 }
             }

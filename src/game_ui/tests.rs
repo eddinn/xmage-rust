@@ -354,3 +354,40 @@ fn glows_and_arrows_settle_still_by_the_end_of_their_time() {
         previous = now;
     }
 }
+
+#[test]
+fn space_and_enter_answer_a_question_of_numbers_once_its_total_fits() {
+    let colour = |label: &str| crate::game::Amount {
+        label: label.into(),
+        min: 0,
+        max: 2,
+        initial: 0,
+    };
+    let mana = GamePrompt::MultiAmount {
+        range: crate::game::Amount {
+            label: String::new(),
+            min: 2,
+            max: 2,
+            initial: 0,
+        },
+        amounts: ["W", "U", "B", "R", "G"].map(colour).to_vec(),
+        title: "Add mana".into(),
+        header: String::new(),
+        can_cancel: false,
+    };
+    let mut prompt = Prompt::new(1, mana, Arc::new(GameView::default()));
+    assert!(prompt.asks_amount());
+    // Nothing yet: the total of 0 is short of 2, so the keys wait.
+    assert!(prompt.confirm_key().is_none());
+    prompt.amounts[3] = 2;
+    assert!(matches!(
+        prompt.confirm_key(),
+        Some(Answer::Text(Some(ref text))) if text == "0 0 0 2 0"
+    ));
+    let number = GamePrompt::Amount {
+        message: "Choose X".into(),
+        range: colour("X"),
+    };
+    let prompt = Prompt::new(2, number, Arc::new(GameView::default()));
+    assert!(matches!(prompt.confirm_key(), Some(Answer::Integer(0))));
+}

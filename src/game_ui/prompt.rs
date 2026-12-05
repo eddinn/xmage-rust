@@ -136,8 +136,19 @@ impl Prompt {
                 Some(Answer::Boolean(true))
             }
             GamePrompt::Mana { confirm: true, .. } => Some(Answer::Boolean(true)),
+            GamePrompt::Amount { .. } => self.amounts.first().copied().map(Answer::Integer),
+            GamePrompt::MultiAmount { range, .. } => amounts_answer(range, &self.amounts),
             _ => None,
         }
+    }
+
+    /// A question of numbers, answered with its Confirm, Space or Enter as the stock client's
+    /// number dialogs hold the keyboard; the keys that pass the turn wait until it is answered.
+    pub(super) fn asks_amount(&self) -> bool {
+        matches!(
+            self.kind,
+            GamePrompt::Amount { .. } | GamePrompt::MultiAmount { .. }
+        )
     }
 
     /// XMage's All attack (its special button when you declare attackers), the main button while
@@ -627,8 +638,26 @@ impl Prompt {
                 if !header.is_empty() {
                     mana::label(ui, header, |text| RichText::new(text).color(theme::MUTED));
                 }
-                for (amount, value) in amounts.iter().zip(&mut self.amounts) {
-                    amount_field(ui, amount, value);
+                // Short labels, as the five colours of "Add mana", sit side by side, so the total
+                // and Confirm stay in the prompt panel without scrolling.
+                let short = amounts
+                    .iter()
+                    .all(|amount| amount.label.chars().count() <= 8);
+                if short {
+                    // Three to a row fit the panel's narrowest width.
+                    let mut fields = amounts.iter().zip(&mut self.amounts).peekable();
+                    while fields.peek().is_some() {
+                        ui.horizontal(|ui| {
+                            for (amount, value) in fields.by_ref().take(3) {
+                                amount_field(ui, amount, value);
+                                ui.add_space(6.0);
+                            }
+                        });
+                    }
+                } else {
+                    for (amount, value) in amounts.iter().zip(&mut self.amounts) {
+                        amount_field(ui, amount, value);
+                    }
                 }
                 // The running total, as the stock dialog counts it: so many out of the most.
                 let total: i64 = self.amounts.iter().map(|value| i64::from(*value)).sum();
@@ -645,13 +674,7 @@ impl Prompt {
                     .add_enabled(valid, egui::Button::new("Confirm"))
                     .clicked()
                 {
-                    *answer = Some(Answer::Text(Some(
-                        self.amounts
-                            .iter()
-                            .map(i32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    )));
+                    *answer = amounts_answer(range, &self.amounts);
                 }
                 if *can_cancel {
                     respond(ui, "Cancel", Answer::Boolean(false), answer);
@@ -662,4 +685,21 @@ impl Prompt {
             }
         });
     }
+}
+
+/// The answer to a question of several numbers, when their total is in its range: the numbers
+/// in order, separated by spaces, as the stock dialog sends them.
+fn amounts_answer(range: &Amount, amounts: &[i32]) -> Option<Answer> {
+    let total: i64 = amounts.iter().map(|value| i64::from(*value)).sum();
+    (i64::from(range.min)..=i64::from(range.max))
+        .contains(&total)
+        .then(|| {
+            Answer::Text(Some(
+                amounts
+                    .iter()
+                    .map(i32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ))
+        })
 }
