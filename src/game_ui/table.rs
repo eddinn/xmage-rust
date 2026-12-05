@@ -1342,12 +1342,13 @@ impl MatchPanel {
         {
             // Shift while casting or activating (an answer at priority) pays that cost
             // yourself, with tapping for you on.
+            let modifiers = ui.input(click_modifiers);
             if matches!(prompt.kind, GamePrompt::Select { .. }) {
-                self.pay_yourself = ui.input(|input| input.modifiers.shift);
+                self.pay_yourself = modifiers.shift;
             }
             // Ctrl+click (Cmd+click on macOS) also holds priority, so you keep it after casting
             // or activating, as in the stock client. It's sent before the answer.
-            let hold = !self.holding && ui.input(|input| input.modifiers.command);
+            let hold = !self.holding && modifiers.command;
             *action = Some(if hold {
                 MatchAction::ActionThenAnswer {
                     action: PlayerAction::HoldPriority,
@@ -1978,4 +1979,23 @@ pub(super) fn card_window_size(table: egui::Rect, cards: usize, stacked: bool) -
     let row = CHOICE_CARD_WIDTH * board::CARD_ASPECT + GAP + EXTRA;
     let height = (HEADER + RINGS + rows as f32 * row).min(tallest);
     (width, height)
+}
+
+/// The keys held with this frame's click, as the click itself carries them: a Shift or Ctrl let
+/// go within the same frame as the click still counts. Without a click this frame, the keys
+/// held now.
+pub(super) fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
+    input
+        .events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            egui::Event::PointerButton {
+                pressed: false,
+                modifiers,
+                ..
+            } => Some(*modifiers),
+            _ => None,
+        })
+        .unwrap_or(input.modifiers)
 }

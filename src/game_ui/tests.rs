@@ -391,3 +391,35 @@ fn space_and_enter_answer_a_question_of_numbers_once_its_total_fits() {
     let prompt = Prompt::new(2, number, Arc::new(GameView::default()));
     assert!(matches!(prompt.confirm_key(), Some(Answer::Integer(0))));
 }
+
+#[test]
+fn shift_and_ctrl_count_from_the_click_even_when_let_go_in_the_same_frame() {
+    let shift = egui::Modifiers {
+        shift: true,
+        ..egui::Modifiers::NONE
+    };
+    let mut input = egui::InputState::default();
+    // Shift down, a click, Shift up: all in one frame, so the keys held now are none.
+    input.events = vec![
+        egui::Event::PointerButton {
+            pos: egui::pos2(10.0, 10.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: shift,
+        },
+        egui::Event::PointerButton {
+            pos: egui::pos2(10.0, 10.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: shift,
+        },
+    ];
+    input.modifiers = egui::Modifiers::NONE;
+    assert!(table::click_modifiers(&input).shift);
+    // Without a click, the keys held now, as for Space.
+    input.events.clear();
+    input.modifiers = shift;
+    assert!(table::click_modifiers(&input).shift);
+    input.modifiers = egui::Modifiers::NONE;
+    assert!(!table::click_modifiers(&input).shift);
+}
