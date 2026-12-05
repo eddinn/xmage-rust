@@ -9,7 +9,8 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-- Double-faced cards, Close game in a best of three and the land choices (below, under Games).
+- The land choices on Windows (below, under Games). Double-faced cards, Close game in a best of three and the
+  land choices with two-colour lands and hybrid costs were seen on archvillain on 2026-12-05.
 - A tournament or draft on 0.1.20 or later, after the refactor of the game table and the lobby.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
@@ -29,15 +30,20 @@ README and release notes say so.
 
 ## Games
 
-- [ ] Close game in a best of three: once the first game has ended, the **Close game** button in the game's header
+- [x] Close game in a best of three: once the first game has ended, the **Close game** button in the game's header
       (not closing the client) closes that game, and the second game opens by itself. Owner, 2026-12-05: closing
       the client during a game warns that leaving can count as a loss, and after a lost connection the client
-      reconnects and the game goes on; the Close game button itself not yet tried.
+      reconnects and the game goes on. Seen on archvillain, 2026-12-05, against the computer: Close game returned
+      to the lobby and game 2 opened by itself; with sideboarding, the result shows over the sideboard screen and
+      Submit deck starts game 2 at once, also after a client restart during game 1.
 - [x] All attack as the main button when declaring attackers, then Attack to confirm. Seen by the owner, 2026-12-05.
 - [x] The "Lost" lines on changed cards. Seen by the owner, 2026-12-05.
 - [x] Always yes / Always no answers. Seen by the owner, 2026-12-05.
 - [x] Commander damage. Seen by the owner, 2026-12-05: works, shown as for planeswalkers.
-- [ ] Double-faced cards.
+- [x] Double-faced cards. Seen on archvillain, 2026-12-05: the inspector shows both faces of Kazandu Mammoth,
+      Shatterskull Smashing and Reckless Waif; the land side is offered as "Play Kazandu Valley" and "Play
+      Shatterskull, the Hammer Pass" (pay 3 life or enter tapped); Reckless Waif transformed into Merciless
+      Predator on the computer's side.
 - [x] The power/toughness triangles on a busy board. Seen by the owner, 2026-12-05.
 - [x] The battlefield's sections, from the left with room between: creatures, then commanders, planeswalkers and
       battles, then artifacts and enchantments. Seen on archvillain, 2026-12-01, maximized, in a replay with Jace,
@@ -61,7 +67,9 @@ README and release notes say so.
 - [x] Shift+click when casting pays that cost yourself. Seen on archvillain, 2026-12-03: Shift on Matter
       Reshaper left "Pay {2}{C}" waiting; after one land tapped by hand, "Pay {1}" stayed waiting until Auto-pay;
       the next cast without Shift was paid for me again.
-- [ ] The same land choices on Windows, and with two-colour lands and hybrid costs in a real game.
+- [ ] The same land choices on Windows. With two-colour lands and hybrid costs seen on archvillain, 2026-12-05:
+      Boggart Ram-Gang ({R/G}{R/G}{R/G}) paid by Kazandu Valley, Stomping Ground and a Mountain, Manamorphose by a
+      Mountain and a Forest, and from floating mana by clicking the pool.
 - [x] The match chat keeps the keyboard while the game goes on. Seen on archvillain, 2026-12-04, against the
       computer: "hello there" typed a letter a second through the computer's turn (smart stops answering for
       me) arrived whole, Enter sent it, and "ok" typed straight after went into the box.
