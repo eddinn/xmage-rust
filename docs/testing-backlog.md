@@ -9,7 +9,7 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 adds the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request. Its narrow-window layout was broken; the fix is seen working and waits for the next release candidate.
+Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 added the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request. Its narrow-window layout was broken; 0.2.0-rc.3 (2026-12-05) has that fix and the ones after it below, each seen working first.
 
 Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
 seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
