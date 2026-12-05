@@ -1,6 +1,83 @@
 //! The table itself: the seats, stack, hand dock, action bar and the effects drawn over them.
 use super::*;
 
+/// Where the table's parts go: fixed rectangles that never move or resize while the game runs.
+/// The table on the left holds the seats and your dock; the right column the chat and the
+/// stack. Only cards move, and they resize to fit their space.
+struct TableLayout {
+    /// Everything below the top line.
+    area: egui::Rect,
+    /// The right column: chat, stack and revealed cards.
+    column: egui::Rect,
+    /// The felt, seats and dock together.
+    table: egui::Rect,
+    /// Your dock at the bottom of the table, when you play in this game.
+    dock: Option<egui::Rect>,
+    /// The table above the dock.
+    seats_area: egui::Rect,
+}
+
+impl TableLayout {
+    fn new(area: egui::Rect, playing: bool) -> Self {
+        let column = egui::Rect::from_min_max(
+            egui::pos2(area.right() - COLUMN_WIDTH, area.top()),
+            area.max,
+        );
+        let table = egui::Rect::from_min_max(
+            area.min,
+            egui::pos2(column.left() - LAYOUT_GAP, area.bottom()),
+        );
+        let dock = playing.then(|| {
+            let height = (table.height() * 0.24).clamp(150.0, 250.0);
+            egui::Rect::from_min_max(egui::pos2(table.left(), table.bottom() - height), table.max)
+        });
+        let seats_area = dock.map_or(table, |dock| {
+            egui::Rect::from_min_max(
+                table.min,
+                egui::pos2(table.right(), dock.top() - LAYOUT_GAP),
+            )
+        });
+        Self {
+            area,
+            column,
+            table,
+            dock,
+            seats_area,
+        }
+    }
+}
+
+/// What the parts of the table read in one frame.
+struct TableFrame<'v> {
+    view: &'v GameView,
+    /// You, when you play in this game rather than watch it.
+    player: Option<Uuid>,
+    /// Your seat.
+    local: Option<&'v GamePlayer>,
+    /// Whether you can answer now: nothing under way and no dialog over the table.
+    enabled: bool,
+    /// Whether the menus and action buttons answer.
+    menus: bool,
+    now: f64,
+    /// Seconds since this view arrived.
+    clock_elapsed: f64,
+    attackers: HashSet<Uuid>,
+    blockers: HashSet<Uuid>,
+    seats_area: egui::Rect,
+}
+
+/// The cards of one side of each combat group: its attackers or its blockers.
+fn combatants(
+    view: &GameView,
+    side: impl Fn(&crate::game::CombatGroup) -> &Vec<GameCard>,
+) -> HashSet<Uuid> {
+    view.combat
+        .iter()
+        .flat_map(side)
+        .map(|card| card.id)
+        .collect()
+}
+
 impl MatchPanel {
     pub(super) fn show_game(
         &mut self,
@@ -27,6 +104,116 @@ impl MatchPanel {
         }
         let clock_elapsed = now - self.view_at;
         self.motion.begin(now);
+        self.note_changes(view, now);
+        let local = view.players.iter().find(|entry| Some(entry.id) == player);
+        let enabled = player.is_some()
+            && !busy
+            && !self.ended
+            && self.settings.is_none()
+            && self.confirmation.is_none()
+            && self.request.is_none();
+        // The menus and action buttons stay usable while an answer is out: their items are
+        // always the same, each turned off on its own when it can't be used. Dialogs above
+        // them are modal and block them anyway.
+        let menus = player.is_some() && !self.ended;
+        self.top_line(ui, view, busy, menus, local, action);
+        ui.add_space(4.0);
+
+        let layout = TableLayout::new(ui.available_rect_before_wrap(), player.is_some());
+        theme::paint_felt(ui.painter(), layout.table);
+        let frame = TableFrame {
+            view,
+            player,
+            local,
+            enabled,
+            menus,
+            now,
+            clock_elapsed,
+            attackers: combatants(view, |group| &group.attackers),
+            blockers: combatants(view, |group| &group.blockers),
+            seats_area: layout.seats_area,
+        };
+        let seats_area = layout.seats_area;
+        let mut positions = Positions::default();
+        let mut answer = None;
+        self.show_column(
+            ui,
+            &frame,
+            layout.column,
+            &mut answer,
+            &mut positions,
+            store,
+            images,
+        );
+        let hand_rect = match (layout.dock, player) {
+            (Some(dock), Some(player_id)) => Some(self.show_dock(
+                ui,
+                &frame,
+                (dock, player_id),
+                &mut answer,
+                action,
+                &mut positions,
+                images,
+            )),
+            _ => None,
+        };
+        let felt = self.show_board(
+            ui,
+            &frame,
+            hand_rect,
+            &mut answer,
+            action,
+            &mut positions,
+            images,
+        );
+        ui.allocate_rect(layout.area, egui::Sense::hover());
+        self.paint_priority_ring(ui, view, &positions);
+        // Cards flying to their graveyard or exile.
+        if !self.departures.is_empty() && self.rewind.is_none() {
+            self.draw_departures(ui, &positions, images);
+        }
+        if !self.casts.is_empty() && self.rewind.is_none() {
+            self.draw_casts(ui, seats_area, images);
+        }
+        if self.rewind.is_none() && !self.floating.is_empty() {
+            self.draw_floating_numbers(ui, &positions, now, seats_area);
+        }
+        felt.context_menu(|ui| self.table_menu(ui, view, local, menus, enabled, action));
+        if enabled {
+            self.ability_menu(ui.ctx(), seats_area, &mut answer);
+        }
+        self.choice_window(ui.ctx(), seats_area, store, images, enabled, &mut answer);
+        // A right-click opens the inspector, which follows the card's state until it is closed.
+        let inspected = positions
+            .inspected
+            .or(self.inspected.as_ref().map(|card| card.id));
+        if let Some(id) = inspected
+            && let Some(card) = find_card(view, self.prompt.as_ref(), &self.hands, id)
+        {
+            self.inspected = Some(card.clone());
+        }
+        self.show_inspector(ui.ctx(), images, seats_area);
+
+        let (youngest_arrow, aiming) = self.draw_arrows(ui, &frame, &positions);
+        let reveal_right = self.draw_reveal(ui, view, seats_area, store, images);
+        self.draw_drawn_cards(ui, seats_area, images);
+        self.draw_instruction(ui, &frame);
+        self.draw_turn_banner(ui, seats_area, reveal_right);
+        // Choices and results over each player's seat, as MTG Arena announces them.
+        if self.rewind.is_none() {
+            self.show_announcements(ui.ctx(), &positions, reveal_right);
+        }
+        self.draw_result_banner(ui, now, seats_area);
+        self.keep_drawing(ui, &frame, youngest_arrow, aiming);
+        self.keys(ui, &frame, action, &mut answer);
+        self.auto_pay_step(&frame, action, &mut answer);
+        self.show_recap(ui.ctx(), seats_area);
+        self.send_answer(ui, player, answer, action);
+    }
+
+    /// Notes what changed since the last view: each player's life, and the damage, power and
+    /// toughness and counters that float off each permanent for a moment.
+    fn note_changes(&mut self, view: &GameView, now: f64) {
         for seat in &view.players {
             let mark = self.life.entry(seat.id).or_insert(LifeMark {
                 value: seat.life,
@@ -41,7 +228,6 @@ impl MatchPanel {
                 };
             }
         }
-        // What changed on each permanent since the last view floats off it for a moment.
         let mut still_here = HashSet::new();
         for card in view.players.iter().flat_map(|seat| &seat.battlefield) {
             still_here.insert(card.id);
@@ -63,31 +249,20 @@ impl MatchPanel {
         self.card_numbers.retain(|id, _| still_here.contains(id));
         self.floating
             .retain(|(_, _, _, at)| now - at < crate::effects::seconds(f64::from(FLOAT_SECONDS)));
-        let mut positions = Positions::default();
-        let attackers: HashSet<Uuid> = view
-            .combat
-            .iter()
-            .flat_map(|group| &group.attackers)
-            .map(|card| card.id)
-            .collect();
-        let blockers: HashSet<Uuid> = view
-            .combat
-            .iter()
-            .flat_map(|group| &group.blockers)
-            .map(|card| card.id)
-            .collect();
-        let local = view.players.iter().find(|entry| Some(entry.id) == player);
-        let enabled = player.is_some()
-            && !busy
-            && !self.ended
-            && self.settings.is_none()
-            && self.confirmation.is_none()
-            && self.request.is_none();
-        // The menus and action buttons stay usable while an answer is out: their items are
-        // always the same, each turned off on its own when it can't be used. Dialogs above
-        // them are modal and block them anyway.
-        let menus = player.is_some() && !self.ended;
-        // One fixed line: whose turn it is, the steps, and your priority actions on the right.
+    }
+
+    /// One fixed line: whose turn it is, the steps, and your priority actions on the right, or
+    /// the rewind controls while looking back.
+    fn top_line(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &GameView,
+        busy: bool,
+        menus: bool,
+        local: Option<&GamePlayer>,
+        action: &mut Option<MatchAction>,
+    ) {
+        let player = self.start.player;
         let placed = ui
             .horizontal(|ui| {
                 theme::pill(ui, format!("Turn {}", view.turn), theme::ACCENT);
@@ -146,34 +321,20 @@ impl MatchPanel {
                 self.action_width = (ui.min_rect().right() - start).min(ACTION_BAR_LIMIT);
             });
         }
-        ui.add_space(4.0);
-        let mut answer = None;
+    }
 
-        // The screen is fixed rectangles that never move or resize while the game runs: the
-        // table on the left with the seats and your dock, and the right column with the chat
-        // and the stack. Only cards move, and they resize to fit their space.
-        let area = ui.available_rect_before_wrap();
-        let column = egui::Rect::from_min_max(
-            egui::pos2(area.right() - COLUMN_WIDTH, area.top()),
-            area.max,
-        );
-        let table = egui::Rect::from_min_max(
-            area.min,
-            egui::pos2(column.left() - LAYOUT_GAP, area.bottom()),
-        );
-        let dock = player.map(|_| {
-            let height = (table.height() * 0.24).clamp(150.0, 250.0);
-            egui::Rect::from_min_max(egui::pos2(table.left(), table.bottom() - height), table.max)
-        });
-        let seats_area = dock.map_or(table, |dock| {
-            egui::Rect::from_min_max(
-                table.min,
-                egui::pos2(table.right(), dock.top() - LAYOUT_GAP),
-            )
-        });
-        theme::paint_felt(ui.painter(), table);
-
-        // The right column: chat on top, then the stack and revealed cards, as rounded cards.
+    /// The right column: chat on top, then the stack and revealed cards, as rounded cards.
+    #[allow(clippy::too_many_arguments)]
+    fn show_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &TableFrame,
+        column: egui::Rect,
+        answer: &mut Option<Answer>,
+        positions: &mut Positions,
+        store: &Store,
+        images: &mut CardImages,
+    ) {
         let stack_card = if self.chat_open {
             let chat_card = egui::Rect::from_min_size(
                 column.min,
@@ -200,7 +361,7 @@ impl MatchPanel {
         column_card(ui.painter(), stack_card);
         // Your spells rise to the middle of the table, and their card on the stack waits until
         // they come down to it; permanents fresh from the stack glide down from it.
-        let centre = cast_centre(seats_area);
+        let centre = cast_centre(frame.seats_area);
         let mut cast_hidden = HashSet::new();
         let (rise, hold) = (
             crate::effects::seconds_f32(CAST_RISE_SECONDS),
@@ -219,209 +380,233 @@ impl MatchPanel {
         for (permanent, from) in std::mem::take(&mut self.pending_drops) {
             self.motion.seed(permanent, from);
         }
-        {
-            let mut stack_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(stack_card.shrink(12.0))
-                    .id_salt("match-stack"),
-            );
-            stack_ui.set_clip_rect(stack_card.shrink(1.0).intersect(ui.clip_rect()));
-            let mut stack = BoardInteraction {
-                fresh: HashSet::new(),
-                landed: HashMap::new(),
-                commander_damage: Vec::new(),
-                hidden: cast_hidden,
-                player,
-                answer: &mut answer,
-                prompt: self.prompt.as_ref().filter(|_| enabled),
-                draw: CardDraw {
-                    images: &mut *images,
-                    positions: &mut positions,
-                    motion: &mut self.motion,
-                },
-                width: DEFAULT_CARD_WIDTH,
-                attackers: &attackers,
-                blockers: &blockers,
-                now,
-                life: &self.life,
-                clock_elapsed,
-                menus: SeatMenus::default(),
-                request: None,
-                talk: None,
-            };
-            stack.stack_column(&mut stack_ui, view, &self.hands);
-        }
+        let mut stack_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(stack_card.shrink(12.0))
+                .id_salt("match-stack"),
+        );
+        stack_ui.set_clip_rect(stack_card.shrink(1.0).intersect(ui.clip_rect()));
+        let mut stack = BoardInteraction {
+            fresh: HashSet::new(),
+            landed: HashMap::new(),
+            commander_damage: Vec::new(),
+            hidden: cast_hidden,
+            player: frame.player,
+            answer,
+            prompt: self.prompt.as_ref().filter(|_| frame.enabled),
+            draw: CardDraw {
+                images,
+                positions,
+                motion: &mut self.motion,
+            },
+            width: DEFAULT_CARD_WIDTH,
+            attackers: &frame.attackers,
+            blockers: &frame.blockers,
+            now: frame.now,
+            life: &self.life,
+            clock_elapsed: frame.clock_elapsed,
+            menus: SeatMenus::default(),
+            request: None,
+            talk: None,
+        };
+        stack.stack_column(&mut stack_ui, frame.view, &self.hands);
+    }
 
-        // Your dock: what XMage asks on the left, your hand on the right. While XMage waits
-        // for you it takes the stock client's phase tint: blue in a main phase, red in combat,
-        // green otherwise.
-        let mut hand_rect = None;
+    /// Your dock: what XMage asks on the left, your hand on the right; returns where the hand
+    /// goes. While XMage waits for you it takes the stock client's phase tint: blue in a main
+    /// phase, red in combat, green otherwise. Cards to choose from outside the battlefield open
+    /// in a window over the table.
+    #[allow(clippy::too_many_arguments)]
+    fn show_dock(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &TableFrame,
+        (dock, player_id): (egui::Rect, Uuid),
+        answer: &mut Option<Answer>,
+        action: &mut Option<MatchAction>,
+        positions: &mut Positions,
+        images: &mut CardImages,
+    ) -> egui::Rect {
+        let (view, enabled, local, seats_area) =
+            (frame.view, frame.enabled, frame.local, frame.seats_area);
         let hint = self.keymap.last_hint(Command::Confirm);
-        if let (Some(dock), Some(player_id)) = (dock, player) {
-            let waiting = enabled && self.prompt.is_some();
-            glass(ui.painter(), dock, false);
-            if waiting {
-                let breath = breath(ui, 2.2);
-                let tint = phase_tint(&view.step);
-                ui.painter()
-                    .rect_filled(dock, 14.0_f32, tint.gamma_multiply(0.07 + 0.04 * breath));
-                ui.painter().rect_stroke(
-                    dock,
-                    14.0_f32,
-                    egui::Stroke::new(1.5_f32, tint.gamma_multiply(0.45 + 0.3 * breath)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let inner = dock.shrink(12.0);
-            let panel = egui::Rect::from_min_size(
-                inner.min,
-                egui::vec2((inner.width() * 0.3).clamp(240.0, 400.0), inner.height()),
+        let waiting = enabled && self.prompt.is_some();
+        glass(ui.painter(), dock, false);
+        if waiting {
+            let breath = breath(ui, 2.2);
+            let tint = phase_tint(&view.step);
+            ui.painter()
+                .rect_filled(dock, 14.0_f32, tint.gamma_multiply(0.07 + 0.04 * breath));
+            ui.painter().rect_stroke(
+                dock,
+                14.0_f32,
+                egui::Stroke::new(1.5_f32, tint.gamma_multiply(0.45 + 0.3 * breath)),
+                egui::StrokeKind::Inside,
             );
-            ui.painter().vline(
-                panel.right() + 8.0,
-                inner.y_range(),
-                egui::Stroke::new(1.0_f32, Color32::from_white_alpha(16)),
-            );
-            hand_rect = Some(egui::Rect::from_min_max(
-                egui::pos2(panel.right() + 18.0, inner.top()),
-                inner.max,
-            ));
-            let mut prompt_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(panel)
-                    .id_salt("match-prompt"),
-            );
-            prompt_ui.set_clip_rect(panel.expand(4.0).intersect(ui.clip_rect()));
-            let clock = self.waiting_clock(view);
-            if clock.is_some()
-                && let Some((_, since)) = &self.waiting_for
-            {
-                ui.ctx()
-                    .request_repaint_after(until_next_second(since.elapsed().as_secs_f64()));
-            }
-            // Where passing leads: the object that resolves next, or the next step you stop at.
-            let stops = if self.full_control {
-                self.preferences.full_control()
-            } else {
-                self.preferences
-            };
-            let pass_detail =
-                self.prompt
-                    .as_ref()
-                    .and_then(|prompt| match prompt.view.stack.first() {
-                        Some(top) if !top.name.is_empty() => Some(top.name.clone()),
-                        Some(_) => None,
-                        None => pass_destination(&prompt.view, player_id, &stops),
-                    });
-            egui::ScrollArea::vertical()
-                .id_salt("game-choice")
-                .auto_shrink([false, false])
-                .show(&mut prompt_ui, |ui| {
-                    if let Some(prompt) = &mut self.prompt {
-                        mana::label(ui, &prompt.shown_message(), |text| {
-                            RichText::new(text).strong()
-                        });
-                        prompt.controls(
-                            ui,
-                            player_id,
-                            enabled,
-                            &hint,
-                            pass_detail.as_deref(),
-                            &mut answer,
-                            action,
-                        );
-                        if std::mem::take(&mut prompt.auto_pay_clicked) {
-                            self.auto_paying = true;
-                            self.auto_paid = Some(prompt.id);
-                            self.auto_paid_message = Some(prompt.message().to_owned());
-                        }
-                        if prompt.has_card_choices() {
-                            ui.weak("Choose from the cards shown over the table.");
-                        }
-                    } else if self.replay {
-                        ui.weak("A replay: the game as it was saved.");
-                    } else if self.rewind.is_some() {
-                        ui.weak("Looking back. The game goes on meanwhile.");
-                    } else if let Some(status) = &self.status {
-                        ui.label(status);
-                    } else if clock.is_none() {
-                        ui.weak("Waiting for the game…");
-                    }
-                    // Who you wait for, and for how long, as XMage Nexus shows it.
-                    if let Some((text, late)) = &clock {
-                        ui.label(RichText::new(text).color(if *late {
-                            theme::WARNING
-                        } else {
-                            theme::MUTED
-                        }));
-                    }
-                    // An auto-pass under way, which Cancel auto-pass (or its key) stops.
-                    if !self.ended
-                        && let Some(skip) = local.and_then(|entry| entry.skip)
-                    {
-                        ui.label(
-                            RichText::new(format!("Auto-pass: {}", skip.label()))
-                                .color(theme::INFO),
-                        );
-                    }
-                    if self.ended && !self.replay {
-                        ui.strong("Game ended");
-                    }
-                });
-
-            // Cards to choose from outside the battlefield, such as a library search, open over
-            // the table instead of growing the dock.
-            if let Some(prompt) = &mut self.prompt
-                && prompt.has_card_choices()
-            {
-                let message = prompt.shown_message();
-                let mut draw = CardDraw {
-                    images: &mut *images,
-                    positions: &mut positions,
-                    motion: &mut self.motion,
-                };
-                // A fixed window in the middle of the table, as the stock ShowCardsDialog: the
-                // cards wrap into rows and scroll, however many there are (a whole library).
-                let stacked = match &prompt.kind {
-                    GamePrompt::Target { cards, .. } => super::prompt::stacked(cards),
-                    _ => false,
-                };
-                let (width, height) = card_window_size(seats_area, prompt.cards().len(), stacked);
-                egui::Window::new("Choose")
-                    .id(egui::Id::new("prompt-cards"))
-                    .fixed_rect(egui::Rect::from_center_size(
-                        seats_area.center(),
-                        egui::vec2(width, height),
-                    ))
-                    .title_bar(false)
-                    .resizable(false)
-                    .movable(false)
-                    .show(ui.ctx(), |ui| {
-                        ui.label(RichText::new(message).strong());
-                        ui.add_space(4.0);
-                        egui::ScrollArea::both()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                // Room for the rings of the outer cards, which the scrolling
-                                // area would cut off at its edges.
-                                egui::Frame::new()
-                                    .inner_margin(board::RING_REACH)
-                                    .show(ui, |ui| {
-                                        prompt.card_choices(
-                                            ui,
-                                            enabled,
-                                            &mut answer,
-                                            action,
-                                            &mut draw,
-                                            CHOICE_CARD_WIDTH,
-                                        );
-                                    });
-                            });
-                    });
-            }
         }
+        let inner = dock.shrink(12.0);
+        let panel = egui::Rect::from_min_size(
+            inner.min,
+            egui::vec2((inner.width() * 0.3).clamp(240.0, 400.0), inner.height()),
+        );
+        ui.painter().vline(
+            panel.right() + 8.0,
+            inner.y_range(),
+            egui::Stroke::new(1.0_f32, Color32::from_white_alpha(16)),
+        );
+        let hand_rect =
+            egui::Rect::from_min_max(egui::pos2(panel.right() + 18.0, inner.top()), inner.max);
+        let mut prompt_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(panel)
+                .id_salt("match-prompt"),
+        );
+        prompt_ui.set_clip_rect(panel.expand(4.0).intersect(ui.clip_rect()));
+        let clock = self.waiting_clock(view);
+        if clock.is_some()
+            && let Some((_, since)) = &self.waiting_for
+        {
+            ui.ctx()
+                .request_repaint_after(until_next_second(since.elapsed().as_secs_f64()));
+        }
+        // Where passing leads: the object that resolves next, or the next step you stop at.
+        let stops = if self.full_control {
+            self.preferences.full_control()
+        } else {
+            self.preferences
+        };
+        let pass_detail = self
+            .prompt
+            .as_ref()
+            .and_then(|prompt| match prompt.view.stack.first() {
+                Some(top) if !top.name.is_empty() => Some(top.name.clone()),
+                Some(_) => None,
+                None => pass_destination(&prompt.view, player_id, &stops),
+            });
+        egui::ScrollArea::vertical()
+            .id_salt("game-choice")
+            .auto_shrink([false, false])
+            .show(&mut prompt_ui, |ui| {
+                if let Some(prompt) = &mut self.prompt {
+                    mana::label(ui, &prompt.shown_message(), |text| {
+                        RichText::new(text).strong()
+                    });
+                    prompt.controls(
+                        ui,
+                        player_id,
+                        enabled,
+                        &hint,
+                        pass_detail.as_deref(),
+                        answer,
+                        action,
+                    );
+                    if std::mem::take(&mut prompt.auto_pay_clicked) {
+                        self.auto_paying = true;
+                        self.auto_paid = Some(prompt.id);
+                        self.auto_paid_message = Some(prompt.message().to_owned());
+                    }
+                    if prompt.has_card_choices() {
+                        ui.weak("Choose from the cards shown over the table.");
+                    }
+                } else if self.replay {
+                    ui.weak("A replay: the game as it was saved.");
+                } else if self.rewind.is_some() {
+                    ui.weak("Looking back. The game goes on meanwhile.");
+                } else if let Some(status) = &self.status {
+                    ui.label(status);
+                } else if clock.is_none() {
+                    ui.weak("Waiting for the game…");
+                }
+                // Who you wait for, and for how long, as XMage Nexus shows it.
+                if let Some((text, late)) = &clock {
+                    ui.label(RichText::new(text).color(if *late {
+                        theme::WARNING
+                    } else {
+                        theme::MUTED
+                    }));
+                }
+                // An auto-pass under way, which Cancel auto-pass (or its key) stops.
+                if !self.ended
+                    && let Some(skip) = local.and_then(|entry| entry.skip)
+                {
+                    ui.label(
+                        RichText::new(format!("Auto-pass: {}", skip.label())).color(theme::INFO),
+                    );
+                }
+                if self.ended && !self.replay {
+                    ui.strong("Game ended");
+                }
+            });
 
-        let mulligan = enabled
+        // Cards to choose from outside the battlefield, such as a library search, open over
+        // the table instead of growing the dock.
+        if let Some(prompt) = &mut self.prompt
+            && prompt.has_card_choices()
+        {
+            let message = prompt.shown_message();
+            let mut draw = CardDraw {
+                images,
+                positions,
+                motion: &mut self.motion,
+            };
+            // A fixed window in the middle of the table, as the stock ShowCardsDialog: the
+            // cards wrap into rows and scroll, however many there are (a whole library).
+            let stacked = match &prompt.kind {
+                GamePrompt::Target { cards, .. } => super::prompt::stacked(cards),
+                _ => false,
+            };
+            let (width, height) = card_window_size(seats_area, prompt.cards().len(), stacked);
+            egui::Window::new("Choose")
+                .id(egui::Id::new("prompt-cards"))
+                .fixed_rect(egui::Rect::from_center_size(
+                    seats_area.center(),
+                    egui::vec2(width, height),
+                ))
+                .title_bar(false)
+                .resizable(false)
+                .movable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(RichText::new(message).strong());
+                    ui.add_space(4.0);
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            // Room for the rings of the outer cards, which the scrolling
+                            // area would cut off at its edges.
+                            egui::Frame::new()
+                                .inner_margin(board::RING_REACH)
+                                .show(ui, |ui| {
+                                    prompt.card_choices(
+                                        ui,
+                                        enabled,
+                                        answer,
+                                        action,
+                                        &mut draw,
+                                        CHOICE_CARD_WIDTH,
+                                    );
+                                });
+                        });
+                });
+        }
+        hand_rect
+    }
+
+    /// The seats and your hand, with the opening hand large over the table while you decide on
+    /// a mulligan; returns the empty table's response, which answers a right-click with the
+    /// game menu.
+    #[allow(clippy::too_many_arguments)]
+    fn show_board(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &TableFrame,
+        hand_rect: Option<egui::Rect>,
+        answer: &mut Option<Answer>,
+        action: &mut Option<MatchAction>,
+        positions: &mut Positions,
+        images: &mut CardImages,
+    ) -> egui::Response {
+        let (view, player, seats_area) = (frame.view, frame.player, frame.seats_area);
+        let mulligan = frame.enabled
             && self
                 .prompt
                 .as_ref()
@@ -471,21 +656,21 @@ impl MatchPanel {
             fresh,
             landed,
             player,
-            answer: &mut answer,
-            prompt: self.prompt.as_ref().filter(|_| enabled),
+            answer,
+            prompt: self.prompt.as_ref().filter(|_| frame.enabled),
             draw: CardDraw {
-                images: &mut *images,
-                positions: &mut positions,
+                images,
+                positions,
                 motion: &mut self.motion,
             },
             width: DEFAULT_CARD_WIDTH,
-            attackers: &attackers,
-            blockers: &blockers,
-            now,
+            attackers: &frame.attackers,
+            blockers: &frame.blockers,
+            now: frame.now,
             life: &self.life,
-            clock_elapsed,
+            clock_elapsed: frame.clock_elapsed,
             menus: SeatMenus {
-                player_actions: menus,
+                player_actions: frame.menus,
                 hand_requests: !self.ended,
                 modes: self.modes.unwrap_or_default(),
                 shown: view
@@ -499,7 +684,7 @@ impl MatchPanel {
             request: None,
             talk: None,
         };
-        board.seats(ui, view, local, seats_area);
+        board.seats(ui, view, frame.local, seats_area);
         // Cards you just drew slide out of your library into your hand.
         if let Some(me) = player
             && let Some(library) = board.draw.positions.libraries.get(&me).copied()
@@ -537,7 +722,6 @@ impl MatchPanel {
             );
             board.hand(&mut hand_ui, &view.hand, &mut self.hand_order);
         }
-        ui.allocate_rect(area, egui::Sense::hover());
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
@@ -555,135 +739,139 @@ impl MatchPanel {
             }
             None => {}
         }
-        // The priority ring: on the name and life of the player with priority, fading in where
-        // priority arrives (it doesn't travel between seats; the operator, 2026-11-29).
+        felt
+    }
+
+    /// The priority ring: on the name and life of the player with priority, fading in where
+    /// priority arrives (it doesn't travel between seats; the operator, 2026-11-29).
+    fn paint_priority_ring(&mut self, ui: &egui::Ui, view: &GameView, positions: &Positions) {
         let holder = view
             .players
             .iter()
             .find(|seat| seat.priority)
             .map(|seat| seat.id);
-        if let Some(rect) = holder.and_then(|id| positions.players.get(&id)) {
-            let length = crate::effects::seconds_f32(PRIORITY_MOVE_SECONDS);
-            let fade_in = match self.priority_move {
-                Some((_, to, at)) if Some(to) == holder && crate::effects::moves() => {
-                    (at.elapsed().as_secs_f32() / length).min(1.0)
-                }
-                _ => 1.0,
-            };
-            if fade_in < 1.0 {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(16));
-            } else {
-                self.priority_move = None;
+        let Some(rect) = holder.and_then(|id| positions.players.get(&id)) else {
+            return;
+        };
+        let length = crate::effects::seconds_f32(PRIORITY_MOVE_SECONDS);
+        let fade_in = match self.priority_move {
+            Some((_, to, at)) if Some(to) == holder && crate::effects::moves() => {
+                (at.elapsed().as_secs_f32() / length).min(1.0)
             }
-            let rect = rect.expand(6.0);
-            // On the table's own layer, over the seat but under menus and windows.
-            let painter = ui.painter();
-            painter.rect_stroke(
-                rect.expand(3.0),
-                12.0_f32,
-                egui::Stroke::new(6.0_f32, theme::WARNING.gamma_multiply(0.12 * fade_in)),
-                egui::StrokeKind::Outside,
-            );
-            painter.rect_stroke(
-                rect,
-                10.0_f32,
-                egui::Stroke::new(2.0_f32, theme::WARNING.gamma_multiply(0.75 * fade_in)),
-                egui::StrokeKind::Outside,
-            );
-        }
-        // Cards flying to their graveyard or exile.
-        if !self.departures.is_empty() && self.rewind.is_none() {
-            self.draw_departures(ui, &positions, images);
-        }
-        // Your spells rising from your hand to the middle of the table.
-        if !self.casts.is_empty() && self.rewind.is_none() {
-            let (rise, centre) = (
-                crate::effects::seconds_f32(CAST_RISE_SECONDS),
-                cast_centre(seats_area),
-            );
-            let mut draw = CardDraw {
-                images,
-                positions: &mut Positions::default(),
-                motion: &mut self.motion,
-            };
-            for flight in &self.casts {
-                let age = flight.start.elapsed().as_secs_f32();
-                let from = flight.from.unwrap_or_else(|| {
-                    egui::Rect::from_center_size(
-                        egui::pos2(seats_area.center().x, seats_area.bottom()),
-                        centre.size() * 0.5,
-                    )
-                });
-                let t = egui::emath::easing::cubic_out((age / rise).min(1.0));
-                let rect = egui::Rect::from_min_max(
-                    from.min.lerp(centre.min, t),
-                    from.max.lerp(centre.max, t),
-                );
-                draw.floating(ui.ctx(), &flight.card, rect, Look::default());
-            }
+            _ => 1.0,
+        };
+        if fade_in < 1.0 {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
+        } else {
+            self.priority_move = None;
         }
-        // Changes float up off their cards and fade, several on one card one above another.
-        if self.rewind.is_none() && !self.floating.is_empty() {
-            let painter = ui
-                .ctx()
-                .layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::new(("floating-numbers", self.start.game)),
-                ))
-                .with_clip_rect(seats_area);
-            let mut stacked: HashMap<Uuid, usize> = HashMap::new();
-            for (id, text, good, at) in &self.floating {
-                let Some(rect) = positions.cards.get(id) else {
-                    continue;
-                };
-                let age = ((now - at) as f32 / crate::effects::seconds_f32(FLOAT_SECONDS))
-                    .clamp(0.0, 1.0);
-                let line = stacked.entry(*id).or_default();
-                // Rising off the card, or still where it appears when nothing should move.
-                let rise = if crate::effects::moves() {
-                    26.0 * age
-                } else {
-                    0.0
-                };
-                let at = rect.center()
-                    - egui::vec2(0.0, rise + 18.0 * *line as f32 + rect.height() * 0.1);
-                *line += 1;
-                let color = if *good { theme::ACCENT } else { theme::DANGER };
-                let fade = 1.0 - age * age;
-                let font = egui::FontId::proportional((rect.width() * 0.2).clamp(13.0, 22.0));
-                let galley = painter.layout_no_wrap(text.clone(), font, color);
-                let plate = egui::Rect::from_center_size(at, galley.size() + egui::vec2(10.0, 4.0));
-                painter.rect_filled(plate, 6.0, Color32::from_black_alpha((170.0 * fade) as u8));
-                painter.galley(
-                    plate.min + egui::vec2(5.0, 2.0),
-                    galley,
-                    color.gamma_multiply(fade),
-                );
-            }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
-        }
-        felt.context_menu(|ui| self.table_menu(ui, view, local, menus, enabled, action));
-        if enabled {
-            self.ability_menu(ui.ctx(), seats_area, &mut answer);
-        }
-        self.choice_window(ui.ctx(), seats_area, store, images, enabled, &mut answer);
-        // A right-click opens the inspector, which follows the card's state until it is closed.
-        let inspected = positions
-            .inspected
-            .or(self.inspected.as_ref().map(|card| card.id));
-        if let Some(id) = inspected
-            && let Some(card) = find_card(view, self.prompt.as_ref(), &self.hands, id)
-        {
-            self.inspected = Some(card.clone());
-        }
-        self.show_inspector(ui.ctx(), images, seats_area);
+        let rect = rect.expand(6.0);
+        // On the table's own layer, over the seat but under menus and windows.
+        let painter = ui.painter();
+        painter.rect_stroke(
+            rect.expand(3.0),
+            12.0_f32,
+            egui::Stroke::new(6.0_f32, theme::WARNING.gamma_multiply(0.12 * fade_in)),
+            egui::StrokeKind::Outside,
+        );
+        painter.rect_stroke(
+            rect,
+            10.0_f32,
+            egui::Stroke::new(2.0_f32, theme::WARNING.gamma_multiply(0.75 * fade_in)),
+            egui::StrokeKind::Outside,
+        );
+    }
 
-        // Arrows go on top of the board and hand but under dialogs and tooltips.
-        let arrows = board::arrows(view, &positions);
+    /// Your spells rising from your hand to the middle of the table.
+    fn draw_casts(&mut self, ui: &egui::Ui, seats_area: egui::Rect, images: &mut CardImages) {
+        let (rise, centre) = (
+            crate::effects::seconds_f32(CAST_RISE_SECONDS),
+            cast_centre(seats_area),
+        );
+        let mut draw = CardDraw {
+            images,
+            positions: &mut Positions::default(),
+            motion: &mut self.motion,
+        };
+        for flight in &self.casts {
+            let age = flight.start.elapsed().as_secs_f32();
+            let from = flight.from.unwrap_or_else(|| {
+                egui::Rect::from_center_size(
+                    egui::pos2(seats_area.center().x, seats_area.bottom()),
+                    centre.size() * 0.5,
+                )
+            });
+            let t = egui::emath::easing::cubic_out((age / rise).min(1.0));
+            let rect = egui::Rect::from_min_max(
+                from.min.lerp(centre.min, t),
+                from.max.lerp(centre.max, t),
+            );
+            draw.floating(ui.ctx(), &flight.card, rect, Look::default());
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
+    /// Changes float up off their cards and fade, several on one card one above another.
+    fn draw_floating_numbers(
+        &self,
+        ui: &egui::Ui,
+        positions: &Positions,
+        now: f64,
+        seats_area: egui::Rect,
+    ) {
+        let painter = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new(("floating-numbers", self.start.game)),
+            ))
+            .with_clip_rect(seats_area);
+        let mut stacked: HashMap<Uuid, usize> = HashMap::new();
+        for (id, text, good, at) in &self.floating {
+            let Some(rect) = positions.cards.get(id) else {
+                continue;
+            };
+            let age =
+                ((now - at) as f32 / crate::effects::seconds_f32(FLOAT_SECONDS)).clamp(0.0, 1.0);
+            let line = stacked.entry(*id).or_default();
+            // Rising off the card, or still where it appears when nothing should move.
+            let rise = if crate::effects::moves() {
+                26.0 * age
+            } else {
+                0.0
+            };
+            let at =
+                rect.center() - egui::vec2(0.0, rise + 18.0 * *line as f32 + rect.height() * 0.1);
+            *line += 1;
+            let color = if *good { theme::ACCENT } else { theme::DANGER };
+            let fade = 1.0 - age * age;
+            let font = egui::FontId::proportional((rect.width() * 0.2).clamp(13.0, 22.0));
+            let galley = painter.layout_no_wrap(text.clone(), font, color);
+            let plate = egui::Rect::from_center_size(at, galley.size() + egui::vec2(10.0, 4.0));
+            painter.rect_filled(plate, 6.0, Color32::from_black_alpha((170.0 * fade) as u8));
+            painter.galley(
+                plate.min + egui::vec2(5.0, 2.0),
+                galley,
+                color.gamma_multiply(fade),
+            );
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
+    /// The arrows of combat and targets over the board and hand but under dialogs and
+    /// tooltips, the links from abilities on the stack to their sources, and the aiming arrow
+    /// while you choose a target. Returns the youngest arrow's age and whether you aim.
+    fn draw_arrows(
+        &mut self,
+        ui: &egui::Ui,
+        frame: &TableFrame,
+        positions: &Positions,
+    ) -> (f64, bool) {
+        let (view, now) = (frame.view, frame.now);
+        let arrows = board::arrows(view, positions);
         let painter = ui.painter();
         // Each ability on the stack is linked to the permanent it comes from, under the arrows.
         for ability in view.stack.iter().filter(|card| card.ability) {
@@ -720,7 +908,7 @@ impl MatchPanel {
         // MTG Arena's aiming arrow: while you choose a target on the table, an arrow runs from
         // the spell or ability being put on the stack, the newest object there, to the pointer,
         // and onto a legal target under it.
-        if enabled
+        if frame.enabled
             && let Some(prompt) = &self.prompt
             && !prompt.opens_window()
             && let GamePrompt::Target { targets, .. } = &prompt.kind
@@ -752,116 +940,134 @@ impl MatchPanel {
                 aiming = flow > 0.0;
             }
         }
-        // Another player's spell, large over the left of the table for a moment.
-        let mut reveal_right = None;
-        if let Some((id, name, alternative, since)) = &self.reveal {
-            let age = since.elapsed().as_secs_f32();
-            if age > REVEAL_SECONDS {
-                self.reveal = None;
-            } else {
-                let card = id
-                    .and_then(|id| find_card(view, self.prompt.as_ref(), &self.hands, id))
-                    .cloned()
-                    .or_else(|| {
-                        store
-                            .preferred_printing(alternative.as_deref().unwrap_or(name))
-                            .ok()
-                            .flatten()
-                            .map(|(printing, faces)| catalogue_card(&printing, &faces))
-                    });
-                if let Some(card) = card {
-                    // In over a fifth of a second, out over the last half second.
-                    let opacity = if crate::effects::fades() {
-                        (age / 0.2).min(1.0) * ((REVEAL_SECONDS - age) / 0.5).min(1.0)
-                    } else {
-                        1.0
-                    };
-                    let width = (seats_area.height() * 0.5).clamp(150.0, 260.0);
-                    let size = egui::vec2(width, width * board::CARD_ASPECT);
-                    let at = egui::pos2(
-                        seats_area.left() + seats_area.width() * 0.18,
-                        seats_area.center().y - size.y / 2.0,
-                    );
-                    reveal_right = Some(at.x + size.x + 6.0);
-                    egui::Area::new(egui::Id::new(("cast-reveal", self.start.game)))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(at)
-                        .interactable(false)
-                        .show(ui.ctx(), |ui| {
-                            ui.set_opacity(opacity);
-                            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                            ui.painter().rect_filled(
-                                rect.expand(6.0),
-                                width * 0.06,
-                                Color32::from_black_alpha(150),
-                            );
-                            board::printing_picture(
-                                ui,
-                                rect,
-                                &card.name,
-                                (&card.set, &card.number, card.token),
-                                images,
-                            );
-                        });
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(33));
-                }
-            }
+        (youngest_arrow, aiming)
+    }
+
+    /// Another player's spell, large over the left of the table for a moment; returns the right
+    /// edge of the card while it shows.
+    fn draw_reveal(
+        &mut self,
+        ui: &egui::Ui,
+        view: &GameView,
+        seats_area: egui::Rect,
+        store: &Store,
+        images: &mut CardImages,
+    ) -> Option<f32> {
+        let (id, name, alternative, since) = self.reveal.as_ref()?;
+        let age = since.elapsed().as_secs_f32();
+        if age > REVEAL_SECONDS {
+            self.reveal = None;
+            return None;
         }
-        // Cards you just drew, large at the right of the table, then into the hand.
-        if let Some((cards, since)) = &self.drawn {
-            let age = since.elapsed().as_secs_f32();
-            let length = crate::effects::seconds_f32(DRAWN_SECONDS);
-            if age > length || self.rewind.is_some() || !crate::effects::fades() {
-                self.drawn = None;
-            } else {
-                let opacity = (age / 0.2).min(1.0) * ((length - age) / 0.4).min(1.0);
-                let width = (seats_area.height() * 0.42).clamp(130.0, 220.0);
-                let size = egui::vec2(width, width * board::CARD_ASPECT);
-                let shown = cards.len().min(3);
-                let row = size.x * shown as f32 + 12.0 * (shown as f32 - 1.0);
-                let at = egui::pos2(
-                    seats_area.right() - seats_area.width() * 0.04 - row,
-                    seats_area.center().y - size.y / 2.0,
+        let card = id
+            .and_then(|id| find_card(view, self.prompt.as_ref(), &self.hands, id))
+            .cloned()
+            .or_else(|| {
+                store
+                    .preferred_printing(alternative.as_deref().unwrap_or(name))
+                    .ok()
+                    .flatten()
+                    .map(|(printing, faces)| catalogue_card(&printing, &faces))
+            })?;
+        // In over a fifth of a second, out over the last half second.
+        let opacity = if crate::effects::fades() {
+            (age / 0.2).min(1.0) * ((REVEAL_SECONDS - age) / 0.5).min(1.0)
+        } else {
+            1.0
+        };
+        let width = (seats_area.height() * 0.5).clamp(150.0, 260.0);
+        let size = egui::vec2(width, width * board::CARD_ASPECT);
+        let at = egui::pos2(
+            seats_area.left() + seats_area.width() * 0.18,
+            seats_area.center().y - size.y / 2.0,
+        );
+        egui::Area::new(egui::Id::new(("cast-reveal", self.start.game)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                ui.set_opacity(opacity);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter().rect_filled(
+                    rect.expand(6.0),
+                    width * 0.06,
+                    Color32::from_black_alpha(150),
                 );
-                egui::Area::new(egui::Id::new(("drawn-cards", self.start.game)))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(at)
-                    .interactable(false)
-                    .show(ui.ctx(), |ui| {
-                        ui.set_opacity(opacity);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            for card in cards.iter().take(shown) {
-                                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                                ui.painter().rect_filled(
-                                    rect.expand(6.0),
-                                    width * 0.06,
-                                    Color32::from_black_alpha(150),
-                                );
-                                board::printing_picture(
-                                    ui,
-                                    rect,
-                                    &card.name,
-                                    (&card.set, &card.number, card.token),
-                                    images,
-                                );
-                            }
-                        });
-                    });
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(33));
-            }
+                board::printing_picture(
+                    ui,
+                    rect,
+                    &card.name,
+                    (&card.set, &card.number, card.token),
+                    images,
+                );
+            });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+        Some(at.x + size.x + 6.0)
+    }
+
+    /// Cards you just drew, large at the right of the table, then into the hand.
+    fn draw_drawn_cards(&mut self, ui: &egui::Ui, seats_area: egui::Rect, images: &mut CardImages) {
+        let Some((cards, since)) = &self.drawn else {
+            return;
+        };
+        let age = since.elapsed().as_secs_f32();
+        let length = crate::effects::seconds_f32(DRAWN_SECONDS);
+        if age > length || self.rewind.is_some() || !crate::effects::fades() {
+            self.drawn = None;
+            return;
         }
-        // What XMage asks you to do on the table floats in its middle, as MTG Arena's "Choose
-        // attackers." does: attackers and blockers, targets you click on the table, and paying
-        // mana with your lands. The dock keeps the answers; this takes no clicks.
-        if enabled
-            && self.rewind.is_none()
-            && let Some(prompt) = &self.prompt
-            && !prompt.opens_window()
-            && !prompt.has_card_choices()
-            && matches!(
+        let opacity = (age / 0.2).min(1.0) * ((length - age) / 0.4).min(1.0);
+        let width = (seats_area.height() * 0.42).clamp(130.0, 220.0);
+        let size = egui::vec2(width, width * board::CARD_ASPECT);
+        let shown = cards.len().min(3);
+        let row = size.x * shown as f32 + 12.0 * (shown as f32 - 1.0);
+        let at = egui::pos2(
+            seats_area.right() - seats_area.width() * 0.04 - row,
+            seats_area.center().y - size.y / 2.0,
+        );
+        egui::Area::new(egui::Id::new(("drawn-cards", self.start.game)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                ui.set_opacity(opacity);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for card in cards.iter().take(shown) {
+                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            rect.expand(6.0),
+                            width * 0.06,
+                            Color32::from_black_alpha(150),
+                        );
+                        board::printing_picture(
+                            ui,
+                            rect,
+                            &card.name,
+                            (&card.set, &card.number, card.token),
+                            images,
+                        );
+                    }
+                });
+            });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+
+    /// What XMage asks you to do on the table floats in its middle, as MTG Arena's "Choose
+    /// attackers." does: attackers and blockers, targets you click on the table, and paying
+    /// mana with your lands. The dock keeps the answers; this takes no clicks.
+    fn draw_instruction(&mut self, ui: &egui::Ui, frame: &TableFrame) {
+        let (now, seats_area) = (frame.now, frame.seats_area);
+        let Some(prompt) = &self.prompt else {
+            return;
+        };
+        if !frame.enabled
+            || self.rewind.is_some()
+            || prompt.opens_window()
+            || prompt.has_card_choices()
+            || !matches!(
                 prompt.kind,
                 GamePrompt::Select {
                     combat: Some(_),
@@ -869,106 +1075,120 @@ impl MatchPanel {
                 } | GamePrompt::Target { .. }
                     | GamePrompt::Mana { .. }
             )
-            && !prompt.message().trim().is_empty()
+            || prompt.message().trim().is_empty()
         {
-            // It fades in over a quarter of a second when the question comes.
-            let since = match self.instruction_since {
-                Some((id, at)) if id == prompt.id => at,
-                _ => {
-                    self.instruction_since = Some((prompt.id, now));
-                    now
-                }
-            };
-            let opacity = if crate::effects::fades() {
-                ((now - since) / 0.25).clamp(0.0, 1.0) as f32
-            } else {
-                1.0
-            };
-            if opacity < 1.0 {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(33));
+            return;
+        }
+        // It fades in over a quarter of a second when the question comes.
+        let since = match self.instruction_since {
+            Some((id, at)) if id == prompt.id => at,
+            _ => {
+                self.instruction_since = Some((prompt.id, now));
+                now
             }
-            let message = prompt.shown_message();
-            egui::Area::new(egui::Id::new(("table-instruction", self.start.game)))
-                .order(egui::Order::Middle)
-                .interactable(false)
-                .pivot(egui::Align2::CENTER_CENTER)
-                .fixed_pos(seats_area.center())
-                .show(ui.ctx(), |ui| {
-                    ui.set_opacity(opacity * 0.92);
-                    egui::Frame::new()
-                        .fill(Color32::from_black_alpha(190))
-                        .corner_radius(18.0_f32)
-                        .inner_margin(egui::Margin::symmetric(18, 8))
-                        .show(ui, |ui| {
-                            ui.set_max_width(seats_area.width() * 0.6);
-                            mana::label(ui, &message, |text| {
-                                RichText::new(text).size(17.0).strong().color(theme::TEXT)
-                            });
+        };
+        let opacity = if crate::effects::fades() {
+            ((now - since) / 0.25).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        if opacity < 1.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        let message = prompt.shown_message();
+        egui::Area::new(egui::Id::new(("table-instruction", self.start.game)))
+            .order(egui::Order::Middle)
+            .interactable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .fixed_pos(seats_area.center())
+            .show(ui.ctx(), |ui| {
+                ui.set_opacity(opacity * 0.92);
+                egui::Frame::new()
+                    .fill(Color32::from_black_alpha(190))
+                    .corner_radius(18.0_f32)
+                    .inner_margin(egui::Margin::symmetric(18, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(seats_area.width() * 0.6);
+                        mana::label(ui, &message, |text| {
+                            RichText::new(text).size(17.0).strong().color(theme::TEXT)
                         });
-                });
+                    });
+            });
+    }
+
+    /// A new turn's banner slides in across the middle of the table and fades; it takes no
+    /// clicks. Not over a game looked back on or one that has ended.
+    fn draw_turn_banner(
+        &mut self,
+        ui: &egui::Ui,
+        seats_area: egui::Rect,
+        reveal_right: Option<f32>,
+    ) {
+        if self.ended || self.rewind.is_some() {
+            return;
         }
-        // A new turn's banner slides in across the middle of the table and fades; it takes
-        // no clicks. Not over a game looked back on or one that has ended.
-        if !self.ended
-            && self.rewind.is_none()
-            && let Some(banner) = &self.turn_banner
-        {
-            let age = banner.since.elapsed().as_secs_f32();
-            let length = crate::effects::seconds_f32(TURN_BANNER_SECONDS);
-            if age < length && crate::effects::fades() {
-                let opacity = (age / 0.15).min(1.0) * ((length - age) / 0.4).min(1.0);
-                let mut painter = ui.painter().clone();
-                painter.multiply_opacity(opacity);
-                let slide = if crate::effects::moves() {
-                    1.0 - (age / 0.3).min(1.0)
-                } else {
-                    0.0
-                };
-                // Beside another player's spell while it shows, so neither hides the other.
-                let centre = reveal_right.map_or(seats_area.center().x, |right| {
-                    (right + seats_area.right()) / 2.0
-                });
-                turn_banner(&painter, seats_area, banner, centre - slide * slide * 48.0);
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(33));
-            } else {
-                self.turn_banner = None;
-            }
-        }
-        // Choices and results over each player's seat, as MTG Arena announces them.
-        if self.rewind.is_none() {
-            self.show_announcements(ui.ctx(), &positions, reveal_right);
-        }
-        // The result's banner holds for a few seconds and fades, leaving the final board.
-        if self.ended
-            && let Some(result) = &self.result
-        {
-            let since = *self.banner_since.get_or_insert(now);
-            let opacity = if crate::effects::fades() {
-                (1.0 - (now - since - BANNER_SECONDS) as f32).clamp(0.0, 1.0)
-            } else if now - since < BANNER_SECONDS {
-                1.0
+        let Some(banner) = &self.turn_banner else {
+            return;
+        };
+        let age = banner.since.elapsed().as_secs_f32();
+        let length = crate::effects::seconds_f32(TURN_BANNER_SECONDS);
+        if age < length && crate::effects::fades() {
+            let opacity = (age / 0.15).min(1.0) * ((length - age) / 0.4).min(1.0);
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(opacity);
+            let slide = if crate::effects::moves() {
+                1.0 - (age / 0.3).min(1.0)
             } else {
                 0.0
             };
-            if opacity > 0.0 {
-                let mut painter = ui.painter().clone();
-                painter.multiply_opacity(opacity);
-                result_banner(&painter, seats_area, result);
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(33));
-            }
+            // Beside another player's spell while it shows, so neither hides the other.
+            let centre = reveal_right.map_or(seats_area.center().x, |right| {
+                (right + seats_area.right()) / 2.0
+            });
+            turn_banner(&painter, seats_area, banner, centre - slide * slide * 48.0);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        } else {
+            self.turn_banner = None;
         }
-        // Keep drawing while anything moves; a still board doesn't repaint.
+    }
+
+    /// The result's banner holds for a few seconds and fades, leaving the final board.
+    fn draw_result_banner(&mut self, ui: &egui::Ui, now: f64, seats_area: egui::Rect) {
+        if !self.ended {
+            return;
+        }
+        let Some(result) = &self.result else {
+            return;
+        };
+        let since = *self.banner_since.get_or_insert(now);
+        let opacity = if crate::effects::fades() {
+            (1.0 - (now - since - BANNER_SECONDS) as f32).clamp(0.0, 1.0)
+        } else if now - since < BANNER_SECONDS {
+            1.0
+        } else {
+            0.0
+        };
+        if opacity > 0.0 {
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(opacity);
+            result_banner(&painter, seats_area, result);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+
+    /// Keeps drawing while anything moves; a still board doesn't repaint.
+    fn keep_drawing(&self, ui: &egui::Ui, frame: &TableFrame, youngest_arrow: f64, aiming: bool) {
         let flashing = self
             .life
             .values()
-            .any(|mark| now - mark.at < crate::effects::seconds(LIFE_FLASH_SECONDS));
+            .any(|mark| frame.now - mark.at < crate::effects::seconds(LIFE_FLASH_SECONDS));
         // A question's glow breathes and new arrows flow for a few seconds, then hold still,
         // so a game waiting for you doesn't redraw: under software rendering (as in WSLg) each
         // frame costs tens of milliseconds of CPU.
-        let breathing = enabled
+        let breathing = frame.enabled
             && self
                 .prompt
                 .as_ref()
@@ -985,6 +1205,17 @@ impl MatchPanel {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
+    }
+
+    /// F1 for the list of keys, and the game's keys: the stock function keys and MTG Arena's,
+    /// unless you're typing or a menu or a window of choices has the keyboard.
+    fn keys(
+        &mut self,
+        ui: &egui::Ui,
+        frame: &TableFrame,
+        action: &mut Option<MatchAction>,
+        answer: &mut Option<Answer>,
+    ) {
         // F1 lists the keys, as a help key does, whenever you aren't typing.
         if !self.typing
             && !ui.ctx().wants_keyboard_input()
@@ -992,15 +1223,13 @@ impl MatchPanel {
         {
             self.shortcuts_open = !self.shortcuts_open;
         }
-        // Keys: the stock function keys and MTG Arena's, unless you're typing or a menu or a
-        // window of choices has the keyboard.
         let (command, chord) = ui.input(|input| {
             (
                 self.keymap.pressed(input),
                 self.keymap.chord_released(&mut self.chord, input),
             )
         });
-        let free = enabled
+        let free = frame.enabled
             && action.is_none()
             && !self.typing
             && !ui.ctx().wants_keyboard_input()
@@ -1008,13 +1237,13 @@ impl MatchPanel {
             && !self.prompt.as_ref().is_some_and(Prompt::opens_window);
         match command.or(chord).filter(|_| free) {
             Some(Command::Confirm) => {
-                answer = self.prompt.as_ref().and_then(Prompt::confirm_key);
+                *answer = self.prompt.as_ref().and_then(Prompt::confirm_key);
                 // On a payment, Space is Auto-pay when the lands can pay it all.
                 if answer.is_none()
-                    && let (Some(prompt), Some(player_id)) = (&self.prompt, player)
+                    && let (Some(prompt), Some(player_id)) = (&self.prompt, frame.player)
                     && let Some(land) = prompt.auto_pay(player_id)
                 {
-                    answer = Some(Answer::Choose(land));
+                    *answer = Some(Answer::Choose(land));
                     self.auto_paying = true;
                     self.auto_paid = Some(prompt.id);
                     self.auto_paid_message = Some(prompt.message().to_owned());
@@ -1023,7 +1252,7 @@ impl MatchPanel {
             Some(Command::CancelSkip) => {
                 *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
             }
-            Some(Command::Undo) if self.can_undo(view, local) => {
+            Some(Command::Undo) if self.can_undo(frame.view, frame.local) => {
                 *action = Some(MatchAction::Player(PlayerAction::Undo));
             }
             Some(Command::FullControl) => {
@@ -1036,8 +1265,17 @@ impl MatchPanel {
             }
             None => {}
         }
-        // Auto-pay carries on: each new payment prompt gets the plan's next land, once, and
-        // any other prompt ends it. With tapping for you on, every payment starts it.
+    }
+
+    /// Auto-pay carries on: each new payment prompt gets the plan's next land, once, and any
+    /// other prompt ends it. With tapping for you on, every payment starts it.
+    fn auto_pay_step(
+        &mut self,
+        frame: &TableFrame,
+        action: &Option<MatchAction>,
+        answer: &mut Option<Answer>,
+    ) {
+        let player = frame.player;
         // A prompt besides a payment ends the payment, so the next cost may start afresh.
         if let Some(prompt) = &self.prompt
             && !matches!(prompt.kind, GamePrompt::Mana { .. })
@@ -1055,7 +1293,7 @@ impl MatchPanel {
         {
             self.auto_paying = true;
         }
-        if self.auto_paying && answer.is_none() && action.is_none() && enabled {
+        if self.auto_paying && answer.is_none() && action.is_none() && frame.enabled {
             match (&self.prompt, player) {
                 (Some(prompt), Some(player_id))
                     if matches!(prompt.kind, GamePrompt::Mana { .. }) =>
@@ -1068,7 +1306,7 @@ impl MatchPanel {
                     } else if self.auto_paid != Some(prompt.id) {
                         match prompt.auto_pay(player_id) {
                             Some(land) => {
-                                answer = Some(Answer::Choose(land));
+                                *answer = Some(Answer::Choose(land));
                                 self.auto_paid = Some(prompt.id);
                                 self.auto_paid_message = Some(prompt.message().to_owned());
                             }
@@ -1080,7 +1318,17 @@ impl MatchPanel {
                 (None, _) => {}
             }
         }
-        self.show_recap(ui.ctx(), seats_area);
+    }
+
+    /// Sends this frame's answer to the prompt, when no other action goes and the prompt takes
+    /// it.
+    fn send_answer(
+        &mut self,
+        ui: &egui::Ui,
+        player: Option<Uuid>,
+        answer: Option<Answer>,
+        action: &mut Option<MatchAction>,
+    ) {
         if action.is_none()
             && let (Some(answer), Some(prompt), Some(player_id)) = (answer, &self.prompt, player)
             && prompt.kind.accepts(&answer, &prompt.view, player_id)
