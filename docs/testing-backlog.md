@@ -9,7 +9,7 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-- Typing a number in a number question and pressing Enter answers it (below, under Games).
+Nothing is left on this list: everything below was seen.
 
 Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
 seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
@@ -81,8 +81,10 @@ README and release notes say so.
       rejoined after a restart, and Shift on Huntmaster of the Fells left "Pay {2}{R}{G}" waiting; Stomping
       Ground tapped by hand for green left "Pay {2}{R}" until Auto-pay. Fixed on the way: a Shift (or Ctrl)
       let go within the same frame as the click was missed, so the cost was paid for you.
-- [ ] Typing a number in a number question's field and pressing Enter answers it once the total fits. Seen
+- [x] Typing a number in a number question's field and pressing Enter answers it once the total fits. Seen
       on Windows, 2026-12-05, before the fix: the first Enter only left the field and a second one answered.
+      Seen fixed on archvillain the same day: Banefire's "Announce the value for X", 0 typed in the field and
+      one Enter went straight on to "Select any target".
 - [x] The match chat keeps the keyboard while the game goes on. Seen on archvillain, 2026-12-04, against the
       computer: "hello there" typed a letter a second through the computer's turn (smart stops answering for
       me) arrived whole, Enter sent it, and "ok" typed straight after went into the box.
