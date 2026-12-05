@@ -497,3 +497,86 @@ fn the_auto_pass_row_sits_right_and_never_covers_the_title_or_leaves_the_window(
         "inside the window: {row:?}"
     );
 }
+
+/// Lays the game's status line in a window `wide` points wide, Auto-pass a menu: where each
+/// word on it shows.
+fn status_line_words(wide: f32) -> std::collections::HashMap<String, egui::Rect> {
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    panel.auto_pass_buttons = false;
+    let view = GameView {
+        turn: 1,
+        step: "PRECOMBAT_MAIN".into(),
+        active_player: "Alpha".into(),
+        priority_player: "Alpha".into(),
+        ..GameView::default()
+    };
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(wide, 700.0),
+        )),
+        ..Default::default()
+    };
+    let output = egui::Context::default().run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let mut action = None;
+            panel.top_line(ui, &view, false, true, None, &mut action);
+        });
+    });
+    let mut words = std::collections::HashMap::new();
+    for clipped in output.shapes {
+        if let egui::Shape::Text(text) = clipped.shape {
+            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+            words.insert(text.galley.text().to_owned(), rect);
+        }
+    }
+    words
+}
+
+#[test]
+fn the_game_actions_keep_their_order_at_the_right_whatever_the_window() {
+    const ORDER: [&str; 5] = [
+        "Auto-pass",
+        "Cancel auto-pass",
+        "Hold priority",
+        "Full control",
+        "Game actions",
+    ];
+    // A game has 1120 points at the least: the status line takes about 870 of them.
+    for (wide, own_line) in [(1600.0, false), (1120.0, true)] {
+        let words = status_line_words(wide);
+        let turn = words["Turn 1"];
+        let rects: Vec<egui::Rect> = ORDER.iter().map(|word| words[*word]).collect();
+        for rect in &rects {
+            assert!(
+                rect.left() >= 8.0 && rect.right() <= wide - 8.0,
+                "{wide}: {rect:?} leaves the window"
+            );
+            assert_eq!(rect.top() > turn.bottom(), own_line, "{wide}: {rect:?}");
+        }
+        // The last button ends at the right edge, past its button's margin.
+        assert!(
+            rects[4].right() > wide - 8.0 - 12.0,
+            "{wide}: right-aligned: {:?}",
+            rects[4]
+        );
+        // One line, left to right in the same order.
+        for pair in rects.windows(2) {
+            let (before, after) = (pair[0], pair[1]);
+            assert!(
+                (before.top() - after.top()).abs() < 1.0 && before.right() < after.left(),
+                "{wide}: {before:?} before {after:?}"
+            );
+        }
+    }
+}

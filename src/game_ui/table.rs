@@ -253,7 +253,7 @@ impl MatchPanel {
 
     /// One fixed line: whose turn it is, the steps, and your priority actions on the right, or
     /// the rewind controls while looking back.
-    fn top_line(
+    pub(super) fn top_line(
         &mut self,
         ui: &mut egui::Ui,
         view: &GameView,
@@ -292,19 +292,16 @@ impl MatchPanel {
                 {
                     theme::pill(ui, status, theme::MUTED);
                 }
-                // Your actions sit at the right end when there's room for them, measured last
-                // frame; a narrow window gives them a row of their own instead of overlapping.
+                // Your actions sit at the right end when there's room for them, their width
+                // taken from their labels; a narrow window gives them a row of their own
+                // instead of overlapping.
                 if player.is_some()
                     && self.rewind.is_none()
-                    && ui.available_width() >= self.action_width + 12.0
+                    && ui.available_width() >= self.action_bar_width(ui) + 12.0
                 {
-                    let bar =
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let start = ui.cursor().right();
-                            self.action_bar(ui, menus, view, local, action);
-                            start - ui.min_rect().left()
-                        });
-                    self.action_width = bar.inner.min(ACTION_BAR_LIMIT);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.action_bar(ui, menus, view, local, action);
+                    });
                     true
                 } else {
                     false
@@ -315,11 +312,13 @@ impl MatchPanel {
         if self.rewind.is_some() {
             self.rewind_controls(ui);
         } else if player.is_some() && !placed {
-            ui.horizontal(|ui| {
-                let start = ui.cursor().left();
-                self.action_bar(ui, menus, view, local, action);
-                self.action_width = (ui.min_rect().right() - start).min(ACTION_BAR_LIMIT);
-            });
+            // At the right of a line of their own, in the same order as on the status line. A
+            // game keeps its room (see `theme::GAME_ROOM`), so one line holds them.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| self.action_bar(ui, menus, view, local, action),
+            );
         }
     }
 
@@ -1652,7 +1651,27 @@ impl MatchPanel {
         }
     }
 
-    /// Your priority actions, laid out right to left at the end of the status line.
+    /// How wide the priority actions are on one line, from their labels as they show now.
+    pub(super) fn action_bar_width(&self, ui: &egui::Ui) -> f32 {
+        let hold = if self.holding {
+            PlayerAction::ReleasePriority
+        } else {
+            PlayerAction::HoldPriority
+        };
+        let mut labels = vec![
+            "Game actions",
+            "Full control",
+            hold.label(),
+            PlayerAction::CancelSkip.label(),
+        ];
+        if !self.auto_pass_buttons {
+            labels.push("Auto-pass");
+        }
+        buttons_width(ui, labels)
+    }
+
+    /// Your priority actions, laid out right to left: at the end of the status line, or at
+    /// the right of a line of their own.
     pub(super) fn action_bar(
         &mut self,
         ui: &mut egui::Ui,

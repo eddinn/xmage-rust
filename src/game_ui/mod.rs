@@ -26,9 +26,6 @@ const DEFAULT_CARD_WIDTH: f32 = 140.0;
 /// The right column's width and the gap between the table, its seats and the column.
 const COLUMN_WIDTH: f32 = 300.0;
 const LAYOUT_GAP: f32 = 10.0;
-/// The widest the priority actions are taken to be, and their width before it's measured.
-const ACTION_BAR_LIMIT: f32 = 640.0;
-const ACTION_BAR_WIDTH: f32 = 460.0;
 /// Each seat's sidebar with the player's name, life and counts.
 const SIDEBAR_WIDTH: f32 = 168.0;
 /// Stack cards shrink to fit the column down to this width; past it the column scrolls.
@@ -130,9 +127,6 @@ pub struct MatchPanel {
     card_list: Option<CardList>,
     /// The card open in the inspector, kept up to date while it stays in view.
     inspected: Option<GameCard>,
-    /// How wide the priority actions were last drawn, to decide where they fit.
-    action_width: f32,
-    /// The auto-pass buttons' width last frame, to know whether they fit beside the title.
     /// Where the ability menu opens for the ability prompt with this ID: at the pointer when
     /// the prompt came, which is on the card that was clicked.
     ability_anchor: Option<(i64, egui::Pos2)>,
@@ -484,7 +478,6 @@ impl MatchPanel {
             result_open: false,
             card_list: None,
             inspected: None,
-            action_width: ACTION_BAR_WIDTH,
             ability_anchor: None,
             motion: Motion::default(),
             life: HashMap::new(),

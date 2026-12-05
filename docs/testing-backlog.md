@@ -44,6 +44,18 @@ Found while testing the Auto-pass row, fixed after 0.2.0-rc.2 and seen on archvi
       the hand's rules text readable where it was a blur, 44 % sharper by measure, the battlefield 24 %, the
       inspector and the hover picture as sharp as before.
 
+Seen on Windows (Fury) on 2026-12-05 against the computer on the lab server, maximized and in the Standard window:
+the opening hand, the hand, the hover picture, a land on the battlefield and the inspector with both faces of
+Shatterskull Smashing all sharp; the game in the Standard window at 100 % with its seats whole; the Auto-pass buttons
+row at the right of the title line maximized and on a line of its own in the Standard window. Found there and fixed:
+
+- [x] In a window too narrow for them beside the steps, the game's buttons (Auto-pass, Cancel auto-pass, Hold
+      priority, Full control, Game actions) took a line of their own at the left in reverse order, Game actions
+      first; since 0.2.0-rc.1, and their width was measured a frame late. Now their width is counted from their
+      labels, and on a line of their own they sit at the right in the same order as beside the steps. Seen on
+      Windows on 2026-12-05 in the Standard window and maximized, with the Auto-pass menu and with the Auto-pass
+      buttons (four buttons, under the skips' row).
+
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
 
