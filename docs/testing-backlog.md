@@ -9,7 +9,7 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-Nothing is left on this list: everything below was seen, and 0.2.0-rc.1 is the release candidate (2026-12-05).
+Everything planned for 0.2.0-rc.1 was seen, and it is the release candidate (2026-12-05); only the Auto-pass buttons below, added after it, are still open.
 
 Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
 seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
@@ -18,6 +18,13 @@ Limited sideboard, game 2 rejoined after a client restart, the match result and 
 Constructed Elimination tournament (the game result over the lobby Sideboard screen, Back to lobby once the event
 is Finished); and a Sealed Swiss tournament (the game result over the Limited sideboard). Fixed on the way: the
 result hidden behind the sideboard, Withdraw offered on a finished event, and the sideboard after a restart.
+
+Added after 0.2.0-rc.1 at the owner's request: **Auto-pass choices** under Preferences → Keys, the skips as
+buttons over the game's buttons. Seen on archvillain on 2026-12-05: the setting, the framed buttons right-aligned
+above Cancel auto-pass, the Auto-pass menu gone, and Next turn passing the turn. Not seen yet:
+
+- [ ] the running skip lit while it runs (the skips against the computer ended at once);
+- [ ] the row on a line of its own in a narrow window.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.

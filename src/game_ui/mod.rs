@@ -132,6 +132,8 @@ pub struct MatchPanel {
     inspected: Option<GameCard>,
     /// How wide the priority actions were last drawn, to decide where they fit.
     action_width: f32,
+    /// The auto-pass buttons' width last frame, to know whether they fit beside the title.
+    skip_row_width: f32,
     /// Where the ability menu opens for the ability prompt with this ID: at the pointer when
     /// the prompt came, which is on the card that was clicked.
     ability_anchor: Option<(i64, egui::Pos2)>,
@@ -259,6 +261,8 @@ pub struct MatchPanel {
     smart_passed: Option<i64>,
     /// Whether your turn starts with a recap of the others' turns (a setting).
     turn_recap: bool,
+    /// Whether the auto-passes show as buttons over the game's buttons (a setting).
+    auto_pass_buttons: bool,
     /// Printed power and toughness from the catalogue by set, number and name, for the
     /// permanents XMage sends no printed card for, and the view they were last filled in.
     printed_stats: HashMap<(String, String, String), Option<String>>,
@@ -328,6 +332,8 @@ pub struct MatchSession<'a> {
     pub smart_stops: bool,
     /// Start your turn with a recap of the other players' turns.
     pub turn_recap: bool,
+    /// The auto-passes as buttons over the game's buttons instead of in the Auto-pass menu.
+    pub auto_pass_buttons: bool,
     /// The players on your ignore list for this server.
     pub ignored: Vec<String>,
 }
@@ -444,6 +450,7 @@ impl MatchPanel {
             card_list: None,
             inspected: None,
             action_width: ACTION_BAR_WIDTH,
+            skip_row_width: 0.0,
             ability_anchor: None,
             motion: Motion::default(),
             life: HashMap::new(),
@@ -507,6 +514,7 @@ impl MatchPanel {
             smart_stops: false,
             smart_passed: None,
             turn_recap: true,
+            auto_pass_buttons: false,
             printed_stats: HashMap::new(),
             stats_view: None,
             format: String::new(),
@@ -1070,8 +1078,10 @@ impl MatchPanel {
             auto_tap,
             smart_stops,
             turn_recap,
+            auto_pass_buttons,
             ignored,
         } = session;
+        self.auto_pass_buttons = auto_pass_buttons;
         self.ignored = ignored;
         self.auto_tap = auto_tap;
         self.smart_stops = smart_stops;
@@ -1158,6 +1168,37 @@ impl MatchPanel {
             }
             if busy {
                 ui.spinner();
+            }
+            // The auto-passes on buttons of their own, over the game's buttons at the right,
+            // when the setting asks for them instead of the Auto-pass menu.
+            if self.auto_pass_buttons
+                && let Some(player) = self.start.player
+                && !self.ended
+                && !self.replay
+                && self.rewind.is_none()
+            {
+                let active = self.view.as_ref().and_then(|view| {
+                    view.players
+                        .iter()
+                        .find(|entry| entry.id == player)
+                        .and_then(|entry| entry.skip)
+                });
+                // At the right end when there's room, measured last frame; a narrow window
+                // gives them a row of their own instead of overlapping the title.
+                if ui.available_width() >= self.skip_row_width + 12.0 {
+                    let row =
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let start = ui.cursor().right();
+                            self.skip_buttons(ui, active, true, &mut action);
+                            start - ui.min_rect().left()
+                        });
+                    self.skip_row_width = row.inner;
+                } else {
+                    ui.end_row();
+                    let start = ui.cursor().left();
+                    self.skip_buttons(ui, active, false, &mut action);
+                    self.skip_row_width = ui.min_rect().right() - start;
+                }
             }
         });
         if let Some(index) = self.rewind

@@ -1701,17 +1701,20 @@ impl MatchPanel {
             {
                 *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
             }
-            let skip = local.and_then(|entry| entry.skip);
-            let label = match skip {
-                Some(_) => RichText::new("Auto-pass").color(theme::INFO).strong(),
-                None => RichText::new("Auto-pass"),
-            };
-            let menu = ui.menu_button(label, |ui| {
-                self.skip_menu(ui, local, action);
-            });
-            if let Some(skip) = skip {
-                menu.response
-                    .on_hover_text(format!("Auto-passing: {}", skip.label()));
+            // With the auto-passes on buttons of their own over this row, no menu for them.
+            if !self.auto_pass_buttons {
+                let skip = local.and_then(|entry| entry.skip);
+                let label = match skip {
+                    Some(_) => RichText::new("Auto-pass").color(theme::INFO).strong(),
+                    None => RichText::new("Auto-pass"),
+                };
+                let menu = ui.menu_button(label, |ui| {
+                    self.skip_menu(ui, local, action);
+                });
+                if let Some(skip) = skip {
+                    menu.response
+                        .on_hover_text(format!("Auto-passing: {}", skip.label()));
+                }
             }
         });
     }
@@ -1744,6 +1747,36 @@ impl MatchPanel {
             if ui.add(button).on_hover_text(command.label()).clicked() {
                 *action = Some(MatchAction::Player(skip));
                 ui.close();
+            }
+        }
+    }
+
+    /// The auto-passes as buttons of their own, the active one marked, in the stock client's
+    /// order from left to right: laid right to left, they're added from the last.
+    pub(super) fn skip_buttons(
+        &self,
+        ui: &mut egui::Ui,
+        active: Option<PlayerAction>,
+        right_to_left: bool,
+        action: &mut Option<MatchAction>,
+    ) {
+        let mut skips = SKIPS.to_vec();
+        if right_to_left {
+            skips.reverse();
+        }
+        for (skip, command) in skips {
+            let hint = self.keymap.hint(command);
+            let tip = if hint.is_empty() {
+                format!("Auto-pass: {}", command.label())
+            } else {
+                format!("Auto-pass: {} ({hint})", command.label())
+            };
+            if ui
+                .add(egui::Button::new(skip.label()).selected(active == Some(skip)))
+                .on_hover_text(tip)
+                .clicked()
+            {
+                *action = Some(MatchAction::Player(skip));
             }
         }
     }

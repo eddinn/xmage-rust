@@ -117,6 +117,9 @@ pub struct Lobby {
     /// The recap of the other players' turns when yours starts (setting "turn-recap", on
     /// unless turned off).
     turn_recap: bool,
+    /// The auto-passes as buttons over a game's buttons instead of in its Auto-pass menu
+    /// (setting "auto-pass-buttons", off unless turned on).
+    auto_pass_buttons: bool,
     /// The deck Play vs computer uses, by id (setting "play-deck"); none for the deck open in
     /// Decks.
     play_deck: Option<String>,
@@ -784,6 +787,7 @@ const AUTO_TAP: &str = "auto-tap";
 /// The setting key of passing by yourself when nothing can be played.
 const SMART_STOPS: &str = "smart-stops";
 const TURN_RECAP: &str = "turn-recap";
+const AUTO_PASS_BUTTONS: &str = "auto-pass-buttons";
 /// The setting key of the chat filter's level.
 const PROFANITY: &str = "profanity-filter";
 /// The setting key of the deck Play vs computer uses.
@@ -872,6 +876,7 @@ impl Lobby {
             auto_tap: store.setting(AUTO_TAP)?.unwrap_or(false),
             smart_stops: store.setting(SMART_STOPS)?.unwrap_or(false),
             turn_recap: store.setting(TURN_RECAP)?.unwrap_or(true),
+            auto_pass_buttons: store.setting(AUTO_PASS_BUTTONS)?.unwrap_or(false),
             profanity: {
                 let level = store.setting(PROFANITY)?.unwrap_or_default();
                 crate::profanity::configure(level);
@@ -974,6 +979,16 @@ impl Lobby {
     pub fn set_turn_recap(&mut self, store: &Store, on: bool) -> Result<()> {
         store.save_setting(TURN_RECAP, &on)?;
         self.turn_recap = on;
+        Ok(())
+    }
+
+    pub fn auto_pass_buttons(&self) -> bool {
+        self.auto_pass_buttons
+    }
+
+    pub fn set_auto_pass_buttons(&mut self, store: &Store, on: bool) -> Result<()> {
+        store.save_setting(AUTO_PASS_BUTTONS, &on)?;
+        self.auto_pass_buttons = on;
         Ok(())
     }
 
@@ -2011,6 +2026,7 @@ impl Lobby {
                     auto_tap: self.auto_tap,
                     smart_stops: self.smart_stops,
                     turn_recap: self.turn_recap,
+                    auto_pass_buttons: self.auto_pass_buttons,
                     ignored,
                 },
                 store,

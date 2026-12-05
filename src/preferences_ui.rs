@@ -26,6 +26,7 @@ pub enum Change {
     AutoTap(bool),
     SmartStops(bool),
     TurnRecap(bool),
+    AutoPassButtons(bool),
     /// The chat filter's level.
     Profanity(crate::profanity::Level),
     PictureSource(PictureSource),
@@ -65,6 +66,8 @@ pub struct Current<'a> {
     pub auto_tap: bool,
     pub smart_stops: bool,
     pub turn_recap: bool,
+    /// Whether the auto-passes show as buttons over the game's buttons, not in a menu.
+    pub auto_pass_buttons: bool,
     pub profanity: crate::profanity::Level,
     pub picture_source: &'a PictureSource,
     pub picture_language: &'a str,
@@ -270,7 +273,7 @@ impl PreferencesScreen {
                     (game != current.game).then_some(Change::Game(game))
                 }
             }
-            Tab::Keys => self.keys(ui, current.keymap),
+            Tab::Keys => self.keys(ui, current.keymap, current.auto_pass_buttons),
             Tab::Sounds => self.sounds(ui, current.sounds),
             Tab::Folders => {
                 let changed = card_sources(
@@ -292,7 +295,12 @@ impl PreferencesScreen {
         }
     }
 
-    fn keys(&mut self, ui: &mut egui::Ui, keymap: &Keymap) -> Option<Change> {
+    fn keys(
+        &mut self,
+        ui: &mut egui::Ui,
+        keymap: &Keymap,
+        auto_pass_buttons: bool,
+    ) -> Option<Change> {
         ui.label(
             "Keys for games. The defaults are the stock client's function keys and MTG Arena's \
              keys beside them. A key works while no text field or menu has the keyboard.",
@@ -301,7 +309,28 @@ impl PreferencesScreen {
             ui.colored_label(theme::palette().warning, notice);
         }
         ui.add_space(4.0);
-        let mut change = None;
+        // The auto-passes in the game's Auto-pass menu, or each on a button of its own over the
+        // game's buttons.
+        let mut shown = auto_pass_buttons;
+        ui.horizontal(|ui| {
+            ui.label("Auto-pass choices");
+            egui::ComboBox::from_id_salt("auto-pass-shown")
+                .selected_text(auto_pass_label(shown))
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    for buttons in [false, true] {
+                        ui.selectable_value(&mut shown, buttons, auto_pass_label(buttons));
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Next turn, End step, Your next turn and the other auto-passes: in \
+                     the Auto-pass menu at the top right of a game, or each on a button \
+                     of its own over the game's buttons, one click away.",
+                );
+        });
+        ui.add_space(4.0);
+        let mut change = (shown != auto_pass_buttons).then_some(Change::AutoPassButtons(shown));
         if let Some(capture) = &mut self.capture {
             ui.colored_label(
                 theme::palette().accent,
@@ -1017,6 +1046,15 @@ fn flag_choice(ui: &mut egui::Ui, flag: &mut crate::flags::Flag) {
                 .color(theme::palette().muted),
         );
     });
+}
+
+/// How the auto-passes show in a game, as the Auto-pass choices setting names it.
+fn auto_pass_label(buttons: bool) -> &'static str {
+    if buttons {
+        "As buttons over the game's buttons"
+    } else {
+        "In the Auto-pass menu"
+    }
 }
 
 #[cfg(test)]

@@ -518,6 +518,7 @@ impl Viewer {
             Change::AutoTap(on) => self.lobby.set_auto_tap(&self.store, on),
             Change::SmartStops(on) => self.lobby.set_smart_stops(&self.store, on),
             Change::TurnRecap(on) => self.lobby.set_turn_recap(&self.store, on),
+            Change::AutoPassButtons(on) => self.lobby.set_auto_pass_buttons(&self.store, on),
             Change::Profanity(level) => self.lobby.set_profanity(&self.store, level),
             Change::PictureSource(source) => {
                 self.images.set_source(source.clone());
@@ -2094,6 +2095,7 @@ impl eframe::App for Viewer {
                                     auto_tap: self.lobby.auto_tap(),
                                     smart_stops: self.lobby.smart_stops(),
                                     turn_recap: self.lobby.turn_recap(),
+                                    auto_pass_buttons: self.lobby.auto_pass_buttons(),
                                     profanity: self.lobby.profanity(),
                                     picture_source: &self.picture_source,
                                     catalogue_address: &self.catalogue_address,
