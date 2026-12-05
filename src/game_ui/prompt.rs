@@ -624,7 +624,9 @@ impl Prompt {
                 if plain(&shown.label) == plain(&self.shown_message()) {
                     shown.label = "Value".to_owned();
                 }
-                amount_field(ui, &shown, &mut self.amounts[0]);
+                if amount_field(ui, &shown, &mut self.amounts[0]) {
+                    *answer = Some(Answer::Integer(self.amounts[0]));
+                }
                 main(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
                 respond(ui, "Cancel", Answer::Boolean(false), answer);
             }
@@ -643,20 +645,21 @@ impl Prompt {
                 let short = amounts
                     .iter()
                     .all(|amount| amount.label.chars().count() <= 8);
+                let mut entered = false;
                 if short {
                     // Three to a row fit the panel's narrowest width.
                     let mut fields = amounts.iter().zip(&mut self.amounts).peekable();
                     while fields.peek().is_some() {
                         ui.horizontal(|ui| {
                             for (amount, value) in fields.by_ref().take(3) {
-                                amount_field(ui, amount, value);
+                                entered |= amount_field(ui, amount, value);
                                 ui.add_space(6.0);
                             }
                         });
                     }
                 } else {
                     for (amount, value) in amounts.iter().zip(&mut self.amounts) {
-                        amount_field(ui, amount, value);
+                        entered |= amount_field(ui, amount, value);
                     }
                 }
                 // The running total, as the stock dialog counts it: so many out of the most.
@@ -670,9 +673,11 @@ impl Prompt {
                     })
                     .color(if valid { theme::ACCENT } else { theme::WARNING }),
                 );
+                // Enter in a field answers once the total fits, as Confirm does.
                 if ui
                     .add_enabled(valid, egui::Button::new("Confirm"))
                     .clicked()
+                    || (entered && valid)
                 {
                     *answer = amounts_answer(range, &self.amounts);
                 }

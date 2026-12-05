@@ -259,23 +259,28 @@ pub(super) fn respond(
 /// A number to choose, with its label: beside the box when short, as a player's name, and on a
 /// line of its own above it when long, so the label wraps in the dock and the box stays in
 /// sight (a long one pushed the box behind the hand).
-pub(super) fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) {
+///
+/// Whether Enter was pressed in the field: typing a number and pressing Enter answers the
+/// question, as Enter does once the field is left.
+pub(super) fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) -> bool {
     let field = |ui: &mut egui::Ui, value: &mut i32| {
-        crate::stepper::number(ui, value, amount.min..=amount.max, |value| {
+        let response = crate::stepper::number(ui, value, amount.min..=amount.max, |value| {
             // A drag across a few hundred points covers the range: fine steps for a small
             // one, whole numbers quickly for a large one.
             value.speed((f64::from(amount.max - amount.min) / 200.0).clamp(0.05, 1.0))
         });
+        response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
     };
     let label = crate::announce::without_object_tags(&amount.label);
     if label.chars().count() <= 24 {
         ui.horizontal(|ui| {
             mana::label(ui, &label, |text| RichText::new(text));
-            field(ui, value);
-        });
+            field(ui, value)
+        })
+        .inner
     } else {
         mana::label(ui, &label, |text| RichText::new(text));
-        field(ui, value);
+        field(ui, value)
     }
 }
 
