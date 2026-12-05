@@ -267,6 +267,9 @@ pub struct MatchPanel {
     format: String,
     /// The game in numbers, counted when the result arrives.
     stats: Option<crate::match_stats::MatchStats>,
+    /// Spells you cast, counted as each view arrives: most are cast and resolved within one
+    /// step, so the recorded steps rarely show them on the stack.
+    spells_cast: usize,
 }
 
 /// How long the recap shows and new permanents glow.
@@ -508,6 +511,7 @@ impl MatchPanel {
             stats_view: None,
             format: String::new(),
             stats: None,
+            spells_cast: 0,
         }
     }
 
@@ -673,6 +677,7 @@ impl MatchPanel {
                 for sound in view_sounds(previous, &event.view) {
                     sounds::play(sound);
                 }
+                self.spells_cast += own_casts(previous, &event.view).len();
             }
             for (target, commander, name, amount) in commander_damage(&event.view) {
                 self.commander_damage
@@ -838,7 +843,7 @@ impl MatchPanel {
                     .iter()
                     .map(|step| Arc::clone(&step.view))
                     .collect();
-                self.stats = crate::match_stats::stats(&steps, me);
+                self.stats = crate::match_stats::stats(&steps, me, self.spells_cast);
             }
         }
     }

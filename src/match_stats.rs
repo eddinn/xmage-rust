@@ -2,7 +2,8 @@
 //! turns, damage dealt and life lost, spells cast, creatures that died on each side, and your
 //! star, the creature of yours that attacked most. Counted from the views the client recorded
 //! (the last view of each step), so it reads what the views show: damage is life lost by the
-//! opponents, whatever its cause.
+//! opponents, whatever its cause. Spells are counted by the game panel as each view arrives,
+//! since most are cast and resolved within one step.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -25,17 +26,17 @@ pub struct MatchStats {
     pub star: Option<(String, usize)>,
 }
 
-/// The game in numbers, from its recorded steps in order; none for a game with fewer than two.
-pub fn stats(steps: &[Arc<GameView>], me: Uuid) -> Option<MatchStats> {
+/// The game in numbers, from its recorded steps in order and the spells you cast; none for a
+/// game with fewer than two steps.
+pub fn stats(steps: &[Arc<GameView>], me: Uuid, spells_cast: usize) -> Option<MatchStats> {
     if steps.len() < 2 {
         return None;
     }
     let mut stats = MatchStats {
         turns: steps.last().map_or(0, |view| view.turn),
+        spells_cast,
         ..MatchStats::default()
     };
-    let mut from_hand: HashSet<Uuid> = HashSet::new();
-    let mut cast: HashSet<Uuid> = HashSet::new();
     let mut attacks: HashMap<Uuid, (String, HashSet<(i64, Uuid)>)> = HashMap::new();
     for pair in steps.windows(2) {
         let (before, after) = (&pair[0], &pair[1]);
@@ -72,12 +73,6 @@ pub fn stats(steps: &[Arc<GameView>], me: Uuid) -> Option<MatchStats> {
                 }
             }
         }
-        from_hand.extend(before.hand.iter().map(|card| card.id));
-        for card in &after.stack {
-            if from_hand.contains(&card.id) {
-                cast.insert(card.id);
-            }
-        }
         let mine: HashSet<Uuid> = after
             .players
             .iter()
@@ -98,7 +93,6 @@ pub fn stats(steps: &[Arc<GameView>], me: Uuid) -> Option<MatchStats> {
             }
         }
     }
-    stats.spells_cast = cast.len();
     stats.star = attacks
         .into_values()
         .map(|(name, times)| (name, times.len()))
@@ -191,7 +185,7 @@ mod tests {
             step(3, 18, 18, vec![], vec![], vec![], vec![], true),
             step(5, 19, 16, vec![], vec![], vec![], vec![], true),
         ];
-        let stats = stats(&steps, me).expect("a game");
+        let stats = stats(&steps, me, 1).expect("a game");
         assert_eq!(
             stats,
             MatchStats {
@@ -204,6 +198,6 @@ mod tests {
                 star: Some(("Grizzly Bears".into(), 2)),
             }
         );
-        assert_eq!(super::stats(&steps[..1], me), None);
+        assert_eq!(super::stats(&steps[..1], me, 0), None);
     }
 }
