@@ -4,6 +4,17 @@ Features built and covered by unit tests but not yet seen working in a real game
 player's own system. Each is checked off when it has been seen; anything that fails becomes a
 fix. Kept since 2026-11-28.
 
+## Toward the main release
+
+Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
+are seen working, and the main release follows a few days of play with nothing to fix:
+
+- Double-faced cards, Close game in a best of three and the land choices (below, under Games).
+- A tournament or draft on 0.1.20 or later, after the refactor of the game table and the lobby.
+
+The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
+README and release notes say so.
+
 ## Files and folders
 
 - [x] Stock XMage pictures on Windows: Preferences → Folders → Stock XMage pictures pointed at
