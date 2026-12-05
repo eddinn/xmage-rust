@@ -9,7 +9,7 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-Nothing is left on this list: everything below was seen.
+Nothing is left on this list: everything below was seen, and 0.2.0-rc.1 is the release candidate (2026-12-05).
 
 Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
 seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
