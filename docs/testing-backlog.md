@@ -18,21 +18,26 @@ fix. Kept since 2026-11-28.
 
 ## Games
 
-- [ ] Close game in a best of three: the next game opens by itself.
-- [ ] All attack as the main button when declaring attackers, then Attack to confirm.
-- [ ] The "Lost" lines on changed cards.
-- [ ] Always yes / Always no answers.
-- [ ] Commander damage.
+- [ ] Close game in a best of three: once the first game has ended, the **Close game** button in the game's header
+      (not closing the client) closes that game, and the second game opens by itself. Owner, 2026-12-05: closing
+      the client during a game warns that leaving can count as a loss, and after a lost connection the client
+      reconnects and the game goes on; the Close game button itself not yet tried.
+- [x] All attack as the main button when declaring attackers, then Attack to confirm. Seen by the owner, 2026-12-05.
+- [x] The "Lost" lines on changed cards. Seen by the owner, 2026-12-05.
+- [x] Always yes / Always no answers. Seen by the owner, 2026-12-05.
+- [x] Commander damage. Seen by the owner, 2026-12-05: works, shown as for planeswalkers.
 - [ ] Double-faced cards.
-- [ ] The power/toughness triangles on a busy board.
-- [ ] The battlefield's sections, from the left with room between: creatures, then commanders, planeswalkers and
+- [x] The power/toughness triangles on a busy board. Seen by the owner, 2026-12-05.
+- [x] The battlefield's sections, from the left with room between: creatures, then commanders, planeswalkers and
       battles, then artifacts and enchantments. Seen on archvillain, 2026-12-01, maximized, in a replay with Jace,
-      Garruk, Howling Mine and Glorious Anthem; not yet with a commander in a real Commander game.
-- [ ] Several arrows at once (attackers and blockers, a spell's targets): the pulses flow smoothly for four
+      Garruk, Howling Mine and Glorious Anthem; not yet with a commander in a real Commander game. Seen by the owner,
+      2026-12-05.
+- [x] Several arrows at once (attackers and blockers, a spell's targets): the pulses flow smoothly for four
       seconds and then fade into still arrows that don't jump when the clock ticks or the pointer moves. Seen on
       archvillain, 2026-12-02, with Shock's target arrow and the aiming arrow; not yet with several combat arrows
-      or on Windows, where the stutter was reported.
-- [ ] Sounds on Windows still play at the right moments now that they play on a thread of their own.
+      or on Windows, where the stutter was reported. Seen by the owner, 2026-12-05.
+- [x] Sounds on Windows still play at the right moments now that they play on a thread of their own. Seen by the
+      owner, 2026-12-05.
 - [x] Muting one player and ignoring them from their seat's … menu. Seen on archvillain, 2026-12-03, with two
       clients (Beta and Rude) on the lab server: Mute Rude hid Rude's "hi" and showed "Muted: Rude"; Ignore Rude
       on this server and Stop ignoring Rude got the server's added and removed replies.
@@ -60,10 +65,11 @@ fix. Kept since 2026-11-28.
       computer: Shock on my own Wall of Stone read 0/6 in red, and 0/8 again in the next turn; Shock on an
       indestructible Darksteel Myr read 0/-1 in red, its text "0/-1 (0/1 with 2 damage marked)", and 0/1 again
       in the next turn; Shock on a Goblin Piker held it in place at 2/-1 in red before it flew to the graveyard.
-- [ ] A library search where no card qualifies (Boseiju's channel with only Wastes and nonbasic lands): no card
-      is marked and only Cancel answers; with qualifying cards only those are marked. Unit-tested 2026-12-04.
-- [ ] The rings of selectable cards whole along every edge of the card window and the stack panel (seen whole in
-      the hand on archvillain, 2026-12-04).
+- [x] A library search where no card qualifies (Boseiju's channel with only Wastes and nonbasic lands): no card is
+      marked and only Cancel answers; with qualifying cards only those are marked. Unit-tested 2026-12-04. Seen by the
+      owner, 2026-12-05: works, the qualifying land could be chosen.
+- [x] The rings of selectable cards whole along every edge of the card window and the stack panel (seen whole in
+      the hand on archvillain, 2026-12-04). Seen by the owner, 2026-12-05.
 
 ## Your hand
 
@@ -71,35 +77,42 @@ fix. Kept since 2026-11-28.
       and the hovered card grows and pops up out of the row. Seen on archvillain, 2026-11-29, with a replay whose
       hand was made 45 cards; not yet in a real game with a big hand, nor dragging a card while scrolled.
 
-- [ ] Sorting the hand by drag and drop: the other cards slide apart to open the dragged card's place, and it
-      glides in on the drop. Seen on archvillain, 2026-11-30, moving a Shock to the front of a 7-card hand.
+- [x] Sorting the hand by drag and drop: the other cards slide apart to open the dragged card's place, and it
+      glides in on the drop. Seen on archvillain, 2026-11-30, moving a Shock to the front of a 7-card hand. Seen by
+      the owner, 2026-12-05.
 
 ## Draft and sideboarding
 
-- [ ] Hovering a card on the sideboard screen, a draft pack, the picks and the deck-building lists shows its
+- [x] Hovering a card on the sideboard screen, a draft pack, the picks and the deck-building lists shows its
       picture beside its text, as elsewhere. Seen on archvillain, 2026-11-29: the sideboard screen between games
-      of a best of three.
+      of a best of three. Seen by the owner, 2026-12-05.
 
 ## Connecting and Preferences
 
-- [ ] The connect screen's server choice on Windows: XMage Beta, This computer (with a server started from the
-      XMage launcher), Another server. Seen on archvillain, 2026-11-29.
-- [ ] Preferences opens on Main (flag and avatar, then the look); card picture and catalogue settings under Cards
-      and folders. Seen on archvillain, 2026-11-29.
-- [ ] Every dialog closes with its X, a click beside it, or Escape, and a click beside it does nothing else (a click
+- [x] The connect screen's server choice on Windows: XMage Beta, This computer (with a server started from the
+      XMage launcher), Another server. Seen on archvillain, 2026-11-29. Seen by the owner on Windows, 2026-12-05.
+- [x] Preferences opens on Main (flag and avatar, then the look); card picture and catalogue settings under Cards
+      and folders. Seen on archvillain, 2026-11-29, and again 2026-12-05. Seen by the owner, 2026-12-05.
+- [x] Every dialog closes with its X, a click beside it, or Escape, and a click beside it does nothing else (a click
       beside the card inspector on Pass didn't pass). Seen on archvillain, 2026-11-29: Test hand, Lands, Join from
-      invite, the card inspector; the catalogue's card details, 2026-12-04. Not yet seen: the others (match form, account, generator, import, unsaved deck,
-      leave match, folders, picture download, shortcuts, phase stops, confirmations, game result, card lists).
+      invite, the card inspector; the catalogue's card details, 2026-12-04. Not yet seen: the others (match form,
+      account, generator, import, unsaved deck, leave match, folders, picture download, shortcuts, phase stops,
+      confirmations, game result, card lists). Seen by the owner, 2026-12-05.
 
-- [ ] Whisper and Ignore on another player's row in **Chat and players** (the test server had only one player,
-      2026-12-04).
-- [ ] The number arrows in the lobby's match and tournament forms and the game's number questions; seen on
+- [x] Whisper and Ignore on another player's row in **Chat and players** (the test server had only one player,
+      2026-12-04). Seen by the owner, 2026-12-05.
+- [x] The number arrows in the lobby's match and tournament forms and the game's number questions; seen on
       archvillain, 2026-12-04, in Preferences and the deck editor's Lands dialog (clicks one step, holding by
-      fives).
-- [ ] A card shown large (the inspector, the picture beside card text) drawn from the full downloaded picture.
+      fives). Seen by the owner, 2026-12-05.
+- [x] Sharp text on a card shown large: in the card inspector (right-click a card) and in the picture shown beside
+      card text when you point at a card, the card's rules text reads as sharply as on Scryfall, not soft or
+      blurred. The client draws cards on the table from a smaller copy of the picture and switches to the full
+      downloaded picture for these large views; while the full one loads, the smaller copy shows for a moment.
+      Seen by the owner, 2026-12-05: works, readable; some cards a little fuzzy.
 
-- [ ] Linux: the client's own icon and menu entry (`~/.local/share`), in the application menu and the taskbar. Seen
-      on archvillain (KDE Plasma, Wayland), 2026-11-29: the client's icon in the title bar and taskbar.
+- [x] Linux: the client's own icon and menu entry (`~/.local/share`), in the application menu and the taskbar. Seen
+      on archvillain (KDE Plasma, Wayland), 2026-11-29: the client's icon in the title bar and taskbar. Seen by the
+      owner, 2026-12-05.
 
 ## Releases
 
@@ -123,4 +136,5 @@ search were then passed through several turns with every answer taken; the stuck
 come back.
 
 - [ ] Watch for a game that stops answering after a restart or reconnect; run the client with
-      `XMAGE_RUST_TRACE=1` and keep its output.
+      `XMAGE_RUST_TRACE=1` and keep its output. 2026-12-05 on archvillain: the connection cut mid-game against the
+      computer (`ss -K`), the client reconnected by itself, the game was restored and answered on (trace-62.log).
