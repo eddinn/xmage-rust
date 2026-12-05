@@ -610,10 +610,17 @@ pub fn open_folder(folder: &Path) -> Result<()> {
     } else {
         "xdg-open"
     };
-    std::process::Command::new(program)
+    let mut child = std::process::Command::new(program)
         .arg(folder)
         .spawn()
         .with_context(|| format!("opening {}", folder.display()))?;
+    // Waited for on a thread of its own, so the finished opener doesn't stay behind as a
+    // zombie process until the client ends.
+    std::thread::Builder::new()
+        .name("open-folder".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
     Ok(())
 }
 

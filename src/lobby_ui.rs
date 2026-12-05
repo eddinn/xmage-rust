@@ -2539,8 +2539,13 @@ impl Lobby {
             );
             if !self.password.is_empty() {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(egui::RichText::new(UNENCRYPTED).small().weak()).wrap())
+                ui.scope(|ui| {
+                    ui.set_max_width(INPUT_WIDTH);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(UNENCRYPTED).small().weak()).wrap(),
+                    )
                     .on_hover_text(UNENCRYPTED_WHY);
+                });
             }
             ui.add_space(10.0);
             let button = ui.add_enabled(
