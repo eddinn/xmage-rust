@@ -133,7 +133,6 @@ pub struct MatchPanel {
     /// How wide the priority actions were last drawn, to decide where they fit.
     action_width: f32,
     /// The auto-pass buttons' width last frame, to know whether they fit beside the title.
-    skip_row_width: f32,
     /// Where the ability menu opens for the ability prompt with this ID: at the pointer when
     /// the prompt came, which is on the card that was clicked.
     ability_anchor: Option<(i64, egui::Pos2)>,
@@ -301,6 +300,42 @@ fn glow_id() -> egui::Id {
     egui::Id::new("game-glow-liveliness")
 }
 
+/// The width of plain buttons with these labels side by side on one line, as egui lays them.
+fn buttons_width<'a>(ui: &egui::Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let padding = 2.0 * ui.spacing().button_padding.x;
+    let gap = ui.spacing().item_spacing.x;
+    let widths: Vec<f32> = labels
+        .into_iter()
+        .map(|label| {
+            let text =
+                ui.painter()
+                    .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE);
+            text.size().x + padding
+        })
+        .collect();
+    widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32
+}
+
+/// Puts a row of buttons `width` wide at the right end of a wrapping row when it fits beside
+/// what's there, else at the right of a line of its own, and in a window too narrow even for
+/// that, wrapped from the left over as many lines as it needs: never over the row's start or
+/// past the window's edge. `add` lays the buttons, right to left when told.
+fn right_or_own_line(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui, bool)) {
+    // In a wrapping row, `available_width` is the whole row's: the room left on this line is
+    // the room before the wrap. A point spare covers rounding.
+    if ui.available_size_before_wrap().x < width + 1.0 {
+        ui.end_row();
+        if ui.available_size_before_wrap().x < width + 1.0 {
+            add(ui, false);
+            return;
+        }
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        add(ui, true);
+    });
+}
+
 /// A breathing glow's strength this frame, 0 to 1, swinging `speed` radians a second around
 /// the middle while the question is new and holding at the middle after.
 fn breath(ui: &egui::Ui, speed: f64) -> f32 {
@@ -450,7 +485,6 @@ impl MatchPanel {
             card_list: None,
             inspected: None,
             action_width: ACTION_BAR_WIDTH,
-            skip_row_width: 0.0,
             ability_anchor: None,
             motion: Motion::default(),
             life: HashMap::new(),
@@ -1183,22 +1217,10 @@ impl MatchPanel {
                         .find(|entry| entry.id == player)
                         .and_then(|entry| entry.skip)
                 });
-                // At the right end when there's room, measured last frame; a narrow window
-                // gives them a row of their own instead of overlapping the title.
-                if ui.available_width() >= self.skip_row_width + 12.0 {
-                    let row =
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let start = ui.cursor().right();
-                            self.skip_buttons(ui, active, true, &mut action);
-                            start - ui.min_rect().left()
-                        });
-                    self.skip_row_width = row.inner;
-                } else {
-                    ui.end_row();
-                    let start = ui.cursor().left();
-                    self.skip_buttons(ui, active, false, &mut action);
-                    self.skip_row_width = ui.min_rect().right() - start;
-                }
+                let width = buttons_width(ui, SKIPS.iter().map(|(skip, _)| skip.label()));
+                right_or_own_line(ui, width, |ui, right_to_left| {
+                    self.skip_buttons(ui, active, right_to_left, &mut action);
+                });
             }
         });
         if let Some(index) = self.rewind

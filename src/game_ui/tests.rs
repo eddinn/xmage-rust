@@ -423,3 +423,77 @@ fn shift_and_ctrl_count_from_the_click_even_when_let_go_in_the_same_frame() {
     input.modifiers = egui::Modifiers::NONE;
     assert!(!table::click_modifiers(&input).shift);
 }
+
+/// Lays a title row like the game's and the auto-pass row after it in a window `wide` points
+/// wide: the title's last button, the auto-pass row as shown, and the width counted for it.
+fn title_and_skip_row(wide: f32) -> (egui::Rect, egui::Rect, f32) {
+    const LABELS: [&str; 7] = [
+        "Next turn",
+        "End step",
+        "Next turn, skipping the stack",
+        "Next main",
+        "Your next turn",
+        "Stack resolves",
+        "End step before your turn",
+    ];
+    let mut shown = (egui::Rect::NOTHING, egui::Rect::NOTHING, 0.0);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(wide, 700.0),
+        )),
+        ..Default::default()
+    };
+    let _ = egui::Context::default().run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("p");
+                let _ = ui.button("Phase stops");
+                let _ = ui.button("Chat and log");
+                let title = ui.button("Rewind").rect;
+                let width = buttons_width(ui, LABELS);
+                let mut row = egui::Rect::NOTHING;
+                right_or_own_line(ui, width, |ui, right_to_left| {
+                    let mut labels = LABELS;
+                    if right_to_left {
+                        labels.reverse();
+                    }
+                    for label in labels {
+                        row = row.union(ui.button(label).rect);
+                    }
+                });
+                shown = (title, row, width);
+            });
+        });
+    });
+    shown
+}
+
+#[test]
+fn the_auto_pass_row_sits_right_and_never_covers_the_title_or_leaves_the_window() {
+    // The panel's margin is 8 points each side.
+    let (title, row, width) = title_and_skip_row(1600.0);
+    assert!(
+        (row.width() - width).abs() < 1.0,
+        "counted {width}, laid {row:?}"
+    );
+    assert!(
+        (row.top() - title.top()).abs() < 1.0,
+        "on the title's line: {row:?}"
+    );
+    assert!((row.right() - 1592.0).abs() < 1.0, "right-aligned: {row:?}");
+    assert!(row.left() > title.right(), "{row:?} covers {title:?}");
+
+    let (title, row, _) = title_and_skip_row(900.0);
+    assert!(row.top() > title.bottom(), "on a line of its own: {row:?}");
+    assert!(row.height() < 2.0 * title.height(), "one line: {row:?}");
+    assert!((row.right() - 892.0).abs() < 1.0, "right-aligned: {row:?}");
+
+    let (title, row, _) = title_and_skip_row(500.0);
+    assert!(row.top() > title.bottom(), "below the title: {row:?}");
+    assert!(row.height() > 2.0 * title.height(), "wrapped: {row:?}");
+    assert!(
+        row.left() >= 8.0 && row.right() <= 492.0,
+        "inside the window: {row:?}"
+    );
+}

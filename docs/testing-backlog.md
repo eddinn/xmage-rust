@@ -9,7 +9,7 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 adds the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request; two of their details are still open.
+Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 adds the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request. Its narrow-window layout was broken; the fix is seen working and waits for the next release candidate.
 
 Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
 seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
@@ -20,11 +20,16 @@ is Finished); and a Sealed Swiss tournament (the game result over the Limited si
 result hidden behind the sideboard, Withdraw offered on a finished event, and the sideboard after a restart.
 
 Added after 0.2.0-rc.1 at the owner's request: **Auto-pass choices** under Preferences → Keys, the skips as
-buttons over the game's buttons. Seen on archvillain on 2026-12-05: the setting, the framed buttons right-aligned
-above Cancel auto-pass, the Auto-pass menu gone, and Next turn passing the turn. Not seen yet:
+buttons over the game's buttons. Seen on archvillain on 2026-12-05: the setting both ways (the Auto-pass menu back
+with the menu chosen), the framed buttons with their keys on hover, and a click on Next turn, Your next turn and
+End step before your turn, the running skip lit (also while the game waited for a discard) and unlit once done.
 
-- [ ] the running skip lit while it runs (the skips against the computer ended at once);
-- [ ] the row on a line of its own in a narrow window.
+- [x] The row on a line of its own in a narrow window. In 0.2.0-rc.2 it drew over Chat and log and Rewind in a
+      1120 px window at 100 % (in a wrapping row `available_width` is the whole row's), and at 150 % ran off the
+      window's left edge and pushed the game screen with it. Fixed: the row's width is counted from its labels,
+      and it sits right-aligned on the title line when it fits, right-aligned on a line of its own when not, and
+      wraps from the left when even that is too narrow. Seen on 2026-12-05 at 100 % and 150 % in the 1120 px
+      window and maximized, and with Fit to window at 70 % in both; a click on Next turn worked in the wrapped row.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
