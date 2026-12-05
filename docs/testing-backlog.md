@@ -9,15 +9,15 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-- The land choices on Windows (below, under Games). Double-faced cards, Close game in a best of three and the
-  land choices with two-colour lands and hybrid costs were seen on archvillain on 2026-12-05.
+- Typing a number in a number question and pressing Enter answers it (below, under Games).
 
-Seen on archvillain on 2026-12-05 with 0.1.20 and later: a booster draft tournament (picks, suggestions, Limited
-deck building, a game conceded, the Limited sideboard, game 2 rejoined after a client restart, the match result
-and the finished standings); a Constructed Elimination tournament (the game result over the lobby Sideboard
-screen, Back to lobby once the event is Finished); and a Sealed Swiss tournament (the game result over the
-Limited sideboard). Fixed on the way: the result hidden behind the sideboard, Withdraw offered on a finished
-event, and the sideboard after a restart.
+Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
+seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
+with 0.1.20 and later: a booster draft tournament (picks, suggestions, Limited deck building, a game conceded, the
+Limited sideboard, game 2 rejoined after a client restart, the match result and the finished standings); a
+Constructed Elimination tournament (the game result over the lobby Sideboard screen, Back to lobby once the event
+is Finished); and a Sealed Swiss tournament (the game result over the Limited sideboard). Fixed on the way: the
+result hidden behind the sideboard, Withdraw offered on a finished event, and the sideboard after a restart.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
@@ -73,9 +73,16 @@ README and release notes say so.
 - [x] Shift+click when casting pays that cost yourself. Seen on archvillain, 2026-12-03: Shift on Matter
       Reshaper left "Pay {2}{C}" waiting; after one land tapped by hand, "Pay {1}" stayed waiting until Auto-pay;
       the next cast without Shift was paid for me again.
-- [ ] The same land choices on Windows. With two-colour lands and hybrid costs seen on archvillain, 2026-12-05:
+- [x] The same land choices on Windows. With two-colour lands and hybrid costs seen on archvillain, 2026-12-05:
       Boggart Ram-Gang ({R/G}{R/G}{R/G}) paid by Kazandu Valley, Stomping Ground and a Mountain, Manamorphose by a
-      Mountain and a Forest, and from floating mana by clicking the pool.
+      Mountain and a Forest, and from floating mana by clicking the pool. Seen on
+      Windows (Fury), 2026-12-05, against the computer on the lab server: Burning-Tree Emissary ({R/G}{R/G}) paid
+      by Stomping Ground and a Mountain, Manamorphose paid from floating mana by clicking the pool, a game
+      rejoined after a restart, and Shift on Huntmaster of the Fells left "Pay {2}{R}{G}" waiting; Stomping
+      Ground tapped by hand for green left "Pay {2}{R}" until Auto-pay. Fixed on the way: a Shift (or Ctrl)
+      let go within the same frame as the click was missed, so the cost was paid for you.
+- [ ] Typing a number in a number question's field and pressing Enter answers it once the total fits. Seen
+      on Windows, 2026-12-05, before the fix: the first Enter only left the field and a second one answered.
 - [x] The match chat keeps the keyboard while the game goes on. Seen on archvillain, 2026-12-04, against the
       computer: "hello there" typed a letter a second through the computer's turn (smart stops answering for
       me) arrived whole, Enter sent it, and "ok" typed straight after went into the box.
