@@ -90,6 +90,75 @@ fn the_library_tracker_counts_and_smart_stops_pass_when_nothing_is_playable() {
 }
 
 #[test]
+fn a_transformed_card_and_a_land_with_another_ability_count_as_played() {
+    let me = Uuid::from_u128(1);
+    let mut deck = Deck::new("Delver".into());
+    for (number, name) in [("47", "Delver of Secrets"), ("1", "Wasteland")] {
+        deck.add_printing(
+            Zone::Main,
+            crate::deck::Entry {
+                set_code: "MID".into(),
+                number: number.into(),
+                name: name.into(),
+                quantity: 1,
+            },
+        )
+        .unwrap();
+    }
+    let front = GameCard {
+        name: "Delver of Secrets".into(),
+        ..GameCard::default()
+    };
+    let wasteland = GameCard {
+        id: Uuid::from_u128(11),
+        name: "Wasteland".into(),
+        types: "LAND".into(),
+        rules: "{T}: Add {C}.\n{T}, Sacrifice Wasteland: Destroy target nonbasic land.".into(),
+        ..GameCard::default()
+    };
+    let view = GameView {
+        players: vec![GamePlayer {
+            id: me,
+            battlefield: vec![
+                GameCard {
+                    id: Uuid::from_u128(10),
+                    name: "Insectile Aberration".into(),
+                    types: "CREATURE".into(),
+                    transformed: true,
+                    other_face: Some(Box::new(front)),
+                    ..GameCard::default()
+                },
+                wasteland,
+            ],
+            ..GamePlayer::default()
+        }],
+        playable: [Uuid::from_u128(11)].into_iter().collect(),
+        ..GameView::default()
+    };
+    let (left, gone) = library_cards(&deck, &view, &view.players[0]);
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(gone, ["Delver of Secrets", "Wasteland"]);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    panel.smart_stops = true;
+    let select = GamePrompt::Select {
+        message: "Play spells".into(),
+        combat: None,
+        special: None,
+    };
+    panel.prompt = Some(Prompt::new(5, select, Arc::new(view)));
+    assert_eq!(panel.smart_pass(), None, "Wasteland can destroy a land");
+}
+
+#[test]
 fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
     let me = Uuid::from_u128(1);
     let mut panel = MatchPanel::new(

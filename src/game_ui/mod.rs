@@ -1520,12 +1520,24 @@ impl MatchPanel {
                 crate::native_file::Answer::Cancelled => self.replay_file = None,
                 crate::native_file::Answer::Chosen(mut path) => {
                     self.replay_file = None;
-                    if path.extension().is_none() {
+                    // The dialog asked about replacing the name chosen, not this one.
+                    let named = path.extension().is_none();
+                    if named {
                         path.set_extension(crate::replay::EXTENSION);
                     }
-                    self.replay_notice = Some(match self.recording.save(&path) {
-                        Ok(()) => (format!("Saved as {}", path.display()), false),
-                        Err(error) => (format!("{error:#}"), true),
+                    self.replay_notice = Some(if named && path.exists() {
+                        (
+                            format!(
+                                "{} exists already; save again and choose another name.",
+                                path.display()
+                            ),
+                            true,
+                        )
+                    } else {
+                        match self.recording.save(&path) {
+                            Ok(()) => (format!("Saved as {}", path.display()), false),
+                            Err(error) => (format!("{error:#}"), true),
+                        }
                     });
                 }
             }

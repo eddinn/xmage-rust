@@ -43,6 +43,8 @@ struct Typed {
     request: Request,
     path: String,
     error: Option<String>,
+    /// A file to save over that the player was told exists: chosen again, it is replaced.
+    warned: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -189,6 +191,7 @@ pub fn show(context: &egui::Context, parent: &eframe::Frame) {
                     request,
                     path,
                     error: None,
+                    warned: None,
                 });
             }
             // A second request while one is typed is dropped, which answers it as cancelled.
@@ -328,19 +331,36 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
         return None;
     }
     match local_path(&typed.path) {
-        Ok(path) if matches!(typed.request.kind, Kind::Open) && !path.is_file() => {
-            typed.error = Some(format!("{} isn't a file", path.display()));
-            None
-        }
-        Ok(path) if matches!(typed.request.kind, Kind::Folder) && !path.is_dir() => {
-            typed.error = Some(format!("{} isn't a folder", path.display()));
-            None
-        }
-        Ok(path) => Some(Some(path)),
+        Ok(path) => checked(typed, path).map(Some),
         Err(error) => {
             typed.error = Some(format!("{error:#}"));
             None
         }
+    }
+}
+
+/// The typed path, when it fits the request: a file to open, a folder, or a file to save that
+/// doesn't exist yet or that the player chose again after being told it does, as system
+/// dialogs ask before replacing one. Otherwise None, with the reason shown.
+fn checked(typed: &mut Typed, path: PathBuf) -> Option<PathBuf> {
+    match typed.request.kind {
+        Kind::Open if !path.is_file() => {
+            typed.error = Some(format!("{} isn't a file", path.display()));
+            None
+        }
+        Kind::Folder if !path.is_dir() => {
+            typed.error = Some(format!("{} isn't a folder", path.display()));
+            None
+        }
+        Kind::Save(_) if path.exists() && typed.warned.as_ref() != Some(&path) => {
+            typed.error = Some(format!(
+                "{} exists already. Choose Save again to replace it.",
+                path.display()
+            ));
+            typed.warned = Some(path);
+            None
+        }
+        _ => Some(path),
     }
 }
 
@@ -354,6 +374,32 @@ mod tests {
         assert_eq!(file_name("R/G: Aggro?", "dck"), "R-G- Aggro-.dck");
         assert_eq!(file_name("  ..  ", "dck"), "deck.dck");
         assert_eq!(file_name("Tabs\tand\nlines", "txt"), "Tabs-and-lines.txt");
+    }
+
+    #[test]
+    fn a_typed_file_to_save_over_is_replaced_only_when_chosen_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let existing = folder.path().join("Tron.dck");
+        std::fs::write(&existing, "4 [M10:146] Lightning Bolt").unwrap();
+        let context = egui::Context::default();
+        let _pending = save(&context, "Export", &[DECK_FILES], "Tron.dck");
+        let request = Shared::of(&context).lock().waiting.pop().expect("queued");
+        let mut typed = Typed {
+            request,
+            path: String::new(),
+            error: None,
+            warned: None,
+        };
+        let new = folder.path().join("New.dck");
+        assert_eq!(checked(&mut typed, new.clone()), Some(new));
+        assert_eq!(checked(&mut typed, existing.clone()), None, "told first");
+        assert!(
+            typed
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("exists"))
+        );
+        assert_eq!(checked(&mut typed, existing.clone()), Some(existing));
     }
 
     #[test]

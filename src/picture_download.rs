@@ -203,7 +203,14 @@ fn run(
     stop: &AtomicBool,
     context: &egui::Context,
 ) -> Result<()> {
-    let store = Store::open(directory)?;
+    let mut store = Store::open(directory)?;
+    // The size limit holds during a download too: past it, the pictures shown longest ago go,
+    // as when pictures come one by one (keep no limit to hold a whole list).
+    let limit = u64::from(
+        store
+            .setting::<u32>(crate::viewer::PICTURE_CACHE_LIMIT)?
+            .unwrap_or(0),
+    ) * 1_000_000;
     let source = order.source;
     let arts = store
         .download_queue(order.list, source, order.language, order.redownload)?
@@ -246,28 +253,46 @@ fn run(
         (fast, slow)
     };
     thread::scope(|scope| {
-        for store in worker_stores {
+        for mut store in worker_stores {
             let (fast, next) = (&fast, &next);
             scope.spawn(move || {
                 let mut last_fetch = None;
+                let mut kept = 0;
                 while !stop.load(Ordering::Acquire) {
                     let Some(art) = fast.get(next.fetch_add(1, Ordering::Relaxed)) else {
                         return;
                     };
-                    counted(fetch_and_keep(&store, art, source, &mut last_fetch, stop));
+                    let fetched = fetch_and_keep(&store, art, source, &mut last_fetch, stop);
+                    within_limit(&mut store, limit, &mut kept, fetched);
+                    counted(fetched);
                 }
             });
         }
         let mut last_fetch = None;
+        let mut kept = 0;
         for art in &slow {
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            counted(fetch_and_keep(&store, art, source, &mut last_fetch, stop));
+            let fetched = fetch_and_keep(&store, art, source, &mut last_fetch, stop);
+            within_limit(&mut store, limit, &mut kept, fetched);
+            counted(fetched);
         }
     });
+    within_limit(&mut store, limit, &mut 0, true);
     context.request_repaint();
     Ok(())
+}
+
+/// Keeps the pictures within `limit` bytes (0 for none) every 200 kept, and once at the end; a
+/// failed trim only means it is tried again.
+fn within_limit(store: &mut Store, limit: u64, kept: &mut usize, fetched: bool) {
+    if fetched {
+        *kept += 1;
+        if limit > 0 && (*kept % 200 == 1) {
+            let _ = store.trim_picture_cache(limit);
+        }
+    }
 }
 
 /// Fetches one picture and keeps it: in another language, the language's picture, or the
@@ -564,6 +589,45 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_keeps_the_pictures_within_the_size_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::open(directory.path()).unwrap();
+        let picture = vec![0_u8; 100_000];
+        let mut kept = 0;
+        for number in 0..400 {
+            let art = catalogue::CardArt {
+                printing: None,
+                face: 0,
+                bytes: None,
+                link: Some(format!("https://i.imgur.com/{number}.jpg")),
+                facts: catalogue::PictureFacts::default(),
+                localized: None,
+            };
+            store.cache_art(&art, &picture).unwrap();
+            within_limit(&mut store, 10_000_000, &mut kept, true);
+        }
+        within_limit(&mut store, 10_000_000, &mut 0, true);
+        // 40 MB downloaded under a 10 MB limit.
+        assert!(store.picture_cache_bytes().unwrap() <= 10_000_000);
+        // No limit keeps them all.
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::open(directory.path()).unwrap();
+        for number in 0..150 {
+            let art = catalogue::CardArt {
+                printing: None,
+                face: 0,
+                bytes: None,
+                link: Some(format!("https://i.imgur.com/{number}.jpg")),
+                facts: catalogue::PictureFacts::default(),
+                localized: None,
+            };
+            store.cache_art(&art, &picture).unwrap();
+            within_limit(&mut store, 0, &mut kept, true);
+        }
+        assert_eq!(store.picture_cache_bytes().unwrap(), 15_000_000);
+    }
 
     #[test]
     fn counts_and_sizes_read_easily() {

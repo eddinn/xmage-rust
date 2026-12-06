@@ -29,7 +29,7 @@ const CATALOGUE_ADDRESS: &str = "catalogue-address";
 /// The setting key of the language card pictures are shown in.
 const PICTURE_LANGUAGE: &str = "picture-language";
 /// The most megabytes downloaded pictures may take, 0 for no limit.
-const PICTURE_CACHE_LIMIT: &str = "picture-cache-limit";
+pub(crate) const PICTURE_CACHE_LIMIT: &str = "picture-cache-limit";
 
 enum Launch {
     Viewer,
@@ -288,6 +288,9 @@ struct Selected {
     saved: Option<RgbaImage>,
     /// Counts the pictures saved, so a new one replaces the copy drawn from the old.
     saved_number: u64,
+    /// Whether the face shown has a picture of its own, as the back of a two-faced card; the
+    /// faces of a split or adventure card share the front's.
+    face_picture: bool,
 }
 
 enum Completed {
@@ -297,6 +300,9 @@ enum Completed {
         printing: String,
         face: usize,
         image: RgbaImage,
+        /// The printing's set and collector number, whose copies are made again.
+        set: String,
+        number: String,
     },
     /// The bytes of downloaded pictures removed, and whether the file gave the space back.
     PicturesCleared(u64, bool),
@@ -760,6 +766,7 @@ impl Viewer {
             face_index: 0,
             saved: None,
             saved_number: 0,
+            face_picture: false,
         });
         self.notice = None;
         self.image_url.clear();
@@ -774,6 +781,7 @@ impl Viewer {
             return Ok(());
         };
         card.face_index = face;
+        card.face_picture = face > 0 && self.store.has_face_picture(&card.printing.id, face)?;
         card.saved = None;
         self.image_url.clear();
         self.notice = None;
@@ -934,7 +942,11 @@ impl Viewer {
                 printing,
                 face,
                 image,
+                set,
+                number,
             } => {
+                // Cards already showing the printing show the saved picture too.
+                self.images.forget(&set, &number);
                 if self
                     .selected
                     .as_ref()
@@ -1706,6 +1718,7 @@ impl Viewer {
             }
         } else if save {
             let printing = card.printing.id.clone();
+            let (set, number) = (card.printing.set_code.clone(), card.printing.number.clone());
             let face = card.face_index;
             let url = self.image_url.clone();
             if let Err(error) = self.start_job(context, "Saving image", move |store| {
@@ -1714,6 +1727,8 @@ impl Viewer {
                     printing,
                     face,
                     image,
+                    set,
+                    number,
                 })
             }) {
                 self.report(error);
@@ -1732,17 +1747,8 @@ fn details_width(window: f32) -> f32 {
 fn art_preview(ui: &mut egui::Ui, card: &Selected, width: f32, images: &mut CardImages) {
     let area = Vec2::new(width, width * 1.4);
     ui.allocate_ui_with_layout(area, egui::Layout::top_down(egui::Align::Center), |ui| {
-        if card.printing.token {
-            let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
-            ui.painter().rect_filled(rect, 10, theme::palette().surface);
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "No artwork saved",
-                egui::FontId::proportional(14.0),
-                theme::palette().muted,
-            );
-        } else if let Some(saved) = card.saved.as_ref() {
+        // A token's picture too, as its tile in the grid shows it.
+        if let Some(saved) = card.saved.as_ref() {
             let size = Vec2::new(width, width * crate::board::CARD_ASPECT);
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let texture = saved_copy(ui.ctx(), card, saved, rect.width());
@@ -1755,11 +1761,20 @@ fn art_preview(ui: &mut egui::Ui, card: &Selected, width: f32, images: &mut Card
         } else {
             let size = Vec2::new(width, width * crate::board::CARD_ASPECT);
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            // The face's own picture is found by its name.
+            let name = match card.faces.get(card.face_index) {
+                Some(face) if card.face_picture => &face.name,
+                _ => &card.printing.name,
+            };
             crate::board::printing_picture(
                 ui,
                 rect,
-                &card.printing.name,
-                (&card.printing.set_code, &card.printing.number, false),
+                name,
+                (
+                    &card.printing.set_code,
+                    &card.printing.number,
+                    card.printing.token,
+                ),
                 images,
             );
         }

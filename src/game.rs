@@ -1727,14 +1727,15 @@ fn url_decode(text: &str) -> String {
     while index < bytes.len() {
         match bytes[index] {
             b'+' => out.push(b' '),
-            b'%' if index + 2 < bytes.len() => {
-                match u8::from_str_radix(&text[index + 1..index + 3], 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        index += 2;
-                    }
-                    Err(_) => out.push(b'%'),
-                }
+            // Two hex digits, read as bytes: a server's text may put any character after a
+            // `%`, and a slice of the text there could split it.
+            b'%' if index + 2 < bytes.len()
+                && bytes[index + 1].is_ascii_hexdigit()
+                && bytes[index + 2].is_ascii_hexdigit() =>
+            {
+                let hex = |byte: u8| (byte as char).to_digit(16).unwrap_or(0) as u8;
+                out.push(hex(bytes[index + 1]) * 16 + hex(bytes[index + 2]));
+                index += 2;
             }
             byte => out.push(byte),
         }
@@ -1853,6 +1854,10 @@ mod tests {
             [LogPiece::Text("Turn 2 Computer 1".into())]
         );
         assert_eq!(url_decode("Fire+%2F%2F+Ice"), "Fire // Ice");
+        // A `%` before other characters stays, whatever follows it.
+        assert_eq!(url_decode("%aé"), "%aé");
+        assert_eq!(url_decode("%é1"), "%é1");
+        assert_eq!(url_decode("50%"), "50%");
     }
 
     #[test]

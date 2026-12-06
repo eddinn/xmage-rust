@@ -6,7 +6,7 @@
 //! a time, as Scryfall's guidelines ask, and a card that has left the screen before its turn
 //! is not fetched, so paging through the catalogue or a draft shows the new page's pictures
 //! first.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -93,6 +93,9 @@ enum Slot {
 
 enum Outcome {
     Image(Option<ColorImage>),
+    /// A copy made from a picture narrower than it, as the larger size couldn't be fetched
+    /// (the network down, say): shown, and made again after [`RETRY_AFTER`].
+    Interim(ColorImage),
     /// The download failed; worth another try later.
     Failed,
     /// Not fetched because the card left the screen; it is queued again when it returns.
@@ -150,6 +153,15 @@ pub struct CardImages {
     /// Sizes asked for with no copy made yet: when each was first asked for without a break,
     /// and the frame it was last asked for in.
     steady: HashMap<ArtKey, (Instant, u64)>,
+    /// For a frame once a size's wait is over: one first asked for in the last frame of a
+    /// window resize gets no other.
+    context: Option<egui::Context>,
+    /// Copies made from a narrower picture (see [`Outcome::Interim`]) and when each is made
+    /// again.
+    retry: HashMap<ArtKey, Instant>,
+    /// Copies asked for before the language changed: their results are dropped and asked for
+    /// again.
+    stale: HashSet<ArtKey>,
 }
 
 impl CardImages {
@@ -162,6 +174,9 @@ impl CardImages {
             frame: 0,
             wanted: Arc::default(),
             steady: HashMap::new(),
+            context: None,
+            retry: HashMap::new(),
+            stale: HashSet::new(),
         }
     }
 
@@ -170,6 +185,9 @@ impl CardImages {
     pub fn poll(&mut self, context: &egui::Context) {
         self.icons.poll(context);
         self.frame += 1;
+        if self.context.is_none() {
+            self.context = Some(context.clone());
+        }
         if let Ok(mut wanted) = self.wanted.lock() {
             wanted.frame = self.frame;
         }
@@ -215,8 +233,17 @@ impl CardImages {
             if let Ok(mut wanted) = self.wanted.lock() {
                 wanted.cards.remove(&key);
             }
+            if self.stale.remove(&key) {
+                self.slots.remove(&key);
+                continue;
+            }
+            self.retry.remove(&key);
             let image = match outcome {
                 Outcome::Image(image) => image,
+                Outcome::Interim(image) => {
+                    self.retry.insert(key.clone(), Instant::now() + RETRY_AFTER);
+                    Some(image)
+                }
                 Outcome::Failed => {
                     self.slots
                         .insert(key, Slot::Missing(Some(Instant::now() + RETRY_AFTER)));
@@ -290,8 +317,29 @@ impl CardImages {
             })
             .unwrap_or(false);
         if changed {
-            self.slots.retain(|_, slot| matches!(slot, Slot::Pending));
+            // Those on their way are in the old language: dropped when they come.
+            self.forget_where(|_| true);
         }
+    }
+
+    /// Forgets the copies of a printing's pictures, as after one is saved by hand: they are
+    /// made again from the picture kept now.
+    pub fn forget(&mut self, set: &str, number: &str) {
+        let set = set.to_ascii_uppercase();
+        self.forget_where(|key| key.set == set && key.number == number);
+    }
+
+    /// Forgets the copies `which` picks; those on their way, a copy made again among them, are
+    /// dropped when they come and asked for again.
+    fn forget_where(&mut self, which: impl Fn(&ArtKey) -> bool) {
+        if let Ok(wanted) = self.wanted.lock() {
+            self.stale
+                .extend(wanted.cards.keys().filter(|key| which(key)).cloned());
+        }
+        self.slots
+            .retain(|key, slot| matches!(slot, Slot::Pending) || !which(key));
+        let slots = &self.slots;
+        self.retry.retain(|key, _| slots.contains_key(key));
     }
 
     /// Lets cards without a picture look again, as after a download of pictures.
@@ -319,6 +367,7 @@ impl CardImages {
 
     fn texture(&mut self, card: &GameCard, pixels: f32, wait: bool) -> Option<TextureHandle> {
         let key = ArtKey::of(card, width_for(pixels))?;
+        self.retry_due(&key);
         match self.slots.get_mut(&key) {
             Some(Slot::Ready { texture, used }) => {
                 *used = self.frame;
@@ -339,6 +388,22 @@ impl CardImages {
             }
         }
         self.nearest_ready(&key)
+    }
+
+    /// Asks again for a copy made from a narrower picture once its time comes; it shows until
+    /// the new one is made.
+    fn retry_due(&mut self, key: &ArtKey) {
+        if self.retry.get(key).is_none_or(|at| Instant::now() < *at) {
+            return;
+        }
+        self.retry.remove(key);
+        let Some((requests, _)) = self.worker.as_ref() else {
+            return;
+        };
+        if let Ok(mut wanted) = self.wanted.lock() {
+            wanted.cards.insert(key.clone(), self.frame);
+        }
+        let _ = requests.send(key.clone());
     }
 
     /// The copy of the same picture closest to `key`'s width: the narrowest wider one, else
@@ -369,7 +434,13 @@ impl CardImages {
             *since = now;
         }
         *last = frame;
-        now.duration_since(*since) >= STEADY
+        let waited = now.duration_since(*since);
+        if waited < STEADY
+            && let Some(context) = &self.context
+        {
+            context.request_repaint_after(STEADY - waited);
+        }
+        waited >= STEADY
     }
 
     fn texture_of(&mut self, key: ArtKey) -> Option<TextureHandle> {
@@ -410,11 +481,11 @@ impl CardImages {
             let mut ready: Vec<_> = self
                 .slots
                 .iter()
-                // A picture drawn in this frame stays, however many are: dropping it would
-                // only load it again at once.
+                // A picture drawn in the last frame stays, however many are: dropping it would
+                // only load it again at once. (This runs in `poll`, before the frame draws.)
                 .filter_map(|(key, slot)| match slot {
                     Slot::Ready { used, .. }
-                        if (key.width > TABLE_WIDTH) == large && *used < self.frame =>
+                        if (key.width > TABLE_WIDTH) == large && *used + 1 < self.frame =>
                     {
                         Some((*used, key.clone()))
                     }
@@ -429,6 +500,7 @@ impl CardImages {
             for (_, key) in ready.into_iter().take(excess) {
                 // An evicted card reloads from the catalogue cache when it is shown again.
                 self.slots.remove(&key);
+                self.retry.remove(&key);
             }
         }
     }
@@ -564,7 +636,10 @@ fn load(
             return Outcome::Fetch;
         };
         let have = picture_width(&bytes).unwrap_or(u32::MAX);
+        // Only a printing has larger Scryfall sizes; a picture known by its address alone,
+        // such as the GrabBag source's, is made at once.
         if settings.download
+            && art.printing.is_some()
             && larger_size(have, key.width).is_some()
             && !store.saved_by_hand(&art).unwrap_or(true)
         {
@@ -585,19 +660,30 @@ fn load(
             if wider && !shown() {
                 return Outcome::Skipped;
             }
-            let bytes = if wider {
-                larger(
-                    store,
-                    &art,
-                    (have, key.width),
-                    settings,
-                    (last_fetch, no_larger),
-                )
-                .unwrap_or(bytes)
-            } else {
-                bytes
-            };
-            Outcome::Image(texture_image(&bytes, key.width))
+            if !wider {
+                return Outcome::Image(texture_image(&bytes, key.width));
+            }
+            match larger(
+                store,
+                &art,
+                (have, key.width),
+                settings,
+                (last_fetch, no_larger),
+            ) {
+                Some(bytes) => Outcome::Image(texture_image(&bytes, key.width)),
+                // Tried again later when the larger size failed to come (noted in
+                // `no_larger`); a picture with no larger size is drawn as it is.
+                None => {
+                    let failed = art
+                        .printing
+                        .clone()
+                        .is_some_and(|printing| no_larger.contains_key(&(printing, art.face)));
+                    match texture_image(&bytes, key.width) {
+                        Some(image) if failed => Outcome::Interim(image),
+                        image => Outcome::Image(image),
+                    }
+                }
+            }
         }
     }
 }
@@ -655,8 +741,11 @@ fn larger(
         return None;
     }
     let (size, _) = larger_size(have, width)?;
-    // In the language shown, when its picture is the one kept.
+    // In the language shown, when its picture is the one kept: only from Scryfall (see
+    // `Store::localize`); from another source the English picture shows, and is the one made
+    // larger.
     let language = (settings.language != "en"
+        && settings.source.is_scryfall()
         && store.has_localized(art, settings.language).unwrap_or(false))
     .then_some(settings.language);
     let address = catalogue::scryfall_address(art, size, language)?;
@@ -738,6 +827,12 @@ pub fn fetch_art(
 /// pixels, up to [`WIDEST`].
 fn width_for(pixels: f32) -> u32 {
     (pixels.round().max(1.0) as u32).min(WIDEST)
+}
+
+/// [`width_for`], for the tests of views that draw copies.
+#[cfg(test)]
+pub fn width_for_test(pixels: f32) -> u32 {
+    width_for(pixels)
 }
 
 /// The pixels high a copy `width` pixels wide is: as a card is drawn.
@@ -992,12 +1087,12 @@ mod tests {
             source: &source,
             language: "en",
         };
-        let local = |store: &Store| {
+        let local_for = |store: &Store, key: &ArtKey| {
             let mut last_fetch = None;
             let mut no_larger = HashMap::new();
             let outcome = load(
                 store,
-                &key,
+                key,
                 (&mut last_fetch, &mut no_larger),
                 || true,
                 &settings,
@@ -1007,6 +1102,7 @@ mod tests {
             assert!(last_fetch.is_none());
             outcome
         };
+        let local = |store: &Store| local_for(store, &key);
         let picture = |width: u32| {
             let mut bytes = std::io::Cursor::new(Vec::new());
             image::DynamicImage::ImageRgba8(image::RgbaImage::new(width, width * 7 / 5))
@@ -1026,9 +1122,196 @@ mod tests {
             panic!("no copy made");
         };
         assert_eq!(copy.size[0], 240);
-        // Kept narrower than the card: a larger size is fetched, by the other worker.
+        // Kept narrower than the card: a GrabBag picture, known by its address only, has no
+        // larger size to fetch; its copy is made at once.
         store.cache_art(&art, &picture(100)).unwrap();
-        assert!(matches!(local(&store), Outcome::Fetch));
+        let Outcome::Image(Some(copy)) = local(&store) else {
+            panic!("no copy made");
+        };
+        assert_eq!(copy.size[0], 240);
+        // A printing's picture kept narrower: a larger size is fetched, by the other worker.
+        let face = catalogue::Face {
+            name: "Typhoid Rats".into(),
+            ..catalogue::Face::default()
+        };
+        store
+            .insert_test_printing("rats", "Typhoid Rats", "M15", "118", &[face])
+            .unwrap();
+        let rats = ArtKey {
+            set: "M15".into(),
+            number: "118".into(),
+            name: "Typhoid Rats".into(),
+            ..key.clone()
+        };
+        let art = store
+            .card_art("M15", "118", "Typhoid Rats", false, 0)
+            .unwrap()
+            .unwrap();
+        assert!(art.printing.is_some());
+        store.cache_art(&art, &picture(300)).unwrap();
+        assert!(matches!(local_for(&store, &rats), Outcome::Image(Some(_))));
+        store.cache_art(&art, &picture(100)).unwrap();
+        assert!(matches!(local_for(&store, &rats), Outcome::Fetch));
+    }
+
+    #[test]
+    fn copies_drawn_in_the_last_frame_stay_and_a_saved_picture_replaces_its_copies() {
+        let context = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let mut images = CardImages::new(directory.path().to_owned());
+        let image = egui::ColorImage::new([4, 4], vec![egui::Color32::BLACK; 16]);
+        let texture = context.load_texture("test", image, egui::TextureOptions::LINEAR);
+        let key = |number: usize| ArtKey {
+            set: "M19".into(),
+            number: number.to_string(),
+            name: "Card".into(),
+            token: false,
+            variant: 0,
+            width: TABLE_WIDTH + 100,
+        };
+        // A catalogue page at 250%: 20 copies wider than the table's drawn in the frame before
+        // `poll` (the frame counted up to 7) evicts, and 20 drawn earlier.
+        images.frame = 7;
+        for number in 0..40 {
+            let used = if number < 20 { 6 } else { 2 };
+            images.slots.insert(
+                key(number),
+                Slot::Ready {
+                    texture: texture.clone(),
+                    used,
+                },
+            );
+        }
+        images.evict();
+        // Of those drawn earlier 12 are kept; the 20 drawn stay.
+        assert_eq!(images.slots.len(), 32);
+        assert!((0..20).all(|number| images.slots.contains_key(&key(number))));
+        // A picture saved by hand for M19 #3: its copies are made again.
+        images.forget("m19", "3");
+        assert!(!images.slots.contains_key(&key(3)));
+        assert_eq!(images.slots.len(), 31);
+    }
+
+    #[test]
+    fn a_copy_stretched_for_want_of_a_larger_size_is_made_again_and_a_language_change_drops_old_results()
+     {
+        let context = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let mut images = CardImages::new(directory.path().to_owned());
+        let face = catalogue::Face {
+            name: "Typhoid Rats".into(),
+            ..catalogue::Face::default()
+        };
+        store
+            .insert_test_printing("rats", "Typhoid Rats", "M15", "118", &[face])
+            .unwrap();
+        let card = GameCard {
+            name: "Typhoid Rats".into(),
+            art_name: "Typhoid Rats".into(),
+            set: "M15".into(),
+            number: "118".into(),
+            ..GameCard::default()
+        };
+        let key = ArtKey::of(&card, 240).unwrap();
+        // Kept 100 pixels wide; the larger size failed a moment ago.
+        let art = store
+            .card_art("M15", "118", "Typhoid Rats", false, 0)
+            .unwrap()
+            .unwrap();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(100, 140))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        store.cache_art(&art, bytes.get_ref()).unwrap();
+        let mut no_larger = HashMap::new();
+        no_larger.insert(("rats".to_owned(), 0), Instant::now() + RETRY_AFTER);
+        let source = PictureSource::default();
+        let settings = Settings {
+            download: true,
+            source: &source,
+            language: "en",
+        };
+        let mut last_fetch = None;
+        let outcome = load(
+            &store,
+            &key,
+            (&mut last_fetch, &mut no_larger),
+            || true,
+            &settings,
+            true,
+        );
+        assert!(last_fetch.is_none(), "nothing fetched");
+        let Outcome::Interim(image) = outcome else {
+            panic!("not marked to make again");
+        };
+        assert_eq!(image.size[0], 240);
+        // The interface shows it, and asks for it again once its time comes.
+        let (requests, queue) = mpsc::channel();
+        let (finished, results) = mpsc::channel();
+        images.worker = Some((requests, results));
+        finished
+            .send((key.clone(), Outcome::Interim(image)))
+            .unwrap();
+        images.poll(&context);
+        assert!(images.texture_fixed(&card, 240.0).is_some());
+        assert!(queue.try_recv().is_err(), "not yet");
+        images.retry.insert(key.clone(), Instant::now());
+        assert!(images.texture_fixed(&card, 240.0).is_some(), "still shown");
+        assert_eq!(queue.try_recv().ok(), Some(key.clone()), "asked for again");
+        // That copy, asked for in English, comes after the language changed: dropped and
+        // asked for again in German.
+        images.set_language("de");
+        let copy = || egui::ColorImage::new([240, 334], vec![egui::Color32::BLACK; 240 * 334]);
+        finished
+            .send((key.clone(), Outcome::Image(Some(copy()))))
+            .unwrap();
+        images.poll(&context);
+        assert!(
+            !images.slots.contains_key(&key),
+            "the English copy is dropped"
+        );
+        // A copy on its way when a picture of the printing is saved by hand is dropped too.
+        assert!(images.texture_fixed(&card, 240.0).is_none());
+        assert_eq!(
+            queue.try_recv().ok(),
+            Some(key.clone()),
+            "asked for in German"
+        );
+        images.forget("m15", "118");
+        finished
+            .send((key.clone(), Outcome::Image(Some(copy()))))
+            .unwrap();
+        images.poll(&context);
+        assert!(
+            !images.slots.contains_key(&key),
+            "the copy of the picture replaced is dropped"
+        );
+    }
+
+    #[test]
+    fn a_new_size_asks_for_a_frame_when_its_wait_is_over() {
+        let context = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let mut images = CardImages::new(directory.path().to_owned());
+        images.context = Some(context.clone());
+        let key = ArtKey {
+            set: "M19".into(),
+            number: "1".into(),
+            name: "Card".into(),
+            token: false,
+            variant: 0,
+            width: 200,
+        };
+        // Past the frames a new context asks for itself.
+        for _ in 0..5 {
+            let _ = context.run(egui::RawInput::default(), |_| {});
+        }
+        assert!(!context.has_requested_repaint());
+        assert!(!images.held(&key));
+        // Asked for in the last frame of a resize, the size still gets the frame its copy is
+        // made in.
+        assert!(context.has_requested_repaint());
     }
 
     #[test]

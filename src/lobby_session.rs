@@ -278,6 +278,8 @@ struct RunningTournament {
     building: Option<PoolBuild>,
     chat: Option<Uuid>,
     ended: bool,
+    /// Waiting, after a reconnect, for XMage to announce it again.
+    restoring: bool,
 }
 
 struct RunningDraft {
@@ -867,6 +869,7 @@ fn begin_restore(
         games,
     } = here;
     if let Some(event) = tournament.as_mut() {
+        event.restoring = true;
         event.chat = None;
         event.draft = None;
         if event.start.player.is_none() && matches!(place, Place::Lobby) {
@@ -952,9 +955,12 @@ fn end_restore(
             message: Some("XMage did not restore a table you waited at.".into()),
         });
     }
-    if !matches!(place, Place::Lobby) || tournament.is_some() {
+    let lost = tournament_lost(tournament.as_ref());
+    if !matches!(place, Place::Lobby) || lost {
         *place = Place::Lobby;
-        *tournament = None;
+        if lost {
+            *tournament = None;
+        }
         emit(Event::Returned(Some(
             "XMage did not restore the active table.".into(),
         )));
@@ -962,6 +968,12 @@ fn end_restore(
     state.restore_deadline = None;
     state.early_views.clear();
     emit(Event::Reconnected);
+}
+
+/// Whether the restore's deadline loses the tournament: only one XMage didn't announce again. A
+/// game kept open (a finished one, say) that never came back leaves a restored one be.
+fn tournament_lost(tournament: Option<&RunningTournament>) -> bool {
+    tournament.is_some_and(|event| event.restoring)
 }
 
 /// Each table you wait at: its seats, or that XMage closed it.
@@ -1125,6 +1137,7 @@ fn on_callback(
             if let Some(event) = tournament.as_mut().filter(|event| {
                 event.start.table == start.table && event.start.player == Some(start.player)
             }) {
+                event.restoring = false;
                 client.join_draft(start.id)?;
                 event.draft = Some(RunningDraft {
                     id: start.id,
@@ -1323,6 +1336,7 @@ fn tournament_started(
         building: None,
         chat,
         ended: false,
+        restoring: false,
     });
     emit(Event::OpenTournament {
         start,
@@ -1508,6 +1522,7 @@ fn sideboard_offer(
             .as_mut()
             .filter(|event| Some(event.start.table) == offer.parent && event.start.player.is_some())
     {
+        event.restoring = false;
         event.begin_build(offer, true, emit)?;
         if state.restore_deadline.take().is_some() {
             emit(Event::Reconnected);
@@ -2184,6 +2199,7 @@ mod tests {
             building: None,
             chat: None,
             ended: false,
+            restoring: false,
         };
         assert!(accepts_start(
             &lobby,
@@ -2199,6 +2215,14 @@ mod tests {
             &games,
             &start(8, 8, true)
         ));
+        // After a reconnect: lost at the deadline only while XMage hasn't announced it again.
+        assert!(!tournament_lost(Some(&running)));
+        let waiting_for_xmage = RunningTournament {
+            restoring: true,
+            ..running
+        };
+        assert!(tournament_lost(Some(&waiting_for_xmage)));
+        assert!(!tournament_lost(None));
     }
 
     #[test]

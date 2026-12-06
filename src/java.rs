@@ -14,6 +14,10 @@ const MAX_ITEMS: usize = 32_768;
 const MAX_HANDLES: usize = 1 << 20;
 const MAX_ELEMENTS: usize = 1 << 20;
 const MAX_DEPTH: usize = 48;
+/// The most bytes of field names copied into the objects read between two stream resets: each
+/// object keeps its class's field names, so a server's 64 KiB name in a class used by 30,000
+/// small objects would otherwise take 2 GiB from a 4 MiB message.
+const MAX_NAME_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum Value {
@@ -246,6 +250,8 @@ pub struct Reader<R> {
     handles: Vec<Handle>,
     block: usize,
     remaining: usize,
+    /// Field-name bytes copied into objects since the last reset (see [`MAX_NAME_BYTES`]).
+    names: usize,
 }
 
 impl<R: Read> Reader<R> {
@@ -260,6 +266,7 @@ impl<R: Read> Reader<R> {
             handles: Vec::new(),
             block: 0,
             remaining: MAX_BYTES,
+            names: 0,
         };
         ensure!(
             reader.fixed::<4>()? == STREAM_HEADER,
@@ -274,7 +281,7 @@ impl<R: Read> Reader<R> {
             match self.u8()? {
                 0x77 => self.block = usize::from(self.u8()?),
                 0x7a => self.block = self.length(MAX_BYTES)?,
-                0x79 => self.handles.clear(),
+                0x79 => self.reset(),
                 token => bail!("expected remoting block data, got Java token {token:#04x}"),
             }
         }
@@ -290,7 +297,7 @@ impl<R: Read> Reader<R> {
         self.remaining = MAX_BYTES;
         let mut token = self.u8()?;
         while token == 0x79 {
-            self.handles.clear();
+            self.reset();
             token = self.u8()?;
         }
         self.value(token, 0)
@@ -473,6 +480,11 @@ impl<R: Read> Reader<R> {
                 b'J' | b'D' => Rc::new(Value::Integer(i64::from_be_bytes(self.fixed()?))),
                 _ => bail!("invalid Java field type in {}", class.name),
             };
+            self.names += name.len();
+            ensure!(
+                self.names <= MAX_NAME_BYTES,
+                "Java field names exceed {MAX_NAME_BYTES} bytes"
+            );
             fields.push((name.clone(), value));
         }
         if class.flags & 1 != 0 {
@@ -494,6 +506,12 @@ impl<R: Read> Reader<R> {
             );
             values.push(self.value(token, depth + 1)?);
         }
+    }
+
+    /// A stream reset: the objects read so far are no longer referred to.
+    fn reset(&mut self) {
+        self.handles.clear();
+        self.names = 0;
     }
 
     fn reserve_handle(&mut self) -> Result<usize> {
@@ -694,6 +712,36 @@ mod tests {
             vec![Value::Block(vec![0, 0, 0, 1]), text("a"), text("Abyss")],
         );
         assert_eq!(map.map_value("a").unwrap().text().unwrap(), "Abyss");
+    }
+
+    #[test]
+    fn long_field_names_shared_by_many_objects_are_refused() {
+        // A class with one byte field under a 60,000-byte name, then objects of it.
+        let name = vec![b'n'; 60_000];
+        let mut wire = vec![0xac, 0xed, 0, 5, 0x73, 0x72, 0, 1, b'A'];
+        wire.extend([0; 8]);
+        wire.extend([0x02, 0, 1, b'B']);
+        wire.extend((name.len() as u16).to_be_bytes());
+        wire.extend(&name);
+        wire.extend([0x78, 0x70, 7]);
+        for _ in 0..MAX_NAME_BYTES / name.len() + 1 {
+            wire.extend([0x73, 0x71, 0, 0x7e, 0, 0, 7]);
+        }
+        let mut reader = Reader::new(wire.as_slice()).unwrap();
+        let first = reader.read_object().unwrap();
+        assert!(first.field("n".repeat(60_000).as_str()).is_ok());
+        let refused = (0..MAX_NAME_BYTES / name.len() + 1).find_map(|_| reader.read_object().err());
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains("field names")),
+            "refused before the names copied pass the limit"
+        );
+        // A reset starts the count again.
+        let mut wire = vec![0xac, 0xed, 0, 5, 0x79, 0x74, 0, 1, b'a'];
+        wire.extend([0x79, 0x74, 0, 1, b'b']);
+        let mut reader = Reader::new(wire.as_slice()).unwrap();
+        reader.names = MAX_NAME_BYTES;
+        assert_eq!(reader.read_object().unwrap().text().unwrap(), "a");
+        assert_eq!(reader.names, 0);
     }
 
     #[test]

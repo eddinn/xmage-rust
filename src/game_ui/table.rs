@@ -1406,7 +1406,8 @@ impl MatchPanel {
             .iter()
             .filter(|player| player.id == me)
             .flat_map(|player| player.battlefield.iter())
-            .filter(|card| card.is_land())
+            // A land with another ability, as Wasteland's, is something to play.
+            .filter(|card| card.is_land() && !crate::autopay::has_other_ability(&card.rules))
             .map(|card| card.id)
             .collect();
         prompt

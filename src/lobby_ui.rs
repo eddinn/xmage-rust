@@ -133,6 +133,8 @@ pub struct Lobby {
     form_notice: Option<String>,
     /// A quick match against the computer waits to start once its table is ready.
     quick_start: bool,
+    /// The table Play vs computer opened, started once it is ready.
+    quick_table: Option<Uuid>,
     dialog: Option<Dialog>,
     submitted: Option<Dialog>,
     notice: Option<(String, bool)>,
@@ -889,6 +891,7 @@ impl Lobby {
             leave_match: None,
             form_notice: None,
             quick_start: false,
+            quick_table: None,
             dialog: None,
             submitted: None,
             notice: None,
@@ -1277,6 +1280,8 @@ impl Lobby {
             Event::Rejected(message) => {
                 self.busy = false;
                 self.close_after_disconnect = false;
+                // A Play vs computer refused: a table made later isn't its own.
+                self.quick_start = false;
                 if !self.disconnecting {
                     self.dialog = self.submitted.take();
                 }
@@ -1332,6 +1337,11 @@ impl Lobby {
         self.submitted = None;
         self.notice = None;
         let table = seat.table;
+        // The table Play vs computer asked for is the next one you own.
+        if self.quick_start && owner {
+            self.quick_start = false;
+            self.quick_table = Some(table);
+        }
         let waiting = Waiting {
             joined: seat,
             owner,
@@ -1359,7 +1369,7 @@ impl Lobby {
     /// A waiting room's seats: a sound when someone sits down or leaves, and a quick start
     /// once the table is ready.
     fn seats(&mut self, details: WaitingTable) {
-        let quick_start = self.quick_start;
+        let quick_start = self.quick_table == Some(details.table.id);
         let Some(waiting) = self.waiting_at(details.table.id) else {
             return;
         };
@@ -1375,7 +1385,7 @@ impl Lobby {
         let table = details.table.id;
         waiting.details = Some(details);
         if quick_start && waiting.owner && ready {
-            self.quick_start = false;
+            self.quick_table = None;
             self.run_action(Request::StartMatch(table));
         }
     }
@@ -1717,7 +1727,11 @@ impl Lobby {
             None => self.games.push(panel),
         }
         self.current = Some(start.game);
-        if let Some(event) = &mut self.tournament {
+        // The tournament's own match ends its draft and deck building; another table's leaves
+        // them as they are.
+        if let Some(event) = &mut self.tournament
+            && Some(event.start.table) == start.parent_table
+        {
             event.limited = None;
             event.draft = None;
         }
@@ -3851,8 +3865,14 @@ fn quick_match(
 ) -> Result<Request> {
     let mut decks = DeckPicker::new(store)?;
     anyhow::ensure!(!decks.decks.is_empty(), "save a deck first, in Decks");
-    // The deck chosen beside the button, while it is still saved.
-    if let Some(index) = deck.and_then(|id| decks.decks.iter().position(|saved| saved.id == id)) {
+    // The deck chosen beside the button, while it is still saved; with none chosen, the deck
+    // open in Decks (not the last table's, which `DeckPicker::new` starts at).
+    let open = store.active_deck()?.map(|(open, _)| open.id);
+    if let Some(index) = deck
+        .map(str::to_owned)
+        .or(open)
+        .and_then(|id| decks.decks.iter().position(|saved| saved.id == id))
+    {
         decks.selected = index;
     }
     let first = snapshot
@@ -4968,5 +4988,156 @@ mod rating_tests {
         store.save_setting(TABLE_DECK, &Some("gone"))?;
         assert_eq!(chosen(&store)?, "Selesnya Aggro");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    fn lobby() -> (tempfile::TempDir, Lobby) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let lobby = Lobby::new(&store).unwrap();
+        (directory, lobby)
+    }
+
+    fn ready(id: Uuid) -> WaitingTable {
+        WaitingTable {
+            table: crate::lobby::Table {
+                id,
+                tournament: false,
+                limited: false,
+                passworded: false,
+                spectators: true,
+                controller: "me".into(),
+                name: "Duel".into(),
+                state: "READY TO START".into(),
+                occupied_seats: 2,
+                total_seats: 2,
+                game_mode: "Two Player Duel".into(),
+                deck_format: "Constructed - Vintage".into(),
+                rated: false,
+                skill: "CASUAL".into(),
+                quit_ratio: String::new(),
+                minimum_rating: String::new(),
+            },
+            players: vec![Some("me".into()), Some("Computer".into())],
+            flags: vec![String::new(); 2],
+        }
+    }
+
+    fn seat(table: Uuid) -> JoinedTable {
+        JoinedTable {
+            room: Uuid::nil(),
+            table,
+            message_id: 0,
+            tournament: false,
+        }
+    }
+
+    #[test]
+    fn play_vs_computer_starts_its_own_table_only() {
+        let (directory, mut lobby) = lobby();
+        let (older, quick) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        lobby.joined(seat(older), true, false);
+        // Play vs computer is clicked; the older table you own reports ready first.
+        lobby.quick_start = true;
+        lobby.seats(ready(older));
+        assert!(lobby.notice.is_none(), "the older table isn't started");
+        assert!(lobby.quick_start, "still waiting for its own table");
+        lobby.joined(seat(quick), true, false);
+        assert_eq!(lobby.quick_table, Some(quick));
+        lobby.seats(ready(quick));
+        assert_eq!(
+            lobby.quick_table, None,
+            "asked to start (here without a server)"
+        );
+        // Refused by the server: a table made by hand later isn't started.
+        lobby.quick_start = true;
+        let store = Store::open(directory.path()).unwrap();
+        lobby.on_event(
+            &egui::Context::default(),
+            &store,
+            Event::Rejected("The deck isn't valid.".into()),
+        );
+        lobby.joined(seat(Uuid::from_u128(3)), true, false);
+        assert_eq!(lobby.quick_table, None);
+    }
+
+    #[test]
+    fn play_vs_computer_with_no_deck_chosen_plays_the_deck_open_in_decks() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let save = |name: &str| {
+            let deck =
+                Deck::parse(&format!("NAME:{name}\n4 [M10:146] Lightning Bolt\n"), "x").unwrap();
+            store.save_deck(&deck, None).unwrap().0
+        };
+        let (last_table, open) = (save("Last table"), save("Open in Decks"));
+        store.save_setting(TABLE_DECK, &Some(last_table)).unwrap();
+        store.open_deck(&open).unwrap();
+        let snapshot = LobbySnapshot {
+            tables: Vec::new(),
+            game_modes: vec![crate::lobby::Mode {
+                name: "Two Player Duel".into(),
+                min_seats: 2,
+                max_seats: 2,
+                use_attack: false,
+                use_range: false,
+            }],
+            tournament_modes: Vec::new(),
+            cubes: Vec::new(),
+            deck_formats: vec!["Constructed - Vintage".into()],
+            computer_kinds: vec![crate::lobby::ComputerKind::Mad],
+            draft_bot_available: false,
+        };
+        let Request::Create(_, deck) = quick_match(&snapshot, &store, None, Vec::new()).unwrap()
+        else {
+            panic!("not a new match");
+        };
+        assert_eq!(deck.name, "Open in Decks");
+    }
+
+    #[test]
+    fn another_tables_match_leaves_the_draft_open() {
+        let (_directory, mut lobby) = lobby();
+        let tournament = Uuid::from_u128(10);
+        let mut screen = TournamentScreen::new(crate::tournament::TournamentStart {
+            table: tournament,
+            id: Uuid::from_u128(11),
+            player: Some(Uuid::from_u128(12)),
+        });
+        screen.draft = Some(crate::tournament_ui::DraftScreen::new(
+            crate::tournament::DraftStart {
+                table: tournament,
+                id: Uuid::from_u128(13),
+                player: Uuid::from_u128(12),
+            },
+            None,
+        ));
+        lobby.tournament = Some(screen);
+        let start = |table: u128, parent: Option<Uuid>, game: u128| crate::game::StartedGame {
+            table: Uuid::from_u128(table),
+            parent_table: parent,
+            game: Uuid::from_u128(game),
+            player: Some(Uuid::from_u128(12)),
+        };
+        lobby.open_game(start(20, None, 21), false, None);
+        assert!(
+            lobby
+                .tournament
+                .as_ref()
+                .is_some_and(|event| event.draft.is_some()),
+            "another table's match"
+        );
+        lobby.open_game(start(30, Some(tournament), 31), false, None);
+        assert!(
+            lobby
+                .tournament
+                .as_ref()
+                .is_some_and(|event| event.draft.is_none()),
+            "the tournament's own match"
+        );
     }
 }

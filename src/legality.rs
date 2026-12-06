@@ -283,6 +283,45 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
                     false,
                 ));
             }
+            // Each card leading can lead, and two lead together only as partners or a
+            // commander that chooses a Background with one (known after a catalogue refresh).
+            let leading: Vec<(&str, crate::catalogue::Leader)> = sideboard
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    let card = rules.get(&entry.name)?;
+                    (!card.companion).then_some((entry.name.as_str(), card.leader.clone()?))
+                })
+                .collect();
+            if matches!(format.kind, Kind::Commander | Kind::Brawl) {
+                let chooser = leading.iter().any(|(_, leader)| leader.chooses_background);
+                for (name, leader) in &leading {
+                    let can = match format.kind {
+                        Kind::Brawl => leader.brawler,
+                        _ => leader.commander || (leader.background && chooser),
+                    };
+                    if !can {
+                        problems.push(card_problem(
+                            name,
+                            format!("{name} can't be your {}.", leader_word(format.kind)),
+                        ));
+                    }
+                }
+                if let [(first, a), (second, b)] = leading.as_slice()
+                    && format.kind == Kind::Commander
+                    && !a.pairs(first, b, second)
+                    && !(a.chooses_background && b.background)
+                    && !(b.chooses_background && a.background)
+                {
+                    problems.push(deck_problem(
+                        format!(
+                            "{first} and {second} can lead together only as partners, or a \
+                             commander that chooses a Background with one."
+                        ),
+                        false,
+                    ));
+                }
+            }
             // Every card fits the colours of the cards that lead the deck.
             let identity: String = sideboard
                 .entries
@@ -346,6 +385,7 @@ mod tests {
             identity: identity.into(),
             copies,
             companion: false,
+            leader: None,
         }
     }
 
@@ -476,6 +516,149 @@ mod tests {
             "Counterspell is outside the commander's colours (U)."
         );
         assert_eq!(result.problems[0].card.as_deref(), Some("Counterspell"));
+
+        // Which cards can lead, once the catalogue knows.
+        let leading = |type_line: &str, text: &str| CardRules {
+            leader: Some(crate::catalogue::Leader::of(type_line, text)),
+            ..rules(&legal, "G", None)
+        };
+        let mut cards = cards;
+        cards.insert(
+            "Llanowar Elves".into(),
+            leading("Creature — Elf Druid", "{T}: Add {G}."),
+        );
+        cards.insert(
+            "Forest".into(),
+            CardRules {
+                identity: "G".into(),
+                ..rules(&legal, "G", Some(0))
+            },
+        );
+        cards.insert(
+            "Thrasios, Triton Hero".into(),
+            leading(
+                "Legendary Creature — Merfolk Wizard",
+                "{4}: Scry 1.\nPartner",
+            ),
+        );
+        cards.insert(
+            "Tymna the Weaver".into(),
+            leading("Legendary Creature — Human Cleric", "Lifelink\nPartner"),
+        );
+        cards.insert(
+            "Wilson, Refined Grizzly".into(),
+            leading(
+                "Legendary Creature — Bear Warrior",
+                "Choose a Background (You can have a Background as a second commander.)",
+            ),
+        );
+        cards.insert(
+            "Raised by Giants".into(),
+            leading(
+                "Legendary Enchantment — Background",
+                "Commander creatures you own have base power and toughness 10/10.",
+            ),
+        );
+        cards.insert(
+            "Ghalta, Primal Hunger".into(),
+            leading("Legendary Creature — Elder Dinosaur", "Trample"),
+        );
+        cards.insert(
+            "Toothy, Imaginary Friend".into(),
+            leading(
+                "Legendary Creature — Illusion",
+                "Partner with Pir, Imaginative Rascal (When this creature enters, target player \
+                 may put Pir into their hand from their library, then shuffle.)",
+            ),
+        );
+        cards.insert(
+            "Pir, Imaginative Rascal".into(),
+            leading(
+                "Legendary Creature — Human",
+                "Partner with Toothy, Imaginary Friend (When this creature enters, target player \
+                 may put Toothy into their hand from their library, then shuffle.)",
+            ),
+        );
+        cards.insert(
+            "Vial Smasher the Fierce".into(),
+            leading(
+                "Legendary Creature — Goblin Berserker",
+                "Partner (You can have two commanders if both have partner.)",
+            ),
+        );
+        cards.insert(
+            "Grist, the Hunger Tide".into(),
+            leading(
+                "Legendary Planeswalker — Grist",
+                "As long as Grist, the Hunger Tide isn't on the battlefield, it's a 1/1 Insect \
+                 creature in addition to its other types.",
+            ),
+        );
+        cards.insert(
+            "The Tenth Doctor".into(),
+            leading("Legendary Creature — Time Lord Doctor", "Allons-y!"),
+        );
+        cards.insert(
+            "Rose Tyler".into(),
+            leading(
+                "Legendary Creature — Human",
+                "Doctor's companion (You can have two commanders if the other is the Doctor.)",
+            ),
+        );
+        let led_by = |leaders: &[&str]| {
+            let side: Vec<(&str, u16)> = leaders.iter().map(|name| (*name, 1)).collect();
+            let main = [("Forest", 100 - leaders.len() as u16)];
+            check(&deck(&main, &side), &format("Commander"), Some(&cards))
+        };
+        let result = led_by(&["Llanowar Elves"]);
+        assert_eq!(result.verdict, Verdict::NotLegal);
+        assert_eq!(
+            result.problems[0].text,
+            "Llanowar Elves can't be your commander."
+        );
+        assert_eq!(led_by(&["Ghalta, Primal Hunger"]).verdict, Verdict::Legal);
+        assert_eq!(
+            led_by(&["Thrasios, Triton Hero", "Tymna the Weaver"]).verdict,
+            Verdict::Legal
+        );
+        assert_eq!(
+            led_by(&["Wilson, Refined Grizzly", "Raised by Giants"]).verdict,
+            Verdict::Legal
+        );
+        assert_eq!(
+            led_by(&["Ghalta, Primal Hunger", "Tymna the Weaver"]).verdict,
+            Verdict::NotLegal,
+            "only one is a partner"
+        );
+        assert_eq!(
+            led_by(&["Ghalta, Primal Hunger", "Raised by Giants"]).verdict,
+            Verdict::NotLegal,
+            "a Background beside a commander that doesn't choose one"
+        );
+
+        assert_eq!(led_by(&["Grist, the Hunger Tide"]).verdict, Verdict::Legal);
+        assert_eq!(
+            led_by(&["Toothy, Imaginary Friend", "Pir, Imaginative Rascal"]).verdict,
+            Verdict::Legal
+        );
+        assert_eq!(
+            led_by(&["Toothy, Imaginary Friend", "Vial Smasher the Fierce"]).verdict,
+            Verdict::NotLegal,
+            "Toothy partners only with Pir"
+        );
+        assert_eq!(
+            led_by(&["Vial Smasher the Fierce", "Tymna the Weaver"]).verdict,
+            Verdict::Legal
+        );
+        assert_eq!(
+            led_by(&["Rose Tyler", "The Tenth Doctor"]).verdict,
+            Verdict::Legal
+        );
+        assert_eq!(
+            led_by(&["Rose Tyler", "Tymna the Weaver"]).verdict,
+            Verdict::NotLegal,
+            "a Doctor's companion leads only with a Doctor"
+        );
 
         let no_commander = deck(&[("Mountain", 99)], &[]);
         let result = check(&no_commander, &format("Commander"), Some(&cards));

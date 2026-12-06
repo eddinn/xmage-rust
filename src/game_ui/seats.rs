@@ -37,18 +37,6 @@ pub(super) fn library_cards(
     view: &GameView,
     mine: &GamePlayer,
 ) -> (Vec<(String, u64)>, Vec<String>) {
-    let mut seen: HashMap<String, u64> = HashMap::new();
-    for card in view
-        .hand
-        .iter()
-        .chain(&mine.battlefield)
-        .chain(&mine.graveyard)
-        .chain(&mine.exile)
-        .chain(&mine.command)
-        .filter(|card| !card.token)
-    {
-        *seen.entry(card.name.to_lowercase()).or_default() += 1;
-    }
     // By card, whatever the printing, in the deck's order.
     let mut cards: Vec<(String, u64)> = Vec::new();
     for entry in &deck.section(Zone::Main).entries {
@@ -59,6 +47,29 @@ pub(super) fn library_cards(
             Some((_, count)) => *count += u64::from(entry.quantity),
             None => cards.push((entry.name.clone(), u64::from(entry.quantity))),
         }
+    }
+    let in_deck = |name: &str| {
+        cards
+            .iter()
+            .any(|(card, _)| card.eq_ignore_ascii_case(name))
+    };
+    let mut seen: HashMap<String, u64> = HashMap::new();
+    for card in view
+        .hand
+        .iter()
+        .chain(&mine.battlefield)
+        .chain(&mine.graveyard)
+        .chain(&mine.exile)
+        .chain(&mine.command)
+        .filter(|card| !card.token)
+    {
+        // A card showing its other face, as a transformed Delver of Secrets (Insectile
+        // Aberration) or a modal card played as its back, counts as the deck names it.
+        let name = match &card.other_face {
+            Some(other) if !in_deck(&card.name) && in_deck(&other.name) => &other.name,
+            _ => &card.name,
+        };
+        *seen.entry(name.to_lowercase()).or_default() += 1;
     }
     let mut left = Vec::new();
     let mut gone = Vec::new();

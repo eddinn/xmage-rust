@@ -278,8 +278,17 @@ pub fn plan(cost: &[Symbol], sources: &[Source], keep: &[char]) -> Option<Vec<Uu
     // Mana beyond the symbol a coloured land paid, which goes to the generic part.
     let mut spare = 0;
     // A one-kind source of this colour without other abilities, then any one-kind source,
-    // then a two-colour one that makes it.
-    let take = |left: &mut Vec<Source>, kind: char| -> Option<Source> {
+    // then a two-colour one whose other colour the symbols `later` don't need (with {W}{U},
+    // Temple Garden pays the white and leaves Hallowed Fountain for the blue), then any
+    // two-colour one that makes it.
+    let take = |left: &mut Vec<Source>, kind: char, later: &[char]| -> Option<Source> {
+        let other = |source: &Source| {
+            if source.makes == kind {
+                source.also
+            } else {
+                Some(source.makes)
+            }
+        };
         let index = left
             .iter()
             .position(|source| source.makes == kind && source.also.is_none() && !source.utility)
@@ -287,12 +296,34 @@ pub fn plan(cost: &[Symbol], sources: &[Source], keep: &[char]) -> Option<Vec<Uu
                 left.iter()
                     .position(|source| source.makes == kind && source.also.is_none())
             })
+            .or_else(|| {
+                left.iter().position(|source| {
+                    source.makes(kind) && other(source).is_none_or(|other| !later.contains(&other))
+                })
+            })
             .or_else(|| left.iter().position(|source| source.makes(kind)))?;
         Some(left.remove(index))
     };
+    // The colours the coloured and hybrid symbols still to pay need.
+    let mut later: Vec<char> = cost
+        .iter()
+        .flat_map(|symbol| match symbol {
+            Symbol::Colour(colour) => vec![*colour],
+            Symbol::Hybrid(first, second) => vec![*first, *second],
+            _ => Vec::new(),
+        })
+        .collect();
+    let paying = |later: &mut Vec<char>, colours: &[char]| {
+        for colour in colours {
+            if let Some(index) = later.iter().position(|wanted| wanted == colour) {
+                later.remove(index);
+            }
+        }
+    };
     for symbol in cost {
         if let Symbol::Colour(colour) = symbol {
-            let source = take(&mut left, *colour)?;
+            paying(&mut later, &[*colour]);
+            let source = take(&mut left, *colour, &later)?;
             spare += source.amount.saturating_sub(1);
             chosen.push(source.id);
         }
@@ -306,7 +337,8 @@ pub fn plan(cost: &[Symbol], sources: &[Source], keep: &[char]) -> Option<Vec<Uu
                 _ if count(*first) >= count(*second) => *first,
                 _ => *second,
             };
-            let source = take(&mut left, colour)?;
+            paying(&mut later, &[*first, *second]);
+            let source = take(&mut left, colour, &later)?;
             spare += source.amount.saturating_sub(1);
             chosen.push(source.id);
         }
@@ -569,6 +601,13 @@ mod tests {
             plan(&[Symbol::Generic(1), Symbol::Colour('G')], &lands, &[]),
             Some(vec![Uuid::from_u128(1), Uuid::from_u128(2)]),
             "generic from the Mountain before the other dual"
+        );
+        // {W}{U} with Hallowed Fountain (W/U) listed before Temple Garden (G/W).
+        let lands = [dual(1, 'W', 'U'), dual(2, 'G', 'W')];
+        assert_eq!(
+            plan(&[Symbol::Colour('W'), Symbol::Colour('U')], &lands, &[]),
+            Some(vec![Uuid::from_u128(2), Uuid::from_u128(1)]),
+            "the Garden pays the white, the Fountain the blue"
         );
     }
 

@@ -2223,16 +2223,20 @@ impl Editor {
             message.push_str(&format!(" Not found: {}", resolved.problems.join("; ")));
         }
         let notice = (message, !resolved.problems.is_empty());
+        // The deck's format, as Arena keeps one per deck, when the editor checks it: kept under
+        // the new deck before it opens, so the deck open now keeps its own while the switch
+        // waits on its unsaved changes.
+        if FORMATS.iter().any(|format| format.name == popular.format) {
+            let mut formats: HashMap<String, String> =
+                store.setting(DECK_FORMATS)?.unwrap_or_default();
+            formats.insert(deck.id.clone(), popular.format.clone());
+            store.save_setting(DECK_FORMATS, &formats)?;
+        }
         self.switch(
             Switch::Imported(deck, notice, resolved.problems),
             store,
             context,
         );
-        // The deck's format, as Arena keeps one per deck, when the editor checks it.
-        if FORMATS.iter().any(|format| format.name == popular.format) {
-            self.format = Some(popular.format.clone());
-            self.save_format(store)?;
-        }
         Ok(())
     }
 
@@ -2511,11 +2515,14 @@ impl Editor {
         let format = Format::of_path(path).ok_or_else(|| {
             anyhow::anyhow!("{} isn't a deck list XMage Rust reads", path.display())
         })?;
-        let bytes = std::fs::read(path)?;
-        ensure!(
-            bytes.len() <= 2 * 1024 * 1024,
-            "the deck file exceeds 2 MiB"
-        );
+        // Read no further than the limit: a huge file chosen by mistake is refused at once.
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(std::fs::File::open(path)?, LIMIT + 1),
+            &mut bytes,
+        )?;
+        ensure!(bytes.len() as u64 <= LIMIT, "the deck file exceeds 2 MiB");
         let text = String::from_utf8_lossy(&bytes);
         let name = path
             .file_stem()
@@ -3408,6 +3415,46 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_popular_deck_waiting_on_unsaved_changes_leaves_the_open_decks_format() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        // A catalogue to resolve the list from; cards it lacks are only listed.
+        let face = crate::catalogue::Face {
+            name: "Mountain".into(),
+            ..crate::catalogue::Face::default()
+        };
+        store.insert_test_printing("mountain", "Mountain", "M10", "242", &[face])?;
+        let context = egui::Context::default();
+        let mut editor = Editor::new(&store)?;
+        editor.format = Some("Pauper".into());
+        editor.save_format(&store)?;
+        let open = editor.deck.id.clone();
+        editor.dirty = true;
+        let popular = popular_decks::all();
+        let index = popular
+            .decks
+            .iter()
+            .position(|deck| {
+                deck.format != "Pauper" && FORMATS.iter().any(|f| f.name == deck.format)
+            })
+            .expect("a popular deck in a checked format");
+        editor.open_popular(&store, &context, index)?;
+        assert!(matches!(editor.dialog, Some(Dialog::Unsaved(_))));
+        let formats: HashMap<String, String> = store.setting(DECK_FORMATS)?.unwrap_or_default();
+        assert_eq!(formats.get(&open).map(String::as_str), Some("Pauper"));
+        // Kept, the switch opens the popular deck in its own format.
+        let Some(Dialog::Unsaved(action)) = editor.dialog.take() else {
+            unreachable!()
+        };
+        editor.apply_switch(action, &store, &context)?;
+        assert_eq!(
+            editor.format.as_deref(),
+            Some(popular.decks[index].format.as_str())
+        );
+        Ok(())
+    }
 
     #[test]
     fn layouts_are_written_and_read_as_the_stock_editor_does() -> Result<()> {

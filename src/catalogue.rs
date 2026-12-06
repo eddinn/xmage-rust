@@ -233,11 +233,23 @@ mod tests {
             let old = Connection::open(data.path().join("catalogue.sqlite3"))?;
             old.execute_batch(
                 "CREATE TABLE picture_cache (address TEXT PRIMARY KEY, bytes BLOB NOT NULL);
-                 INSERT INTO picture_cache VALUES ('https://example.com/a.jpg', x'0102030405');",
+                 INSERT INTO picture_cache VALUES ('https://example.com/a.jpg', x'0102030405');
+                 CREATE TABLE localized_pictures (printing_id TEXT NOT NULL, face INTEGER NOT NULL,
+                     lang TEXT NOT NULL, bytes BLOB,
+                     PRIMARY KEY (printing_id, face, lang));
+                 INSERT INTO localized_pictures VALUES ('a', 0, 'de', x'01');",
             )?;
         }
         let store = Store::open(data.path())?;
         assert_eq!(store.picture_cache_bytes()?, 5, "moved over");
+        // A picture in another language from before its quality was looked at goes, though it
+        // was kept in the catalogue file.
+        let localized: i64 = store.0.query_row(
+            "SELECT COUNT(*) FROM pictures.localized_pictures",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(localized, 0);
         // As SQLite names the file: resolved, so macOS's /var reads as /private/var.
         assert!(same_path(
             &store.pictures_file()?,
@@ -287,6 +299,61 @@ mod tests {
             !data.path().join(PICTURES_FILE).exists(),
             "the copy left behind is removed"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_moved_catalogue_takes_the_changes_made_before_the_restart() -> Result<()> {
+        let (old, new) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let store = Store::open(old.path())?;
+        store.save_setting("deck-formats", &1)?;
+        // As `move_catalogue` copies it (it needs the client's own folders to run).
+        let old_file = store.catalogue_file()?;
+        store.save_setting(CATALOGUE_LEFT_BEHIND, &old_file.to_string_lossy())?;
+        store.save_setting(CATALOGUE_MOVE_PENDING, &true)?;
+        let new_file = new.path().join("catalogue.sqlite3");
+        store
+            .0
+            .execute("VACUUM main INTO ?1", [new_file.to_string_lossy()])?;
+        store.0.execute(
+            "DELETE FROM settings WHERE key IN (?, ?)",
+            [CATALOGUE_LEFT_BEHIND, CATALOGUE_MOVE_PENDING],
+        )?;
+        // Used on until the restart: a change the copy doesn't have.
+        store.save_setting("deck-formats", &2)?;
+        drop(store);
+        let moved = Store::open(new.path())?;
+        assert_eq!(moved.setting::<i32>("deck-formats")?, Some(2));
+        assert!(!old_file.exists(), "the copy left behind is removed");
+        assert_eq!(moved.setting::<bool>(CATALOGUE_MOVE_PENDING)?, None);
+        // Changes in the new place are never replaced again.
+        moved.save_setting("deck-formats", &3)?;
+        drop(moved);
+        take_moved_catalogue_into(&new_file)?;
+        assert_eq!(
+            Store::open(new.path())?.setting::<i32>("deck-formats")?,
+            Some(3)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_catalogue_that_cant_be_copied_again_stays_where_it_was() -> Result<()> {
+        let (old, new) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let store = Store::open(old.path())?;
+        let old_file = store.catalogue_file()?;
+        store.save_setting(CATALOGUE_LEFT_BEHIND, &old_file.to_string_lossy())?;
+        store.save_setting(CATALOGUE_MOVE_PENDING, &true)?;
+        store.0.execute(
+            "VACUUM main INTO ?1",
+            [new.path().join("catalogue.sqlite3").to_string_lossy()],
+        )?;
+        drop(store);
+        // The fresh copy can't be written.
+        fs::create_dir(new.path().join("catalogue.sqlite3.moving"))?;
+        let moved = Store::open(new.path())?;
+        assert!(old_file.exists(), "the catalogue left behind stays");
+        assert_eq!(moved.setting::<String>(CATALOGUE_LEFT_BEHIND)?, None);
         Ok(())
     }
 
@@ -837,6 +904,12 @@ mod tests {
         store.cache_art(&night, b"cached")?;
         let cached = store.card_art("XQA", "7", "Night", false, 1)?.unwrap();
         assert_eq!(cached.bytes.as_deref(), Some(&b"cached"[..]));
+        // The back of a two-faced card has a picture of its own; a one-faced card has none past
+        // its front.
+        let day = "00000000-0000-0000-0000-000000000002";
+        assert!(store.has_face_picture(day, 1)?);
+        assert!(store.has_face_picture(day, 0)?);
+        assert!(!store.has_face_picture("00000000-0000-0000-0000-000000000001", 1)?);
         Ok(())
     }
 
@@ -1163,6 +1236,85 @@ pub struct CardRules {
     /// deck can have any number), or the card's own number, such as 7 for Seven Dwarves.
     pub copies: Option<u16>,
     pub companion: bool,
+    /// How the card may lead a Commander or Brawl deck; none in rules kept by clients before
+    /// 2026-12-06 until **Refresh catalogue**, and then no check is made.
+    #[serde(default)]
+    pub leader: Option<Leader>,
+}
+
+/// How a card may lead a Commander or Brawl deck, from its type line and text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Leader {
+    /// A legendary creature, or a card that says it can be your commander.
+    pub commander: bool,
+    /// Brawl's leaders: those and legendary planeswalkers.
+    pub brawler: bool,
+    /// Its kind of partner, which only some others share the lead with (`Leader::pairs`):
+    /// "Partner", "Partner—Survivors"…, "with:" and the one card it names, "Friends forever",
+    /// "Doctor's companion", or "Doctor" for a Time Lord Doctor.
+    pub partner: Option<String>,
+    /// "Choose a Background": it may lead beside a Background.
+    pub chooses_background: bool,
+    /// A Background, which leads only beside a commander that chooses one.
+    pub background: bool,
+}
+
+impl Leader {
+    pub fn of(type_line: &str, text: &str) -> Self {
+        let front = type_line.split(" // ").next().unwrap_or(type_line);
+        let legendary = front.contains("Legendary");
+        // Grist is a creature everywhere but on the battlefield.
+        let creature = front.contains("Creature")
+            || (text.contains("isn't on the battlefield, it's a")
+                && text.contains("creature in addition to its other types"));
+        let commander = (legendary && creature) || text.contains("can be your commander");
+        let line = |start: &str| {
+            text.lines()
+                .any(|line| line.trim_start().starts_with(start))
+        };
+        // The partner keyword's line without its reminder text.
+        let keyword = text
+            .lines()
+            .map(|line| line.split(" (").next().unwrap_or(line).trim())
+            .find(|line| {
+                line.starts_with("Partner")
+                    || *line == "Friends forever"
+                    || *line == "Doctor's companion"
+            });
+        let partner = match keyword {
+            Some(line) => Some(match line.strip_prefix("Partner with ") {
+                Some(name) => format!("with:{name}"),
+                None => line.to_owned(),
+            }),
+            None => front
+                .contains("Time Lord Doctor")
+                .then(|| "Doctor".to_owned()),
+        };
+        Self {
+            commander,
+            brawler: commander || (legendary && front.contains("Planeswalker")),
+            partner,
+            chooses_background: line("Choose a Background"),
+            background: front.contains("Background"),
+        }
+    }
+
+    /// Whether this card, named `name`, shares the lead with `other` as partners: the same
+    /// kind of partner, each other's "Partner with", or a Doctor's companion with a Doctor.
+    pub fn pairs(&self, name: &str, other: &Leader, other_name: &str) -> bool {
+        let (Some(a), Some(b)) = (self.partner.as_deref(), other.partner.as_deref()) else {
+            return false;
+        };
+        match (a.strip_prefix("with:"), b.strip_prefix("with:")) {
+            (Some(a), Some(b)) => a == other_name && b == name,
+            (None, None) => match (a, b) {
+                ("Doctor's companion", "Doctor") | ("Doctor", "Doctor's companion") => true,
+                ("Doctor", _) | ("Doctor's companion", _) => false,
+                _ => a == b,
+            },
+            _ => false,
+        }
+    }
 }
 
 /// Details for sorting, filtering and picking a default printing.
@@ -1454,6 +1606,7 @@ impl SourcePrinting {
                     identity,
                     copies: copies_rule(&details.type_line, &text),
                     companion: text.contains("Companion —"),
+                    leader: Some(Leader::of(&details.type_line, &text)),
                 },
             )
         });
@@ -1504,6 +1657,7 @@ impl Store {
         fs::create_dir_all(directory).with_context(|| {
             format!("opening local catalogue directory {}", directory.display())
         })?;
+        take_moved_catalogue(directory);
         let connection = Connection::open(directory.join("catalogue.sqlite3"))?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", true)?;
@@ -1690,6 +1844,7 @@ impl Store {
             self.set_folder(place, &now)?;
         }
         self.save_setting(CATALOGUE_LEFT_BEHIND, &current.to_string_lossy())?;
+        self.save_setting(CATALOGUE_MOVE_PENDING, &true)?;
         fs::create_dir_all(folder)?;
         if let Err(error) = self
             .0
@@ -1697,16 +1852,16 @@ impl Store {
         {
             let _ = fs::remove_file(&target);
             let _ = self.0.execute(
-                "DELETE FROM settings WHERE key = ?",
-                [CATALOGUE_LEFT_BEHIND],
+                "DELETE FROM settings WHERE key IN (?, ?)",
+                [CATALOGUE_LEFT_BEHIND, CATALOGUE_MOVE_PENDING],
             );
             return Err(anyhow::Error::new(error)
                 .context(format!("copying the catalogue to {}", folder.display())));
         }
         // The copy in use now notes nothing left behind: it is the one left.
         let _ = self.0.execute(
-            "DELETE FROM settings WHERE key = ?",
-            [CATALOGUE_LEFT_BEHIND],
+            "DELETE FROM settings WHERE key IN (?, ?)",
+            [CATALOGUE_LEFT_BEHIND, CATALOGUE_MOVE_PENDING],
         );
         crate::locations::point_to(folder)?;
         Ok(target)
@@ -2387,6 +2542,18 @@ impl Store {
             )
             .optional()?;
         bytes.map(|bytes| decode_image(&bytes)).transpose()
+    }
+
+    /// Whether a printing's face has a picture of its own: a link to it, or one kept or saved.
+    pub fn has_face_picture(&self, printing: &str, face: usize) -> Result<bool> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM image_links WHERE printing_id = ?1 AND face = ?2)
+                 OR EXISTS (SELECT 1 FROM artwork WHERE printing_id = ?1 AND face = ?2)
+                 OR EXISTS (SELECT 1 FROM image_cache WHERE printing_id = ?1 AND face = ?2)",
+            )?
+            .query_row(params![printing, i64::try_from(face)?], |row| row.get(0))?)
     }
 
     /// Finds the printing face XMage means by set, collector number and name. Tokens may also
@@ -4044,6 +4211,9 @@ impl Store {
 
 /// The setting naming the catalogue file a move left behind, removed at the next start.
 const CATALOGUE_LEFT_BEHIND: &str = "catalogue-left-behind";
+/// Set only in the copy a catalogue move makes: its first start copies the one left behind
+/// again (see `take_moved_catalogue`).
+const CATALOGUE_MOVE_PENDING: &str = "catalogue-move-pending";
 
 /// The setting naming the deck opened last, by its file in the decks folder.
 const ACTIVE_DECK: &str = "active-deck";
@@ -4283,16 +4453,6 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
             used INTEGER NOT NULL DEFAULT 0
         );",
     )?;
-    // Pictures in other languages kept before the client looked at their quality (0.2.0-rc.4
-    // and earlier) may be low-resolution scans; they go once, and come again only if sharp.
-    let version: i64 =
-        connection.query_row("PRAGMA pictures.user_version", [], |row| row.get(0))?;
-    if version < 1 {
-        connection.execute_batch(
-            "DELETE FROM pictures.localized_pictures;
-             PRAGMA pictures.user_version = 1;",
-        )?;
-    }
     if first {
         move_pictures_out(connection)?;
         if !fell_back {
@@ -4318,6 +4478,104 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
         }
         chosen.insert(directory.to_owned(), PictureChoice { file, opened: true });
     }
+    // Pictures in other languages kept before the client looked at their quality (0.2.0-rc.4
+    // and earlier) may be low-resolution scans; they go once, with any an older version kept
+    // in the catalogue file and moved here above, and come again only if sharp.
+    let version: i64 =
+        connection.query_row("PRAGMA pictures.user_version", [], |row| row.get(0))?;
+    if version < 1 {
+        connection.execute_batch(
+            "DELETE FROM pictures.localized_pictures;
+             PRAGMA pictures.user_version = 1;",
+        )?;
+    }
+    Ok(())
+}
+
+/// After a move of the catalogue (`Store::move_catalogue`), at the first start in its new
+/// folder: the copy made then is replaced by a fresh one of the catalogue left behind, which
+/// the client went on using until this start (preferences changed, pictures saved by hand),
+/// before anything opens it. The copy left behind is removed afterwards, as before. Once a
+/// run; if the fresh copy can't be made, the one made at the move stays, and so does the copy
+/// left behind.
+fn take_moved_catalogue(directory: &Path) {
+    static DONE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut done = DONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if done.iter().any(|seen| seen == directory) {
+        return;
+    }
+    done.push(directory.to_owned());
+    let file = directory.join("catalogue.sqlite3");
+    if let Err(error) = take_moved_catalogue_into(&file) {
+        eprintln!("The catalogue left behind couldn't be copied again: {error:#}");
+        // It may hold changes this copy lacks: it stays, and is no longer removed.
+        if let Ok(connection) = Connection::open(&file) {
+            let _ = connection.execute(
+                "DELETE FROM settings WHERE key = ?",
+                [CATALOGUE_LEFT_BEHIND],
+            );
+        }
+    }
+}
+
+fn take_moved_catalogue_into(file: &Path) -> Result<()> {
+    if !file.is_file() {
+        return Ok(());
+    }
+    // Read and cleared at once: whatever happens next, this copy is never replaced again.
+    let old: Option<String> = {
+        let connection = Connection::open(file)?;
+        let pending = connection
+            .query_row(
+                "SELECT 1 FROM settings WHERE key = ?",
+                [CATALOGUE_MOVE_PENDING],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !pending {
+            return Ok(());
+        }
+        connection.execute(
+            "DELETE FROM settings WHERE key = ?",
+            [CATALOGUE_MOVE_PENDING],
+        )?;
+        connection
+            .query_row(
+                "SELECT contents FROM settings WHERE key = ?",
+                [CATALOGUE_LEFT_BEHIND],
+                |row| row.get(0),
+            )
+            .optional()?
+    };
+    let Some(old) = old
+        .map(|contents| serde_json::from_str::<String>(&contents))
+        .transpose()?
+    else {
+        return Ok(());
+    };
+    let old = PathBuf::from(old);
+    if !old.is_file() || same_path(&old, file) {
+        return Ok(());
+    }
+    let fresh = file.with_extension("sqlite3.moving");
+    let _ = fs::remove_file(&fresh);
+    Connection::open(&old)?.execute("VACUUM main INTO ?1", [fresh.to_string_lossy()])?;
+    // The fresh copy notes the one left behind, which the start removes once it is in use.
+    Connection::open(&fresh)?.execute(
+        "INSERT INTO settings (key, contents) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET contents = excluded.contents",
+        [
+            CATALOGUE_LEFT_BEHIND,
+            &serde_json::to_string(&old.to_string_lossy())?,
+        ],
+    )?;
+    for stale in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{stale}", file.display()));
+    }
+    fs::rename(&fresh, file)?;
     Ok(())
 }
 

@@ -659,13 +659,17 @@ fn paint_card(
         // Compact battlefield cards show the art, the name over it, as XMage Nexus offers.
         let compact = compact(look);
         let pixels = painter.pixels_per_point();
-        let upright = fitted(pose.upright, texture.size(), pixels);
         let mut mesh = if compact {
+            // On whole pixels, so the copy's pixels match the screen's one for one.
+            let upright = Rect::from_min_size(
+                pose.upright.min,
+                (pose.upright.size() * pixels).round() / pixels,
+            );
             let part = art_cover(upright);
             let part = on_texels(part, texture.size(), upright.size() * pixels);
             picture_part_mesh(texture.id(), upright, part)
         } else {
-            picture_mesh(texture.id(), upright)
+            picture_mesh(texture.id(), fitted(pose.upright, texture.size(), pixels))
         };
         mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
         // Upright or tapped, the copy lies on whole pixels; turning, it can't.
@@ -952,12 +956,13 @@ pub fn paint_picture(painter: &egui::Painter, rect: Rect, texture: &TextureHandl
 }
 
 /// `rect` at the size of a copy `size` pixels big when the copy was made for it (within a
-/// pixel either way), so each of its pixels covers one of the screen's; else, as for a copy
-/// shown while the right one is made, `rect` as it is.
+/// pixel either way; the height also within half a point, as a view may round it to whole
+/// points), so each of its pixels covers one of the screen's; else, as for a copy shown while
+/// the right one is made, `rect` as it is.
 fn fitted(rect: Rect, size: [usize; 2], pixels_per_point: f32) -> Rect {
     let (width, height) = (size[0] as f32, size[1] as f32);
     if (rect.width() * pixels_per_point - width).abs() < 1.0
-        && (rect.height() * pixels_per_point - height).abs() < 1.5
+        && (rect.height() * pixels_per_point - height).abs() < 1.5 + pixels_per_point / 2.0
     {
         Rect::from_min_size(rect.min, vec2(width, height) / pixels_per_point)
     } else {
@@ -2069,6 +2074,56 @@ mod tests {
         // A copy of another size, shown while the right one is made, fills the card.
         let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(120.0, 120.0 * CARD_ASPECT));
         assert_eq!(fitted(rect, [90, 125], 1.0), rect);
+    }
+
+    #[test]
+    fn a_picture_with_its_height_in_whole_points_is_drawn_at_its_copys_size() {
+        // The inspector rounds its pictures' height to whole points: at 1.25 pixels a point, a
+        // picture 174 points wide is 243 points high (303.75 pixels); its copy is 218 by 304.
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(174.0, 243.0));
+        let width = crate::card_images::width_for_test(174.0 * 1.25);
+        let height = (width as f32 * CARD_ASPECT).round() as usize;
+        let drawn = fitted(rect, [width as usize, height], 1.25);
+        assert!(
+            (drawn.width() * 1.25 - width as f32).abs() < 0.001,
+            "{drawn:?}"
+        );
+        assert!(
+            (drawn.height() * 1.25 - height as f32).abs() < 0.001,
+            "{drawn:?}"
+        );
+        // Every card-shaped view, its height rounded or not, at the usual scales.
+        for pixels in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5] {
+            for quarter in 4 * 40..4 * 330 {
+                let width = quarter as f32 / 4.0;
+                let copy = crate::card_images::width_for_test(width * pixels);
+                let size = [copy as usize, (copy as f32 * CARD_ASPECT).round() as usize];
+                for height in [width * CARD_ASPECT, (width * CARD_ASPECT).round()] {
+                    let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+                    let drawn = fitted(rect, size, pixels).size() * pixels;
+                    let wanted = vec2(size[0] as f32, size[1] as f32);
+                    assert!(
+                        (drawn - wanted).length() < 0.01,
+                        "{pixels} {width} {height}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_compact_card_at_a_fraction_of_a_pixel_maps_its_copy_one_for_one() {
+        // A compact card 90 points wide at 1.25 pixels a point: 112.5 by 84.375 pixels.
+        let slot = Rect::from_min_size(pos2(3.3, 7.7), vec2(90.0, 90.0 * COMPACT_ASPECT));
+        let pixels = 1.25;
+        let copy = crate::card_images::width_for_test(copy_width(slot, false, true) * pixels);
+        let size = [copy as usize, (copy as f32 * CARD_ASPECT).round() as usize];
+        let upright = Rect::from_min_size(slot.min, (slot.size() * pixels).round() / pixels);
+        let part = on_texels(art_cover(upright), size, upright.size() * pixels);
+        // As many of the copy's pixels as the screen's it covers, both ways.
+        let texels = part.size() * vec2(size[0] as f32, size[1] as f32);
+        let drawn = upright.size() * pixels;
+        assert!((texels - drawn).length() < 0.001, "{texels:?} {drawn:?}");
     }
     use super::*;
 
