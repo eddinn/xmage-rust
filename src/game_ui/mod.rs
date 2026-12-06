@@ -115,6 +115,8 @@ pub struct MatchPanel {
     printings: HashMap<(String, String), Option<GameCard>>,
     /// Catalogue lookups for cards a choice names, by name.
     named: HashMap<String, Option<GameCard>>,
+    /// Every card this game has shown, so a card named out of view shows in its printing.
+    seen: SeenCards,
     /// The deck you play this game with, when the lobby knows it.
     deck: Option<Deck>,
     /// The words your deck's cards carry (names, types, subtypes, colours), each with how many
@@ -180,8 +182,8 @@ pub struct MatchPanel {
     /// When the result's banner first showed.
     banner_since: Option<f64>,
     /// Another player's spell to show large for a moment, as MTG Arena shows what an opponent
-    /// casts: the object the log names, its name, and when the line arrived.
-    reveal: Option<(Option<Uuid>, String, Option<String>, std::time::Instant)>,
+    /// casts.
+    reveal: Option<Reveal>,
     /// Cards you just drew, shown large at the right of the table for a moment, as MTG Arena
     /// shows a drawn card before it joins the hand.
     drawn: Option<(Vec<GameCard>, std::time::Instant)>,
@@ -273,6 +275,22 @@ pub struct MatchPanel {
 const RECAP_SECONDS: u64 = 20;
 /// How long a new turn's banner shows, the last part fading.
 const TURN_BANNER_SECONDS: f32 = 1.8;
+/// Another player's spell shown large for a moment.
+struct Reveal {
+    /// The object the log line names: the spell, which XMage gives an object of its own.
+    id: Option<Uuid>,
+    /// The card's name, as the log names it.
+    name: String,
+    /// When the line arrived, or, once the card shows, when it first did.
+    since: std::time::Instant,
+    /// Whether it has shown yet: it waits a moment for the game to show the card.
+    shown: bool,
+}
+
+/// How long a spell another player casts waits for the game to show it, so it shows in the
+/// printing played; past this, it shows in the catalogue's.
+const REVEAL_WAIT: std::time::Duration = std::time::Duration::from_millis(700);
+
 /// How long an announcement stays over a seat, the last part fading.
 const ANNOUNCE_SECONDS: f32 = 5.0;
 /// How long cards you drew show large before they join the hand.
@@ -470,6 +488,7 @@ impl MatchPanel {
             hands: Vec::new(),
             printings: HashMap::new(),
             named: HashMap::new(),
+            seen: SeenCards::default(),
             deck: None,
             deck_terms: None,
             messages: VecDeque::new(),
@@ -718,6 +737,7 @@ impl MatchPanel {
                 self.commander_damage
                     .insert((target, commander), (target, name, amount));
             }
+            self.seen.record_view(&event.view);
             self.view = Some(Arc::clone(&event.view));
             self.view_id = Some(event.message_id);
             self.recording.record_view(&event.view);
@@ -730,7 +750,9 @@ impl MatchPanel {
                 if matches!(kind, GamePrompt::Select { combat: None, .. }) {
                     self.holding = false;
                 }
-                self.prompt = Some(Prompt::new(event.message_id, kind, event.view));
+                let prompt = Prompt::new(event.message_id, kind, event.view);
+                self.seen.record(prompt.cards());
+                self.prompt = Some(prompt);
                 self.status = None;
             }
             GameUpdate::Status(message) if newest => self.status = Some(message),
@@ -844,6 +866,8 @@ impl MatchPanel {
                     .collect(),
             })
             .collect();
+        self.seen
+            .record(self.hands.iter().flat_map(|hand| &hand.cards));
     }
 
     /// Whether the match is decided: a player has the wins it needs, as XMage's end-of-game
@@ -925,10 +949,7 @@ impl MatchPanel {
 
     /// The spell a log line says another player cast ("Name casts Card ..."): its object, name
     /// and alternative name, as XMage's `GameLog` names it.
-    fn cast_by_another(
-        &self,
-        pieces: &[LogPiece],
-    ) -> Option<(Option<Uuid>, String, Option<String>, std::time::Instant)> {
+    fn cast_by_another(&self, pieces: &[LogPiece]) -> Option<Reveal> {
         let view = self.view.as_ref()?;
         let LogPiece::Text(lead) = pieces.first()? else {
             return None;
@@ -946,12 +967,12 @@ impl MatchPanel {
                 name,
                 id,
                 alternative,
-            } => Some((
-                *id,
-                name.clone(),
-                alternative.clone(),
-                std::time::Instant::now(),
-            )),
+            } => Some(Reveal {
+                id: *id,
+                name: alternative.clone().unwrap_or_else(|| name.clone()),
+                since: std::time::Instant::now(),
+                shown: false,
+            }),
             LogPiece::Text(_) => None,
         })
     }

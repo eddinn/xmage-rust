@@ -952,22 +952,32 @@ impl MatchPanel {
         store: &Store,
         images: &mut CardImages,
     ) -> Option<f32> {
-        let (id, name, alternative, since) = self.reveal.as_ref()?;
-        let age = since.elapsed().as_secs_f32();
+        let reveal = self.reveal.as_ref()?;
+        let (card, found) = named_card(
+            (view, self.prompt.as_ref(), &self.hands, &self.seen),
+            reveal.id,
+            &reveal.name,
+            store,
+        )?;
+        // XMage's line can come before the view that shows the spell: it waits a moment for
+        // the game to show it, so it shows in the printing played, and its time starts when
+        // it shows.
+        if !reveal.shown {
+            if found == Found::Catalogue && reveal.since.elapsed() < REVEAL_WAIT {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+                return None;
+            }
+            if let Some(reveal) = &mut self.reveal {
+                reveal.shown = true;
+                reveal.since = std::time::Instant::now();
+            }
+        }
+        let age = self.reveal.as_ref()?.since.elapsed().as_secs_f32();
         if age > REVEAL_SECONDS {
             self.reveal = None;
             return None;
         }
-        let card = id
-            .and_then(|id| find_card(view, self.prompt.as_ref(), &self.hands, id))
-            .cloned()
-            .or_else(|| {
-                store
-                    .preferred_printing(alternative.as_deref().unwrap_or(name))
-                    .ok()
-                    .flatten()
-                    .map(|(printing, faces)| catalogue_card(&printing, &faces))
-            })?;
         // In over a fifth of a second, out over the last half second.
         let opacity = if crate::effects::fades() {
             (age / 0.2).min(1.0) * ((REVEAL_SECONDS - age) / 0.5).min(1.0)

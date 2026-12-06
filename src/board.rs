@@ -652,12 +652,18 @@ fn paint_card(
     } else if let Some(texture) = texture {
         // Compact battlefield cards show the art, the name over it, as XMage Nexus offers.
         let compact = look.battlefield && COMPACT.load(std::sync::atomic::Ordering::Relaxed);
+        let pixels = painter.pixels_per_point();
+        let upright = fitted(pose.upright, texture.size(), pixels);
         let mut mesh = if compact {
-            picture_part_mesh(texture.id(), pose.upright, art_cover(pose.upright))
+            picture_part_mesh(texture.id(), upright, art_cover(upright))
         } else {
-            picture_mesh(texture.id(), pose.upright)
+            picture_mesh(texture.id(), upright)
         };
         mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
+        // Upright or tapped, the copy lies on whole pixels; turning, it can't.
+        if pose.angle == 0.0 || pose.angle == FRAC_PI_2 {
+            on_pixels(&mut mesh, pixels);
+        }
         painter.add(Shape::mesh(mesh));
         // The name reads level on a card upright or turned, and waits while it turns.
         if compact && pose.square() {
@@ -926,6 +932,37 @@ fn keyword_row(painter: &egui::Painter, pose: &Pose, found: &[keywords::Found]) 
             Stroke::new(1.0_f32, Color32::from_white_alpha(70)),
         );
     }
+}
+
+/// A card's picture over `rect`, upright, as the table draws one: rounded, at its copy's own
+/// size and on whole pixels (see [`fitted`]).
+pub fn paint_picture(painter: &egui::Painter, rect: Rect, texture: &TextureHandle) {
+    let pixels = painter.pixels_per_point();
+    let mut mesh = picture_mesh(texture.id(), fitted(rect, texture.size(), pixels));
+    on_pixels(&mut mesh, pixels);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// `rect` at the size of a copy `size` pixels big when the copy was made for it (within a
+/// pixel either way), so each of its pixels covers one of the screen's; else, as for a copy
+/// shown while the right one is made, `rect` as it is.
+fn fitted(rect: Rect, size: [usize; 2], pixels_per_point: f32) -> Rect {
+    let (width, height) = (size[0] as f32, size[1] as f32);
+    if (rect.width() * pixels_per_point - width).abs() < 1.0
+        && (rect.height() * pixels_per_point - height).abs() < 1.5
+    {
+        Rect::from_min_size(rect.min, vec2(width, height) / pixels_per_point)
+    } else {
+        rect
+    }
+}
+
+/// Moves a picture's mesh, upright or turned a quarter, so its edges fall on whole pixels:
+/// between them, every pixel of the picture would blend two of the screen's.
+fn on_pixels(mesh: &mut Mesh, pixels_per_point: f32) {
+    let corner = mesh.calc_bounds().min;
+    let snapped = (corner.to_vec2() * pixels_per_point).round() / pixels_per_point;
+    mesh.translate(snapped - corner.to_vec2());
 }
 
 /// A card picture as a rounded rectangle, so the corners of the scanned card don't show. The
@@ -1439,8 +1476,6 @@ fn paint_text_card(painter: &egui::Painter, rect: Rect, card: &GameCard) {
     }
 }
 
-/// A card's text: name, types, cost, rules, its keywords explained, and its state. The tooltip
-/// and the inspector both show it.
 /// A printing's picture from the image cache, or its name on a tile while the picture loads,
 /// for screens outside a game such as the deck view and the draft.
 pub fn printing_picture(
@@ -1463,14 +1498,7 @@ pub fn printing_picture(
     let radius = rect.width() * 0.045;
     painter.rect_filled(rect, radius, egui::Color32::from_black_alpha(90));
     match images.texture_for(&card, rect.width() * ui.ctx().pixels_per_point()) {
-        Some(texture) => {
-            painter.add(
-                egui::epaint::RectShape::filled(rect, radius, egui::Color32::WHITE).with_texture(
-                    texture.id(),
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                ),
-            );
-        }
+        Some(texture) => paint_picture(painter, rect, &texture),
         None => {
             painter.rect(
                 rect,
@@ -1490,6 +1518,8 @@ pub fn printing_picture(
     }
 }
 
+/// A card's text: name, types, cost, rules, its keywords explained, and its state. The tooltip
+/// and the inspector both show it.
 pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
     card_text_with(ui, card, true);
 }
@@ -1968,6 +1998,39 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64, 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_picture_lies_on_whole_pixels_at_its_copys_size() {
+        let mesh_of = |rect: Rect, size: [usize; 2], pixels: f32, angle: f32| {
+            let upright = fitted(rect, size, pixels);
+            let mut mesh = picture_mesh(egui::TextureId::default(), upright);
+            mesh.rotate(Rot2::from_angle(angle), rect.center());
+            on_pixels(&mut mesh, pixels);
+            mesh.calc_bounds()
+        };
+        let whole = |value: f32| (value - value.round()).abs() < 0.01;
+        // A card 89.6 pixels wide at 1.25 pixels a point, drawn from its 90-pixel copy.
+        for (pixels, angle) in [(1.25, 0.0), (1.25, FRAC_PI_2), (1.0, 0.0), (1.5, FRAC_PI_2)] {
+            let rect =
+                Rect::from_min_size(pos2(10.37, 20.81), vec2(89.6, 89.6 * CARD_ASPECT) / pixels);
+            let bounds = mesh_of(rect, [90, 125], pixels, angle);
+            let (left, top) = (bounds.left() * pixels, bounds.top() * pixels);
+            let (width, height) = (bounds.width() * pixels, bounds.height() * pixels);
+            assert!(whole(left) && whole(top), "{pixels} {angle}: {bounds:?}");
+            let size = if angle == 0.0 {
+                (90.0, 125.0)
+            } else {
+                (125.0, 90.0)
+            };
+            assert!(
+                (width - size.0).abs() < 0.01 && (height - size.1).abs() < 0.01,
+                "{bounds:?}"
+            );
+        }
+        // A copy of another size, shown while the right one is made, fills the card.
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(120.0, 120.0 * CARD_ASPECT));
+        assert_eq!(fitted(rect, [90, 125], 1.0), rect);
+    }
     use super::*;
 
     #[test]

@@ -56,6 +56,24 @@ row at the right of the title line maximized and on a line of its own in the Sta
       Windows on 2026-12-05 in the Standard window and maximized, with the Auto-pass menu and with the Auto-pass
       buttons (four buttons, under the skips' row).
 
+Reported by the owner after 0.2.0-rc.3 (2026-12-05) and fixed:
+
+- [ ] Cards still a little fuzzy, also in the hover picture and the inspector (his settings: 100 %, Full HD window,
+      Fit to window). A card drawn from the next of the fixed widths was shrunk by the graphics card, which blends
+      neighbouring pixels. Each card is now drawn from a copy made for exactly the pixels it covers, on whole
+      pixels; a card changing size shows the nearest copy until it has kept its size for 0.12 seconds. Seen on
+      archvillain on 2026-12-06 at 100 % with Fit to window, maximized (shown at 97 %): the hand, the battlefield,
+      a tapped card, the hover picture's small print, the inspector and the deck editor sharp; frames took at most
+      3.4 ms. Not yet seen: Windows with the owner's settings.
+- [x] One card in two printings: an opponent's Blood Moon showed in one printing as it was cast and in another on
+      the battlefield. The cast reveal, the game log's hover and the game's choice hints took the catalogue's
+      printing by name; they now show the printing the game plays, kept for every card the game has shown, and
+      the reveal waits up to 0.7 seconds for the game to show the spell. Seen on archvillain on 2026-12-06 against
+      the computer playing Wilds of Eldraine's Blood Moon, Tenth Edition's Goblin Piker and Shock (the catalogue
+      prefers Ninth Edition, Magic 2012 and Marvel's Spider-Man): the reveal, the stack, the log's hover before
+      and after it resolved, the battlefield and the inspector all in the game's printing. Not yet seen: a choice
+      naming a card (its hint picture).
+
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
 

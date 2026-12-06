@@ -580,3 +580,57 @@ fn the_game_actions_keep_their_order_at_the_right_whatever_the_window() {
         }
     }
 }
+
+#[test]
+fn a_card_named_out_of_view_shows_in_the_printing_this_game_plays() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let card = |id: u128, set: &str, number: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: "Blood Moon".into(),
+        art_name: "Blood Moon".into(),
+        set: set.into(),
+        number: number.into(),
+        ..GameCard::default()
+    };
+    // The spell on the stack under its own object, then the permanent under its card's.
+    let on_stack = GameView {
+        stack: vec![card(7, "WOT", "40")],
+        ..GameView::default()
+    };
+    let mut seat = GamePlayer::default();
+    seat.battlefield.push(card(3, "WOT", "40"));
+    let resolved = GameView {
+        players: vec![seat],
+        ..GameView::default()
+    };
+    let mut seen = SeenCards::default();
+    seen.record_view(&on_stack);
+    seen.record_view(&resolved);
+    let named = |id: Option<u128>, name: &str| {
+        named_card(
+            (&resolved, None, &[], &seen),
+            id.map(Uuid::from_u128),
+            name,
+            &store,
+        )
+        .map(|(card, found)| (card.id.as_u128(), card.set, card.number, found))
+    };
+    let game = |id| Some((id, "WOT".to_owned(), "40".to_owned(), Found::Game));
+    assert_eq!(named(Some(3), "Blood Moon"), game(3), "in view");
+    assert_eq!(
+        named(Some(7), "Blood Moon"),
+        game(7),
+        "the resolved spell, as last seen"
+    );
+    // A spell cast before any view showed it: the printing the game plays by name.
+    assert_eq!(named(Some(9), "Blood Moon"), game(3), "by name");
+    // A card the game hasn't shown is the catalogue's (none in an empty one).
+    assert_eq!(named(Some(9), "Shock"), None);
+    // Face-down cards tell nothing of their printing.
+    let mut hidden = card(11, "WOT", "40");
+    hidden.name = "Morph".into();
+    hidden.face_down = true;
+    seen.record([&hidden]);
+    assert!(seen.named("Morph").is_none());
+}

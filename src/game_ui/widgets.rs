@@ -778,14 +778,11 @@ pub(super) fn catalogue_card(printing: &Printing, faces: &[Face]) -> GameCard {
 }
 
 /// A game log line with the objects it names highlighted, as the stock log links them: hover
-/// one to see the card, as it is in the game when it is still there, otherwise its printing
-/// from the catalogue.
+/// one to see the card (see [`named_card`]).
 pub(super) fn log_line(
     ui: &mut egui::Ui,
     pieces: &[LogPiece],
-    view: &GameView,
-    prompt: Option<&Prompt>,
-    hands: &[CardZone],
+    game: InGame<'_>,
     store: &Store,
     images: &mut CardImages,
 ) {
@@ -809,18 +806,10 @@ pub(super) fn log_line(
                             .sense(egui::Sense::hover()),
                     );
                     response.on_hover_ui(|ui| {
-                        let card = id
-                            .and_then(|id| find_card(view, prompt, hands, id))
-                            .cloned()
-                            .or_else(|| {
-                                store
-                                    .preferred_printing(alternative.as_deref().unwrap_or(name))
-                                    .ok()
-                                    .flatten()
-                                    .map(|(printing, faces)| catalogue_card(&printing, &faces))
-                            });
+                        let card =
+                            named_card(game, *id, alternative.as_deref().unwrap_or(name), store);
                         match card {
-                            Some(card) => card_preview(ui, &card, images),
+                            Some((card, _)) => card_preview(ui, &card, images),
                             None => {
                                 ui.label(name.as_str());
                             }
@@ -837,11 +826,11 @@ pub(super) fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut Card
     ui.set_max_width(260.0);
     let width = 240.0;
     if let Some(texture) = images.texture_for(card, width * ui.ctx().pixels_per_point()) {
-        ui.add(
-            egui::Image::new(&texture)
-                .fit_to_exact_size(egui::vec2(width, width * board::CARD_ASPECT))
-                .corner_radius(width * 0.045),
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, width * board::CARD_ASPECT),
+            egui::Sense::hover(),
         );
+        board::paint_picture(ui.painter(), rect, &texture);
     } else {
         // The picture is still loading; ask for another frame while the tooltip is open.
         ui.ctx()
@@ -871,6 +860,15 @@ pub(super) fn find_card<'a>(
     hands: &'a [CardZone],
     id: Uuid,
 ) -> Option<&'a GameCard> {
+    view_cards(view)
+        .chain(prompt.into_iter().flat_map(Prompt::cards))
+        .chain(hands.iter().flat_map(|hand| &hand.cards))
+        .find(|card| card.id == id)
+}
+
+/// Every card a view shows: your hand, the stack, each seat's zones and the zones open to look
+/// at.
+fn view_cards(view: &GameView) -> impl Iterator<Item = &GameCard> {
     let seats = view.players.iter().flat_map(|seat| {
         seat.battlefield
             .iter()
@@ -884,9 +882,88 @@ pub(super) fn find_card<'a>(
         .chain(&view.stack)
         .chain(seats)
         .chain(view.zones.iter().flat_map(|zone| &zone.cards))
-        .chain(prompt.into_iter().flat_map(Prompt::cards))
-        .chain(hands.iter().flat_map(|hand| &hand.cards))
-        .find(|card| card.id == id)
+}
+
+/// Every card seen in this game, by object and by name. A card named where it isn't in view (a
+/// spell that has resolved, one cast before a view shows it, a choice that names a card) shows
+/// in the printing this game plays, not whichever printing the catalogue prefers: XMage gives
+/// a spell on the stack an object of its own, not its card's.
+#[derive(Default)]
+pub(super) struct SeenCards {
+    by_id: HashMap<Uuid, GameCard>,
+    by_name: HashMap<String, GameCard>,
+}
+
+impl SeenCards {
+    /// Notes the cards of a view as they are in it.
+    pub(super) fn record_view(&mut self, view: &GameView) {
+        self.record(view_cards(view));
+    }
+
+    /// Notes these cards as they are now.
+    pub(super) fn record<'a>(&mut self, cards: impl IntoIterator<Item = &'a GameCard>) {
+        for card in cards {
+            // A face-down card shows nothing of its printing, and a card without a set has none.
+            if card.face_down || card.set.is_empty() {
+                continue;
+            }
+            for name in [&card.name, &card.art_name] {
+                if !name.is_empty() {
+                    self.by_name.insert(name.clone(), card.clone());
+                }
+            }
+            self.by_id.insert(card.id, card.clone());
+        }
+    }
+
+    /// The object as this game last showed it.
+    pub(super) fn object(&self, id: Uuid) -> Option<&GameCard> {
+        self.by_id.get(&id)
+    }
+
+    /// The card of this name as this game last showed it.
+    pub(super) fn named(&self, name: &str) -> Option<&GameCard> {
+        self.by_name.get(name)
+    }
+}
+
+/// Where a card the game names was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+    /// In this game: as it is now, as it was last seen, or the printing it plays under its name.
+    Game,
+    /// Only in the catalogue, under its name: this game hasn't shown it yet.
+    Catalogue,
+}
+
+/// What the game shows and has shown: the view, the open question, other players' hands you
+/// may see, and every card seen.
+pub(super) type InGame<'a> = (
+    &'a GameView,
+    Option<&'a Prompt>,
+    &'a [CardZone],
+    &'a SeenCards,
+);
+
+/// The card a log line names: as it is in the game when it is in view, as this game last
+/// showed that object, the printing this game plays under its name, or, for a card the game
+/// hasn't shown, the catalogue's preferred printing.
+pub(super) fn named_card(
+    (view, prompt, hands, seen): InGame<'_>,
+    id: Option<Uuid>,
+    name: &str,
+    store: &Store,
+) -> Option<(GameCard, Found)> {
+    id.and_then(|id| find_card(view, prompt, hands, id).or_else(|| seen.object(id)))
+        .or_else(|| seen.named(name))
+        .map(|card| (card.clone(), Found::Game))
+        .or_else(|| {
+            store
+                .preferred_printing(name)
+                .ok()
+                .flatten()
+                .map(|(printing, faces)| (catalogue_card(&printing, &faces), Found::Catalogue))
+        })
 }
 
 /// "4 card types: Artifact, Creature, Instant, Land" for a graveyard.

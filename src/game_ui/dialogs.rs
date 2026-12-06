@@ -170,17 +170,24 @@ impl MatchPanel {
                                     {
                                         let dungeon =
                                             matches!(item.hint, Some(ChoiceHint::Dungeon(_)));
-                                        let card = self
-                                            .named
-                                            .entry(name.clone())
-                                            .or_insert_with(|| {
-                                                store.card_named(name, dungeon).ok().flatten().map(
-                                                    |(printing, faces)| {
-                                                        catalogue_card(&printing, &faces)
-                                                    },
-                                                )
-                                            })
-                                            .clone();
+                                        // The printing this game plays, when it has shown
+                                        // the card; else the catalogue's.
+                                        let card = match self.seen.named(name) {
+                                            Some(card) if !dungeon => Some(card.clone()),
+                                            _ => self
+                                                .named
+                                                .entry(name.clone())
+                                                .or_insert_with(|| {
+                                                    store
+                                                        .card_named(name, dungeon)
+                                                        .ok()
+                                                        .flatten()
+                                                        .map(|(printing, faces)| {
+                                                            catalogue_card(&printing, &faces)
+                                                        })
+                                                })
+                                                .clone(),
+                                        };
                                         match card {
                                             Some(card) => row.on_hover_ui(|ui| {
                                                 card_preview(ui, &card, images);
@@ -189,7 +196,9 @@ impl MatchPanel {
                                         }
                                     }
                                     Some(ChoiceHint::Object(object)) if row.hovered() => {
-                                        match find_card(view, None, &self.hands, *object) {
+                                        match find_card(view, None, &self.hands, *object)
+                                            .or_else(|| self.seen.object(*object))
+                                        {
                                             Some(card) => row.on_hover_ui(|ui| {
                                                 card_preview(ui, card, images);
                                             }),
@@ -363,13 +372,11 @@ impl MatchPanel {
             ui.heading(&card.name);
             ui.horizontal_top(|ui| {
                 for texture in [&texture, &other_texture].into_iter().flatten() {
-                    ui.add(
-                        egui::Image::new((
-                            texture.id(),
-                            egui::vec2(picture, (picture * board::CARD_ASPECT).round()),
-                        ))
-                        .corner_radius(picture * board::CORNER_RADIUS),
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(picture, (picture * board::CARD_ASPECT).round()),
+                        egui::Sense::hover(),
                     );
+                    board::paint_picture(ui.painter(), rect, texture);
                 }
                 ui.vertical(|ui| {
                     ui.set_width(300.0);
@@ -550,9 +557,7 @@ impl MatchPanel {
                         log_line(
                             ui,
                             pieces,
-                            view,
-                            self.prompt.as_ref(),
-                            &self.hands,
+                            (view, self.prompt.as_ref(), &self.hands, &self.seen),
                             store,
                             images,
                         );

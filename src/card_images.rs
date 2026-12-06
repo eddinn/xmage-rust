@@ -17,15 +17,21 @@ use image::imageops::FilterType;
 use crate::catalogue::{self, ImageFetchError, PictureSource, Store};
 use crate::game::GameCard;
 
-/// The widths a picture is kept at, each about 0.7 of the one before, from Scryfall's PNG
-/// width down. A card is drawn from the narrowest at least as wide as it shows, so it is
-/// never shrunk to less than 0.7 of its picture and plain smoothing keeps it sharp. (Mipmaps,
-/// blending in the picture at half size whenever a card was drawn smaller than its picture,
-/// made every card a little soft.)
-const WIDTHS: [u32; 9] = [745, 527, 373, 264, 186, 132, 93, 66, 47];
-/// The widest picture a card on the table is drawn from; wider ones are cards shown large
-/// (the inspector, a raised hand card, a big interface size).
+/// The widest copy of a picture made; a card shown wider (the inspector on a very large
+/// screen) is drawn from it stretched.
+///
+/// Each card is drawn from a copy of its picture made for exactly the pixels it covers, and
+/// on whole pixels, so every pixel of the copy lands on one of the screen's. A copy even a
+/// little larger, shrunk by the graphics card, blends neighbouring pixels: drawn from the next
+/// of a few fixed widths (0.2.0-rc.3), a card measured half as sharp; through mipmaps (0.1.17
+/// to 0.2.0-rc.2), softer still.
+const WIDEST: u32 = 1024;
+/// The widest copy a card on the table is drawn from; wider ones are cards shown large (the
+/// inspector, a raised hand card, a big interface size).
 const TABLE_WIDTH: u32 = 373;
+/// How long a card keeps its size before a copy is made for it: a card growing, turning or
+/// gliding is at a new size every frame, and shows the nearest copy made meanwhile.
+const STEADY: Duration = Duration::from_millis(120);
 const MAX_TEXTURES: usize = 240;
 /// Pictures wider than [`TABLE_WIDTH`] kept at once: only the few shown large are.
 const MAX_FULL_TEXTURES: usize = 12;
@@ -45,7 +51,7 @@ struct ArtKey {
     name: String,
     token: bool,
     variant: usize,
-    /// The picture's width, one of [`WIDTHS`].
+    /// The copy's width in pixels.
     width: u32,
 }
 
@@ -60,6 +66,15 @@ impl ArtKey {
             variant: card.image_number,
             width,
         })
+    }
+
+    /// Whether both are copies of the same picture, at any width.
+    fn same_picture(&self, other: &Self) -> bool {
+        self.set == other.set
+            && self.number == other.number
+            && self.name == other.name
+            && self.token == other.token
+            && self.variant == other.variant
     }
 }
 
@@ -127,6 +142,9 @@ pub struct CardImages {
     slots: HashMap<ArtKey, Slot>,
     frame: u64,
     wanted: Arc<Mutex<Wanted>>,
+    /// Sizes asked for with no copy made yet: when each was first asked for without a break,
+    /// and the frame it was last asked for in.
+    steady: HashMap<ArtKey, (Instant, u64)>,
 }
 
 impl CardImages {
@@ -138,6 +156,7 @@ impl CardImages {
             slots: HashMap::new(),
             frame: 0,
             wanted: Arc::default(),
+            steady: HashMap::new(),
         }
     }
 
@@ -148,6 +167,13 @@ impl CardImages {
         self.frame += 1;
         if let Ok(mut wanted) = self.wanted.lock() {
             wanted.frame = self.frame;
+        }
+        // A size not asked for in the last frame starts its wait again; one still waiting
+        // needs a frame once its wait is over, though nothing else moves.
+        let frame = self.frame;
+        self.steady.retain(|_, (_, last)| *last + 1 >= frame);
+        if !self.steady.is_empty() {
+            context.request_repaint_after(STEADY);
         }
         if self.worker.is_none() {
             let (requests, queue) = mpsc::channel();
@@ -191,8 +217,8 @@ impl CardImages {
                         texture: context.load_texture(
                             format!("card {} {} {}", key.set, key.number, key.name),
                             image,
-                            // Drawn no smaller than 0.7 of its width (see `WIDTHS`), a picture
-                            // needs no mipmaps, which would soften it.
+                            // Drawn at its own size (see `WIDEST`), a copy needs no mipmaps,
+                            // which would soften it.
                             egui::TextureOptions::LINEAR,
                         ),
                         used: self.frame,
@@ -256,29 +282,63 @@ impl CardImages {
             .retain(|_, slot| !matches!(slot, Slot::Missing(_)));
     }
 
-    /// The card's picture for drawing `pixels` screen pixels wide, once it is loaded; the
-    /// first call queues it. While it loads, another size of the same picture shows.
+    /// The card's picture for drawing `pixels` screen pixels wide: a copy made for that width
+    /// once there is one. The first call for a picture queues it; a new size of a picture
+    /// already shown is queued once the card has kept it for [`STEADY`], and the nearest copy
+    /// made shows meanwhile.
     pub fn texture_for(&mut self, card: &GameCard, pixels: f32) -> Option<TextureHandle> {
         let key = ArtKey::of(card, width_for(pixels))?;
-        let wanted = key.width;
-        if let Some(texture) = self.texture_of(key.clone()) {
-            return Some(texture);
-        }
-        // The nearest wider picture first, then the nearest narrower one.
-        let mut others: Vec<u32> = WIDTHS.into_iter().filter(|&w| w != wanted).collect();
-        others.sort_by_key(|&width| (width < wanted, width.abs_diff(wanted)));
-        others.into_iter().find_map(|width| {
-            match self.slots.get_mut(&ArtKey {
-                width,
-                ..key.clone()
-            }) {
-                Some(Slot::Ready { texture, used }) => {
-                    *used = self.frame;
-                    Some(texture.clone())
-                }
-                _ => None,
+        match self.slots.get_mut(&key) {
+            Some(Slot::Ready { texture, used }) => {
+                *used = self.frame;
+                return Some(texture.clone());
             }
-        })
+            // Waiting for it, or no picture: kept wanted, or tried again once its time comes.
+            Some(_) => {
+                let _ = self.texture_of(key.clone());
+            }
+            None => {
+                let nearest = self.nearest_ready(&key);
+                if nearest.is_some() && !self.held(&key) {
+                    return nearest;
+                }
+                self.steady.remove(&key);
+                let _ = self.texture_of(key);
+                return nearest;
+            }
+        }
+        self.nearest_ready(&key)
+    }
+
+    /// The copy of the same picture closest to `key`'s width: the narrowest wider one, else
+    /// the widest narrower one.
+    fn nearest_ready(&mut self, key: &ArtKey) -> Option<TextureHandle> {
+        let wanted = key.width;
+        let (_, slot) = self
+            .slots
+            .iter_mut()
+            .filter(|(other, slot)| matches!(slot, Slot::Ready { .. }) && other.same_picture(key))
+            .min_by_key(|(other, _)| (other.width < wanted, other.width.abs_diff(wanted)))?;
+        match slot {
+            Slot::Ready { texture, used } => {
+                *used = self.frame;
+                Some(texture.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Notes that `key`'s size is asked for in this frame: whether it has been, without a
+    /// frame's break, for [`STEADY`].
+    fn held(&mut self, key: &ArtKey) -> bool {
+        let now = Instant::now();
+        let frame = self.frame;
+        let (since, last) = self.steady.entry(key.clone()).or_insert((now, frame));
+        if *last + 1 < frame {
+            *since = now;
+        }
+        *last = frame;
+        now.duration_since(*since) >= STEADY
     }
 
     fn texture_of(&mut self, key: ArtKey) -> Option<TextureHandle> {
@@ -494,26 +554,27 @@ pub fn fetch_art(
     Some(bytes)
 }
 
-/// The width of picture a card drawn `pixels` screen pixels wide is drawn from: the
-/// narrowest of [`WIDTHS`] at least that wide, or the widest.
+/// The width of the copy for a card drawn `pixels` screen pixels wide: its own, in whole
+/// pixels, up to [`WIDEST`].
 fn width_for(pixels: f32) -> u32 {
-    WIDTHS
-        .into_iter()
-        .rev()
-        .find(|&width| width as f32 >= pixels)
-        .unwrap_or(WIDTHS[0])
+    (pixels.round().max(1.0) as u32).min(WIDEST)
 }
 
-/// A picture made ready to upload, no wider than `widest`: shrunk with a sharp filter, so card
-/// text reads as clearly as the size allows.
-fn texture_image(bytes: &[u8], widest: u32) -> Option<ColorImage> {
+/// The pixels high a copy `width` pixels wide is: as a card is drawn.
+fn height_for(width: u32) -> u32 {
+    ((width as f32 * crate::board::CARD_ASPECT).round() as u32).max(1)
+}
+
+/// A copy of a picture made ready to upload, the size a card `width` pixels wide is drawn at:
+/// resized with Lanczos's filter, the sharpest of those at hand, so card text reads as clearly
+/// as the size allows.
+fn texture_image(bytes: &[u8], width: u32) -> Option<ColorImage> {
     let image = catalogue::decode_image(bytes).ok()?;
-    let image = if image.width() > widest {
-        let height =
-            (u64::from(image.height()) * u64::from(widest) / u64::from(image.width())) as u32;
-        image::imageops::resize(&image, widest, height.max(1), FilterType::CatmullRom)
-    } else {
+    let height = height_for(width);
+    let image = if (image.width(), image.height()) == (width, height) {
         image
+    } else {
+        image::imageops::resize(&image, width, height, FilterType::Lanczos3)
     };
     let size = [image.width() as usize, image.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, image.as_raw()))
@@ -654,42 +715,52 @@ mod tests {
     }
 
     #[test]
-    fn a_card_is_drawn_from_the_narrowest_picture_at_least_as_wide() {
-        assert_eq!(width_for(30.0), 47);
-        assert_eq!(width_for(47.0), 47);
-        assert_eq!(width_for(140.0), 186);
-        assert_eq!(width_for(373.0), 373);
-        assert_eq!(width_for(380.0), 527);
-        assert_eq!(width_for(2000.0), 745);
-        // Never shrunk below 0.7 of its picture, for every size from the smallest up.
-        for pixels in (47..=745).map(|p| p as f32) {
-            let ratio = pixels / width_for(pixels) as f32;
-            assert!(ratio > 0.7 && ratio <= 1.0, "{pixels}: {ratio}");
-        }
-        assert!(WIDTHS.windows(2).all(|pair| pair[1] < pair[0]));
+    fn a_new_size_waits_until_the_card_keeps_it() {
+        let mut images = CardImages::new(std::env::temp_dir());
+        let key = |width| ArtKey {
+            set: "M19".into(),
+            number: "1".into(),
+            name: "Shock".into(),
+            token: false,
+            variant: 0,
+            width,
+        };
+        images.frame = 1;
+        assert!(!images.held(&key(90)));
+        // Asked for in every frame, it is held once STEADY has passed.
+        images.frame = 2;
+        assert!(!images.held(&key(90)));
+        std::thread::sleep(STEADY);
+        images.frame = 3;
+        assert!(images.held(&key(90)));
+        // A size skipped for a frame, as a growing card's are, waits again.
+        images.frame = 5;
+        assert!(!images.held(&key(90)));
+        assert!(key(90).same_picture(&key(240)));
+        assert!(!key(90).same_picture(&ArtKey {
+            variant: 1,
+            ..key(90)
+        }));
     }
 
     #[test]
-    fn pictures_shrink_to_their_width_and_keep_a_narrower_one() {
-        // Wider than Scryfall's large picture, as its PNG is.
-        let picture = image::RgbaImage::new(900, 1254);
-        let mut bytes = Vec::new();
-        picture
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Png,
-            )
-            .unwrap();
-        assert_eq!(texture_image(&bytes, 373).unwrap().size, [373, 519]);
-        assert_eq!(texture_image(&bytes, 745).unwrap().size, [745, 1038]);
-        // Scryfall's large picture keeps its own width.
-        let mut bytes = Vec::new();
-        image::RgbaImage::new(672, 936)
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Png,
-            )
-            .unwrap();
-        assert_eq!(texture_image(&bytes, 745).unwrap().size, [672, 936]);
+    fn a_copy_is_made_for_the_pixels_a_card_covers() {
+        assert_eq!(width_for(89.6), 90);
+        assert_eq!(width_for(240.0), 240);
+        assert_eq!(width_for(0.2), 1);
+        assert_eq!(width_for(3000.0), WIDEST);
+        // Scryfall's large picture and a PNG wider than it, each made the size it shows at.
+        for (width, height) in [(672, 936), (900, 1254)] {
+            let mut bytes = Vec::new();
+            image::RgbaImage::new(width, height)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            assert_eq!(texture_image(&bytes, 90).unwrap().size, [90, 125]);
+            assert_eq!(texture_image(&bytes, 240).unwrap().size, [240, 334]);
+            assert_eq!(texture_image(&bytes, 745).unwrap().size, [745, 1038]);
+        }
     }
 }
