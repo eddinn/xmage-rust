@@ -2787,6 +2787,38 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a picture was saved by hand for the art's printing face.
+    pub fn saved_by_hand(&self, art: &CardArt) -> Result<bool> {
+        let Some(printing) = &art.printing else {
+            return Ok(false);
+        };
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM artwork WHERE printing_id = ? AND face = ?)",
+            )?
+            .query_row(params![printing, i64::try_from(art.face)?], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// Whether the art's printing face has a picture kept in `language`.
+    pub fn has_localized(&self, art: &CardArt, language: &str) -> Result<bool> {
+        let Some(printing) = &art.printing else {
+            return Ok(false);
+        };
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM localized_pictures
+                 WHERE printing_id = ? AND face = ? AND lang = ? AND bytes IS NOT NULL)",
+            )?
+            .query_row(
+                params![printing, i64::try_from(art.face)?, language],
+                |row| row.get(0),
+            )?)
+    }
+
     /// The picture kept for the art's printing face, saved by hand or cached, in English.
     pub fn kept_picture(&self, art: &CardArt) -> Result<Option<Vec<u8>>> {
         let Some(printing) = &art.printing else {
@@ -3618,6 +3650,39 @@ pub fn art_address(art: &CardArt, source: &PictureSource) -> Option<(String, boo
         Some(address) => Some((address, matches!(source, PictureSource::Custom(_)))),
         None => art.link.clone().map(|link| (link, false)),
     }
+}
+
+/// Scryfall's picture of the art's printing at `size` ("normal", "large" or "png"), in
+/// `language` when given: from Scryfall's picture host by the printing's own link, or its
+/// API (the only way to a language) by set and collector number. None for a picture Scryfall
+/// doesn't have, as GrabBag's.
+pub fn scryfall_address(art: &CardArt, size: &str, language: Option<&str>) -> Option<String> {
+    art.printing.as_ref()?;
+    let link = art
+        .link
+        .as_deref()
+        .filter(|link| link.contains(CARD_IMAGE_HOST) && link.contains("/normal/"));
+    if language.is_none()
+        && let Some(link) = link
+    {
+        let link = link.replacen("/normal/", &format!("/{size}/"), 1);
+        return Some(if size == "png" {
+            link.replacen(".jpg", ".png", 1)
+        } else {
+            link
+        });
+    }
+    if art.facts.set.is_empty() || art.facts.number.is_empty() {
+        return None;
+    }
+    let face = if art.face > 0 { "&face=back" } else { "" };
+    let language = language.map(|language| format!("/{}", url_encode(language)));
+    Some(format!(
+        "https://{CARD_API_HOST}/cards/{}/{}{}?format=image&version={size}{face}",
+        url_encode(&art.facts.set.to_ascii_lowercase()),
+        url_encode(&art.facts.number),
+        language.unwrap_or_default(),
+    ))
 }
 
 /// The address of the picture in the art's language: Scryfall's API for the printing in that

@@ -99,6 +99,14 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       resized to the same pixels: the opponent's Mountain 14.5 against 12.4, Blaze in the hand 12.7 against
       11.0 (stretched from the hand's copy, as 0.2.0-rc.4 drew it, 5.5), the saved picture 11.9 against 10.9;
       the inspector and the log's Shock sharp to the eye. Not yet seen: Windows with the owner's settings.
+- [ ] The owner's rule, 2026-12-06: whichever picture size a player chose, everything shows crystal clear. A
+      picture narrower than the card on screen (Scryfall's small size, Gatherer's, the normal size on a large
+      or high-resolution screen, the stock client's folder) is now fetched at Scryfall's narrowest size that
+      covers it and kept in its place. Seen on archvillain on 2026-12-06 with the small size chosen and the
+      game's core-set pictures removed from the store: the opening hand's Mountain (M10), Rolling Thunder,
+      Banefire and Fireball were kept at 488 × 680, and the opponent's Mountain enlarged measured 14.5 against
+      12.4 for the picture made for its size (stretched from the small picture: 7.2). Not yet seen: the large
+      and PNG sizes on a high-resolution screen, another language, Gatherer as the source; Windows.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.

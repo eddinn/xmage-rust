@@ -425,6 +425,8 @@ fn work(
 ) {
     let mut store = Store::open(directory).ok();
     let mut last_fetch: Option<Instant> = None;
+    // Pictures whose larger size couldn't be fetched, and until when it isn't tried again.
+    let mut no_larger: HashMap<(String, usize), Instant> = HashMap::new();
     let mut loaded = 0_usize;
     while let Ok(key) = queue.recv() {
         // The size limit is kept at the first picture and every 40 after it; a failed trim only
@@ -455,7 +457,13 @@ fn work(
                     source: &source,
                     language: &language,
                 };
-                load(store, &key, &mut last_fetch, shown, &settings)
+                load(
+                    store,
+                    &key,
+                    (&mut last_fetch, &mut no_larger),
+                    shown,
+                    &settings,
+                )
             }
             None => Outcome::Image(None),
         };
@@ -479,7 +487,7 @@ struct Settings<'a> {
 fn load(
     store: &Store,
     key: &ArtKey,
-    last_fetch: &mut Option<Instant>,
+    (last_fetch, no_larger): (&mut Option<Instant>, &mut HashMap<(String, usize), Instant>),
     shown: impl Fn() -> bool,
     settings: &Settings<'_>,
 ) -> Outcome {
@@ -517,11 +525,109 @@ fn load(
         return Outcome::Skipped;
     }
     let download = art.bytes.is_none() && art.link.is_some();
-    match fetch_art(store, &art, settings.source, last_fetch, &NEVER_STOPPED)
-        .and_then(|bytes| texture_image(&bytes, key.width))
-    {
+    match fetch_art(store, &art, settings.source, last_fetch, &NEVER_STOPPED) {
         None if download => Outcome::Failed,
-        image => Outcome::Image(image),
+        None => Outcome::Image(None),
+        Some(bytes) => {
+            let have = picture_width(&bytes).unwrap_or(u32::MAX);
+            let wider = settings.download && larger_size(have, key.width).is_some();
+            if wider && !shown() {
+                return Outcome::Skipped;
+            }
+            let bytes = if wider {
+                larger(
+                    store,
+                    &art,
+                    (have, key.width),
+                    settings,
+                    (last_fetch, no_larger),
+                )
+                .unwrap_or(bytes)
+            } else {
+                bytes
+            };
+            Outcome::Image(texture_image(&bytes, key.width))
+        }
+    }
+}
+
+/// Scryfall's sizes of a card picture and their widths in pixels.
+const SCRYFALL_SIZES: [(&str, u32); 3] = [("normal", 488), ("large", 672), ("png", 744)];
+
+/// The Scryfall size to fetch for a copy `width` pixels wide made from a picture `have` pixels
+/// wide: the narrowest that covers the copy, else the widest there is; none when the picture
+/// covers it already or nothing wider exists.
+fn larger_size(have: u32, width: u32) -> Option<(&'static str, u32)> {
+    if have >= width {
+        return None;
+    }
+    let mut wider = SCRYFALL_SIZES.into_iter().filter(|(_, size)| *size > have);
+    wider
+        .clone()
+        .find(|(_, size)| *size >= width)
+        .or_else(|| wider.next_back())
+}
+
+/// A picture's width in pixels, read from its header.
+fn picture_width(bytes: &[u8]) -> Option<u32> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+        .map(|(width, _)| width)
+}
+
+/// The art's picture at a Scryfall size wide enough for a copy `width` pixels wide, fetched
+/// and kept in place of the narrower one: whichever source a player chose (Scryfall's small or
+/// normal size, Gatherer, the stock client's folder, an older client's kept pictures), a copy
+/// is never made by stretching a smaller picture while a larger one exists. A picture saved by
+/// hand stays as it is. `have` is the width of the picture at hand. None when there is none
+/// to fetch, or the fetch failed (it is tried
+/// again after [`RETRY_AFTER`]).
+fn larger(
+    store: &Store,
+    art: &catalogue::CardArt,
+    (have, width): (u32, u32),
+    settings: &Settings<'_>,
+    (last_fetch, no_larger): (&mut Option<Instant>, &mut HashMap<(String, usize), Instant>),
+) -> Option<Vec<u8>> {
+    let printing = art.printing.clone()?;
+    let tried = (printing, art.face);
+    if no_larger
+        .get(&tried)
+        .is_some_and(|until| Instant::now() < *until)
+    {
+        return None;
+    }
+    if store.saved_by_hand(art).unwrap_or(true) {
+        return None;
+    }
+    let (size, _) = larger_size(have, width)?;
+    // In the language shown, when its picture is the one kept.
+    let language = (settings.language != "en"
+        && store.has_localized(art, settings.language).unwrap_or(false))
+    .then_some(settings.language);
+    let address = catalogue::scryfall_address(art, size, language)?;
+    let any_host = false;
+    match fetch(&address, any_host, last_fetch, &NEVER_STOPPED) {
+        Fetched::Bytes(bytes) => {
+            match language {
+                Some(language) => {
+                    let mut art = art.clone();
+                    art.localized = Some(language.to_owned());
+                    let _ = store.cache_localized(&art, Some(&bytes));
+                }
+                None => {
+                    keep(store, art, &bytes);
+                }
+            }
+            Some(bytes)
+        }
+        Fetched::NotFound | Fetched::Failed => {
+            no_larger.insert(tried, Instant::now() + RETRY_AFTER);
+            None
+        }
     }
 }
 
@@ -793,6 +899,56 @@ mod tests {
         let shown = images.texture_fixed(&card, 240.0).unwrap();
         assert_eq!(shown.id(), texture.id());
         assert_eq!(queue.try_recv().unwrap().width, 240);
+    }
+
+    #[test]
+    fn a_picture_narrower_than_its_copy_is_fetched_larger() {
+        // Scryfall's small size (146), Gatherer's (223) and the normal size (488).
+        assert_eq!(larger_size(146, 150), Some(("normal", 488)));
+        assert_eq!(larger_size(223, 240), Some(("normal", 488)));
+        assert_eq!(larger_size(488, 640), Some(("large", 672)));
+        assert_eq!(larger_size(488, 700), Some(("png", 744)));
+        assert_eq!(larger_size(672, 1024), Some(("png", 744)));
+        // Wide enough already, or nothing wider exists.
+        assert_eq!(larger_size(672, 240), None);
+        assert_eq!(larger_size(488, 488), None);
+        assert_eq!(larger_size(744, 1024), None);
+        let art = |link: Option<&str>| catalogue::CardArt {
+            printing: Some("0000419b".into()),
+            face: 0,
+            bytes: None,
+            link: link.map(str::to_owned),
+            facts: catalogue::PictureFacts {
+                set: "MKM".into(),
+                number: "266".into(),
+                ..catalogue::PictureFacts::default()
+            },
+            localized: None,
+        };
+        let link = "https://cards.scryfall.io/normal/front/0/0/0000419b.jpg?1783910776";
+        assert_eq!(
+            catalogue::scryfall_address(&art(Some(link)), "large", None).as_deref(),
+            Some("https://cards.scryfall.io/large/front/0/0/0000419b.jpg?1783910776")
+        );
+        assert_eq!(
+            catalogue::scryfall_address(&art(Some(link)), "png", None).as_deref(),
+            Some("https://cards.scryfall.io/png/front/0/0/0000419b.png?1783910776")
+        );
+        // Another language, or no Scryfall link (Gatherer's, the stock client's), by the API.
+        assert_eq!(
+            catalogue::scryfall_address(&art(Some(link)), "large", Some("de")).as_deref(),
+            Some("https://api.scryfall.com/cards/mkm/266/de?format=image&version=large")
+        );
+        assert_eq!(
+            catalogue::scryfall_address(&art(None), "normal", None).as_deref(),
+            Some("https://api.scryfall.com/cards/mkm/266?format=image&version=normal")
+        );
+        // A picture known only by its address (GrabBag's) has no larger one.
+        let grabbag = catalogue::CardArt {
+            printing: None,
+            ..art(None)
+        };
+        assert_eq!(catalogue::scryfall_address(&grabbag, "large", None), None);
     }
 
     #[test]
