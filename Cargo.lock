@@ -3962,7 +3962,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xmage-rust"
-version = "0.2.0-rc.4"
+version = "0.2.0-rc.5"
 dependencies = [
  "anyhow",
  "eframe",
