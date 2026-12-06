@@ -825,7 +825,7 @@ pub(super) fn log_line(
 pub(super) fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut CardImages) {
     ui.set_max_width(260.0);
     let width = 240.0;
-    if let Some(texture) = images.texture_for(card, width * ui.ctx().pixels_per_point()) {
+    if let Some(texture) = images.texture_fixed(card, width * ui.ctx().pixels_per_point()) {
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(width, width * board::CARD_ASPECT),
             egui::Sense::hover(),

@@ -287,6 +287,19 @@ impl CardImages {
     /// already shown is queued once the card has kept it for [`STEADY`], and the nearest copy
     /// made shows meanwhile.
     pub fn texture_for(&mut self, card: &GameCard, pixels: f32) -> Option<TextureHandle> {
+        self.texture(card, pixels, true)
+    }
+
+    /// As [`Self::texture_for`], for a picture shown at a size it keeps, such as the hover
+    /// picture and the inspector: its copy is queued at once, with no wait for the size to
+    /// settle. A view that borrowed the copy of the card on the table and stretched it (the
+    /// hover in 0.2.0-rc.4, from the battlefield's copy about 150 pixels wide to 240) showed it
+    /// blurred.
+    pub fn texture_fixed(&mut self, card: &GameCard, pixels: f32) -> Option<TextureHandle> {
+        self.texture(card, pixels, false)
+    }
+
+    fn texture(&mut self, card: &GameCard, pixels: f32, wait: bool) -> Option<TextureHandle> {
         let key = ArtKey::of(card, width_for(pixels))?;
         match self.slots.get_mut(&key) {
             Some(Slot::Ready { texture, used }) => {
@@ -299,7 +312,7 @@ impl CardImages {
             }
             None => {
                 let nearest = self.nearest_ready(&key);
-                if nearest.is_some() && !self.held(&key) {
+                if wait && nearest.is_some() && !self.held(&key) {
                     return nearest;
                 }
                 self.steady.remove(&key);
@@ -741,6 +754,45 @@ mod tests {
             variant: 1,
             ..key(90)
         }));
+    }
+
+    #[test]
+    fn a_picture_at_a_size_it_keeps_asks_for_its_copy_at_once() {
+        let context = egui::Context::default();
+        let mut images = CardImages::new(std::env::temp_dir());
+        let (requests, queue) = mpsc::channel();
+        let (_finished, results) = mpsc::channel();
+        images.worker = Some((requests, results));
+        let card = GameCard {
+            name: "Raucous Theater".into(),
+            art_name: "Raucous Theater".into(),
+            set: "MKM".into(),
+            number: "266".into(),
+            ..GameCard::default()
+        };
+        // The battlefield's copy, about 150 pixels wide as in the owner's game.
+        let table = ArtKey::of(&card, 152).unwrap();
+        let texture = context.load_texture(
+            "table copy",
+            ColorImage::new([152, 212], vec![egui::Color32::WHITE; 152 * 212]),
+            egui::TextureOptions::LINEAR,
+        );
+        images.slots.insert(
+            table,
+            Slot::Ready {
+                texture: texture.clone(),
+                used: 0,
+            },
+        );
+        images.frame = 1;
+        // A card on the table at a new size shows the copy at hand and waits.
+        let shown = images.texture_for(&card, 240.0).unwrap();
+        assert_eq!(shown.id(), texture.id());
+        assert!(queue.try_recv().is_err());
+        // The hover's picture shows it only while its own copy is made.
+        let shown = images.texture_fixed(&card, 240.0).unwrap();
+        assert_eq!(shown.id(), texture.id());
+        assert_eq!(queue.try_recv().unwrap().width, 240);
     }
 
     #[test]

@@ -283,7 +283,11 @@ struct Selected {
     printings: Vec<Printing>,
     faces: Vec<Face>,
     face_index: usize,
-    texture: Option<TextureHandle>,
+    /// The picture saved by hand for the face shown, at its own size; drawn from a copy made
+    /// for the pixels it covers (see [`art_preview`]).
+    saved: Option<RgbaImage>,
+    /// Counts the pictures saved, so a new one replaces the copy drawn from the old.
+    saved_number: u64,
 }
 
 enum Completed {
@@ -730,7 +734,7 @@ impl Viewer {
         Ok(())
     }
 
-    fn select(&mut self, context: &egui::Context, printing: Printing) -> Result<()> {
+    fn select(&mut self, printing: Printing) -> Result<()> {
         if self
             .selected
             .as_ref()
@@ -754,38 +758,35 @@ impl Viewer {
             printings,
             faces,
             face_index: 0,
-            texture: None,
+            saved: None,
+            saved_number: 0,
         });
         self.notice = None;
         self.image_url.clear();
         if let Some(image) = image? {
-            self.set_texture(context, image);
+            self.set_saved(image);
         }
         Ok(())
     }
 
-    fn show_face(&mut self, context: &egui::Context, face: usize) -> Result<()> {
+    fn show_face(&mut self, face: usize) -> Result<()> {
         let Some(card) = self.selected.as_mut() else {
             return Ok(());
         };
         card.face_index = face;
-        card.texture = None;
+        card.saved = None;
         self.image_url.clear();
         self.notice = None;
         if let Some(image) = self.store.image(&card.printing.id, face)? {
-            self.set_texture(context, image);
+            self.set_saved(image);
         }
         Ok(())
     }
 
-    fn set_texture(&mut self, context: &egui::Context, image: RgbaImage) {
+    fn set_saved(&mut self, image: RgbaImage) {
         if let Some(card) = self.selected.as_mut() {
-            let size = [image.width() as usize, image.height() as usize];
-            card.texture = Some(context.load_texture(
-                "card artwork",
-                egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                theme::SMOOTH,
-            ));
+            card.saved = Some(image);
+            card.saved_number += 1;
         }
     }
 
@@ -891,7 +892,7 @@ impl Viewer {
         }
     }
 
-    fn poll_job(&mut self, context: &egui::Context) -> Result<()> {
+    fn poll_job(&mut self) -> Result<()> {
         let Some(job) = &self.job else { return Ok(()) };
         let result = match job.receiver.try_recv() {
             Ok(result) => result,
@@ -939,7 +940,7 @@ impl Viewer {
                     .as_ref()
                     .is_some_and(|card| card.printing.id == printing && card.face_index == face)
                 {
-                    self.set_texture(context, image);
+                    self.set_saved(image);
                     self.image_url.clear();
                 }
                 self.notice = Some((
@@ -1423,7 +1424,7 @@ impl Viewer {
                         }
                     });
                 if let Some(printing) = selection {
-                    match self.select(context, printing) {
+                    match self.select(printing) {
                         // In the catalogue a card opens its details; in the deck editor it is
                         // the card the editor adds.
                         Ok(()) => self.details_open = !decks,
@@ -1454,7 +1455,7 @@ impl Viewer {
                         });
                 }
                 if let Some((printing, zone)) = quick_add {
-                    let added = self.select(context, printing).and_then(|()| {
+                    let added = self.select(printing).and_then(|()| {
                         let card = self
                             .selected
                             .as_ref()
@@ -1469,7 +1470,7 @@ impl Viewer {
     }
 
     /// The current page of results as card pictures; a click opens a printing's details.
-    fn picture_grid(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
+    fn picture_grid(&mut self, ui: &mut egui::Ui) {
         const WIDTH: f32 = 150.0;
         let size = Vec2::new(WIDTH, WIDTH * crate::board::CARD_ASPECT);
         let columns = ((ui.available_width() + 10.0) / (size.x + 10.0))
@@ -1519,7 +1520,7 @@ impl Viewer {
             });
         }
         if let Some(printing) = chosen {
-            match self.select(context, printing) {
+            match self.select(printing) {
                 Ok(()) => self.details_open = true,
                 Err(error) => self.report(error),
             }
@@ -1528,13 +1529,13 @@ impl Viewer {
 
     /// The catalogue's page of results as pictures, as MTG Arena's collection and the stock
     /// set viewer show them; a card's details open over it in a popup.
-    fn card_panel(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
+    fn card_panel(&mut self, ui: &mut egui::Ui) {
         if let Some((notice, color)) = &self.notice {
             ui.label(RichText::new(notice).color(*color));
             ui.add_space(6.0);
         }
         if !self.results.is_empty() {
-            self.picture_grid(context, ui);
+            self.picture_grid(ui);
             return;
         }
         ui.heading("Card catalogue");
@@ -1693,11 +1694,11 @@ impl Viewer {
         });
 
         if let Some(printing) = chosen_printing {
-            if let Err(error) = self.select(context, printing) {
+            if let Err(error) = self.select(printing) {
                 self.report(error);
             }
         } else if new_face != card.face_index {
-            if let Err(error) = self.show_face(context, new_face) {
+            if let Err(error) = self.show_face(new_face) {
                 self.report(error);
             }
         } else if save {
@@ -1732,12 +1733,11 @@ fn art_preview(ui: &mut egui::Ui, card: &Selected, width: f32, images: &mut Card
                 egui::FontId::proportional(14.0),
                 theme::palette().muted,
             );
-        } else if let Some(texture) = card.texture.as_ref() {
-            ui.add(
-                egui::Image::new(texture)
-                    .fit_to_exact_size(area)
-                    .corner_radius(10),
-            );
+        } else if let Some(saved) = card.saved.as_ref() {
+            let size = Vec2::new(width, width * crate::board::CARD_ASPECT);
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let texture = saved_copy(ui.ctx(), card, saved, rect.width());
+            crate::board::paint_picture(ui.painter(), rect, &texture);
             ui.label(
                 RichText::new("Saved locally")
                     .small()
@@ -1755,6 +1755,54 @@ fn art_preview(ui: &mut egui::Ui, card: &Selected, width: f32, images: &mut Card
             );
         }
     });
+}
+
+/// A copy of a picture saved by hand made for the `width` points it is drawn at, as the image
+/// cache makes one for every card: the whole picture scaled by the graphics card into a
+/// differently shaped box showed it softened and stretched. One copy is kept, made again when
+/// the size, the face or the picture changes.
+fn saved_copy(
+    context: &egui::Context,
+    card: &Selected,
+    saved: &RgbaImage,
+    width: f32,
+) -> TextureHandle {
+    type Copy = (String, usize, u64, u32, TextureHandle);
+    let pixels = (width * context.pixels_per_point()).round().max(1.0) as u32;
+    let id = egui::Id::new("saved-artwork-copy");
+    let wanted = |(printing, face, number, width, _): &Copy| {
+        *printing == card.printing.id
+            && *face == card.face_index
+            && *number == card.saved_number
+            && *width == pixels
+    };
+    if let Some(copy) = context.data(|data| data.get_temp::<Copy>(id))
+        && wanted(&copy)
+    {
+        return copy.4;
+    }
+    let height = ((pixels as f32 * crate::board::CARD_ASPECT).round() as u32).max(1);
+    let image =
+        image::imageops::resize(saved, pixels, height, image::imageops::FilterType::Lanczos3);
+    let size = [image.width() as usize, image.height() as usize];
+    let texture = context.load_texture(
+        "card artwork",
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        egui::TextureOptions::LINEAR,
+    );
+    context.data_mut(|data| {
+        data.insert_temp(
+            id,
+            (
+                card.printing.id.clone(),
+                card.face_index,
+                card.saved_number,
+                pixels,
+                texture.clone(),
+            ),
+        );
+    });
+    texture
 }
 
 /// The search filters, as MTG Arena's colour symbols and advanced filters and the stock card
@@ -1992,7 +2040,7 @@ impl eframe::App for Viewer {
             self.window_wanted = None;
             theme::resize_window(context, size);
         }
-        if let Err(error) = self.poll_job(context) {
+        if let Err(error) = self.poll_job() {
             self.report(error);
         }
         if let Some(answer) = &self.update_answer {
@@ -2143,7 +2191,7 @@ impl eframe::App for Viewer {
                     })
                     .show(ui, |ui| match self.screen {
                         Screen::Lobby => self.lobby.show(ui, &self.store, &mut self.images),
-                        Screen::Catalogue => self.card_panel(context, ui),
+                        Screen::Catalogue => self.card_panel(ui),
                         Screen::Preferences => {}
                         Screen::Decks => {
                             let selection = self

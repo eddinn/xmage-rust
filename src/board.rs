@@ -377,9 +377,17 @@ impl CardDraw<'_> {
         if hovered {
             let delay = ui.style().interaction.tooltip_delay;
             let still = ui.input(|input| input.pointer.time_since_last_movement());
+            // The enlarged picture has a copy of its own, made for its pixels and asked for
+            // from the moment the pointer is on the card, so it is ready when it shows: the
+            // card's own copy, stretched, was blurred (0.2.0-rc.4, seen by the owner).
+            let picture = if texture.is_some() && !card.face_down {
+                let pixels = ENLARGED_WIDTH * ui.ctx().pixels_per_point();
+                self.images.texture_fixed(card, pixels)
+            } else {
+                None
+            };
             if still >= delay {
-                let picture = texture.as_ref().filter(|_| !card.face_down);
-                show_preview(ui.ctx(), id, rect, card, picture);
+                show_preview(ui.ctx(), id, rect, card, picture.as_ref());
             } else {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs_f32(delay - still));
@@ -1068,10 +1076,8 @@ fn show_preview(
                 Some(texture) => {
                     ui.horizontal_top(|ui| {
                         let size = vec2(ENLARGED_WIDTH, ENLARGED_WIDTH * CARD_ASPECT);
-                        ui.add(
-                            egui::Image::new((texture.id(), size))
-                                .corner_radius(ENLARGED_WIDTH * 0.045),
-                        );
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        paint_picture(ui.painter(), rect, texture);
                         ui.vertical(|ui| {
                             ui.set_max_width(280.0);
                             card_text(ui, card);

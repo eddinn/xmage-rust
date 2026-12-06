@@ -86,6 +86,20 @@ Reported by the owner after 0.2.0-rc.3 (2026-12-05) and fixed:
       (312, 145). Seen on archvillain (KDE Wayland, which gives no window positions): a start with Full HD on its
       1920 × 1080 screen maximized.
 
+Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
+
+- [ ] The enlarged picture where the pointer rests was blurred for some cards (Raucous Theater, Wrenn and Six)
+      and sharp for others (Garden of Freyalise). It borrowed the copy made for the card on the table and
+      stretched it: his screenshot matched a copy about 160 pixels wide stretched to 240 and measured less than
+      half as sharp as the picture made for 240. The ones that looked sharp lay on the table at about the
+      enlarged size. The enlarged picture, the game log's and the inspector's now have copies of their own,
+      asked for as soon as the pointer is on a card; a picture saved by hand in the catalogue, drawn from the
+      whole picture squeezed into a box of another shape, is drawn from a copy made for its pixels too. Seen on
+      archvillain on 2026-12-06 at 100 % with Fit to window, maximized, measured against the same picture
+      resized to the same pixels: the opponent's Mountain 14.5 against 12.4, Blaze in the hand 12.7 against
+      11.0 (stretched from the hand's copy, as 0.2.0-rc.4 drew it, 5.5), the saved picture 11.9 against 10.9;
+      the inspector and the log's Shock sharp to the eye. Not yet seen: Windows with the owner's settings.
+
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
 
