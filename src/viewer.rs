@@ -316,9 +316,9 @@ enum Screen {
 }
 
 struct Viewer {
-    /// Whether the window has been put at the size chosen in Preferences, done on the first
-    /// frame that knows the screen.
-    window_placed: bool,
+    /// The size the window is to take: the one chosen in Preferences, at the start and when it
+    /// is chosen. Taken on a frame whose zoom stays as it is ([`theme::resize_window`]).
+    window_wanted: Option<theme::WindowSize>,
     directory: PathBuf,
     store: Store,
     images: CardImages,
@@ -493,7 +493,11 @@ impl Viewer {
             picture_cache_size: None,
             download_dialog: None,
             download: None,
-            window_placed: false,
+            // The window opens at the standard size; the size chosen in Preferences follows once
+            // the screen is known, as Full HD and QHD are screen pixels and a size that fills the
+            // screen maximizes the window.
+            window_wanted: (appearance.window != theme::WindowSize::Standard)
+                .then_some(appearance.window),
         })
     }
 
@@ -508,7 +512,7 @@ impl Viewer {
                     .save_setting(theme::APPEARANCE_SETTING, &appearance)
             }
             Change::Window(size) => {
-                theme::resize_window(context, size);
+                self.window_wanted = Some(size);
                 self.appearance.window = size;
                 self.store
                     .save_setting(theme::APPEARANCE_SETTING, &self.appearance)
@@ -1961,20 +1965,7 @@ impl eframe::App for Viewer {
     fn update(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         crate::frame_probe::start();
         theme::follow(context);
-        // The window opens at the standard size; the size chosen in Preferences follows once
-        // the screen is known, as Full HD and QHD are screen pixels and a size that fills the
-        // screen maximizes the window.
-        if !self.window_placed
-            && context.input(|input| {
-                let viewport = input.viewport();
-                viewport.native_pixels_per_point.is_some() && viewport.monitor_size.is_some()
-            })
-        {
-            self.window_placed = true;
-            if self.appearance.window != theme::WindowSize::Standard {
-                theme::resize_window(context, self.appearance.window);
-            }
-        }
+        theme::note_pass(context);
         // Ctrl and + or − change the size anywhere; the new size is kept for next time.
         if let Some(scale) = theme::keyboard_scale(context, &self.appearance) {
             self.appearance.scale = scale;
@@ -1991,6 +1982,16 @@ impl eframe::App for Viewer {
             &self.appearance,
             self.screen == Screen::Lobby && self.lobby.in_game(),
         );
+        // egui sizes the window in the points of the zoom it has when it does so, after this
+        // frame: on a frame that changes the zoom, as Fit to window does on the first ones, the
+        // window came out a seventh of its size.
+        if let Some(size) = self.window_wanted
+            && theme::settled(context)
+            && !theme::zoom_changing(context)
+        {
+            self.window_wanted = None;
+            theme::resize_window(context, size);
+        }
         if let Err(error) = self.poll_job(context) {
             self.report(error);
         }

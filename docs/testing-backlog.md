@@ -58,13 +58,15 @@ row at the right of the title line maximized and on a line of its own in the Sta
 
 Reported by the owner after 0.2.0-rc.3 (2026-12-05) and fixed:
 
-- [ ] Cards still a little fuzzy, also in the hover picture and the inspector (his settings: 100 %, Full HD window,
+- [x] Cards still a little fuzzy, also in the hover picture and the inspector (his settings: 100 %, Full HD window,
       Fit to window). A card drawn from the next of the fixed widths was shrunk by the graphics card, which blends
       neighbouring pixels. Each card is now drawn from a copy made for exactly the pixels it covers, on whole
       pixels; a card changing size shows the nearest copy until it has kept its size for 0.12 seconds. Seen on
       archvillain on 2026-12-06 at 100 % with Fit to window, maximized (shown at 97 %): the hand, the battlefield,
       a tapped card, the hover picture's small print, the inspector and the deck editor sharp; frames took at most
-      3.4 ms. Not yet seen: Windows with the owner's settings.
+      3.4 ms. Seen on Windows on 2026-12-06 with the owner's settings (100 %, Full HD window, Fit to window):
+      the opening hand, a tapped card, the hover picture, the cast reveal and the inspector sharp, flavour text
+      and the small print readable.
 - [x] One card in two printings: an opponent's Blood Moon showed in one printing as it was cast and in another on
       the battlefield. The cast reveal, the game log's hover and the game's choice hints took the catalogue's
       printing by name; they now show the printing the game plays, kept for every card the game has shown, and
@@ -72,7 +74,17 @@ Reported by the owner after 0.2.0-rc.3 (2026-12-05) and fixed:
       the computer playing Wilds of Eldraine's Blood Moon, Tenth Edition's Goblin Piker and Shock (the catalogue
       prefers Ninth Edition, Magic 2012 and Marvel's Spider-Man): the reveal, the stack, the log's hover before
       and after it resolved, the battlefield and the inspector all in the game's printing. Not yet seen: a choice
-      naming a card (its hint picture).
+      naming a card (its hint picture). Seen on Windows on 2026-12-06 as well: Wilds of Eldraine's Blood Moon in
+      the reveal, the stack, the log's hover, the battlefield and the inspector, Shock in Tenth Edition.
+- [x] Window off the screen (found while checking the above on Windows): the Full HD window opened at (338, 338)
+      on a 2560 × 1440 screen, so its bottom ran under the taskbar, because the system grows a window from its
+      top-left corner. A window resized now keeps its centre and stays on the screen it is on, and the size is
+      applied only once the window has been measured and Fit to window's zoom has stopped changing (before that
+      egui sizes windows in a zoom about to change: the first attempts put the window at (1488, 1188), then made
+      it 296 × 197). Seen on Windows on 2026-12-06: a start with Full HD at (0, 22), Full HD to Standard at
+      (400, 182), Standard at (260, 260) to Full HD at (0, 100), QHD maximized, Full HD from maximized at
+      (312, 145). Seen on archvillain (KDE Wayland, which gives no window positions): a start with Full HD on its
+      1920 × 1080 screen maximized.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.

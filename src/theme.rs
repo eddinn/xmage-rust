@@ -234,10 +234,74 @@ pub fn resize_window(context: &egui::Context, size: WindowSize) {
     } else {
         // A maximized window keeps its size until it is restored.
         context.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        let zoom = context.zoom_factor();
         context.send_viewport_cmd(egui::ViewportCommand::InnerSize(inner_size_points(
-            wanted,
-            context.zoom_factor(),
+            wanted, zoom,
         )));
+        // The system grows a window from its top left corner, so the client's Full HD opened at
+        // (338, 338) on a 2560 × 1440 screen ran past its bottom: it keeps its centre instead.
+        let frame = context.input(|input| {
+            let viewport = input.viewport();
+            viewport.outer_rect.zip(viewport.inner_rect)
+        });
+        if settled(context)
+            && let Some((outer, inner)) = frame
+        {
+            let outer = egui::Rect::from_min_size(
+                (outer.min.to_vec2() * zoom).to_pos2(),
+                outer.size() * zoom,
+            );
+            let size = wanted + (outer.size() - inner.size() * zoom);
+            let at = placed(outer, size, screen);
+            context.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                (at.to_vec2() / zoom.max(0.1)).to_pos2(),
+            ));
+        }
+    }
+}
+
+/// Whether the screen is known and the window's place and the screen's size, which egui reads
+/// in the zoom of an earlier pass, are in this pass's points. Not on the first passes: before
+/// the window is measured egui stands in a 10,000-pixel screen, Fit to window zooms 4 times for
+/// it, and the window's place is still in the points of zoom 1 (seen on Windows: Full HD then
+/// went to (1488, 1188), off a 2560 × 1440 screen). Where the system gives the window's place
+/// (Windows, X11), its size must match the screen this pass lays out; where it doesn't
+/// (Wayland), the zoom must not have changed since the last pass. Needs [`note_pass`] at the
+/// start of each pass.
+pub fn settled(context: &egui::Context) -> bool {
+    let steady = context.data(|data| data.get_temp::<bool>(egui::Id::new(ZOOM_STEADY)));
+    context.input(|input| {
+        let viewport = input.viewport();
+        let content = input.content_rect().size();
+        let measured = content.max_elem() * input.pixels_per_point() < 9_000.0;
+        let same_points = match viewport.inner_rect {
+            Some(inner) => (inner.size() - content).length() < 1.0,
+            None => steady == Some(true),
+        };
+        viewport.native_pixels_per_point.is_some()
+            && viewport.monitor_size.is_some()
+            && measured
+            && same_points
+    })
+}
+
+/// Where a window now at `outer` goes when it becomes `size` (frame included), all in logical
+/// pixels: centred where it was, and on a window on the main screen, which starts at the
+/// desktop's corner on Windows and X11 and is `screen` big, kept whole on it. Off the main
+/// screen, where the screen's corner isn't known, it only keeps its centre.
+fn placed(outer: egui::Rect, size: egui::Vec2, screen: Option<egui::Vec2>) -> egui::Pos2 {
+    let centred = outer.center() - size / 2.0;
+    match screen {
+        Some(screen)
+            if outer.min.x >= 0.0
+                && outer.min.y >= 0.0
+                && outer.min.x < screen.x
+                && outer.min.y < screen.y =>
+        {
+            let room = (screen - size).max(egui::Vec2::ZERO);
+            egui::pos2(centred.x.clamp(0.0, room.x), centred.y.clamp(0.0, room.y))
+        }
+        _ => centred,
     }
 }
 
@@ -586,6 +650,31 @@ pub fn follow(context: &egui::Context) {
     LIGHT_IN_USE.store(context.theme() == egui::Theme::Light, Ordering::Relaxed);
 }
 
+/// Notes this pass's zoom, at the start of each: egui reads the window's place and the screen's
+/// size before a pass, in the zoom it had, so they are in this pass's points only when the zoom
+/// hasn't just changed ([`settled`]).
+pub fn note_pass(context: &egui::Context) {
+    let zoom = context.zoom_factor();
+    let id = egui::Id::new(ZOOM_LAST_PASS);
+    let steady = context.data_mut(|data| {
+        let before = data.get_temp::<f32>(id);
+        data.insert_temp(id, zoom);
+        before == Some(zoom)
+    });
+    context.data_mut(|data| data.insert_temp(egui::Id::new(ZOOM_STEADY), steady));
+}
+
+/// Whether [`set_zoom`] has just set a zoom that takes effect on the next pass.
+pub fn zoom_changing(context: &egui::Context) -> bool {
+    context
+        .data(|data| data.get_temp::<f32>(egui::Id::new(APPLIED_ZOOM)))
+        .is_some_and(|applied| (context.zoom_factor() - applied).abs() > 0.001)
+}
+
+/// The zoom of the last pass, and whether this pass has the same.
+const ZOOM_LAST_PASS: &str = "zoom-last-pass";
+const ZOOM_STEADY: &str = "zoom-steady";
+
 /// Gives a part of the screen the dark theme, as the game table has in either theme.
 pub fn use_dark(ui: &mut egui::Ui) {
     if !ui.visuals().dark_mode || ui.visuals().panel_fill != DARK.background {
@@ -821,6 +910,36 @@ mod tests {
             let points = inner_size_points(wanted, zoom);
             assert!((points * zoom - wanted).length() < 0.01, "{zoom}");
         }
+    }
+
+    #[test]
+    fn a_resized_window_keeps_its_centre_and_stays_on_the_main_screen() {
+        let screen = Some(egui::vec2(2560.0, 1440.0));
+        let full_hd = egui::vec2(1936.0, 1119.0);
+        // Seen on Windows: Standard at (338, 338) grew to Full HD past the screen's bottom.
+        let standard =
+            egui::Rect::from_min_size(egui::pos2(338.0, 338.0), egui::vec2(1136.0, 799.0));
+        let at = placed(standard, full_hd, screen);
+        assert_eq!(at, egui::pos2(0.0, 178.0));
+        assert!(at.y + full_hd.y <= 1440.0 && at.x >= 0.0);
+        // In the middle of the screen it simply keeps its centre.
+        let middle =
+            egui::Rect::from_center_size(egui::pos2(1280.0, 720.0), egui::vec2(1136.0, 799.0));
+        assert_eq!(placed(middle, full_hd, screen), egui::pos2(312.0, 160.5));
+        // In the corner it stays in the corner rather than going off the top left.
+        let corner = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1136.0, 799.0));
+        assert_eq!(placed(corner, full_hd, screen), egui::Pos2::ZERO);
+        // On another screen, left of the main one, it only keeps its centre.
+        let left = egui::Rect::from_min_size(egui::pos2(-1000.0, 200.0), egui::vec2(800.0, 600.0));
+        assert_eq!(
+            placed(left, egui::vec2(1000.0, 700.0), screen),
+            egui::pos2(-1100.0, 150.0)
+        );
+        // A window bigger than the screen starts at its corner.
+        assert_eq!(
+            placed(middle, egui::vec2(3000.0, 1600.0), screen),
+            egui::Pos2::ZERO
+        );
     }
 
     #[test]
