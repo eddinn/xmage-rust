@@ -136,17 +136,18 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       fetched at 488 and shown sharp within 2 seconds.
 
 - [x] A review of the whole code by two reviewers (Codex and a Fable agent), at the owner's request on 2026-12-06,
-      and a second review of the fixes. Fixed, each with a test: a picture copy kept after its card left the
+      and five re-reviews of the fixes until both approved. Fixed, each with a test: a picture copy kept after its card left the
       screen in the same frame, a new size waiting for a frame that never came, a copy stretched for want of a
       larger picture never made again, results asked for in the old language (or before a picture was saved by
       hand) replacing the new ones, a compact card at a fraction of a pixel drawn one pixel off its copy, the
       details placeholder for tokens and per-face pictures, the localized pictures purge running before older
       pictures moved in, a moved catalogue losing the changes made before the restart (and the copy left behind
-      removed when the second copy failed), the Commander and Brawl leader check (Grist, partners of the same
-      kind only), an object stream naming fields without limit, a URL decoder reading past a multibyte
+      removed when the second copy failed or was cut short), the Commander and Brawl leader check (Grist, legendary
+      Vehicles and Spacecraft with power and toughness in Commander only, partners of the same kind only), an object stream naming fields without limit, a URL decoder reading past a multibyte
       character, an import read whole before its size check, a popular deck's format saved under the wrong deck,
       a replay or file save replacing a file without asking, the draft cleared by another table's start, Play vs
-      computer starting another table (also after the server refused it), a tournament lost while restoring,
+      computer starting another table (also after the server refused it or the session ended), a tournament lost
+      while restoring (and a match sideboarding meanwhile kept, with its editor),
       smart stops on lands with other abilities, the other face's name in the deck count, Auto-pay taking a dual
       whose other colour was needed, and the picture store's limit checked only at the end of a download.
       Seen on Windows on 2026-12-06 at 125 % with Fit to window (Full HD window), each measured against the
@@ -159,7 +160,11 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       same; the game's printings, whose German scans are all low-resolution, stayed English. Seen on archvillain
       the same day at 70 % with Fit to window: the stack 18.1 against 18.1, a full tapped land 15.8 against
       15.8, compact cards tapped 14.8 against 14.8 and untapped 11.7 against 11.7 (the stock client's picture),
-      the hover 11.3 against 11.3.
+      the hover 11.3 against 11.3. Seen on archvillain after the last fixes, with the catalogue refreshed: the
+      Formats badges legal in Commander for Parhelion II, The Seriema, Toothy with Pir and Rose Tyler with The
+      Tenth Doctor, Parhelion II refused as a brawler, Toothy with Vial Smasher refused as a pair; the picture
+      language switched to German (the catalogue's sharp German pictures shown, the rest English) and back,
+      every picture English again.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.

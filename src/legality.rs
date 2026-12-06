@@ -518,10 +518,11 @@ mod tests {
         assert_eq!(result.problems[0].card.as_deref(), Some("Counterspell"));
 
         // Which cards can lead, once the catalogue knows.
-        let leading = |type_line: &str, text: &str| CardRules {
-            leader: Some(crate::catalogue::Leader::of(type_line, text)),
+        let leading_with = |type_line: &str, text: &str, stats: &str| CardRules {
+            leader: Some(crate::catalogue::Leader::of(type_line, text, stats)),
             ..rules(&legal, "G", None)
         };
+        let leading = |type_line: &str, text: &str| leading_with(type_line, text, "");
         let mut cards = cards;
         cards.insert(
             "Llanowar Elves".into(),
@@ -595,6 +596,33 @@ mod tests {
             ),
         );
         cards.insert(
+            "Parhelion II".into(),
+            leading("Legendary Artifact — Vehicle", "Flying, vigilance\nCrew 4"),
+        );
+        // Scryfall's text and stats.
+        cards.insert(
+            "The Seriema".into(),
+            leading_with(
+                "Legendary Artifact — Spacecraft",
+                "When The Seriema enters, search your library for a legendary creature card, \
+                 reveal it, put it into your hand, then shuffle.\nStation (Tap another creature \
+                 you control: Put charge counters equal to its power on this Spacecraft. Station \
+                 only as a sorcery. It's an artifact creature at 7+.)\n7+ | Flying\nOther tapped \
+                 legendary creatures you control have indestructible.",
+                "5 / 5",
+            ),
+        );
+        cards.insert(
+            "The Eternity Elevator".into(),
+            leading_with(
+                "Legendary Artifact — Spacecraft",
+                "{T}: Add {C}{C}{C}.\nStation (Tap another creature you control: Put charge \
+                 counters equal to its power on this Spacecraft. Station only as a sorcery.)\n20+ \
+                 | {T}: Add X mana of any one color.",
+                "",
+            ),
+        );
+        cards.insert(
             "The Tenth Doctor".into(),
             leading("Legendary Creature — Time Lord Doctor", "Allons-y!"),
         );
@@ -637,6 +665,28 @@ mod tests {
         );
 
         assert_eq!(led_by(&["Grist, the Hunger Tide"]).verdict, Verdict::Legal);
+        assert_eq!(led_by(&["Parhelion II"]).verdict, Verdict::Legal);
+        // Brawl's leaders, as XMage's Brawl validator: no Vehicle (this test's cards carry no
+        // Brawl legality, so only the leader's own problem is looked at).
+        let may_lead_brawl = |leader: &str| {
+            let side = [(leader, 1)];
+            !check(
+                &deck(&[("Forest", 59)], &side),
+                &format("Brawl"),
+                Some(&cards),
+            )
+            .problems
+            .iter()
+            .any(|problem| problem.text.contains("can't be your"))
+        };
+        assert!(!may_lead_brawl("Parhelion II"));
+        assert!(may_lead_brawl("Grist, the Hunger Tide"));
+        assert_eq!(led_by(&["The Seriema"]).verdict, Verdict::Legal);
+        assert_eq!(
+            led_by(&["The Eternity Elevator"]).verdict,
+            Verdict::NotLegal,
+            "a Spacecraft without power and toughness"
+        );
         assert_eq!(
             led_by(&["Toothy, Imaginary Friend", "Pir, Imaginative Rascal"]).verdict,
             Verdict::Legal

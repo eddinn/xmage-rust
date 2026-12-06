@@ -322,6 +322,8 @@ mod tests {
         // Used on until the restart: a change the copy doesn't have.
         store.save_setting("deck-formats", &2)?;
         drop(store);
+        // A start cut off while copying left half a copy: this one copies again.
+        fs::write(new.path().join("catalogue.sqlite3.moving"), b"half")?;
         let moved = Store::open(new.path())?;
         assert_eq!(moved.setting::<i32>("deck-formats")?, Some(2));
         assert!(!old_file.exists(), "the copy left behind is removed");
@@ -354,6 +356,7 @@ mod tests {
         let moved = Store::open(new.path())?;
         assert!(old_file.exists(), "the catalogue left behind stays");
         assert_eq!(moved.setting::<String>(CATALOGUE_LEFT_BEHIND)?, None);
+        assert_eq!(moved.setting::<bool>(CATALOGUE_MOVE_PENDING)?, None);
         Ok(())
     }
 
@@ -1245,7 +1248,8 @@ pub struct CardRules {
 /// How a card may lead a Commander or Brawl deck, from its type line and text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Leader {
-    /// A legendary creature, or a card that says it can be your commander.
+    /// A legendary creature or Vehicle (or Spacecraft with power and toughness), or a card that
+    /// says it can be your commander.
     pub commander: bool,
     /// Brawl's leaders: those and legendary planeswalkers.
     pub brawler: bool,
@@ -1260,14 +1264,20 @@ pub struct Leader {
 }
 
 impl Leader {
-    pub fn of(type_line: &str, text: &str) -> Self {
+    /// `stats` are the front face's, as `Face::stats` ("5 / 5"): a Spacecraft's power and
+    /// toughness are there, not in its rules text.
+    pub fn of(type_line: &str, text: &str, stats: &str) -> Self {
         let front = type_line.split(" // ").next().unwrap_or(type_line);
         let legendary = front.contains("Legendary");
         // Grist is a creature everywhere but on the battlefield.
         let creature = front.contains("Creature")
             || (text.contains("isn't on the battlefield, it's a")
                 && text.contains("creature in addition to its other types"));
-        let commander = (legendary && creature) || text.contains("can be your commander");
+        // Commander also takes a Vehicle, and a Spacecraft with power and toughness; Brawl not.
+        let vehicle =
+            front.contains("Vehicle") || (front.contains("Spacecraft") && stats.contains(" / "));
+        let named = text.contains("can be your commander");
+        let commander = (legendary && (creature || vehicle)) || named;
         let line = |start: &str| {
             text.lines()
                 .any(|line| line.trim_start().starts_with(start))
@@ -1292,7 +1302,7 @@ impl Leader {
         };
         Self {
             commander,
-            brawler: commander || (legendary && front.contains("Planeswalker")),
+            brawler: (legendary && creature) || named || front.contains("Planeswalker"),
             partner,
             chooses_background: line("Choose a Background"),
             background: front.contains("Background"),
@@ -1606,7 +1616,11 @@ impl SourcePrinting {
                     identity,
                     copies: copies_rule(&details.type_line, &text),
                     companion: text.contains("Companion —"),
-                    leader: Some(Leader::of(&details.type_line, &text)),
+                    leader: Some(Leader::of(
+                        &details.type_line,
+                        &text,
+                        faces.first().map_or("", |face| face.stats.as_str()),
+                    )),
                 },
             )
         });
@@ -4513,8 +4527,8 @@ fn take_moved_catalogue(directory: &Path) {
         // It may hold changes this copy lacks: it stays, and is no longer removed.
         if let Ok(connection) = Connection::open(&file) {
             let _ = connection.execute(
-                "DELETE FROM settings WHERE key = ?",
-                [CATALOGUE_LEFT_BEHIND],
+                "DELETE FROM settings WHERE key IN (?, ?)",
+                [CATALOGUE_LEFT_BEHIND, CATALOGUE_MOVE_PENDING],
             );
         }
     }
@@ -4524,7 +4538,8 @@ fn take_moved_catalogue_into(file: &Path) -> Result<()> {
     if !file.is_file() {
         return Ok(());
     }
-    // Read and cleared at once: whatever happens next, this copy is never replaced again.
+    // The mark stays until the fresh copy is in place (the copy left behind has none) or the
+    // copy failed, so a start cut off halfway copies again rather than removing the original.
     let old: Option<String> = {
         let connection = Connection::open(file)?;
         let pending = connection
@@ -4538,10 +4553,6 @@ fn take_moved_catalogue_into(file: &Path) -> Result<()> {
         if !pending {
             return Ok(());
         }
-        connection.execute(
-            "DELETE FROM settings WHERE key = ?",
-            [CATALOGUE_MOVE_PENDING],
-        )?;
         connection
             .query_row(
                 "SELECT contents FROM settings WHERE key = ?",
@@ -4550,21 +4561,25 @@ fn take_moved_catalogue_into(file: &Path) -> Result<()> {
             )
             .optional()?
     };
-    let Some(old) = old
+    let old = old
         .map(|contents| serde_json::from_str::<String>(&contents))
         .transpose()?
-    else {
+        .map(PathBuf::from)
+        .filter(|old| old.is_file() && !same_path(old, file));
+    let Some(old) = old else {
+        // Nothing to copy again.
+        Connection::open(file)?.execute(
+            "DELETE FROM settings WHERE key = ?",
+            [CATALOGUE_MOVE_PENDING],
+        )?;
         return Ok(());
     };
-    let old = PathBuf::from(old);
-    if !old.is_file() || same_path(&old, file) {
-        return Ok(());
-    }
     let fresh = file.with_extension("sqlite3.moving");
     let _ = fs::remove_file(&fresh);
     Connection::open(&old)?.execute("VACUUM main INTO ?1", [fresh.to_string_lossy()])?;
     // The fresh copy notes the one left behind, which the start removes once it is in use.
-    Connection::open(&fresh)?.execute(
+    let copy = Connection::open(&fresh)?;
+    copy.execute(
         "INSERT INTO settings (key, contents) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET contents = excluded.contents",
         [
@@ -4572,6 +4587,11 @@ fn take_moved_catalogue_into(file: &Path) -> Result<()> {
             &serde_json::to_string(&old.to_string_lossy())?,
         ],
     )?;
+    copy.execute(
+        "DELETE FROM settings WHERE key = ?",
+        [CATALOGUE_MOVE_PENDING],
+    )?;
+    drop(copy);
     for stale in ["-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{stale}", file.display()));
     }

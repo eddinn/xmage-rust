@@ -1103,6 +1103,9 @@ impl Lobby {
         self.submitted = None;
         self.busy = false;
         self.disconnecting = false;
+        // A Play vs computer asked for in this session doesn't start a table in the next.
+        self.quick_start = false;
+        self.quick_table = None;
         self.notice = error.map(|message| (message, true));
         if self.close_after_disconnect {
             context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1269,7 +1272,15 @@ impl Lobby {
                 self.tournament = None;
                 self.tournament_chat = RoomChat::default();
                 self.show_tournament = false;
-                self.sideboard = None;
+                // A match still open keeps its sideboarding (one restored beside a tournament
+                // that wasn't).
+                if !self.sideboard.as_ref().is_some_and(|sideboard| {
+                    self.games
+                        .iter()
+                        .any(|panel| panel.game() == sideboard.game)
+                }) {
+                    self.sideboard = None;
+                }
                 self.leave_match = None;
                 self.busy = false;
                 self.notice = message.map(|message| (message, false));
@@ -1312,6 +1323,8 @@ impl Lobby {
     /// grows with each failed try.
     fn connection_lost(&mut self, message: String) {
         self.busy = false;
+        // A Play vs computer lost with the connection doesn't start a later table.
+        self.quick_start = false;
         self.dialog = None;
         self.submitted = None;
         // A loss reported while reconnecting is a failed try.
@@ -5062,6 +5075,42 @@ mod session_tests {
             Event::Rejected("The deck isn't valid.".into()),
         );
         lobby.joined(seat(Uuid::from_u128(3)), true, false);
+        assert_eq!(lobby.quick_table, None);
+        // Back from a tournament XMage didn't restore: a match still open keeps its
+        // sideboarding, one that closed doesn't.
+        let (open, closed) = (Uuid::from_u128(5), Uuid::from_u128(6));
+        lobby.open_game(
+            crate::game::StartedGame {
+                table: Uuid::from_u128(7),
+                parent_table: None,
+                game: open,
+                player: Some(Uuid::from_u128(8)),
+            },
+            false,
+            None,
+        );
+        let sideboarding = |game| Sideboard {
+            game,
+            original: crate::deck::Deck::new("Match".into()),
+            deck: crate::deck::Deck::new("Match".into()),
+            deadline: Instant::now(),
+            submitted: false,
+            pictures: true,
+            details: Default::default(),
+        };
+        lobby.sideboard = Some(sideboarding(open));
+        lobby.on_event(&egui::Context::default(), &store, Event::Returned(None));
+        assert!(lobby.sideboard.is_some());
+        lobby.sideboard = Some(sideboarding(closed));
+        lobby.on_event(&egui::Context::default(), &store, Event::Returned(None));
+        assert!(lobby.sideboard.is_none());
+        // Nor after the connection dropped, or ended, while it waited.
+        lobby.quick_start = true;
+        lobby.connection_lost("Connection lost.".into());
+        assert!(!lobby.quick_start);
+        lobby.quick_start = true;
+        lobby.end_session(&egui::Context::default(), None);
+        lobby.joined(seat(Uuid::from_u128(4)), true, false);
         assert_eq!(lobby.quick_table, None);
     }
 

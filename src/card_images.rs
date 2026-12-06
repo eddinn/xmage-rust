@@ -330,16 +330,28 @@ impl CardImages {
     }
 
     /// Forgets the copies `which` picks; those on their way, a copy made again among them, are
-    /// dropped when they come and asked for again.
+    /// waited for, dropped when they come and asked for again.
     fn forget_where(&mut self, which: impl Fn(&ArtKey) -> bool) {
-        if let Ok(wanted) = self.wanted.lock() {
-            self.stale
-                .extend(wanted.cards.keys().filter(|key| which(key)).cloned());
-        }
+        let on_the_way: Vec<ArtKey> = self
+            .wanted
+            .lock()
+            .map(|wanted| {
+                wanted
+                    .cards
+                    .keys()
+                    .filter(|key| which(key))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         self.slots
             .retain(|key, slot| matches!(slot, Slot::Pending) || !which(key));
-        let slots = &self.slots;
-        self.retry.retain(|key, _| slots.contains_key(key));
+        // Waited for until the stale result comes, so no second request races it.
+        for key in on_the_way {
+            self.slots.insert(key.clone(), Slot::Pending);
+            self.stale.insert(key);
+        }
+        self.retry.retain(|key, _| !which(key));
     }
 
     /// Lets cards without a picture look again, as after a download of pictures.
@@ -518,7 +530,7 @@ fn work(
     let mut store = Store::open(directory).ok();
     let mut last_fetch: Option<Instant> = None;
     // Pictures whose larger size couldn't be fetched, and until when it isn't tried again.
-    let mut no_larger: HashMap<(String, usize), Instant> = HashMap::new();
+    let mut no_larger = NoLarger::default();
     let mut loaded = 0_usize;
     while let Ok(key) = queue.recv() {
         // The size limit is kept at the first picture and every 40 after it; a failed trim only
@@ -589,7 +601,7 @@ struct Settings<'a> {
 fn load(
     store: &Store,
     key: &ArtKey,
-    (last_fetch, no_larger): (&mut Option<Instant>, &mut HashMap<(String, usize), Instant>),
+    (last_fetch, no_larger): (&mut Option<Instant>, &mut NoLarger),
     shown: impl Fn() -> bool,
     settings: &Settings<'_>,
     may_fetch: bool,
@@ -674,10 +686,9 @@ fn load(
                 // Tried again later when the larger size failed to come (noted in
                 // `no_larger`); a picture with no larger size is drawn as it is.
                 None => {
-                    let failed = art
-                        .printing
-                        .clone()
-                        .is_some_and(|printing| no_larger.contains_key(&(printing, art.face)));
+                    let failed = art.printing.clone().is_some_and(|printing| {
+                        no_larger.failed.contains_key(&(printing, art.face))
+                    });
                     match texture_image(&bytes, key.width) {
                         Some(image) if failed => Outcome::Interim(image),
                         image => Outcome::Image(image),
@@ -686,6 +697,14 @@ fn load(
             }
         }
     }
+}
+
+/// Larger pictures that didn't come: per printing face, when one that failed is asked for
+/// again; and the addresses Scryfall has no picture at, not asked for again in this run.
+#[derive(Default)]
+struct NoLarger {
+    failed: HashMap<(String, usize), Instant>,
+    missing: HashSet<String>,
 }
 
 /// Scryfall's sizes of a card picture and their widths in pixels.
@@ -727,11 +746,13 @@ fn larger(
     art: &catalogue::CardArt,
     (have, width): (u32, u32),
     settings: &Settings<'_>,
-    (last_fetch, no_larger): (&mut Option<Instant>, &mut HashMap<(String, usize), Instant>),
+    (last_fetch, no_larger): (&mut Option<Instant>, &mut NoLarger),
 ) -> Option<Vec<u8>> {
     let printing = art.printing.clone()?;
     let tried = (printing, art.face);
+    // One that failed to come is asked for again after RETRY_AFTER.
     if no_larger
+        .failed
         .get(&tried)
         .is_some_and(|until| Instant::now() < *until)
     {
@@ -749,9 +770,13 @@ fn larger(
         && store.has_localized(art, settings.language).unwrap_or(false))
     .then_some(settings.language);
     let address = catalogue::scryfall_address(art, size, language)?;
+    if no_larger.missing.contains(&address) {
+        return None;
+    }
     let any_host = false;
     match fetch(&address, any_host, last_fetch, &NEVER_STOPPED) {
         Fetched::Bytes(bytes) => {
+            no_larger.failed.remove(&tried);
             match language {
                 Some(language) => {
                     let mut art = art.clone();
@@ -764,8 +789,13 @@ fn larger(
             }
             Some(bytes)
         }
-        Fetched::NotFound | Fetched::Failed => {
-            no_larger.insert(tried, Instant::now() + RETRY_AFTER);
+        Fetched::NotFound => {
+            no_larger.failed.remove(&tried);
+            no_larger.missing.insert(address);
+            None
+        }
+        Fetched::Failed => {
+            no_larger.failed.insert(tried, Instant::now() + RETRY_AFTER);
             None
         }
     }
@@ -1089,7 +1119,7 @@ mod tests {
         };
         let local_for = |store: &Store, key: &ArtKey| {
             let mut last_fetch = None;
-            let mut no_larger = HashMap::new();
+            let mut no_larger = NoLarger::default();
             let outcome = load(
                 store,
                 key,
@@ -1224,8 +1254,10 @@ mod tests {
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
         store.cache_art(&art, bytes.get_ref()).unwrap();
-        let mut no_larger = HashMap::new();
-        no_larger.insert(("rats".to_owned(), 0), Instant::now() + RETRY_AFTER);
+        let mut no_larger = NoLarger::default();
+        no_larger
+            .failed
+            .insert(("rats".to_owned(), 0), Instant::now() + RETRY_AFTER);
         let source = PictureSource::default();
         let settings = Settings {
             download: true,
@@ -1279,6 +1311,11 @@ mod tests {
             "asked for in German"
         );
         images.forget("m15", "118");
+        assert!(images.texture_fixed(&card, 240.0).is_none());
+        assert!(
+            queue.try_recv().is_err(),
+            "not asked for again while the old copy is on its way"
+        );
         finished
             .send((key.clone(), Outcome::Image(Some(copy()))))
             .unwrap();

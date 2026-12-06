@@ -976,6 +976,12 @@ fn tournament_lost(tournament: Option<&RunningTournament>) -> bool {
     tournament.is_some_and(|event| event.restoring)
 }
 
+/// Whether a restore is over: every game came back, and the tournament if one was open (its
+/// deadline must still run out for one that didn't).
+fn all_restored(games: &[ActiveGame], tournament: Option<&RunningTournament>) -> bool {
+    games.iter().all(|game| !game.restoring) && !tournament_lost(tournament)
+}
+
 /// Each table you wait at: its seats, or that XMage closed it.
 fn refresh_seats(
     client: &mut Client,
@@ -1435,6 +1441,7 @@ fn game_started(
             .join_game(start.game)
             .context("joining the game announced by XMage")?;
     }
+    let game_parent = start.parent_table;
     let mut game = ActiveGame::new(start, chat, deck);
     emit(Event::OpenGame {
         start,
@@ -1461,8 +1468,16 @@ fn game_started(
     if from_place {
         *place = Place::Lobby;
     }
-    let restored = games.iter().all(|game| !game.restoring);
-    if (restored && state.restore_deadline.take().is_some()) || state.reopening_watch {
+    // A game of the tournament shows the tournament is still there.
+    if let Some(event) = tournament
+        .as_mut()
+        .filter(|event| Some(event.start.table) == game_parent)
+    {
+        event.restoring = false;
+    }
+    if (all_restored(games, tournament.as_ref()) && state.restore_deadline.take().is_some())
+        || state.reopening_watch
+    {
         state.reopening_watch = false;
         emit(Event::Reconnected);
     }
@@ -1549,6 +1564,16 @@ fn sideboard_offer(
         };
         match deck {
             Ok(deck) => {
+                // XMage restores a match that is sideboarding without starting its game; one of
+                // the tournament shows the tournament is still there.
+                game.restoring = false;
+                let parent = game.start.parent_table;
+                if let Some(event) = tournament
+                    .as_mut()
+                    .filter(|event| Some(event.start.table) == parent)
+                {
+                    event.restoring = false;
+                }
                 game.deck.get_or_insert_with(|| deck.clone());
                 let deadline = Instant::now() + Duration::from_secs(u64::from(offer.seconds));
                 game.sideboard_deadline = Some(deadline);
@@ -1557,7 +1582,8 @@ fn sideboard_offer(
                     deadline,
                     deck,
                 });
-                if state.restore_deadline.take().is_some() {
+                if !tournament_lost(tournament.as_ref()) && state.restore_deadline.take().is_some()
+                {
                     emit(Event::Reconnected);
                 }
             }
@@ -2223,6 +2249,9 @@ mod tests {
         };
         assert!(tournament_lost(Some(&waiting_for_xmage)));
         assert!(!tournament_lost(None));
+        // Games coming back don't end the restore while the tournament hasn't.
+        assert!(!all_restored(&games, Some(&waiting_for_xmage)));
+        assert!(all_restored(&games, None));
     }
 
     #[test]
@@ -2232,6 +2261,7 @@ mod tests {
         let mut waiting = Vec::new();
         let mut tournament = None;
         let mut games = vec![ActiveGame::new(start(1, 1, true), None, None)];
+        games[0].restoring = true;
         let mut state = Connection {
             snapshot: LobbySnapshot {
                 tables: Vec::new(),
@@ -2302,5 +2332,7 @@ mod tests {
                 .is_some_and(|kept| kept.same_pool(deck))
         );
         assert!(games[0].sideboard_deadline.is_some());
+        // XMage restored the match without starting its game: it is no longer lost.
+        assert!(!games[0].restoring);
     }
 }
