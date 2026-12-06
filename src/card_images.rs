@@ -552,7 +552,7 @@ fn load(
 }
 
 /// Scryfall's sizes of a card picture and their widths in pixels.
-const SCRYFALL_SIZES: [(&str, u32); 3] = [("normal", 488), ("large", 672), ("png", 744)];
+const SCRYFALL_SIZES: [(&str, u32); 3] = [("normal", 488), ("large", 672), ("png", 745)];
 
 /// The Scryfall size to fetch for a copy `width` pixels wide made from a picture `have` pixels
 /// wide: the narrowest that covers the copy, else the widest there is; none when the picture
@@ -929,12 +929,12 @@ mod tests {
         assert_eq!(larger_size(146, 150), Some(("normal", 488)));
         assert_eq!(larger_size(223, 240), Some(("normal", 488)));
         assert_eq!(larger_size(488, 640), Some(("large", 672)));
-        assert_eq!(larger_size(488, 700), Some(("png", 744)));
-        assert_eq!(larger_size(672, 1024), Some(("png", 744)));
+        assert_eq!(larger_size(488, 700), Some(("png", 745)));
+        assert_eq!(larger_size(672, 1024), Some(("png", 745)));
         // Wide enough already, or nothing wider exists.
         assert_eq!(larger_size(672, 240), None);
         assert_eq!(larger_size(488, 488), None);
-        assert_eq!(larger_size(744, 1024), None);
+        assert_eq!(larger_size(745, 1024), None);
         let art = |link: Option<&str>| catalogue::CardArt {
             printing: Some("0000419b".into()),
             face: 0,

@@ -103,7 +103,7 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       made for its pixels: Karplusan Forest's hover from the hand 19.5 against 18.2 (0.2.0-rc.4 would stretch
       the hand's copy: 6.4), the Forest on the battlefield (a copy 188 pixels wide) 11.6 against 10.9 (7.0),
       the inspector 320 pixels wide matching the made copy almost pixel for pixel, 11.2 against 10.2.
-- [ ] The owner's rule, 2026-12-06: whichever picture size a player chose, everything shows crystal clear. A
+- [x] The owner's rule, 2026-12-06: whichever picture size a player chose, everything shows crystal clear. A
       picture narrower than the card on screen (Scryfall's small size, Gatherer's, the normal size on a large
       or high-resolution screen, the stock client's folder) is now fetched at Scryfall's narrowest size that
       covers it and kept in its place. Seen on archvillain on 2026-12-06 with the small size chosen and the
@@ -120,8 +120,12 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       Seen on archvillain with German chosen: the 11 kept before were removed at the first start; Spider-Man's
       Shock kept and shown in German, Tenth Edition's Blaze and Tempest's Shocker noted as having no sharp
       German picture and shown in English. On Windows the same day the large size was kept and nothing larger
-      needed. Not yet seen: the PNG size in the client (a card drawn wider than 672 pixels, as a table card at
-      200 % on a large screen); its address was checked against Scryfall (744 × 1040).
+      needed. The PNG size, seen on archvillain the same day at 150 % with Fit to window off on a 2560 × 1600
+      screen at 200 %: the catalogue's details drew Tenth Edition's Blaze 825 pixels wide, and the client
+      fetched and kept Scryfall's PNG (745 × 1040) in place of the normal picture it had; it measured as sharp
+      as the PNG resized straight to 825 pixels, 9.3 against 9.3 (from the large size it would be 8.2, from
+      the normal 5.7). Found there: the details popup kept its 760 points in a window narrower than that and
+      was cut off on the left; it now narrows to the window, its picture and text with it.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.

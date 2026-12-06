@@ -1558,8 +1558,11 @@ impl Viewer {
             return;
         }
         let height = (context.content_rect().height() - 140.0).max(240.0);
+        // Never wider than the window, as at a large interface size on a small screen; the
+        // picture and text inside follow the width.
+        let width = details_width(context.content_rect().width());
         let shown = theme::modal(context, egui::Id::new("card-details"), |ui| {
-            ui.set_width(760.0);
+            ui.set_width(width);
             egui::ScrollArea::vertical()
                 .id_salt("card-details")
                 .max_height(height)
@@ -1717,6 +1720,12 @@ impl Viewer {
             }
         }
     }
+}
+
+/// The card details popup's width for a window `window` points wide: 760, or less where the
+/// window is narrower, leaving room for the popup's frame and a margin beside it.
+fn details_width(window: f32) -> f32 {
+    (window - 64.0).clamp(320.0, 760.0)
 }
 
 /// The printing's picture: one you saved, otherwise Scryfall's from the image cache.
@@ -2210,5 +2219,21 @@ impl eframe::App for Viewer {
         self.lobby.show_dialog(context, &self.store);
         native_file::show(context, frame);
         crate::frame_probe::end(context.has_requested_repaint(), frame.info().cpu_usage);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::details_width;
+
+    #[test]
+    fn the_card_details_fit_a_narrow_window() {
+        // A full-size window keeps the full popup.
+        assert_eq!(details_width(1280.0), 760.0);
+        // 150 % on a 1280 × 800 screen leaves about 707 points: the popup fits inside.
+        let width = details_width(707.0);
+        assert!(width + 64.0 <= 707.0 + 0.01, "{width}");
+        // Never narrower than its contents can use.
+        assert_eq!(details_width(200.0), 320.0);
     }
 }
