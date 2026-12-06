@@ -88,7 +88,7 @@ Reported by the owner after 0.2.0-rc.3 (2026-12-05) and fixed:
 
 Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
 
-- [ ] The enlarged picture where the pointer rests was blurred for some cards (Raucous Theater, Wrenn and Six)
+- [x] The enlarged picture where the pointer rests was blurred for some cards (Raucous Theater, Wrenn and Six)
       and sharp for others (Garden of Freyalise). It borrowed the copy made for the card on the table and
       stretched it: his screenshot matched a copy about 160 pixels wide stretched to 240 and measured less than
       half as sharp as the picture made for 240. The ones that looked sharp lay on the table at about the
@@ -98,7 +98,11 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       archvillain on 2026-12-06 at 100 % with Fit to window, maximized, measured against the same picture
       resized to the same pixels: the opponent's Mountain 14.5 against 12.4, Blaze in the hand 12.7 against
       11.0 (stretched from the hand's copy, as 0.2.0-rc.4 drew it, 5.5), the saved picture 11.9 against 10.9;
-      the inspector and the log's Shock sharp to the eye. Not yet seen: Windows with the owner's settings.
+      the inspector and the log's Shock sharp to the eye. Seen on Windows on 2026-12-06 with the owner's settings
+      (100 %, Full HD window, card text after 0.1 s, Scryfall's large size), each aligned with the same picture
+      made for its pixels: Karplusan Forest's hover from the hand 19.5 against 18.2 (0.2.0-rc.4 would stretch
+      the hand's copy: 6.4), the Forest on the battlefield (a copy 188 pixels wide) 11.6 against 10.9 (7.0),
+      the inspector 320 pixels wide matching the made copy almost pixel for pixel, 11.2 against 10.2.
 - [ ] The owner's rule, 2026-12-06: whichever picture size a player chose, everything shows crystal clear. A
       picture narrower than the card on screen (Scryfall's small size, Gatherer's, the normal size on a large
       or high-resolution screen, the stock client's folder) is now fetched at Scryfall's narrowest size that
@@ -115,8 +119,9 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       when it is a high-resolution scan; pictures in other languages kept by earlier clients are removed once.
       Seen on archvillain with German chosen: the 11 kept before were removed at the first start; Spider-Man's
       Shock kept and shown in German, Tenth Edition's Blaze and Tempest's Shocker noted as having no sharp
-      German picture and shown in English. Not yet seen: the PNG size (a card shown wider than 672 pixels,
-      which needs a screen larger than Full HD); Windows.
+      German picture and shown in English. On Windows the same day the large size was kept and nothing larger
+      needed. Not yet seen: the PNG size in the client (a card drawn wider than 672 pixels, as a table card at
+      200 % on a large screen); its address was checked against Scryfall (744 × 1040).
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
