@@ -105,8 +105,12 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       covers it and kept in its place. Seen on archvillain on 2026-12-06 with the small size chosen and the
       game's core-set pictures removed from the store: the opening hand's Mountain (M10), Rolling Thunder,
       Banefire and Fireball were kept at 488 × 680, and the opponent's Mountain enlarged measured 14.5 against
-      12.4 for the picture made for its size (stretched from the small picture: 7.2). Not yet seen: the large
-      and PNG sizes on a high-resolution screen, another language, Gatherer as the source; Windows.
+      12.4 for the picture made for its size (stretched from the small picture: 7.2). At 200 % with German
+      pictures and the small size, Blaze's German picture was kept at 672 × 936 for the catalogue's details.
+      With Gatherer as the source, Blaze came at 744 × 1039 (Gatherer's pictures are no longer small), so
+      nothing larger was fetched. Found: Scryfall's German pictures of Tenth Edition, Magic 2010 and Murders at
+      Karlov Manor are marked low-resolution scans; the large size of one measured less than half as sharp as
+      the English one. Not yet seen: the PNG size (a card shown wider than 672 pixels); Windows.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
