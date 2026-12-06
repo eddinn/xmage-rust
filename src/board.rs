@@ -265,8 +265,8 @@ impl CardDraw<'_> {
 
     /// Paints a card under the pointer above everything else, as one being dragged.
     pub fn floating(&mut self, context: &egui::Context, card: &GameCard, rect: Rect, look: Look) {
-        // A card's picture is as wide as the shorter side, upright or sideways.
-        let pixels = rect.width().min(rect.height()) * context.pixels_per_point();
+        let sideways = card.tapped && rect.width() > rect.height();
+        let pixels = copy_width(rect, sideways, compact(look)) * context.pixels_per_point();
         let texture = self.images.texture_for(card, pixels);
         let painter = context.layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
@@ -282,7 +282,7 @@ impl CardDraw<'_> {
             &painter,
             // A tapped permanent flies as it lay, sideways, rather than stretched upright into
             // its landscape footprint.
-            &if card.tapped && rect.width() > rect.height() {
+            &if sideways {
                 Pose::new(rect, true, 1.0)
             } else {
                 Pose::new(rect, false, 0.0)
@@ -324,9 +324,7 @@ impl CardDraw<'_> {
         let visible = ui.is_visible() && clip.intersects(rect.expand(12.0));
         let texture = if visible {
             self.positions.cards.insert(card.id, rect);
-            // A card drawn large (the newest on the stack, a raised hand card) gets the full
-            // picture; its picture is as wide as the shorter side, upright or sideways.
-            let pixels = rect.width().min(rect.height()) * ui.ctx().pixels_per_point();
+            let pixels = copy_width(rect, tapped, compact(look)) * ui.ctx().pixels_per_point();
             self.images.texture_for(card, pixels)
         } else {
             None
@@ -659,11 +657,13 @@ fn paint_card(
         paint_back(painter, bounds);
     } else if let Some(texture) = texture {
         // Compact battlefield cards show the art, the name over it, as XMage Nexus offers.
-        let compact = look.battlefield && COMPACT.load(std::sync::atomic::Ordering::Relaxed);
+        let compact = compact(look);
         let pixels = painter.pixels_per_point();
         let upright = fitted(pose.upright, texture.size(), pixels);
         let mut mesh = if compact {
-            picture_part_mesh(texture.id(), upright, art_cover(upright))
+            let part = art_cover(upright);
+            let part = on_texels(part, texture.size(), upright.size() * pixels);
+            picture_part_mesh(texture.id(), upright, part)
         } else {
             picture_mesh(texture.id(), upright)
         };
@@ -1291,6 +1291,39 @@ fn art_cover(rect: Rect) -> Rect {
         let height = ART_WINDOW.height() * art / wanted;
         Rect::from_center_size(centre, vec2(ART_WINDOW.width(), height))
     }
+}
+
+/// Whether a card with `look` is drawn compact: on the battlefield, with compact cards on.
+fn compact(look: Look) -> bool {
+    look.battlefield && COMPACT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How wide a copy of the picture a card drawn in `slot` (its footprint, landscape when
+/// `tapped`) is made from, in points: the shorter side, the card's width upright or sideways;
+/// for a compact card, the width at which the part of the art it shows covers the card point
+/// for point, as a copy only as wide as the card would show that part enlarged and blurred.
+fn copy_width(slot: Rect, tapped: bool, compact: bool) -> f32 {
+    if !compact {
+        return slot.width().min(slot.height());
+    }
+    let upright = if tapped {
+        vec2(slot.height(), slot.width())
+    } else {
+        slot.size()
+    };
+    upright.x / art_cover(Rect::from_min_size(Pos2::ZERO, upright)).width()
+}
+
+/// `part` of a copy `size` pixels big moved to start on a whole pixel of it, when the copy was
+/// made for the `drawn` pixels (see [`copy_width`]), so each of its pixels covers one of the
+/// screen's; between them, every pixel of the screen would blend two of the copy's.
+fn on_texels(part: Rect, size: [usize; 2], drawn: Vec2) -> Rect {
+    let size = vec2(size[0] as f32, size[1] as f32);
+    if (part.width() * size.x - drawn.x).abs() >= 1.5 {
+        return part;
+    }
+    let start = (part.min.to_vec2() * size).round();
+    Rect::from_min_size((start / size).to_pos2(), drawn.round() / size)
 }
 
 /// Sets whether battlefield cards are drawn compact, as their art with the name.
@@ -2038,6 +2071,42 @@ mod tests {
         assert_eq!(fitted(rect, [90, 125], 1.0), rect);
     }
     use super::*;
+
+    #[test]
+    fn a_compact_card_has_a_copy_its_art_covers_point_for_point() {
+        let tile = Rect::from_min_size(pos2(10.0, 20.0), vec2(160.0, 160.0 * COMPACT_ASPECT));
+        let width = copy_width(tile, false, true);
+        // The part of a copy that wide which the tile shows is as wide and high as the tile.
+        let part = art_cover(tile);
+        assert!(
+            (part.width() * width - tile.width()).abs() < 0.01,
+            "{width}"
+        );
+        let height = width * CARD_ASPECT;
+        assert!((part.height() * height - tile.height()).abs() < 0.5);
+        // Tapped, the footprint lies sideways and the copy is the same.
+        let sideways = Rect::from_min_size(tile.min, vec2(tile.height(), tile.width()));
+        assert!((copy_width(sideways, true, true) - width).abs() < 0.01);
+        // A full card's copy is its width, upright or sideways.
+        let card = Rect::from_min_size(tile.min, vec2(100.0, 100.0 * CARD_ASPECT));
+        assert_eq!(copy_width(card, false, false), 100.0);
+        let tapped = Rect::from_min_size(tile.min, vec2(card.height(), card.width()));
+        assert_eq!(copy_width(tapped, true, false), 100.0);
+    }
+
+    #[test]
+    fn a_compact_card_s_art_starts_on_a_whole_pixel_of_its_copy() {
+        let part = Rect::from_min_size(pos2(0.08, 0.1068), vec2(0.84, 0.4514));
+        let drawn = vec2(240.0, 180.0);
+        let size = [286, 399];
+        let placed = on_texels(part, size, drawn);
+        let start = placed.min.to_vec2() * vec2(286.0, 399.0);
+        assert!((start - start.round()).length() < 0.001, "{start:?}");
+        assert!((placed.width() * 286.0 - 240.0).abs() < 0.001);
+        assert!((placed.height() * 399.0 - 180.0).abs() < 0.001);
+        // A copy made for another size, shown while the right one is made, is left as it is.
+        assert_eq!(on_texels(part, [146, 204], drawn), part);
+    }
 
     #[test]
     fn a_compact_tile_shows_the_whole_art() {
