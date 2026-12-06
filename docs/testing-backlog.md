@@ -127,6 +127,14 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       the normal 5.7). Found there: the details popup kept its 760 points in a window narrower than that and
       was cut off on the left; it now narrows to the window, its picture and text with it.
 
+- [x] Found reading the picture code after the owner asked whether the fix holds, 2026-12-06: one worker both
+      downloaded pictures and made the copies of pictures already kept, so a copy (the enlarged picture, the
+      details) could wait behind other cards' downloads and show stretched meanwhile: seconds at a game start,
+      30 seconds after Scryfall's rate limit. Copies now have a worker of their own; a picture that needs the
+      network is handed to the one that downloads. Seen on archvillain: with a page of 43 pictures downloading,
+      Fog's details sharp within 2 seconds (14.7, as after 40 seconds); Fog kept only 146 pixels wide was
+      fetched at 488 and shown sharp within 2 seconds.
+
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
 

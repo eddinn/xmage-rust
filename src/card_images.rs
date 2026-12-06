@@ -1,8 +1,11 @@
-//! Loads card pictures for the board without blocking the interface. A worker thread reads
-//! the catalogue's saved or cached image first and otherwise fetches the printing's Scryfall
-//! image once, then caches it. Fetches run one at a time, as Scryfall's guidelines ask, and
-//! a card that has left the screen before its turn is not fetched, so paging through the
-//! catalogue or a draft shows the new page's pictures first.
+//! Loads card pictures for the board without blocking the interface. A worker thread makes
+//! each copy from the catalogue's saved or kept picture; a picture it doesn't have, or one
+//! too small that a larger size is fetched for, goes to a second worker that fetches the
+//! printing's Scryfall picture once and keeps it. So a copy of a picture at hand, such as the
+//! enlarged picture where the pointer rests, never waits behind downloads. Fetches run one at
+//! a time, as Scryfall's guidelines ask, and a card that has left the screen before its turn
+//! is not fetched, so paging through the catalogue or a draft shows the new page's pictures
+//! first.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -94,6 +97,8 @@ enum Outcome {
     Failed,
     /// Not fetched because the card left the screen; it is queued again when it returns.
     Skipped,
+    /// It needs the network: handed to the worker that fetches.
+    Fetch,
 }
 
 type Finished = (ArtKey, Outcome);
@@ -177,16 +182,28 @@ impl CardImages {
         }
         if self.worker.is_none() {
             let (requests, queue) = mpsc::channel();
+            let (fetches, fetch_queue) = mpsc::channel();
             let (finished, results) = mpsc::channel();
-            let directory = self.directory.clone();
-            let context = context.clone();
-            let wanted = Arc::clone(&self.wanted);
-            // Without the worker every card keeps its text tile, as if it had no image.
-            if thread::Builder::new()
-                .name("xmage-card-images".into())
-                .spawn(move || work(&directory, &queue, &finished, &context, &wanted))
-                .is_ok()
-            {
+            let start = |name: &str, queue: Receiver<ArtKey>, fetches: Option<Sender<ArtKey>>| {
+                let directory = self.directory.clone();
+                let context = context.clone();
+                let wanted = Arc::clone(&self.wanted);
+                let finished = finished.clone();
+                thread::Builder::new().name(name.into()).spawn(move || {
+                    work(
+                        &directory,
+                        &queue,
+                        &finished,
+                        &context,
+                        &wanted,
+                        fetches.as_ref(),
+                    );
+                })
+            };
+            // Without the workers every card keeps its text tile, as if it had no image;
+            // without the one that fetches, pictures not kept are marked failed.
+            let _ = start("xmage-card-fetches", fetch_queue, None);
+            if start("xmage-card-images", queue, Some(fetches)).is_ok() {
                 self.worker = Some((requests, results));
             }
         }
@@ -205,7 +222,8 @@ impl CardImages {
                         .insert(key, Slot::Missing(Some(Instant::now() + RETRY_AFTER)));
                     continue;
                 }
-                Outcome::Skipped => {
+                // Never sent: the worker hands it on.
+                Outcome::Skipped | Outcome::Fetch => {
                     self.slots.remove(&key);
                     continue;
                 }
@@ -422,6 +440,8 @@ fn work(
     finished: &Sender<Finished>,
     context: &egui::Context,
     wanted: &Mutex<Wanted>,
+    // Where a picture that needs the network goes; none for the worker that fetches.
+    fetches: Option<&Sender<ArtKey>>,
 ) {
     let mut store = Store::open(directory).ok();
     let mut last_fetch: Option<Instant> = None;
@@ -434,6 +454,7 @@ fn work(
         let limit = wanted.lock().map_or(0, |wanted| wanted.cache_limit);
         if loaded.is_multiple_of(40)
             && limit > 0
+            && fetches.is_none()
             && let Some(store) = &mut store
         {
             let _ = store.trim_picture_cache(limit);
@@ -463,9 +484,17 @@ fn work(
                     (&mut last_fetch, &mut no_larger),
                     shown,
                     &settings,
+                    fetches.is_none(),
                 )
             }
             None => Outcome::Image(None),
+        };
+        let outcome = match (outcome, fetches) {
+            (Outcome::Fetch, Some(fetches)) => match fetches.send(key.clone()) {
+                Ok(()) => continue,
+                Err(_) => Outcome::Failed,
+            },
+            (outcome, _) => outcome,
         };
         if finished.send((key, outcome)).is_err() {
             return;
@@ -483,13 +512,15 @@ struct Settings<'a> {
 
 /// A saved or cached picture loads at once; one that must be fetched is passed over when the
 /// card is no longer `shown`, and not fetched at all while downloading is off (the English
-/// picture shows meanwhile when the language's isn't kept).
+/// picture shows meanwhile when the language's isn't kept). Without `may_fetch`, a picture
+/// that needs the network is [`Outcome::Fetch`].
 fn load(
     store: &Store,
     key: &ArtKey,
     (last_fetch, no_larger): (&mut Option<Instant>, &mut HashMap<(String, usize), Instant>),
     shown: impl Fn() -> bool,
     settings: &Settings<'_>,
+    may_fetch: bool,
 ) -> Outcome {
     let Some(mut art) = store
         .card_art(&key.set, &key.number, &key.name, key.token, key.variant)
@@ -520,6 +551,26 @@ fn load(
                 .as_deref()
                 .and_then(|bytes| texture_image(bytes, key.width)),
         );
+    }
+    if !may_fetch {
+        let kept = if fetching {
+            None
+        } else {
+            art.bytes
+                .clone()
+                .or_else(|| store.kept_picture(&art).ok().flatten())
+        };
+        let Some(bytes) = kept else {
+            return Outcome::Fetch;
+        };
+        let have = picture_width(&bytes).unwrap_or(u32::MAX);
+        if settings.download
+            && larger_size(have, key.width).is_some()
+            && !store.saved_by_hand(&art).unwrap_or(true)
+        {
+            return Outcome::Fetch;
+        }
+        return Outcome::Image(texture_image(&bytes, key.width));
     }
     if fetching && !shown() {
         return Outcome::Skipped;
@@ -921,6 +972,63 @@ mod tests {
         let shown = images.texture_fixed(&card, 240.0).unwrap();
         assert_eq!(shown.id(), texture.id());
         assert_eq!(queue.try_recv().unwrap().width, 240);
+    }
+
+    #[test]
+    fn a_copy_of_a_kept_picture_never_waits_for_the_network() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let key = ArtKey {
+            set: "SWS".into(),
+            number: "1".into(),
+            name: "Admiral Ackbar".into(),
+            token: false,
+            variant: 0,
+            width: 240,
+        };
+        let source = PictureSource::default();
+        let settings = Settings {
+            download: true,
+            source: &source,
+            language: "en",
+        };
+        let local = |store: &Store| {
+            let mut last_fetch = None;
+            let mut no_larger = HashMap::new();
+            let outcome = load(
+                store,
+                &key,
+                (&mut last_fetch, &mut no_larger),
+                || true,
+                &settings,
+                false,
+            );
+            // The worker that makes copies never fetched.
+            assert!(last_fetch.is_none());
+            outcome
+        };
+        let picture = |width: u32| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image::RgbaImage::new(width, width * 7 / 5))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let art = store
+            .card_art("SWS", "1", "Admiral Ackbar", false, 0)
+            .unwrap()
+            .unwrap();
+        // Not kept: handed to the worker that fetches.
+        assert!(matches!(local(&store), Outcome::Fetch));
+        // Kept wide enough: its copy is made at once.
+        store.cache_art(&art, &picture(300)).unwrap();
+        let Outcome::Image(Some(copy)) = local(&store) else {
+            panic!("no copy made");
+        };
+        assert_eq!(copy.size[0], 240);
+        // Kept narrower than the card: a larger size is fetched, by the other worker.
+        store.cache_art(&art, &picture(100)).unwrap();
+        assert!(matches!(local(&store), Outcome::Fetch));
     }
 
     #[test]
