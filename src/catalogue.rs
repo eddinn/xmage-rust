@@ -645,9 +645,47 @@ mod tests {
         assert_eq!(plains.localized.as_deref(), Some("de"));
         assert_eq!(named("Soldier").localized, None);
         assert_eq!(
-            localized_address(&plains, &PictureSource::ScryfallLarge).as_deref(),
-            Some("https://api.scryfall.com/cards/dom/1/de?format=image&version=large")
+            localized_address(&plains, &PictureSource::ScryfallLarge),
+            Some((
+                "https://api.scryfall.com/cards/dom/1/de".to_owned(),
+                "large"
+            ))
         );
+        // The language's picture is taken only when it is a high-resolution scan.
+        let entry = |highres: bool, faces: bool| {
+            let uris = |side: &str| {
+                format!(r#"{{"large": "https://cards.scryfall.io/large/{side}/a/b/x.jpg"}}"#)
+            };
+            if faces {
+                format!(
+                    r#"{{"highres_image": {highres}, "card_faces": [{{"image_uris": {}}}, {{"image_uris": {}}}]}}"#,
+                    uris("front"),
+                    uris("back")
+                )
+            } else {
+                format!(
+                    r#"{{"highres_image": {highres}, "image_uris": {}}}"#,
+                    uris("front")
+                )
+            }
+        };
+        assert_eq!(
+            sharp_picture_link(entry(true, false).as_bytes(), 0, "large"),
+            Some(Some(
+                "https://cards.scryfall.io/large/front/a/b/x.jpg".to_owned()
+            ))
+        );
+        assert_eq!(
+            sharp_picture_link(entry(true, true).as_bytes(), 1, "large"),
+            Some(Some(
+                "https://cards.scryfall.io/large/back/a/b/x.jpg".to_owned()
+            ))
+        );
+        assert_eq!(
+            sharp_picture_link(entry(false, false).as_bytes(), 0, "large"),
+            Some(None)
+        );
+        assert_eq!(sharp_picture_link(b"not json", 0, "large"), None);
         assert_eq!(localized_address(&plains, &PictureSource::Gatherer), None);
         assert!(
             german(PictureSource::Gatherer)?
@@ -3685,10 +3723,10 @@ pub fn scryfall_address(art: &CardArt, size: &str, language: Option<&str>) -> Op
     ))
 }
 
-/// The address of the picture in the art's language: Scryfall's API for the printing in that
-/// language and the source's size, as the stock client asks for it, which redirects to the
-/// image. None when the art isn't to be fetched in another language.
-pub fn localized_address(art: &CardArt, source: &PictureSource) -> Option<String> {
+/// Where to ask for the art's printing in its language: Scryfall's API entry for the printing
+/// in that language, and the source's size of picture to take from it. None when the art isn't
+/// to be fetched in another language.
+pub fn localized_address(art: &CardArt, source: &PictureSource) -> Option<(String, &'static str)> {
     let language = art.localized.as_deref()?;
     let size = match source {
         PictureSource::ScryfallLarge => "large",
@@ -3699,13 +3737,78 @@ pub fn localized_address(art: &CardArt, source: &PictureSource) -> Option<String
     if art.facts.set.is_empty() || art.facts.number.is_empty() {
         return None;
     }
-    let face = if art.face > 0 { "&face=back" } else { "" };
-    Some(format!(
-        "https://{CARD_API_HOST}/cards/{}/{}/{}?format=image&version={size}{face}",
-        url_encode(&art.facts.set.to_ascii_lowercase()),
-        url_encode(&art.facts.number),
-        url_encode(language),
+    Some((
+        format!(
+            "https://{CARD_API_HOST}/cards/{}/{}/{}",
+            url_encode(&art.facts.set.to_ascii_lowercase()),
+            url_encode(&art.facts.number),
+            url_encode(language),
+        ),
+        size,
     ))
+}
+
+/// The address of a printing's picture at `size` from Scryfall's entry for it (`json`), face
+/// `face` of a card with a picture per face: Some(None) when Scryfall has only a low-resolution
+/// scan of it (as of many printings in other languages), which shows blurred at any size, or
+/// none at all; None when the entry can't be read.
+///
+/// The owner's rule (2026-12-06): every picture crystal clear; a language's picture shows only
+/// when it is a high-resolution scan, and the English one otherwise.
+pub fn sharp_picture_link(json: &[u8], face: usize, size: &str) -> Option<Option<String>> {
+    let card: serde_json::Value = serde_json::from_slice(json).ok()?;
+    if card
+        .get("highres_image")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return Some(None);
+    }
+    let uris = card
+        .get("card_faces")
+        .and_then(|faces| faces.get(face))
+        .and_then(|face| face.get("image_uris"))
+        .or_else(|| card.get("image_uris"));
+    Some(
+        uris.and_then(|uris| uris.get(size))
+            .and_then(serde_json::Value::as_str)
+            .filter(|link| is_unlimited_picture_host(link))
+            .map(str::to_owned),
+    )
+}
+
+/// Scryfall's entry for one printing, as JSON, from its API.
+pub fn fetch_card_entry(link: &str) -> std::result::Result<Vec<u8>, ImageFetchError> {
+    let api = link
+        .parse::<ureq::http::Uri>()
+        .is_ok_and(|uri| uri.scheme_str() == Some("https") && uri.host() == Some(CARD_API_HOST));
+    if !api {
+        return Err(ImageFetchError::Failed(anyhow!(
+            "printings are looked up on Scryfall's API"
+        )));
+    }
+    let response = match picture_agent(true)
+        .get(link)
+        .header("Accept", "application/json")
+        .call()
+    {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(429)) => return Err(ImageFetchError::RateLimited),
+        Err(ureq::Error::StatusCode(404)) => return Err(ImageFetchError::NotFound),
+        Err(error) => {
+            return Err(ImageFetchError::Failed(
+                anyhow::Error::new(error).context("looking up a printing"),
+            ));
+        }
+    };
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ImageFetchError::Failed(error.into()))?;
+    Ok(bytes)
 }
 
 /// The Scryfall set, collector number and face the stock client downloads for this card.
@@ -4163,7 +4266,8 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
             PRIMARY KEY (printing_id, face)
         );
         -- Printing faces' pictures in other languages than English; no bytes when Scryfall
-        -- has none in that language, so English is shown without asking again.
+        -- has none in that language, or only a low-resolution scan, so English is shown
+        -- without asking again.
         CREATE TABLE IF NOT EXISTS pictures.localized_pictures (
             printing_id TEXT NOT NULL,
             face INTEGER NOT NULL,
@@ -4179,6 +4283,16 @@ fn attach_pictures(connection: &Connection, directory: &Path) -> Result<()> {
             used INTEGER NOT NULL DEFAULT 0
         );",
     )?;
+    // Pictures in other languages kept before the client looked at their quality (0.2.0-rc.4
+    // and earlier) may be low-resolution scans; they go once, and come again only if sharp.
+    let version: i64 =
+        connection.query_row("PRAGMA pictures.user_version", [], |row| row.get(0))?;
+    if version < 1 {
+        connection.execute_batch(
+            "DELETE FROM pictures.localized_pictures;
+             PRAGMA pictures.user_version = 1;",
+        )?;
+    }
     if first {
         move_pictures_out(connection)?;
         if !fell_back {

@@ -110,7 +110,13 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       With Gatherer as the source, Blaze came at 744 × 1039 (Gatherer's pictures are no longer small), so
       nothing larger was fetched. Found: Scryfall's German pictures of Tenth Edition, Magic 2010 and Murders at
       Karlov Manor are marked low-resolution scans; the large size of one measured less than half as sharp as
-      the English one. Not yet seen: the PNG size (a card shown wider than 672 pixels); Windows.
+      the English one. The owner's answer, 2026-12-06: show a language's picture only when it is sharp, else
+      English. Now the client reads Scryfall's entry for the printing in the language and takes its picture only
+      when it is a high-resolution scan; pictures in other languages kept by earlier clients are removed once.
+      Seen on archvillain with German chosen: the 11 kept before were removed at the first start; Spider-Man's
+      Shock kept and shown in German, Tenth Edition's Blaze and Tempest's Shocker noted as having no sharp
+      German picture and shown in English. Not yet seen: the PNG size (a card shown wider than 672 pixels,
+      which needs a screen larger than Full HD); Windows.
 
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.

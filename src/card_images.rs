@@ -646,8 +646,18 @@ pub fn fetch_art(
     stop: &AtomicBool,
 ) -> Option<Vec<u8>> {
     // Failed cache writes only mean a picture is fetched again next session.
-    if let Some(address) = catalogue::localized_address(art, source) {
-        match fetch(&address, false, last_fetch, stop) {
+    if let Some((address, size)) = catalogue::localized_address(art, source) {
+        // The language's picture only when Scryfall has a high-resolution scan of it; else
+        // none is kept for the language, and the English one shows.
+        let found = match fetch_by(&address, last_fetch, stop, catalogue::fetch_card_entry) {
+            Fetched::Bytes(entry) => match catalogue::sharp_picture_link(&entry, art.face, size) {
+                Some(Some(link)) => fetch(&link, false, last_fetch, stop),
+                Some(None) => Fetched::NotFound,
+                None => Fetched::Failed,
+            },
+            other => other,
+        };
+        match found {
             Fetched::Bytes(bytes) => {
                 let _ = store.cache_localized(art, Some(&bytes));
                 return Some(bytes);
@@ -769,6 +779,18 @@ pub fn fetch(
     last_fetch: &mut Option<Instant>,
     stop: &AtomicBool,
 ) -> Fetched {
+    fetch_by(link, last_fetch, stop, |link| {
+        catalogue::fetch_picture(link, any_host)
+    })
+}
+
+/// As [`fetch`], with `get` doing the download: a picture, or Scryfall's entry for a printing.
+fn fetch_by(
+    link: &str,
+    last_fetch: &mut Option<Instant>,
+    stop: &AtomicBool,
+    get: impl Fn(&str) -> std::result::Result<Vec<u8>, ImageFetchError>,
+) -> Fetched {
     let unlimited = catalogue::is_unlimited_picture_host(link);
     for attempt in 0..3_u32 {
         if !wait_out_pause(stop) {
@@ -780,7 +802,7 @@ pub fn fetch(
             }
             *last_fetch = Some(Instant::now());
         }
-        match catalogue::fetch_picture(link, any_host) {
+        match get(link) {
             Ok(bytes) => return Fetched::Bytes(bytes),
             Err(ImageFetchError::RateLimited) if attempt < 2 => {
                 // The first to hear it sets the pause; the others find it set.
