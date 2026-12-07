@@ -219,7 +219,8 @@ pub struct Appearance {
     /// The size the window opens at, as last chosen in Preferences.
     pub window: WindowSize,
     /// Lay the client out as in a Full HD window and scale that to the window, so a smaller
-    /// window shows the same, smaller and still sharp; the interface size applies on top.
+    /// window shows the same, smaller and still sharp, down to the size the standard window
+    /// shows it at; the interface size applies on top.
     pub fit_window: bool,
 }
 
@@ -571,16 +572,24 @@ fn window_pixels(context: &egui::Context) -> egui::Vec2 {
     })
 }
 
-/// How much Fit to window scales the client in the window now: the window over Full HD in
-/// the tighter direction; 1 when it is off.
+/// How much Fit to window scales the client in the window now (see [`fit_in`]); 1 when it is
+/// off.
 pub fn fit_factor(context: &egui::Context, appearance: &Appearance) -> f32 {
     if !appearance.fit_window {
         return 1.0;
     }
-    let logical = window_pixels(context);
-    (logical.x / FIT_SIZE.x)
-        .min(logical.y / FIT_SIZE.y)
-        .clamp(0.3, 4.0)
+    fit_in(window_pixels(context))
+}
+
+/// How much Fit to window scales the client in a window of `window` logical pixels: the window
+/// over Full HD in the tighter direction, but never less than in the client's standard window,
+/// 1120 × 760. A smaller window keeps that size and its screens rearrange to it, as without
+/// Fit to window, rather than show the Full HD screen too small to read (the owner's choice,
+/// 2026-12-07: at 760 × 560 it had shown at 40 %).
+fn fit_in(window: egui::Vec2) -> f32 {
+    let tighter = |size: egui::Vec2| (size.x / FIT_SIZE.x).min(size.y / FIT_SIZE.y);
+    let least = tighter(WindowSize::Standard.logical(1.0));
+    tighter(window).clamp(least, 4.0)
 }
 
 /// The zoom the client is shown at: the interface size, scaled by Fit to window, and for a
@@ -1206,6 +1215,31 @@ mod tests {
         assert_eq!(keyed_scale(1.5, 0.99, 1.089, 1.0), Some(1.5));
         // Ctrl and 0 returns to 100 %.
         assert_eq!(keyed_scale(1.5, 0.99, 1.0, 1.0), Some(1.0));
+    }
+
+    #[test]
+    fn fit_to_window_shrinks_no_further_than_the_standard_window() {
+        let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+        // Full HD as it is, and a bigger window larger.
+        assert!(close(fit_in(egui::vec2(1920.0, 1080.0)), 1.0));
+        assert!(close(fit_in(egui::vec2(2560.0, 1440.0)), 2560.0 / 1920.0));
+        // The standard window shows the Full HD screen at 58 %, the tighter side its width,
+        let standard = fit_in(egui::vec2(1120.0, 760.0));
+        assert!(close(standard, 1120.0 / 1920.0));
+        // and a smaller window no smaller (the owner's choice, 2026-12-07: 760 × 560 had shown
+        // it at 40 %), nor a short one.
+        assert!(close(fit_in(egui::vec2(760.0, 560.0)), standard));
+        assert!(close(fit_in(egui::vec2(1920.0, 500.0)), standard));
+        // Between the two, it still scales.
+        let between = fit_in(egui::vec2(1500.0, 900.0));
+        assert!(between > standard && between < 1.0, "{between}");
+        // In a window too small for a game at that size, the game still keeps its room.
+        let game = zoom_in(
+            egui::vec2(560.0, 380.0),
+            fit_in(egui::vec2(560.0, 380.0)),
+            true,
+        );
+        assert!(close(game, 0.5), "{game}");
     }
 
     #[test]

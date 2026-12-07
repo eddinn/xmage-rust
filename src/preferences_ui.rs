@@ -769,7 +769,9 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                 ui.label(
                     RichText::new(
                         "A smaller window then shows the same screen, smaller and still sharp, \
-                         and a bigger one shows it larger; the interface size applies on top.",
+                         and a bigger one shows it larger; the interface size applies on top. \
+                         It shrinks no further than in the standard window (1120 × 760): a \
+                         smaller one rearranges its screens instead.",
                     )
                     .small()
                     .color(theme::palette().muted),

@@ -298,6 +298,16 @@ Found after 0.2.0-rc.7 (2026-12-07, the owner's reports) and fixed:
 - Not seen live: a draft's pack, sideboarding between games and the server's request buttons (each uses the
   same grid or wrapping, covered by the grid's tests).
 
+Found after 0.2.0-rc.8 (2026-12-07) and fixed:
+- [x] **Fit to window** shrank the Full HD screen with the window down to 30 %, so a small window showed it
+      too small to read (40 % at 760 × 560, text about 5 pixels). The owner chose a floor: it shrinks no
+      further than in the standard window, 1120 × 760 (58 %), and a smaller window rearranges its screens
+      instead, as without Fit to window. Test: Full HD, QHD, the standard window, smaller and short windows,
+      one between, and a game's room in a window too small for it (fails without the floor). Seen on
+      archvillain at 100 % with Fit to window: the 1120 × 760 window "shown at 58 %" as before, and 760 × 560
+      now also at 58 %, with Preferences' notes wrapping and the deck editor rearranged, six type columns to a
+      row, readable.
+
 ## Files and folders
 
 - [x] Stock XMage pictures on Windows: Preferences → Folders → Stock XMage pictures pointed at
