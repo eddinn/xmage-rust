@@ -641,7 +641,7 @@ impl MatchPanel {
         if let Some(settings) = &mut self.settings {
             let response = crate::theme::modal(context, egui::Id::new("phase-stops"), |ui| {
                 crate::theme::dialog_heading(ui, "Phase stops and priority");
-                crate::theme::dialog_scroll_area(ui)
+                crate::theme::dialog_scroll_area(ui, "phase-stops")
                     .max_height(520.0)
                     .show(ui, |ui| {
                         game_preferences_form(ui, settings);
@@ -691,7 +691,7 @@ impl MatchPanel {
                     "The server hit an error while running this game. \
                      Copy the report to send it to the server's operators.",
                 );
-                crate::theme::dialog_scroll_area(ui)
+                crate::theme::dialog_scroll_area(ui, "game-error")
                     .max_height(320.0)
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(error).monospace()).selectable(true));
@@ -860,7 +860,7 @@ impl MatchPanel {
         let shown = crate::theme::modal(context, egui::Id::new("match-card-list"), |ui| {
             ui.set_width(crate::theme::dialog_width(ui, 320.0));
             crate::theme::dialog_heading(ui, &list.title);
-            crate::theme::dialog_scroll_area(ui)
+            crate::theme::dialog_scroll_area(ui, "match-card-list")
                 .max_height(440.0)
                 .show(ui, |ui| {
                     for section in &list.sections {

@@ -3644,7 +3644,7 @@ impl Lobby {
                     if let Some(notice) = &form_notice {
                         ui.weak(notice);
                     }
-                    crate::theme::dialog_scroll_area(ui)
+                    crate::theme::dialog_scroll_area(ui, "match-form-fields")
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
                             create_fields(ui, snapshot, options, &decks.decks);
@@ -3716,7 +3716,7 @@ impl Lobby {
                     if let Some(notice) = &form_notice {
                         ui.weak(notice);
                     }
-                    crate::theme::dialog_scroll_area(ui)
+                    crate::theme::dialog_scroll_area(ui, "tournament-form-fields")
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
                             tournament_fields(
@@ -3777,8 +3777,7 @@ impl Lobby {
                 }
             };
             if let Some((error, true)) = &self.notice {
-                crate::theme::dialog_scroll_area(ui)
-                    .id_salt("match-rejection")
+                crate::theme::dialog_scroll_area(ui, "match-rejection")
                     .max_height(140.0)
                     .show(ui, |ui| {
                         ui.colored_label(ui.visuals().error_fg_color, error);
@@ -4264,9 +4263,8 @@ fn tournament_fields(
                 );
                 let query = set_search.trim().to_lowercase();
                 if !query.is_empty() {
-                    crate::theme::dialog_scroll_area(ui)
+                    crate::theme::dialog_scroll_area(ui, "booster-set-results")
                         .max_height(120.0)
-                        .id_salt("booster-set-results")
                         .show(ui, |ui| {
                             for (code, name) in sets
                                 .iter()
@@ -4724,9 +4722,8 @@ fn pool_fields(
         );
     });
     let query = search.trim().to_lowercase();
-    crate::theme::dialog_scroll_area(ui)
+    crate::theme::dialog_scroll_area(ui, "pool-sets")
         .max_height(180.0)
-        .id_salt("pool-sets")
         .show(ui, |ui| {
             // Rows wrap short of the scroll bar, so no set is cut off at the edge.
             ui.set_max_width(ui.available_width() - 14.0);

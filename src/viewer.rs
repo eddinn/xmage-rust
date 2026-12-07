@@ -1583,8 +1583,7 @@ impl Viewer {
             // Above the scroll area, so the area's bar starts below the X (Codex, 2026-12-07:
             // a click on the bar's top end closed the details).
             theme::dialog_heading(ui, RichText::new(name).size(26.0).strong());
-            crate::theme::dialog_scroll_area(ui)
-                .id_salt("card-details")
+            crate::theme::dialog_scroll_area(ui, "card-details")
                 .max_height(height)
                 // A long card fills the height before it scrolls.
                 .min_scrolled_height(height)

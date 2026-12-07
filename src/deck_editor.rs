@@ -1990,8 +1990,7 @@ impl Editor {
             let count = hand.hand.len();
             // The cards scroll in what the window leaves; the buttons stay in sight under them.
             let rows = (ui.ctx().content_rect().height() - TEST_HAND_FRAME).max(160.0);
-            crate::theme::dialog_scroll_area(ui)
-                .id_salt("test-hand-cards")
+            crate::theme::dialog_scroll_area(ui, "test-hand-cards")
                 .max_height(rows)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -2399,7 +2398,7 @@ impl Editor {
                         );
                         field.request_focus();
                         let query = lands.search.to_lowercase();
-                        crate::theme::dialog_scroll_area(ui)
+                        crate::theme::dialog_scroll_area(ui, "lands-sets")
                             .max_height(260.0)
                             .show(ui, |ui| {
                                 for (code, name) in &lands.sets {
@@ -2486,7 +2485,7 @@ impl Editor {
                 .color(ui.visuals().weak_text_color()),
             );
             ui.add_space(4.0);
-            let field = crate::theme::dialog_scroll_area(ui)
+            let field = crate::theme::dialog_scroll_area(ui, "deck-list-text")
                 .max_height(320.0)
                 .show(ui, |ui| {
                     ui.add(
@@ -2992,8 +2991,7 @@ fn popular_picker(
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(300.0);
-            crate::theme::dialog_scroll_area(ui)
-                .id_salt("popular-decks")
+            crate::theme::dialog_scroll_area(ui, "popular-decks")
                 .max_height((room - 370.0).clamp(140.0, 400.0))
                 .show(ui, |ui| {
                     let mut group = None;
@@ -3056,8 +3054,7 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
     });
     ui.add_space(4.0);
     let commander = deck.style == "Commander" || deck.kind == popular_decks::Kind::Precon;
-    crate::theme::dialog_scroll_area(ui)
-        .id_salt(("popular-list", &deck.name))
+    crate::theme::dialog_scroll_area(ui, ("popular-list", &deck.name))
         .max_height((room - 600.0).clamp(80.0, 240.0))
         .show(ui, |ui| {
             ui.columns(2, |columns| {

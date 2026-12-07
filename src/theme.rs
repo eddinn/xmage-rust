@@ -955,54 +955,48 @@ pub fn modal<R>(
     let opening = context
         .data(|data| data.get_temp::<u64>(scrolled_id))
         .is_none_or(|last| last + 1 < pass);
-    // Whether the dialog opens in this pass, for the lists inside it: see
-    // [`dialog_scroll_area`]. Kept for the pass while its contents are drawn.
+    // A dialog opening is measured afresh, as the first time its id shows: egui otherwise offers
+    // its content the size it last had, so a longer message after a short one wrapped to the
+    // short one's width (Fable, 2026-12-07).
     let shown_id = id.with("shown-pass");
     let fresh = context
         .data(|data| data.get_temp::<u64>(shown_id))
         .is_none_or(|last| last + 1 < pass);
-    let marker = egui::Id::new(DIALOG_OPENING);
-    let outer = context.data(|data| data.get_temp::<bool>(marker));
-    context.data_mut(|data| {
-        data.insert_temp(shown_id, pass);
-        data.insert_temp(marker, fresh);
-    });
-    let shown = egui::Modal::new(id).show(context, |ui| {
-        if scrolls {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(scrolled_id, pass));
-            // The scroll bar starts below the X, so a click on its top end doesn't close the
-            // dialog.
-            let top = ui.available_rect_before_wrap().top();
-            let below_x =
-                CLOSE_INSET + CLOSE_SIZE + 2.0 - f32::from(ui.style().spacing.menu_margin.top);
-            let bar = egui::Rect::from_x_y_ranges(
-                ui.available_rect_before_wrap().x_range(),
-                (top + below_x)..=(top + room),
-            );
-            let mut area = egui::ScrollArea::vertical()
-                .scroll_source(SCROLL)
-                .id_salt("dialog")
-                .max_height(room)
-                // An area offers its content only last frame's height: without this the
-                // dialog stayed as short as it first was.
-                .min_scrolled_height(room)
-                .auto_shrink([true, true])
-                .scroll_bar_rect(bar);
-            if opening {
-                area = area.vertical_scroll_offset(0.0);
+    context.data_mut(|data| data.insert_temp(shown_id, pass));
+    let shown = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).sizing_pass(fresh))
+        .show(context, |ui| {
+            if scrolls {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(scrolled_id, pass));
+                // The scroll bar starts below the X, so a click on its top end doesn't close the
+                // dialog.
+                let top = ui.available_rect_before_wrap().top();
+                let below_x =
+                    CLOSE_INSET + CLOSE_SIZE + 2.0 - f32::from(ui.style().spacing.menu_margin.top);
+                let bar = egui::Rect::from_x_y_ranges(
+                    ui.available_rect_before_wrap().x_range(),
+                    (top + below_x)..=(top + room),
+                );
+                let mut area = egui::ScrollArea::vertical()
+                    .scroll_source(SCROLL)
+                    .id_salt("dialog")
+                    .max_height(room)
+                    // An area offers its content only last frame's height: without this the
+                    // dialog stayed as short as it first was.
+                    .min_scrolled_height(room)
+                    .auto_shrink([true, true])
+                    .scroll_bar_rect(bar);
+                if opening {
+                    area = area.vertical_scroll_offset(0.0);
+                }
+                let output = area.show(ui, add_contents);
+                (output.inner, output.content_size.y)
+            } else {
+                let inner = add_contents(ui);
+                (inner, ui.min_rect().height())
             }
-            let output = area.show(ui, add_contents);
-            (output.inner, output.content_size.y)
-        } else {
-            let inner = add_contents(ui);
-            (inner, ui.min_rect().height())
-        }
-    });
-    context.data_mut(|data| match outer {
-        Some(outer) => data.insert_temp(marker, outer),
-        None => data.remove::<bool>(marker),
-    });
+        });
     // Only the topmost dialog has its X: one beneath another would show over the other's
     // backdrop and close from underneath (Fable, 2026-12-07). In the pass a dialog opens over
     // another, egui still counts the lower one as topmost, as it does for the lower one's own
@@ -1020,19 +1014,23 @@ pub fn modal<R>(
     Dialog { inner, closing }
 }
 
-/// Where [`modal`] marks, while a dialog's contents are drawn, whether it opens in this pass.
-const DIALOG_OPENING: &str = "dialog-opening";
-
-/// A list's scroll area inside a dialog: it starts at its top each time the dialog opens, not
-/// where it was left the last time (Codex, 2026-12-07: the card details opened scrolled down).
-/// It goes below the dialog's heading, clear of the X.
-pub fn dialog_scroll_area(ui: &egui::Ui) -> egui::ScrollArea {
-    let area = egui::ScrollArea::vertical().scroll_source(SCROLL);
-    let opening = ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(egui::Id::new(DIALOG_OPENING)))
-        .unwrap_or(false);
-    if opening {
+/// A list's scroll area inside a dialog, `salt` telling it from the dialog's other lists: it
+/// starts at its top each time it shows, not where it was left the last time (Codex and Fable,
+/// 2026-12-07: the card details opened scrolled down, and so did the Lands set list opened
+/// again inside its dialog). It goes below the dialog's heading, clear of the X.
+pub fn dialog_scroll_area(ui: &egui::Ui, salt: impl std::hash::Hash) -> egui::ScrollArea {
+    let salt = egui::Id::new(salt);
+    let shown_id = ui.make_persistent_id(salt).with("shown-pass");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let fresh = ui.ctx().data_mut(|data| {
+        let last = data.get_temp::<u64>(shown_id);
+        data.insert_temp(shown_id, pass);
+        last.is_none_or(|last| last + 1 < pass)
+    });
+    let area = egui::ScrollArea::vertical()
+        .scroll_source(SCROLL)
+        .id_salt(salt);
+    if fresh {
         area.vertical_scroll_offset(0.0)
     } else {
         area
@@ -1624,10 +1622,13 @@ mod tests {
     #[test]
     fn a_list_in_a_dialog_opens_again_at_its_top() {
         // Codex, 2026-12-07: a list's scroll area inside a dialog, such as the card details,
-        // opened where it was left the last time.
+        // opened where it was left the last time; Fable: so did one shown again inside its open
+        // dialog, as the Lands set list.
         let context = egui::Context::default();
         let id = egui::Id::new("list-test");
-        let pass = |show: bool, events: Vec<egui::Event>| {
+        // A pass with the dialog shown, when `dialog`, and the list in it, when `list`; the
+        // list's offset.
+        let pass = |dialog: bool, list: bool, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_ROOM)),
                 events,
@@ -1635,11 +1636,15 @@ mod tests {
             };
             let mut offset = None;
             let _ = context.run(input, |ctx| {
-                if show {
-                    offset = Some(
-                        modal(ctx, id, |ui| {
-                            dialog_heading(ui, "Phase stops and priority");
-                            dialog_scroll_area(ui)
+                if dialog {
+                    offset = modal(ctx, id, |ui| {
+                        dialog_heading(ui, "Add basic lands");
+                        if !list {
+                            ui.label("From set");
+                            return None;
+                        }
+                        Some(
+                            dialog_scroll_area(ui, "list-test")
                                 .max_height(200.0)
                                 // The dialog's width, under the pointer at the window's centre.
                                 .auto_shrink([false, true])
@@ -1650,41 +1655,98 @@ mod tests {
                                 })
                                 .state
                                 .offset
-                                .y
-                        })
-                        .inner,
-                    );
+                                .y,
+                        )
+                    })
+                    .inner;
                 }
             });
             offset
         };
-        for _ in 0..4 {
-            pass(true, Vec::new());
-        }
         let centre = (SCREEN_ROOM / 2.0).to_pos2();
-        pass(
-            true,
-            vec![
-                egui::Event::PointerMoved(centre),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, -3000.0),
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
-        );
-        let mut offset = None;
-        for _ in 0..40 {
-            offset = pass(true, Vec::new());
-        }
-        assert!(offset.is_some_and(|y| y > 100.0), "scrolled: {offset:?}");
+        let scroll_down = || {
+            for _ in 0..4 {
+                pass(true, true, Vec::new());
+            }
+            pass(
+                true,
+                true,
+                vec![
+                    egui::Event::PointerMoved(centre),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -3000.0),
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+            );
+            let mut offset = None;
+            for _ in 0..40 {
+                offset = pass(true, true, Vec::new());
+            }
+            assert!(offset.is_some_and(|y| y > 100.0), "scrolled: {offset:?}");
+        };
+        // The dialog closed and opened again.
+        scroll_down();
         for _ in 0..2 {
-            pass(false, Vec::new());
+            pass(false, false, Vec::new());
+        }
+        let mut offset = None;
+        for _ in 0..3 {
+            offset = pass(true, true, Vec::new());
+        }
+        assert_eq!(offset, Some(0.0), "the dialog opened again");
+        // The list hidden and shown again while its dialog stays open.
+        scroll_down();
+        for _ in 0..2 {
+            pass(true, false, Vec::new());
         }
         for _ in 0..3 {
-            offset = pass(true, Vec::new());
+            offset = pass(true, true, Vec::new());
         }
-        assert_eq!(offset, Some(0.0), "at its top");
+        assert_eq!(offset, Some(0.0), "the list shown again");
+    }
+
+    #[test]
+    fn a_dialog_opened_again_fits_its_new_text() {
+        // Fable, 2026-12-07: egui offered a dialog opened again the size it last had, so a long
+        // game message after a short one wrapped to the short one's width.
+        let context = egui::Context::default();
+        let id = egui::Id::new("message-test");
+        let size = egui::TextStyle::Body.resolve(&context.style()).size;
+        let pass = |text: Option<&str>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_ROOM)),
+                ..Default::default()
+            };
+            let mut body = egui::Rect::NOTHING;
+            let _ = context.run(input, |ctx| {
+                if let Some(text) = text {
+                    body = modal(ctx, id, |ui| {
+                        dialog_heading(ui, "Message");
+                        let body = ui.label(text).rect;
+                        let _ = ui.button("OK");
+                        body
+                    })
+                    .inner;
+                }
+            });
+            body
+        };
+        for _ in 0..4 {
+            pass(Some("Draw."));
+        }
+        for _ in 0..2 {
+            pass(None);
+        }
+        let mut body = egui::Rect::NOTHING;
+        for _ in 0..4 {
+            body = pass(Some(
+                "You lost the game on turn 12: your library was empty when you drew.",
+            ));
+        }
+        // One line is a little over the font's size; two would be over twice it.
+        assert!(body.height() < size * 1.8, "{body:?}, the font {size}");
     }
 
     #[test]

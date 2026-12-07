@@ -401,6 +401,15 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       archvillain at 760 × 560 and 100 % without Fit to window: the card details of "Brims" Barone with the name
       above the bar, scrolled to Image download link with the name in view, closed with Escape and opened again at
       the top, and a click on the bar's top end keeps them open; at 70 %, opened from a row again after Escape.
+- [ ] Review round 5: Fable BLOCK on two. Fixed: a dialog opened again was offered the size its id last had, so a
+      long game message after a short one, or the game result after a shorter one, wrapped to the old width (a
+      dialog is now measured afresh each time it opens, as the first time); a list shown again inside its open
+      dialog, as the Lands set list or a match rejection, kept its scroll (each list now starts at its top
+      whenever it wasn't shown in the last pass, which covers its dialog opening too). Tests: a dialog showing
+      "Draw." and then a message of one long line keeps that line whole (fails without the fresh measuring); the
+      list test also hides and shows its list inside the open dialog (fails without the reset). Seen on
+      archvillain at 70 % with Fit to window: Add basic lands, its set list scrolled to Duskmourn, closed with a
+      click on From set and opened again at its top; the dialog closed with Escape and opened again at its size.
 
 ## Files and folders
 
