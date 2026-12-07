@@ -9,7 +9,7 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 added the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request. Its narrow-window layout was broken; 0.2.0-rc.3 (2026-12-05) has that fix and the ones after it below, each seen working first. 0.2.0-rc.4 (2026-12-06) has the fixes for the owner's reports after it, below, seen on Linux and Windows; the owner chose to release it before the one case not yet seen (a choice naming a card). 0.2.0-rc.5 (2026-12-06) has the fixes after it below, from the owner's reports and a review of the whole code that both reviewers approved, seen on Linux and Windows.
+Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 added the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request. Its narrow-window layout was broken; 0.2.0-rc.3 (2026-12-05) has that fix and the ones after it below, each seen working first. 0.2.0-rc.4 (2026-12-06) has the fixes for the owner's reports after it, below, seen on Linux and Windows; the owner chose to release it before the one case not yet seen (a choice naming a card). 0.2.0-rc.5 (2026-12-06) has the fixes after it below, from the owner's reports and a review of the whole code that both reviewers approved, seen on Linux and Windows. 0.2.0-rc.6 (2026-12-07) has the folder fix after it below, reviewed and approved by both reviewers and seen on Linux, Windows and macOS.
 
 Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
 seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
@@ -177,7 +177,10 @@ Found after 0.2.0-rc.5 (2026-12-07) and fixed:
       day with the fixed build on mactest (macOS) and on wintest (Windows 11, in an RDP session): pictures'
       folder chosen first, then the catalogue's, before the restart; the new catalogue kept the chosen
       pictures' folder, and after the restart both files were opened in their new folders. On wintest the
-      old copies were removed and the card catalogue showed the downloaded pictures.
+      old copies were removed and the card catalogue showed the downloaded pictures. After the review fixes, seen
+      again on archvillain with the final build, and the other case too: the pictures' folder missing at the start
+      (moved away), pictures downloaded into the catalogue's folder meanwhile, the catalogue moved; after the
+      restart those 60 pictures were still in use and the old catalogue was removed.
 
 - [x] Found while running the tests on wintest and mactest, 2026-12-07: two tests wrote a pointer into the
       player's own folder (`%LOCALAPPDATA%\xmage-rust`, `~/Library/Application Support/xmage-rust`,
@@ -187,8 +190,9 @@ Found after 0.2.0-rc.5 (2026-12-07) and fixed:
       and Fury's WSL (pointers only the tests had made, removed). The installed clients were not affected
       while running, and no catalogue, picture or deck was touched.
 
-The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
-README and release notes say so.
+The automatic update is checked at the next XMage release. The macOS package stays a beta: it has been tried on a
+Mac test machine (the catalogue, pictures, decks, folders and XMage Beta's lobby), but no game has been played on a
+Mac yet. The README and release notes say so.
 
 ## Files and folders
 
