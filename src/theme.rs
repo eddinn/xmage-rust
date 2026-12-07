@@ -558,6 +558,11 @@ const FIT_SIZE: egui::Vec2 = egui::vec2(1920.0, 1080.0);
 /// the right column, as a 1120 × 760 window shows them at 100 %. A smaller window, or an
 /// interface size that leaves less, shows a game smaller to fit.
 pub const GAME_ROOM: egui::Vec2 = egui::vec2(1120.0, 760.0);
+/// The least room any screen gets, in points: the window's least size at 100 %, which the
+/// screens rearrange to. A larger interface size in a window too small for it shows only as
+/// large as leaves this room (the owner's choice, 2026-12-07: at 200 % in a 760 × 560 window
+/// the tabs had run off the bar and the deck editor out of the window).
+pub const SCREEN_ROOM: egui::Vec2 = egui::vec2(760.0, 560.0);
 /// Where the zoom last set by the client is kept, so a change by Ctrl and + or − shows.
 const APPLIED_ZOOM: &str = "applied-zoom";
 /// Whether the last frame showed a game, so the theme applied between frames keeps its zoom.
@@ -592,8 +597,8 @@ fn fit_in(window: egui::Vec2) -> f32 {
     tighter(window).clamp(least, 4.0)
 }
 
-/// The zoom the client is shown at: the interface size, scaled by Fit to window, and for a
-/// game never so large that the window holds less than [`GAME_ROOM`].
+/// The zoom the client is shown at: the interface size, scaled by Fit to window, and never so
+/// large that the window holds less than [`SCREEN_ROOM`], or for a game [`GAME_ROOM`].
 pub fn zoom(context: &egui::Context, appearance: &Appearance, game: bool) -> f32 {
     let scale = appearance
         .scale
@@ -607,11 +612,8 @@ pub fn zoom(context: &egui::Context, appearance: &Appearance, game: bool) -> f32
 
 /// [`zoom`] for a window of `window` logical pixels and a wished-for zoom.
 fn zoom_in(window: egui::Vec2, wished: f32, game: bool) -> f32 {
-    let room = if game {
-        (window.x / GAME_ROOM.x).min(window.y / GAME_ROOM.y)
-    } else {
-        f32::INFINITY
-    };
+    let least = if game { GAME_ROOM } else { SCREEN_ROOM };
+    let room = (window.x / least.x).min(window.y / least.y);
     wished.min(room).clamp(0.3, 5.0)
 }
 
@@ -936,18 +938,49 @@ pub fn modal<R>(
     id: egui::Id,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Dialog<R> {
-    let shown = egui::Modal::new(id).show(context, add_contents);
+    // A dialog taller than the window scrolls, so its heading and buttons stay in reach. Only
+    // such a dialog is put in a scroll area: in one, a dialog sized by its text was held to the
+    // width of its first frame, and at a small size rounding wrapped its last word (seen on the
+    // Concede dialog at 41 %). Whether it scrolls is kept until its content fits again, which
+    // in the scroll area it can't do by being narrower, so it doesn't switch back and forth.
+    let room = (context.content_rect().height() - DIALOG_ROOM_TALL).max(0.0);
+    let scrolls_id = id.with("scrolls");
+    let scrolls = context
+        .data(|data| data.get_temp::<bool>(scrolls_id))
+        .unwrap_or(false);
+    let shown = egui::Modal::new(id).show(context, |ui| {
+        if scrolls {
+            let output = egui::ScrollArea::vertical()
+                .scroll_source(SCROLL)
+                .id_salt("dialog")
+                .max_height(room)
+                // An area offers its content only last frame's height: without this the
+                // dialog stayed as short as it first was.
+                .min_scrolled_height(room)
+                .auto_shrink([true, true])
+                .show(ui, add_contents);
+            (output.inner, output.content_size.y)
+        } else {
+            let inner = add_contents(ui);
+            (inner, ui.min_rect().height())
+        }
+    });
     let x = close_x(context, id, shown.response.rect);
     // Asked once: it takes Escape only when this dialog is the topmost.
     let closing = shown.should_close() || x;
-    Dialog {
-        inner: shown.inner,
-        closing,
+    let (inner, height) = shown.inner;
+    let tall = height > room;
+    if tall != scrolls {
+        context.data_mut(|data| data.insert_temp(scrolls_id, tall));
+        context.request_discard("a dialog's height passed the window's");
     }
+    Dialog { inner, closing }
 }
 
 /// The size of a dialog's close X.
 const CLOSE_SIZE: f32 = 22.0;
+/// How much of the window's height a dialog leaves free; a taller one scrolls.
+const DIALOG_ROOM_TALL: f32 = 32.0;
 
 /// A dialog's width: `wanted`, or less where the window has less room (a small window at a large
 /// interface size), so the dialog stays in the window and its close X in its corner, where the X
@@ -1249,8 +1282,24 @@ mod tests {
         );
         // The width binds first here: 1120 points, the whole window.
         assert!((zoom - 1.0).abs() < 0.001, "{zoom}");
-        // The lobby and the other screens keep the size asked for.
-        assert!((zoom_in(small, 1.5, false) - 1.5).abs() < 0.001);
+        // The lobby and the other screens keep the size asked for where it leaves them 760 × 560
+        // points, and else show as large as leaves them that: 150 % here would leave 747 × 520,
+        // so 139 %, the height binding.
+        let zoom = zoom_in(small, 1.5, false);
+        assert!((zoom - 780.0 / 560.0).abs() < 0.001, "{zoom}");
+        assert!((zoom_in(egui::vec2(1680.0, 1140.0), 1.5, false) - 1.5).abs() < 0.001);
+        // The owner's case: 200 % in the least window, 760 × 560, shows at 100 %, its screens
+        // as at 100 % rather than 380 × 280 points; a game there is smaller still, for its room.
+        let least = SCREEN_ROOM;
+        assert!((zoom_in(least, 2.0, false) - 1.0).abs() < 0.001);
+        let room = least / zoom_in(least, 2.0, false);
+        assert!(
+            room.x >= SCREEN_ROOM.x - 0.01 && room.y >= SCREEN_ROOM.y - 0.01,
+            "{room:?}"
+        );
+        assert!((zoom_in(least, 2.0, true) - 760.0 / 1120.0).abs() < 0.001);
+        // Fit to window's 58 % in that window is below the ceiling and stays.
+        assert!((zoom_in(least, 0.583, false) - 0.583).abs() < 0.001);
         // A game in a window with room enough keeps it too, as with Fit to window.
         assert!((zoom_in(egui::vec2(1920.0, 1040.0), 1.0, true) - 1.0).abs() < 0.001);
         assert!((zoom_in(egui::vec2(1920.0, 1040.0), 1.25, true) - 1.25).abs() < 0.001);
@@ -1406,6 +1455,78 @@ mod tests {
             "X in the corner: {x:?} {frame:?}"
         );
         assert!(heading.right() < x.left(), "{heading:?} under {x:?}");
+    }
+
+    #[test]
+    fn a_dialog_taller_than_the_window_scrolls_within_it() {
+        // Seen at 760 × 560 without Fit to window: Generate's popular decks ran past the
+        // window's top and bottom, its heading and Cancel out of view.
+        let context = egui::Context::default();
+        let id = egui::Id::new("tall-test");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_ROOM);
+        let mut heading = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                heading = modal(ctx, id, |ui| {
+                    let heading = dialog_heading(ui, "Generate a deck").rect;
+                    for line in 0..60 {
+                        ui.label(format!("Line {line}"));
+                    }
+                    let _ = ui.button("Cancel");
+                    heading
+                })
+                .inner;
+            });
+        }
+        let frame = context
+            .memory(|memory| memory.area_rect(id))
+            .expect("the dialog shows");
+        assert!(screen.contains_rect(frame), "{frame:?} in {screen:?}");
+        assert!(frame.contains_rect(heading), "{heading:?} in {frame:?}");
+        // It takes the window's height, less the room it leaves, rather than staying short.
+        assert!(
+            frame.height() >= SCREEN_ROOM.y - DIALOG_ROOM_TALL - 1.0,
+            "{frame:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_dialog_keeps_its_text_on_one_line_at_a_small_size() {
+        // Seen live: with every dialog in a scroll area, the Concede dialog at 41 % (70 % with
+        // Fit to window in the standard window) wrapped "loss." onto a line of its own.
+        let context = egui::Context::default();
+        let id = egui::Id::new("short-test");
+        let appearance = Appearance {
+            scale: 0.7,
+            fit_window: true,
+            ..Appearance::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1120.0, 760.0));
+        let mut body = egui::Rect::NOTHING;
+        for _ in 0..8 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                apply(ctx, &appearance);
+                body = modal(ctx, id, |ui| {
+                    dialog_heading(ui, "Concede game");
+                    let body = ui.label("XMage will record this game as a loss.").rect;
+                    let _ = ui.button("Confirm");
+                    body
+                })
+                .inner;
+            });
+        }
+        assert!((context.zoom_factor() - 0.7 * 0.5833).abs() < 0.01);
+        // One line is a little over the font's size; two would be over twice it.
+        let size = egui::TextStyle::Body.resolve(&context.style()).size;
+        assert!(body.height() < size * 1.8, "{body:?}, the font {size}");
     }
 
     #[test]

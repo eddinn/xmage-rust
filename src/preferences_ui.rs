@@ -702,7 +702,18 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                     }
                 });
                 let shown = crate::theme::zoom(ui.ctx(), &appearance, false);
-                let mut fitted = if appearance.fit_window {
+                let wished = appearance
+                    .scale
+                    .clamp(*Appearance::SCALES.start(), *Appearance::SCALES.end())
+                    * crate::theme::fit_factor(ui.ctx(), &appearance);
+                // A window too small for the size shows it only as large as leaves the screens
+                // their least room.
+                let mut fitted = if shown < wished - 0.005 {
+                    format!(
+                        ", shown at {:.0} %, the most this window has room for",
+                        shown * 100.0
+                    )
+                } else if appearance.fit_window {
                     format!(", shown at {:.0} % with Fit to window", shown * 100.0)
                 } else {
                     String::new()

@@ -346,10 +346,25 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       the X where egui put it. Seen on archvillain: Import at 200 % without Fit to window in the standard
       window (560 points) 496 points wide with its X in the corner; Generate's popular decks at 760 × 560 and
       100 % without Fit to window 696 points wide, both columns readable.
-- [ ] Found on the way, not yet fixed: Generate's popular decks at 760 × 560 without Fit to window is taller
-      than the window (its heading and Cancel out of view), and at a large interface size without Fit to
-      window (fewer than 760 × 560 points) screens no longer fit: the tabs run off the bar, the deck editor is
-      cut off, a dialog runs past the window's bottom.
+- [ ] Found on the way, fixed by the owner's choice (2026-12-07, "Both"): at a large interface size without
+      Fit to window a window had fewer than 760 × 560 points, the least window at 100 %, and its screens no
+      longer fit (200 % at 760 × 560: 380 × 280 points, the tabs ran off the bar and Preferences out of reach,
+      the deck editor cut off); and Generate's popular decks at 760 × 560 and 100 % without Fit to window ran
+      past the window's top and bottom, its heading and Cancel out of view. Now every screen keeps at least
+      760 × 560 points, as a game keeps 1120 × 760: a larger size shows only as large as leaves that, and
+      Preferences says so ("Now 200 %, shown at 100 %, the most this window has room for"); and a dialog taller
+      than the window scrolls within it, as tall as the window less 32 points. Only such a dialog is put in a
+      scroll area: with every dialog in one, a dialog sized by its text was held to its first frame's width and
+      at 41 % the Concede dialog wrapped "loss." onto a line of its own (seen live, then fixed). Tests: the
+      size rule (200 % at 760 × 560 shows at 100 %, 150 % at 1120 × 780 at 139 %, Fit's 58 % unchanged), a
+      dialog of 60 lines stays in a 760 × 560 window at its full height with its heading (fails without the
+      scroll area, and without the height kept from egui's last frame), and the Concede dialog keeps its text
+      on one line at 41 % (fails with every dialog in a scroll area). Seen on archvillain: 200 % without Fit
+      to window at 760 × 560 shown at 100 % with the tabs whole and the note as above; maximized, 188 %; Ctrl
+      and − from there 90 %, Ctrl and 0 100 %; Generate's popular decks at 760 × 560 and 100 % the window's
+      height with a scroll bar, scrolled to Use this deck and Cancel, and Random deck back to its own size
+      without one; at 70 % with Fit to window: Test hand, Add basic lands and its set list, Create match,
+      Keyboard shortcuts, Concede, the game result and Leave this match as before, each on its lines.
 
 ## Files and folders
 

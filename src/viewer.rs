@@ -242,7 +242,7 @@ fn run(start: Start, start_in_lobby: bool, invite: Option<crate::invite::Invite>
             .with_app_id("xmage-rust")
             .with_icon(theme::app_icon())
             .with_inner_size(theme::WindowSize::Standard.logical(1.0))
-            .with_min_inner_size([760.0, 560.0]),
+            .with_min_inner_size(theme::SCREEN_ROOM),
         ..Default::default()
     };
     let shell = match start {
