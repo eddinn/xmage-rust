@@ -2062,7 +2062,9 @@ impl eframe::App for Viewer {
         theme::follow(context);
         theme::note_pass(context);
         // Ctrl and + or − change the size anywhere; the new size is kept for next time.
-        if let Some(scale) = theme::keyboard_scale(context, &self.appearance) {
+        if let Some(scale) = theme::keyboard_scale(context, &self.appearance)
+            && scale != self.appearance.scale
+        {
             self.appearance.scale = scale;
             if let Err(error) = self
                 .store

@@ -651,6 +651,11 @@ pub fn keyboard_scale(context: &egui::Context, appearance: &Appearance) -> Optio
         })
     });
     context.data_mut(|data| data.insert_temp(id, reset_now));
+    if reset_now {
+        // Where the zoom already is 100 %, egui doesn't draw again for the key: the next frame
+        // must come now, not at the next input.
+        context.request_repaint();
+    }
     let applied: f32 = context.data(|data| data.get_temp(egui::Id::new(APPLIED_ZOOM)))?;
     keyed_scale(
         appearance.scale,

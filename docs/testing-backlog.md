@@ -318,6 +318,10 @@ Found after 0.2.0-rc.8 (2026-12-07) and fixed:
       Full HD window on a screen scaled above about 170 % (a Retina Mac at 200 %) rearranges too. Seen on
       archvillain at 760 × 560 with Fit to window: 150 % "shown at 88 %", Ctrl and + (the keypad's) made it
       171 % shown at 100 %, and Ctrl and 0 then 100 % shown at 58 %.
+- [x] Second round: Codex APPROVE, no findings; Fable APPROVE with two small ones, both fixed: Ctrl and 0 where
+      the zoom already is 100 % asks for the next frame at once (else it waited for the next input), and a held
+      Ctrl and 0 saves the size only when it changes rather than on every repeat. 272 passed, 1 ignored on
+      Linux; clippy for Linux and Windows clean.
 
 ## Files and folders
 
