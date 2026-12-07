@@ -173,7 +173,11 @@ Found after 0.2.0-rc.5 (2026-12-07) and fixed:
       their copy went unused (found in a test on macOS Tahoe; the same code runs on every system). A folder
       already chosen now stays chosen; a test moves both in one run in either order. Seen on archvillain on
       2026-12-07: with 0.2.0-rc.5 the same steps left the pictures in their old folder; with the fix both
-      moved, the old copies were removed at the restart and the catalogue showed its pictures.
+      moved, the old copies were removed at the restart and the catalogue showed its pictures. Seen the same
+      day with the fixed build on mactest (macOS) and on wintest (Windows 11, in an RDP session): pictures'
+      folder chosen first, then the catalogue's, before the restart; the new catalogue kept the chosen
+      pictures' folder, and after the restart both files were opened in their new folders. On wintest the
+      old copies were removed and the card catalogue showed the downloaded pictures.
 
 - [x] Found while running the tests on wintest and mactest, 2026-12-07: two tests wrote a pointer into the
       player's own folder (`%LOCALAPPDATA%\xmage-rust`, `~/Library/Application Support/xmage-rust`,
