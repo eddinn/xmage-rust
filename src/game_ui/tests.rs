@@ -595,6 +595,87 @@ fn a_whole_library_to_choose_from_wraps_and_scrolls_within_the_table() {
 }
 
 #[test]
+fn a_game_message_after_a_scrolled_one_opens_at_its_top() {
+    // Codex and Fable, 2026-12-07: queued messages shared one dialog, so a tall one after a
+    // scrolled tall one opened scrolled down, its heading out of view.
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let tall = |name: &str| {
+        (0..80)
+            .map(|line| format!("{name} line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    panel.messages.push_back(tall("First"));
+    panel.messages.push_back(tall("Second"));
+    let context = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::theme::SCREEN_ROOM);
+    let pass = |panel: &mut MatchPanel, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = context.run(input, |ctx| panel.show_dialogs(ctx, &mut None));
+    };
+    // Whether the dialog of `message` shows a widget above its top edge: scrolled down.
+    let scrolled = |context: &egui::Context, message: &str| {
+        let id = egui::Id::new(("game-message", message));
+        let frame = context
+            .memory(|memory| memory.area_rect(id))
+            .expect("the message shows");
+        context.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .filter(|(layer, _)| layer.id == id)
+                .flat_map(|(_, widgets)| widgets.iter())
+                // Not the backdrop, which covers the window.
+                .filter(|widget| widget.rect.width() < frame.width() + 1.0)
+                .any(|widget| widget.rect.top() < frame.top() - 1.0)
+        })
+    };
+    for _ in 0..4 {
+        pass(&mut panel, Vec::new());
+    }
+    pass(
+        &mut panel,
+        vec![
+            egui::Event::PointerMoved(screen.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5000.0),
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    );
+    for _ in 0..40 {
+        pass(&mut panel, Vec::new());
+    }
+    let first = panel.messages[0].clone();
+    assert!(
+        scrolled(&context, &first),
+        "the first message scrolled down"
+    );
+    // OK on the first: the second shows in the next pass.
+    panel.messages.pop_front();
+    for _ in 0..3 {
+        pass(&mut panel, Vec::new());
+    }
+    let second = panel.messages[0].clone();
+    assert!(!scrolled(&context, &second), "the second opens at its top");
+}
+
+#[test]
 fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
     let mut panel = MatchPanel::new(
         StartedGame {

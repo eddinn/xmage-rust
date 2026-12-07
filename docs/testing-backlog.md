@@ -374,6 +374,17 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       a scrolling dialog (fails without the bar's rect), and a dialog scrolled down, closed and opened again
       shows its heading (fails without the reset). Seen on archvillain at 760 × 560 and 100 % without Fit to
       window: Generate's bar below its X, and scrolled to Cancel, closed and opened, at its top.
+- [ ] Review round 3, both BLOCK on the same two, asked to find every bug: the X of a dialog beneath another
+      (Phase stops under a game message) showed over the upper one's backdrop and closed the lower dialog
+      from underneath, which was so before rc.9 too (now only the topmost dialog has an X); and a game
+      message after a scrolled tall one opened scrolled down, the queued messages sharing one dialog (each
+      message is now its own). A dialog now scrolls from its top whenever its scroll area wasn't shown in the
+      last pass (Fable's case of a dialog that fit a bigger window in between held already: egui sets the
+      offset to 0 in the pass that finds it fits). Tests: two dialogs at once, the X only on the upper (fails
+      without the check); two tall game messages, the second at its top after the first was scrolled down
+      (fails with one dialog for both). Seen on archvillain at 70 % with Fit to window: Add basic lands with
+      its X, which closes it. Not seen live: two dialogs at once (no way to have the server send a message
+      while Phase stops is open on demand), resting on the test.
 
 ## Files and folders
 

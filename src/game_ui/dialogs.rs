@@ -705,7 +705,9 @@ impl MatchPanel {
                 self.error = None;
             }
         } else if let Some(message) = self.messages.front() {
-            let response = crate::theme::modal(context, egui::Id::new("game-message"), |ui| {
+            // Each message is its own dialog, which opens at its top.
+            let id = egui::Id::new(("game-message", message));
+            let response = crate::theme::modal(context, id, |ui| {
                 crate::theme::dialog_heading(ui, "Game message");
                 ui.label(message);
                 ui.button("OK").clicked()

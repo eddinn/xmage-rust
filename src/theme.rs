@@ -948,15 +948,17 @@ pub fn modal<R>(
     let scrolls = context
         .data(|data| data.get_temp::<bool>(scrolls_id))
         .unwrap_or(false);
-    // A dialog opens at its top, not where the last one of its id was left.
+    // A dialog scrolls from its top when it starts scrolling, not from where the last one of its
+    // id was left: its scroll area wasn't shown in the last pass.
     let pass = context.cumulative_pass_nr();
-    let shown_id = id.with("shown-pass");
+    let scrolled_id = id.with("scrolled-pass");
     let opening = context
-        .data(|data| data.get_temp::<u64>(shown_id))
+        .data(|data| data.get_temp::<u64>(scrolled_id))
         .is_none_or(|last| last + 1 < pass);
-    context.data_mut(|data| data.insert_temp(shown_id, pass));
     let shown = egui::Modal::new(id).show(context, |ui| {
         if scrolls {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(scrolled_id, pass));
             // The scroll bar starts below the X, so a click on its top end doesn't close the
             // dialog.
             let top = ui.available_rect_before_wrap().top();
@@ -985,7 +987,9 @@ pub fn modal<R>(
             (inner, ui.min_rect().height())
         }
     });
-    let x = close_x(context, id, shown.response.rect);
+    // Only the topmost dialog has its X: one beneath another would show over the other's
+    // backdrop and close from underneath (Fable, 2026-12-07).
+    let x = shown.is_top_modal && close_x(context, id, shown.response.rect);
     // Asked once: it takes Escape only when this dialog is the topmost.
     let closing = shown.should_close() || x;
     let (inner, height) = shown.inner;
@@ -1544,9 +1548,19 @@ mod tests {
         show: bool,
         events: Vec<egui::Event>,
     ) -> (egui::Rect, egui::Rect) {
+        tall_dialog_pass_in(context, SCREEN_ROOM, show, events)
+    }
+
+    /// [`tall_dialog_pass`] in a window of `window` points.
+    fn tall_dialog_pass_in(
+        context: &egui::Context,
+        window: egui::Vec2,
+        show: bool,
+        events: Vec<egui::Event>,
+    ) -> (egui::Rect, egui::Rect) {
         let id = egui::Id::new("reopen-test");
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_ROOM)),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)),
             events,
             ..Default::default()
         };
@@ -1609,6 +1623,68 @@ mod tests {
             frame.contains_rect(heading),
             "at its top: {heading:?} {frame:?}"
         );
+        // Scrolled down again, then shown in a window it fits (it stops scrolling), closed, and
+        // opened in the small window: it scrolls from its top (Fable's case, 2026-12-07; egui
+        // clamps the offset to 0 in the pass that finds it fits, so this held before too).
+        tall_dialog_pass(
+            &context,
+            true,
+            vec![
+                egui::Event::PointerMoved(centre),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -3000.0),
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        for _ in 0..40 {
+            shown = tall_dialog_pass(&context, true, Vec::new());
+        }
+        assert!(shown.0.top() < shown.1.top(), "scrolled: {shown:?}");
+        for _ in 0..3 {
+            tall_dialog_pass_in(&context, egui::vec2(1920.0, 2400.0), true, Vec::new());
+        }
+        tall_dialog_pass(&context, false, Vec::new());
+        for _ in 0..3 {
+            shown = tall_dialog_pass(&context, true, Vec::new());
+        }
+        let (heading, frame) = shown;
+        assert!(
+            frame.contains_rect(heading),
+            "at its top after fitting: {heading:?} {frame:?}"
+        );
+    }
+
+    #[test]
+    fn only_the_topmost_dialog_has_its_close_x() {
+        // Fable, 2026-12-07: the X of Phase stops showed over a game message's backdrop and
+        // closed Phase stops from underneath.
+        let context = egui::Context::default();
+        let lower = egui::Id::new("lower-dialog");
+        let upper = egui::Id::new("upper-dialog");
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_ROOM)),
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                modal(ctx, lower, |ui| {
+                    dialog_heading(ui, "Phase stops and priority")
+                });
+                modal(ctx, upper, |ui| dialog_heading(ui, "Game message"));
+            });
+        }
+        let layers: Vec<egui::Id> = context.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .map(|(layer, _)| layer.id)
+                .collect()
+        });
+        assert!(layers.contains(&upper.with("close-x")), "{layers:?}");
+        assert!(!layers.contains(&lower.with("close-x")), "{layers:?}");
     }
 
     #[test]
