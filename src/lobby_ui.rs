@@ -3752,7 +3752,7 @@ impl Lobby {
                     password,
                     decks,
                 } => {
-                    ui.heading(format!("Join {}", table.display_name()));
+                    crate::theme::dialog_heading(ui, format!("Join {}", table.display_name()));
                     ui.weak(format!("{} · {}", table.game_mode, table.deck_format));
                     ui.add_space(6.0);
                     let supplies_pool = table.tournament && table.limited;

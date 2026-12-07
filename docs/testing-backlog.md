@@ -334,7 +334,10 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       heading now keeps room as wide as the X at its end, and a long one wraps short of it. Test: the game
       result's heading in a dialog it sizes, and a long one in a dialog of a set width (both fail with a plain
       heading). Seen on archvillain at 760 × 560: the game result's heading clear of the X, and the Concede,
-      Leave this match, Join from invite and Add basic lands dialogs as before.
+      Leave this match, Join from invite and Add basic lands dialogs as before. Review round 1: Fable BLOCK, two
+      headings missed (a card list the server shows, and Join on a table with a long name), now the same. Not
+      seen live: those two (a card list comes only when the server sends one, Join needs another player's
+      table); both have a set width, as the test's second case.
 
 ## Files and folders
 

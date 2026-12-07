@@ -852,7 +852,7 @@ impl MatchPanel {
         };
         let shown = crate::theme::modal(context, egui::Id::new("match-card-list"), |ui| {
             ui.set_width(320.0);
-            ui.heading(&list.title);
+            crate::theme::dialog_heading(ui, &list.title);
             egui::ScrollArea::vertical()
                 .scroll_source(crate::theme::SCROLL)
                 .max_height(440.0)
