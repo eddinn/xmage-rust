@@ -325,6 +325,17 @@ Found after 0.2.0-rc.8 (2026-12-07) and fixed:
       Ctrl and 0 saves the size only when it changes rather than on every repeat. 272 passed, 1 ignored on
       Linux; clippy for Linux and Windows clean.
 
+The published 0.2.0-rc.9 was checked on archvillain on 2026-12-07: its checksum matched the release's, the
+installed rc.5 announced it, and in it the floor and keys, the deck editor's, My decks' and the catalogue's rows
+and a game against the computer (an X spell, its target, auto-pay, a concede) worked. Found there and fixed:
+- [ ] A dialog whose heading is its widest line drew the heading under its close X, as the game result's "You
+      lost the game on turn 3." in a 760 × 560 window (the X sits over the dialog's top-right corner, and the
+      dialog is only as wide as its content). It was so before rc.9 too, at any window size. Every dialog's
+      heading now keeps room as wide as the X at its end, and a long one wraps short of it. Test: the game
+      result's heading in a dialog it sizes, and a long one in a dialog of a set width (both fail with a plain
+      heading). Seen on archvillain at 760 × 560: the game result's heading clear of the X, and the Concede,
+      Leave this match, Join from invite and Add basic lands dialogs as before.
+
 ## Files and folders
 
 - [x] Stock XMage pictures on Windows: Preferences → Folders → Stock XMage pictures pointed at

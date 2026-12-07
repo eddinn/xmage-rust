@@ -370,7 +370,7 @@ impl MatchPanel {
         let picture = size(pictures);
         let texture = images.texture_fixed(card, picture * pixels);
         let shown = crate::theme::modal(context, egui::Id::new("card-inspector"), |ui| {
-            ui.heading(&card.name);
+            crate::theme::dialog_heading(ui, &card.name);
             ui.horizontal_top(|ui| {
                 for texture in [&texture, &other_texture].into_iter().flatten() {
                     let (rect, _) = ui.allocate_exact_size(
@@ -583,7 +583,7 @@ impl MatchPanel {
     ) {
         if self.shortcuts_open {
             let modal = crate::theme::modal(context, egui::Id::new("game-shortcuts"), |ui| {
-                ui.heading("Keyboard shortcuts");
+                crate::theme::dialog_heading(ui, "Keyboard shortcuts");
                 ui.label(
                     RichText::new("Change them on the Preferences screen's Keys tab.")
                         .small()
@@ -632,7 +632,7 @@ impl MatchPanel {
         }
         if let Some(settings) = &mut self.settings {
             let response = crate::theme::modal(context, egui::Id::new("phase-stops"), |ui| {
-                ui.heading("Phase stops and priority");
+                crate::theme::dialog_heading(ui, "Phase stops and priority");
                 egui::ScrollArea::vertical()
                     .scroll_source(crate::theme::SCROLL)
                     .max_height(520.0)
@@ -652,7 +652,7 @@ impl MatchPanel {
         if let Some(command) = self.confirmation {
             let response =
                 crate::theme::modal(context, egui::Id::new("confirm-game-action"), |ui| {
-                    ui.heading(command.label());
+                    crate::theme::dialog_heading(ui, command.label());
                     let message = match command {
                         PlayerAction::Rollback(0) => {
                             "Ask the table to return to the start of the current turn?".into()
@@ -679,7 +679,7 @@ impl MatchPanel {
             }
         } else if let Some(error) = &self.error {
             let response = crate::theme::modal(context, egui::Id::new("game-error"), |ui| {
-                ui.heading("XMage reported a game error");
+                crate::theme::dialog_heading(ui, "XMage reported a game error");
                 ui.label(
                     "The server hit an error while running this game. \
                      Copy the report to send it to the server's operators.",
@@ -706,7 +706,7 @@ impl MatchPanel {
             }
         } else if let Some(message) = self.messages.front() {
             let response = crate::theme::modal(context, egui::Id::new("game-message"), |ui| {
-                ui.heading("Game message");
+                crate::theme::dialog_heading(ui, "Game message");
                 ui.label(message);
                 ui.button("OK").clicked()
             });
@@ -737,13 +737,15 @@ impl MatchPanel {
                     "Game over"
                 } else {
                     &result.game_info
-                })
-                .heading();
-                ui.label(if result.won {
-                    heading.color(Color32::from_rgb(126, 204, 148))
-                } else {
-                    heading
                 });
+                crate::theme::dialog_heading(
+                    ui,
+                    if result.won {
+                        heading.color(Color32::from_rgb(126, 204, 148))
+                    } else {
+                        heading
+                    },
+                );
                 if !result.match_info.is_empty() {
                     ui.strong(&result.match_info);
                 }

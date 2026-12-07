@@ -946,9 +946,30 @@ pub fn modal<R>(
     }
 }
 
+/// The size of a dialog's close X.
+const CLOSE_SIZE: f32 = 22.0;
+
+/// A dialog's heading, clear of the close X in its corner: a long one wraps short of it, and
+/// room as wide as the X stays at the heading's end, so a dialog its heading sizes is wider
+/// than the heading by that much and the X sits in the room.
+pub fn dialog_heading(ui: &mut egui::Ui, text: impl Into<egui::RichText>) -> egui::Response {
+    ui.horizontal_top(|ui| {
+        let room = CLOSE_SIZE + ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - room).max(0.0);
+        let heading = ui
+            .allocate_ui(egui::vec2(width, 0.0), |ui| {
+                ui.add(egui::Label::new(text.into().heading()).wrap())
+            })
+            .inner;
+        ui.allocate_exact_size(egui::vec2(CLOSE_SIZE, 0.0), egui::Sense::hover());
+        heading
+    })
+    .inner
+}
+
 /// An X in the top-right corner of a dialog or window `frame`; true when clicked.
 pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool {
-    const SIZE: f32 = 22.0;
+    const SIZE: f32 = CLOSE_SIZE;
     egui::Area::new(id.with("close-x"))
         .order(egui::Order::Tooltip)
         .fixed_pos(frame.right_top() + egui::vec2(-SIZE - 6.0, 6.0))
@@ -1315,6 +1336,52 @@ mod tests {
             });
         }
         appearance.scale
+    }
+
+    /// The heading's rect and the close X's in a dialog of `width` (or sized by its content)
+    /// whose only line is `heading`, in a window of the standard size.
+    fn heading_and_close_x(heading: &str, width: Option<f32>) -> (egui::Rect, egui::Rect) {
+        let context = egui::Context::default();
+        let id = egui::Id::new("heading-test");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1120.0, 760.0));
+        let mut shown = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                shown = modal(ctx, id, |ui| {
+                    if let Some(width) = width {
+                        ui.set_width(width);
+                    }
+                    dialog_heading(ui, heading).rect
+                })
+                .inner;
+            });
+        }
+        let frame = context
+            .memory(|memory| memory.area_rect(id))
+            .expect("the dialog shows");
+        let x = egui::Rect::from_min_size(
+            frame.right_top() + egui::vec2(-CLOSE_SIZE - 6.0, 6.0),
+            egui::vec2(CLOSE_SIZE, CLOSE_SIZE),
+        );
+        (shown, x)
+    }
+
+    #[test]
+    fn a_dialog_heading_keeps_clear_of_the_close_x() {
+        // Seen live on 0.2.0-rc.9: the game result's heading, its widest line, ran under the X.
+        let (heading, x) = heading_and_close_x("You lost the game on turn 3.", None);
+        assert!(heading.right() < x.left(), "{heading:?} under {x:?}");
+        // In a dialog of a set width a long heading wraps short of the X.
+        let (heading, x) = heading_and_close_x(
+            "Save the changes to this deck before you close the deck editor?",
+            Some(300.0),
+        );
+        assert!(heading.right() < x.left(), "{heading:?} under {x:?}");
+        assert!(heading.height() > 40.0, "wrapped: {heading:?}");
     }
 
     #[test]

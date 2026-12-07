@@ -1960,7 +1960,7 @@ impl Editor {
             let room = ui.ctx().content_rect().width() - 80.0;
             let bar = ui.spacing().scroll.allocated_width();
             ui.set_width(((WIDTH + 8.0) * 7.0 + bar).min(room));
-            ui.heading("Test hand");
+            crate::theme::dialog_heading(ui, "Test hand");
             let status = if hand.to_bottom > 0 {
                 format!(
                     "Mulligan {}: click {} card{} to put on the bottom.",
@@ -2078,7 +2078,7 @@ impl Editor {
         let mut use_popular = false;
         let modal = crate::theme::modal(context, egui::Id::new("deck-generator"), |ui| {
             ui.set_width(if dialog.popular { 760.0 } else { 460.0 });
-            ui.heading("Generate a deck");
+            crate::theme::dialog_heading(ui, "Generate a deck");
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut dialog.popular, true, "Popular decks")
                     .on_hover_text(
@@ -2352,7 +2352,7 @@ impl Editor {
         let mut suggest = false;
         let modal = crate::theme::modal(context, egui::Id::new("deck-lands-dialog"), |ui| {
             ui.set_width(420.0);
-            ui.heading("Add basic lands");
+            crate::theme::dialog_heading(ui, "Add basic lands");
             ui.weak(format!("The main deck has {main} cards."));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -2476,7 +2476,7 @@ impl Editor {
         let opening = context.memory(|memory| memory.data.get_temp::<bool>(id).is_none());
         let modal = crate::theme::modal(context, egui::Id::new("deck-list-dialog"), |ui| {
             ui.set_width(560.0);
-            ui.heading("Import a deck list");
+            crate::theme::dialog_heading(ui, "Import a deck list");
             ui.label(
                 RichText::new(
                     "Paste a list from MTG Arena, MTGO, Moxfield, Archidekt or a deck file. Cards \
@@ -2815,7 +2815,7 @@ impl Editor {
 
     fn confirm_switch(&mut self, context: &egui::Context, store: &Store, action: Switch) {
         let modal = crate::theme::modal(context, egui::Id::new("unsaved-deck-dialog"), |ui| {
-            ui.heading("Save changes to this deck?");
+            crate::theme::dialog_heading(ui, "Save changes to this deck?");
             if let Some((message, true)) = &self.notice {
                 ui.colored_label(ui.visuals().error_fg_color, message);
             }

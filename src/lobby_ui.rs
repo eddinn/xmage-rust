@@ -2766,11 +2766,14 @@ impl Lobby {
         let mut action = None;
         let mut close = false;
         let response = crate::theme::modal(context, egui::Id::new("xmage-account"), |ui| {
-            ui.heading(if dialog.register {
-                "Create XMage account"
-            } else {
-                "Reset XMage password"
-            });
+            crate::theme::dialog_heading(
+                ui,
+                if dialog.register {
+                    "Create XMage account"
+                } else {
+                    "Reset XMage password"
+                },
+            );
             ui.weak(self.server.trim());
             ui.add(egui::Label::new(egui::RichText::new(UNENCRYPTED).small().weak()).wrap())
                 .on_hover_text(UNENCRYPTED_WHY);
@@ -3126,7 +3129,7 @@ impl Lobby {
         if let Some(entry) = &mut self.invite_entry {
             let mut chosen = None;
             let shown = crate::theme::modal(ui.ctx(), egui::Id::new("join-from-invite"), |ui| {
-                ui.heading("Join from invite");
+                crate::theme::dialog_heading(ui, "Join from invite");
                 ui.label("Paste the link a friend sent you:");
                 let field = ui.add(
                     egui::TextEdit::singleline(entry)
@@ -3517,13 +3520,16 @@ impl Lobby {
             };
             let tournament = matches!(intent, LeaveMatch::CloseTournament);
             let dialog = crate::theme::modal(context, egui::Id::new("leave-live-match"), |ui| {
-                ui.heading(if tournament {
-                    "Withdraw and close?"
-                } else if watching {
-                    "Stop watching?"
-                } else {
-                    "Leave this match?"
-                });
+                crate::theme::dialog_heading(
+                    ui,
+                    if tournament {
+                        "Withdraw and close?"
+                    } else if watching {
+                        "Stop watching?"
+                    } else {
+                        "Leave this match?"
+                    },
+                );
                 if tournament {
                     ui.label("XMage will remove you from the tournament and any current pairing.");
                 } else if !watching {

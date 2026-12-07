@@ -286,7 +286,7 @@ fn system_dialogs() -> bool {
 fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathBuf>> {
     let modal = crate::theme::modal(context, egui::Id::new("typed-file-path"), |ui| {
         ui.set_width(495.0);
-        ui.heading(&typed.request.title);
+        crate::theme::dialog_heading(ui, &typed.request.title);
         ui.label(
             egui::RichText::new(
                 "No system file dialog was found. Install xdg-desktop-portal or zenity to \
