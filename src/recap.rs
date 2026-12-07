@@ -37,14 +37,15 @@ pub fn recap(
         let previous = before.players.iter().find(|old| old.id == player.id);
         // Each permanent counts for its controller: an opponent's aura on your creature is
         // listed with your permanents, but it is theirs to have played.
-        let played: Vec<&GameCard> = now
+        // A permanent that changed controller is gone for one and taken by the other.
+        let (taken, played): (Vec<&GameCard>, Vec<&GameCard>) = now
             .controlled_by(&player.name)
-            .filter(|card| !earlier.has(card.id))
-            .collect();
+            .filter(|card| !earlier.controls(&player.name, card.id))
+            .partition(|card| earlier.has(card.id));
         let gone: Vec<&GameCard> = if previous.is_some() {
             earlier
                 .controlled_by(&player.name)
-                .filter(|card| !now.has(card.id))
+                .filter(|card| !now.controls(&player.name, card.id))
                 .collect()
         } else {
             Vec::new()
@@ -52,6 +53,10 @@ pub fn recap(
         let life = previous.map_or(0, |old| player.life - old.life);
         let mut parts = Vec::new();
         if player.id == me {
+            if !taken.is_empty() {
+                parts.push(format!("you took {}", names(&now.labels(&taken))));
+                recap.fresh.extend(taken.iter().map(|card| card.id));
+            }
             if !gone.is_empty() {
                 parts.push(format!("you lost {}", names(&earlier.labels(&gone))));
             }
@@ -66,6 +71,10 @@ pub fn recap(
         if !played.is_empty() {
             parts.push(format!("played {}", names(&now.labels(&played))));
             recap.fresh.extend(played.iter().map(|card| card.id));
+        }
+        if !taken.is_empty() {
+            parts.push(format!("took {}", names(&now.labels(&taken))));
+            recap.fresh.extend(taken.iter().map(|card| card.id));
         }
         // A spell that became one of their new permanents is told once, as played; what is
         // left are spells that went to a graveyard or exile: an instant, a sorcery, a
@@ -157,6 +166,12 @@ impl<'a> Permanents<'a> {
 
     fn has(&self, id: Uuid) -> bool {
         self.cards.iter().any(|(card, _)| card.id == id)
+    }
+
+    fn controls(&self, name: &str, id: Uuid) -> bool {
+        self.cards
+            .iter()
+            .any(|(card, controller)| card.id == id && *controller == name)
     }
 
     fn controlled_by<'b>(&'b self, name: &'b str) -> impl Iterator<Item = &'a GameCard> + 'b {
@@ -409,6 +424,52 @@ mod tests {
         assert_eq!(
             told.lines,
             ["Computer 1 played Bloodbraid Elf, Llanowar Elves and Rancor on Llanowar Elves"]
+        );
+    }
+
+    #[test]
+    fn a_creature_that_changed_controller_is_told_on_both_sides() {
+        // Found in review, 2026-12-07: counting permanents for their controller left a stolen
+        // creature out of the recap: on the battlefield both times, so neither played nor gone.
+        let me = Uuid::from_u128(1);
+        let mut bears = card(10, "Grizzly Bears");
+        bears.controller = "You".into();
+        let before = GameView {
+            players: vec![
+                player(1, "You", 20, vec![bears.clone()]),
+                player(2, "Computer 1", 20, Vec::new()),
+            ],
+            ..GameView::default()
+        };
+        bears.controller = "Computer 1".into();
+        let mut magic = card(20, "Control Magic");
+        magic.controller = "Computer 1".into();
+        magic.attached_to = Some(bears.id);
+        let after = GameView {
+            players: vec![
+                player(1, "You", 20, Vec::new()),
+                player(2, "Computer 1", 20, vec![bears.clone(), magic]),
+            ],
+            ..GameView::default()
+        };
+        let cast = [("Computer 1".to_owned(), "Control Magic".to_owned())];
+        let told = recap(&before, &after, &[], &cast, me).expect("something happened");
+        assert_eq!(
+            told.lines,
+            [
+                "Computer 1 played Control Magic on Grizzly Bears, took Grizzly Bears",
+                "You lost Grizzly Bears"
+            ]
+        );
+        assert!(told.fresh.contains(&bears.id));
+        // Taken back: yours again, theirs lost.
+        let back = recap(&after, &before, &[], &[], me).expect("something happened");
+        assert_eq!(
+            back.lines,
+            [
+                "Computer 1 lost Grizzly Bears and Control Magic on Grizzly Bears",
+                "You took Grizzly Bears"
+            ]
         );
     }
 

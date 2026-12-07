@@ -482,19 +482,8 @@ impl MatchPanel {
                 Some(_) => None,
                 None => pass_destination(&prompt.view, player_id, &stops),
             });
-        // A long question can push its answers below the fold, as trample damage does in the
-        // smallest window: the bar then stays in view, and More below scrolls to the end.
-        prompt_ui.style_mut().spacing.scroll.dormant_handle_opacity = 0.6;
-        let to_end = egui::Id::new("game-choice-to-end");
-        let jump: Option<f32> = ui.data_mut(|data| data.remove_temp(to_end));
-        let mut choice = egui::ScrollArea::vertical()
-            .scroll_source(crate::theme::SCROLL)
-            .id_salt("game-choice")
-            .auto_shrink([false, false]);
-        if let Some(offset) = jump {
-            choice = choice.vertical_scroll_offset(offset);
-        }
-        let scrolled = choice.show(&mut prompt_ui, |ui| {
+        let question = self.prompt.as_ref().map(|prompt| prompt.id);
+        choice_scroll(&mut prompt_ui, question, |ui| {
             if let Some(prompt) = &mut self.prompt {
                 mana::label(ui, &prompt.shown_message(), |text| {
                     RichText::new(text).strong()
@@ -543,26 +532,6 @@ impl MatchPanel {
                 ui.strong("Game ended");
             }
         });
-        let below = hidden_below(
-            scrolled.content_size.y,
-            scrolled.inner_rect.height(),
-            scrolled.state.offset.y,
-        );
-        if below > 0.0 {
-            // In the corner of what shows, clear of the bar, on one line.
-            let more = egui::Button::new(RichText::new("More below").small().color(theme::INFO))
-                .fill(theme::RAISED)
-                .wrap_mode(egui::TextWrapMode::Extend);
-            let mut corner = prompt_ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(scrolled.inner_rect.shrink2(egui::vec2(16.0, 2.0)))
-                    .layout(egui::Layout::bottom_up(egui::Align::Max)),
-            );
-            if corner.add(more).clicked() {
-                ui.data_mut(|data| data.insert_temp(to_end, scrolled.state.offset.y + below));
-                ui.ctx().request_repaint();
-            }
-        }
 
         // Cards to choose from outside the battlefield, such as a library search, open over
         // the table instead of growing the dock.
@@ -2091,6 +2060,55 @@ pub(super) fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
             _ => None,
         })
         .unwrap_or(input.modifiers)
+}
+
+/// The dock's question in a column that scrolls. A long question can push its answers below
+/// the fold, as trample damage does in the smallest window: the bar then stays in view, More
+/// below at the foot scrolls to the end, and each new question (`question`, its message id)
+/// starts from its top. Returns what `add` returned and how far the content still runs below.
+pub(super) fn choice_scroll<R>(
+    ui: &mut egui::Ui,
+    question: Option<i64>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, f32) {
+    ui.style_mut().spacing.scroll.dormant_handle_opacity = 0.6;
+    let to_end = egui::Id::new("game-choice-to-end");
+    let shown_for = egui::Id::new("game-choice-question");
+    let mut jump: Option<f32> = ui.data_mut(|data| data.remove_temp(to_end));
+    let before: Option<Option<i64>> = ui.data(|data| data.get_temp(shown_for));
+    if before.is_some_and(|before| before != question) {
+        jump = Some(0.0);
+    }
+    ui.data_mut(|data| data.insert_temp(shown_for, question));
+    let mut choice = egui::ScrollArea::vertical()
+        .scroll_source(crate::theme::SCROLL)
+        .id_salt("game-choice")
+        .auto_shrink([false, false]);
+    if let Some(offset) = jump {
+        choice = choice.vertical_scroll_offset(offset);
+    }
+    let scrolled = choice.show(ui, add);
+    let below = hidden_below(
+        scrolled.content_size.y,
+        scrolled.inner_rect.height(),
+        scrolled.state.offset.y,
+    );
+    if below > 0.0 {
+        // In the corner of what shows, clear of the bar, on one line.
+        let more = egui::Button::new(RichText::new("More below").small().color(theme::INFO))
+            .fill(theme::RAISED)
+            .wrap_mode(egui::TextWrapMode::Extend);
+        let mut corner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(scrolled.inner_rect.shrink2(egui::vec2(16.0, 2.0)))
+                .layout(egui::Layout::bottom_up(egui::Align::Max)),
+        );
+        if corner.add(more).clicked() {
+            ui.data_mut(|data| data.insert_temp(to_end, scrolled.state.offset.y + below));
+            ui.ctx().request_repaint();
+        }
+    }
+    (scrolled.inner, below)
 }
 
 /// How far a scrolled column's content runs past its foot, in points; 0 when its end shows.

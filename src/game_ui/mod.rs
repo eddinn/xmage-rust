@@ -202,18 +202,25 @@ pub struct MatchPanel {
     replay_file: Option<crate::native_file::Pending>,
     /// What saving the replay did.
     replay_notice: Option<(String, bool)>,
-    /// The last view of your turn that asked you something, and how many steps the recording
-    /// had then, so your next turn can tell what happened since. Views of your turn that ask
-    /// nothing (you auto-passed) don't move it: a spell the computer cast in your main phase
-    /// while you passed on to your next turn went unseen, so the recap tells it.
-    turn_base: Option<(Arc<GameView>, usize)>,
-    /// The spells other players cast, from the log, with how many steps the recording had
-    /// when each was told: the recap's casts since your last turn. XMage often sends no view
-    /// with such a spell on the stack (while you auto-pass, the computer's spells resolve
-    /// unseen), but the log tells each.
-    casts_told: Vec<(usize, String, String)>,
+    /// The last view of your turn that asked you something, so your next turn can tell what
+    /// happened since. Views of your turn that ask nothing (you auto-passed) don't move it: a
+    /// spell the computer cast in your main phase while you passed on to your next turn went
+    /// unseen, so the recap tells it.
+    turn_base: Option<Arc<GameView>>,
+    /// The views with combat since `turn_base`, for what was attacked with (the recap reads
+    /// nothing else from them). Kept apart from the replay's recording, which keeps one view a
+    /// step and drops steps in a long game.
+    since_base: Vec<Arc<GameView>>,
+    /// The spells other players cast since `turn_base`, from the log: caster and spell. XMage
+    /// often sends no view with such a spell on the stack (while you auto-pass, the computer's
+    /// spells resolve unseen), but the log tells each. A spell told before the base moved was
+    /// on the stack while you were asked, so it goes with the move.
+    casts_told: Vec<(String, String)>,
     /// Whether the last view was of your turn.
     my_turn: bool,
+    /// Your turn began and hasn't asked you anything yet: the recap is made at its first
+    /// question, so what happened before it (a spell in your upkeep while you passed) is told.
+    recap_due: bool,
     /// What happened since your last turn, told when your turn starts, and when it was.
     recap: Option<(crate::recap::Recap, std::time::Instant)>,
     /// The permanents on the battlefield in the last view, and the turn each came in, for the
@@ -555,6 +562,8 @@ impl MatchPanel {
             replay_file: None,
             replay_notice: None,
             turn_base: None,
+            since_base: Vec::new(),
+            recap_due: false,
             casts_told: Vec::new(),
             my_turn: false,
             recap: None,
@@ -1145,8 +1154,7 @@ impl MatchPanel {
                     LogPiece::Text(_) => None,
                 });
                 if let Some(spell) = shown {
-                    self.casts_told
-                        .push((self.recording.steps.len(), caster, spell));
+                    self.casts_told.push((caster, spell));
                 }
                 self.reveal = Some(reveal);
             }
@@ -1450,31 +1458,25 @@ impl MatchPanel {
             .players
             .iter()
             .any(|player| player.id == me && player.active);
+        if self.turn_base.is_some() && !view.combat.is_empty() {
+            self.since_base.push(Arc::clone(view));
+        }
+        if mine && !self.my_turn {
+            self.recap_due = true;
+        }
         if mine
-            && !self.my_turn
-            && let Some((base, step)) = &self.turn_base
+            && prompted
+            && std::mem::take(&mut self.recap_due)
+            && let Some(base) = &self.turn_base
         {
-            let between: Vec<Arc<GameView>> = self
-                .recording
-                .steps
-                .iter()
-                .skip(*step)
-                .map(|step| Arc::clone(&step.view))
-                .collect();
-            let casts: Vec<(String, String)> = self
-                .casts_told
-                .iter()
-                .filter(|(at, _, _)| at >= step)
-                .map(|(_, caster, spell)| (caster.clone(), spell.clone()))
-                .collect();
-            self.recap = crate::recap::recap(base, view, &between, &casts, me)
+            self.recap = crate::recap::recap(base, view, &self.since_base, &self.casts_told, me)
                 .filter(|_| self.turn_recap)
                 .map(|recap| (recap, std::time::Instant::now()));
         }
         if mine && prompted {
-            let step = self.recording.steps.len();
-            self.casts_told.retain(|(at, _, _)| *at >= step);
-            self.turn_base = Some((Arc::clone(view), step));
+            self.since_base.clear();
+            self.casts_told.clear();
+            self.turn_base = Some(Arc::clone(view));
         }
         self.my_turn = mine;
     }

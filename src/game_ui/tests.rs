@@ -249,6 +249,132 @@ fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
 }
 
 #[test]
+fn a_spell_seen_while_you_were_asked_is_not_told_again() {
+    // Found in review, 2026-12-07: the computer's Lightning Bolt in your main phase, seen on
+    // the stack while you were asked, came back in the next recap, as the casts were stamped
+    // with the replay's step count, which stays the same within a step.
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    let view = |turn: i64, active: u128, life: i64| {
+        let seat = |id: u128, name: &str, life: i64| GamePlayer {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            life,
+            active: id == active,
+            ..GamePlayer::default()
+        };
+        Arc::new(GameView {
+            turn,
+            step: "POSTCOMBAT_MAIN".into(),
+            players: vec![seat(1, "You", life), seat(2, "Computer 1", 20)],
+            ..GameView::default()
+        })
+    };
+    let asked = view(1, 1, 20);
+    panel.recording.record_view(&asked);
+    panel.follow_turns(&asked, true);
+    panel.view = Some(Arc::clone(&asked));
+    panel.receive_chat(ChatEvent {
+        room: Uuid::nil(),
+        message_id: 1,
+        kind: "GAME".into(),
+        sender: String::new(),
+        message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000030'>Lightning Bolt</font> targeting You".into(),
+        sound: None,
+    });
+    // Asked again in the same step, with the Bolt's damage taken.
+    let again = view(1, 1, 17);
+    panel.recording.record_view(&again);
+    panel.follow_turns(&again, true);
+    let theirs = view(2, 2, 17);
+    panel.recording.record_view(&theirs);
+    panel.follow_turns(&theirs, false);
+    let back = view(3, 1, 17);
+    panel.recording.record_view(&back);
+    panel.follow_turns(&back, true);
+    assert!(
+        panel.recap.is_none(),
+        "a quiet turn: {:?}",
+        panel.shown_recap()
+    );
+}
+
+#[test]
+fn the_recap_waits_for_your_turns_first_question() {
+    // Found in review, 2026-12-07: the recap was made at your turn's first view, often your
+    // upkeep while you passed, so a spell cast in it came too late to be told, and then went
+    // with the base at your first question.
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    let view = |turn: i64, active: u128, step: &str, life: i64| {
+        let seat = |id: u128, name: &str, life: i64| GamePlayer {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            life,
+            active: id == active,
+            ..GamePlayer::default()
+        };
+        Arc::new(GameView {
+            turn,
+            step: step.into(),
+            players: vec![seat(1, "You", life), seat(2, "Computer 1", 20)],
+            ..GameView::default()
+        })
+    };
+    let asked = view(1, 1, "PRECOMBAT_MAIN", 20);
+    panel.follow_turns(&asked, true);
+    let theirs = view(2, 2, "PRECOMBAT_MAIN", 20);
+    panel.follow_turns(&theirs, false);
+    // Your turn begins while you pass; the computer bolts you in your upkeep.
+    let upkeep = view(3, 1, "UPKEEP", 20);
+    panel.follow_turns(&upkeep, false);
+    assert!(panel.recap.is_none(), "nothing has asked you yet");
+    panel.view = Some(Arc::clone(&upkeep));
+    panel.receive_chat(ChatEvent {
+        room: Uuid::nil(),
+        message_id: 1,
+        kind: "GAME".into(),
+        sender: String::new(),
+        message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000030'>Lightning Bolt</font> targeting You".into(),
+        sound: None,
+    });
+    let hit = view(3, 1, "UPKEEP", 17);
+    panel.follow_turns(&hit, false);
+    let main = view(3, 1, "PRECOMBAT_MAIN", 17);
+    panel.follow_turns(&main, true);
+    assert_eq!(
+        panel.shown_recap().map(|recap| recap.lines.clone()),
+        Some(vec![
+            "Computer 1 cast Lightning Bolt".to_owned(),
+            "You lost 3 life (17 now)".to_owned()
+        ])
+    );
+    // Asked again later in the turn: the recap isn't made again.
+    panel.recap = None;
+    let later = view(3, 1, "POSTCOMBAT_MAIN", 17);
+    panel.follow_turns(&later, true);
+    assert!(panel.recap.is_none(), "once a turn");
+}
+
+#[test]
 fn a_creature_killed_in_the_main_phase_it_was_cast_in_counts_as_died() {
     // Seen on macOS, 2026-12-07: Shivan Dragon resolved in main 1 and a Doom Blade killed it
     // in the same main phase; the step's last view showed neither, and the result said no
@@ -856,48 +982,70 @@ fn a_card_named_out_of_view_shows_in_the_printing_this_game_plays() {
 fn more_below_scrolls_a_long_question_to_its_answers() {
     // Seen on macOS, 2026-12-07: in the smallest window, trample damage to assign pushed its
     // Confirm below the dock's fold, and nothing showed there was more.
-    let frame = |jump: Option<f32>| {
-        let mut shown = (0.0, 0.0);
+    let context = egui::Context::default();
+    // One frame of the dock's column, a question of 12 lines in 120 points, with the pointer
+    // events given: how far it runs below, and where More below shows.
+    let frame = |question: i64, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(400.0, 120.0),
             )),
+            events,
             ..Default::default()
         };
-        let context = egui::Context::default();
-        for _ in 0..2 {
-            let _ = context.run(input.clone(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let mut area = egui::ScrollArea::vertical()
-                        .id_salt("game-choice")
-                        .auto_shrink([false, false]);
-                    if let Some(offset) = jump {
-                        area = area.vertical_scroll_offset(offset);
+        let mut below = 0.0;
+        let output = context.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                below = table::choice_scroll(ui, Some(question), |ui| {
+                    for line in 0..12 {
+                        ui.label(format!("Line {line}"));
                     }
-                    let scrolled = area.show(ui, |ui| {
-                        for line in 0..12 {
-                            ui.label(format!("Line {line}"));
-                        }
-                    });
-                    shown = (
-                        table::hidden_below(
-                            scrolled.content_size.y,
-                            scrolled.inner_rect.height(),
-                            scrolled.state.offset.y,
-                        ),
-                        scrolled.state.offset.y,
-                    );
-                });
+                })
+                .1;
             });
-        }
-        shown
+        });
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "More below" => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()).center())
+                }
+                _ => None,
+            });
+        (below, button)
     };
-    let (below, offset) = frame(None);
+    let click = |at: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    frame(1, Vec::new());
+    let (below, button) = frame(1, Vec::new());
     assert!(below > 100.0, "the end is hidden: {below}");
-    assert_eq!(offset, 0.0);
-    let (after, _) = frame(Some(offset + below));
-    assert_eq!(after, 0.0, "the end shows");
+    let button = button.expect("More below shows");
+    frame(1, click(button));
+    frame(1, Vec::new());
+    let (below, button) = frame(1, Vec::new());
+    assert_eq!(below, 0.0, "the end shows");
+    assert!(button.is_none(), "with nothing more below");
+    // The next question starts from its top.
+    frame(2, Vec::new());
+    let (below, button) = frame(2, Vec::new());
+    assert!(below > 100.0 && button.is_some(), "from the top: {below}");
     assert_eq!(
         table::hidden_below(100.0, 100.0, 0.0),
         0.0,
