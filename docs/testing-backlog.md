@@ -175,6 +175,14 @@ Found after 0.2.0-rc.5 (2026-12-07) and fixed:
       2026-12-07: with 0.2.0-rc.5 the same steps left the pictures in their old folder; with the fix both
       moved, the old copies were removed at the restart and the catalogue showed its pictures.
 
+- [x] Found while running the tests on wintest and mactest, 2026-12-07: two tests wrote a pointer into the
+      player's own folder (`%LOCALAPPDATA%\xmage-rust`, `~/Library/Application Support/xmage-rust`,
+      `~/.local/share/xmage-rust`) leading to a temporary folder, so a client started there afterwards found
+      its catalogue missing. The tests now keep a user folder of their own; a test checks the player's
+      pointer stays as it was. Repaired on mactest (the pointer from Codex's snapshot of the morning), wintest
+      and Fury's WSL (pointers only the tests had made, removed). The installed clients were not affected
+      while running, and no catalogue, picture or deck was touched.
+
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
 

@@ -237,6 +237,11 @@ pub fn program_folder() -> Option<PathBuf> {
 /// The user's own data folder for the client: `%LOCALAPPDATA%\xmage-rust`, `~/Library/Application
 /// Support/xmage-rust` or `~/.local/share/xmage-rust`.
 pub fn user_folder() -> Result<PathBuf> {
+    // The tests never write the player's own folder: a pointer they leave there would lead the
+    // client to a temporary folder at its next start.
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join(format!("xmage-rust-tests-{}", std::process::id())));
+    }
     crate::catalogue::default_directory()
 }
 
@@ -735,6 +740,19 @@ mod tests {
             PathBuf::from(r"\\?\UNC\server\share"),
             "a share's verbatim form stays"
         );
+    }
+
+    #[test]
+    fn the_tests_leave_the_players_own_pointer_alone() -> Result<()> {
+        let own = crate::catalogue::default_directory()?.join(POINTER);
+        let before = std::fs::read(&own).ok();
+        // Files kept elsewhere: the lead to them goes to the tests' own user folder.
+        let home = tempfile::tempdir()?;
+        write_pointer(&Layout::under(home.path()))?;
+        let led = read_pointer(&user_folder()?).and_then(|pointer| pointer.home);
+        assert_eq!(led.map(PathBuf::from), Some(home.path().to_owned()));
+        assert_eq!(std::fs::read(&own).ok(), before);
+        Ok(())
     }
 
     #[test]
