@@ -286,13 +286,17 @@ pub fn list_item(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Respons
 
 /// One line of text and symbols in a button's style.
 fn symbol_row(ui: &mut egui::Ui, text: &str, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
+    // Wrapped word by word, as `label` does: a long ability (Terramorphic Expanse's) widened
+    // its menu past the table's edge, which cut the words off.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
         let size = ui.text_style_height(&egui::TextStyle::Button) * 0.95;
         for piece in pieces(text) {
             match piece {
                 Piece::Text(text) => {
-                    ui.label(RichText::new(text).color(color));
+                    for word in text.split_inclusive(' ') {
+                        ui.label(RichText::new(word).color(color));
+                    }
                 }
                 Piece::Symbol(content) => symbol(ui, content, size),
             }
@@ -303,6 +307,26 @@ fn symbol_row(ui: &mut egui::Ui, text: &str, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_menu_entry_wraps_within_its_menu() {
+        let context = egui::Context::default();
+        let mut row = egui::Rect::NOTHING;
+        let _ = context.run(egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                ui.allocate_ui(vec2(340.0, 400.0), |ui| {
+                    row = menu_item(
+                        ui,
+                        "1. {T}, Sacrifice Terramorphic Expanse: Search your library for a basic \
+                         land card, put it onto the battlefield tapped, then shuffle.",
+                    )
+                    .rect;
+                });
+            });
+        });
+        assert!(row.width() <= 341.0, "{row:?}");
+        assert!(row.height() > 40.0, "on several lines: {row:?}");
+    }
 
     #[test]
     fn costs_and_rules_split_into_text_and_symbols() {
@@ -385,7 +409,9 @@ mod click_tests {
                 let body =
                     |ui: &mut egui::Ui, rects: &mut Vec<egui::Rect>, hit: &mut Option<usize>| {
                         if in_scroll {
-                            egui::ScrollArea::vertical().show(ui, |ui| rows(ui, rects, hit));
+                            egui::ScrollArea::vertical()
+                                .scroll_source(crate::theme::SCROLL)
+                                .show(ui, |ui| rows(ui, rects, hit));
                         } else {
                             rows(ui, rects, hit);
                         }
@@ -412,6 +438,7 @@ mod click_tests {
                                 );
                                 if in_scroll {
                                     egui::ScrollArea::vertical()
+                                        .scroll_source(crate::theme::SCROLL)
                                         .max_height(300.0)
                                         .auto_shrink([false, true])
                                         .show(ui, |ui| rows(ui, rects, hit));
@@ -482,16 +509,18 @@ mod hover_tests {
             };
             let _ = context.run(input, |ctx| {
                 egui::Window::new("Choose").show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        let row = list_item(ui, "Blastfire Bolt", false);
-                        rect = row.rect;
-                        if row.hovered() {
-                            row.on_hover_ui(|ui| {
-                                shown = true;
-                                ui.label("preview");
-                            });
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
+                        .show(ui, |ui| {
+                            let row = list_item(ui, "Blastfire Bolt", false);
+                            rect = row.rect;
+                            if row.hovered() {
+                                row.on_hover_ui(|ui| {
+                                    shown = true;
+                                    ui.label("preview");
+                                });
+                            }
+                        });
                 });
             });
         }

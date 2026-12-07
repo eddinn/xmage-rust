@@ -482,60 +482,87 @@ impl MatchPanel {
                 Some(_) => None,
                 None => pass_destination(&prompt.view, player_id, &stops),
             });
-        egui::ScrollArea::vertical()
+        // A long question can push its answers below the fold, as trample damage does in the
+        // smallest window: the bar then stays in view, and More below scrolls to the end.
+        prompt_ui.style_mut().spacing.scroll.dormant_handle_opacity = 0.6;
+        let to_end = egui::Id::new("game-choice-to-end");
+        let jump: Option<f32> = ui.data_mut(|data| data.remove_temp(to_end));
+        let mut choice = egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt("game-choice")
-            .auto_shrink([false, false])
-            .show(&mut prompt_ui, |ui| {
-                if let Some(prompt) = &mut self.prompt {
-                    mana::label(ui, &prompt.shown_message(), |text| {
-                        RichText::new(text).strong()
-                    });
-                    prompt.controls(
-                        ui,
-                        player_id,
-                        enabled,
-                        &hint,
-                        pass_detail.as_deref(),
-                        answer,
-                        action,
-                    );
-                    if std::mem::take(&mut prompt.auto_pay_clicked) {
-                        self.auto_paying = true;
-                        self.auto_paid = Some(prompt.id);
-                        self.auto_paid_message = Some(prompt.message().to_owned());
-                    }
-                    if prompt.has_card_choices() {
-                        ui.weak("Choose from the cards shown over the table.");
-                    }
-                } else if self.replay {
-                    ui.weak("A replay: the game as it was saved.");
-                } else if self.rewind.is_some() {
-                    ui.weak("Looking back. The game goes on meanwhile.");
-                } else if let Some(status) = &self.status {
-                    ui.label(status);
-                } else if clock.is_none() {
-                    ui.weak("Waiting for the game…");
+            .auto_shrink([false, false]);
+        if let Some(offset) = jump {
+            choice = choice.vertical_scroll_offset(offset);
+        }
+        let scrolled = choice.show(&mut prompt_ui, |ui| {
+            if let Some(prompt) = &mut self.prompt {
+                mana::label(ui, &prompt.shown_message(), |text| {
+                    RichText::new(text).strong()
+                });
+                prompt.controls(
+                    ui,
+                    player_id,
+                    enabled,
+                    &hint,
+                    pass_detail.as_deref(),
+                    answer,
+                    action,
+                );
+                if std::mem::take(&mut prompt.auto_pay_clicked) {
+                    self.auto_paying = true;
+                    self.auto_paid = Some(prompt.id);
+                    self.auto_paid_message = Some(prompt.message().to_owned());
                 }
-                // Who you wait for, and for how long, as XMage Nexus shows it.
-                if let Some((text, late)) = &clock {
-                    ui.label(RichText::new(text).color(if *late {
-                        theme::WARNING
-                    } else {
-                        theme::MUTED
-                    }));
+                if prompt.has_card_choices() {
+                    ui.weak("Choose from the cards shown over the table.");
                 }
-                // An auto-pass under way, which Cancel auto-pass (or its key) stops.
-                if !self.ended
-                    && let Some(skip) = local.and_then(|entry| entry.skip)
-                {
-                    ui.label(
-                        RichText::new(format!("Auto-pass: {}", skip.label())).color(theme::INFO),
-                    );
-                }
-                if self.ended && !self.replay {
-                    ui.strong("Game ended");
-                }
-            });
+            } else if self.replay {
+                ui.weak("A replay: the game as it was saved.");
+            } else if self.rewind.is_some() {
+                ui.weak("Looking back. The game goes on meanwhile.");
+            } else if let Some(status) = &self.status {
+                ui.label(status);
+            } else if clock.is_none() {
+                ui.weak("Waiting for the game…");
+            }
+            // Who you wait for, and for how long, as XMage Nexus shows it.
+            if let Some((text, late)) = &clock {
+                ui.label(RichText::new(text).color(if *late {
+                    theme::WARNING
+                } else {
+                    theme::MUTED
+                }));
+            }
+            // An auto-pass under way, which Cancel auto-pass (or its key) stops.
+            if !self.ended
+                && let Some(skip) = local.and_then(|entry| entry.skip)
+            {
+                ui.label(RichText::new(format!("Auto-pass: {}", skip.label())).color(theme::INFO));
+            }
+            if self.ended && !self.replay {
+                ui.strong("Game ended");
+            }
+        });
+        let below = hidden_below(
+            scrolled.content_size.y,
+            scrolled.inner_rect.height(),
+            scrolled.state.offset.y,
+        );
+        if below > 0.0 {
+            // In the corner of what shows, clear of the bar, on one line.
+            let more = egui::Button::new(RichText::new("More below").small().color(theme::INFO))
+                .fill(theme::RAISED)
+                .wrap_mode(egui::TextWrapMode::Extend);
+            let mut corner = prompt_ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(scrolled.inner_rect.shrink2(egui::vec2(16.0, 2.0)))
+                    .layout(egui::Layout::bottom_up(egui::Align::Max)),
+            );
+            if corner.add(more).clicked() {
+                ui.data_mut(|data| data.insert_temp(to_end, scrolled.state.offset.y + below));
+                ui.ctx().request_repaint();
+            }
+        }
 
         // Cards to choose from outside the battlefield, such as a library search, open over
         // the table instead of growing the dock.
@@ -568,6 +595,7 @@ impl MatchPanel {
                     ui.label(RichText::new(message).strong());
                     ui.add_space(4.0);
                     egui::ScrollArea::both()
+                        .scroll_source(crate::theme::SCROLL)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             // Room for the rings of the outer cards, which the scrolling
@@ -1487,6 +1515,7 @@ impl MatchPanel {
             return;
         }
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt("mechanics")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1561,6 +1590,7 @@ impl MatchPanel {
             }
         };
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt(("library", self.start.game))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -2061,4 +2091,11 @@ pub(super) fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
             _ => None,
         })
         .unwrap_or(input.modifiers)
+}
+
+/// How far a scrolled column's content runs past its foot, in points; 0 when its end shows.
+pub(super) fn hidden_below(content: f32, shown: f32, offset: f32) -> f32 {
+    // Less than a few points is the spacing after the last line, not more to read.
+    let below = content - shown - offset;
+    if below > 4.0 { below } else { 0.0 }
 }

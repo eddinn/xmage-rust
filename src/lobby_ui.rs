@@ -325,6 +325,7 @@ impl RoomChat {
             (ui.available_height() - 70.0).clamp(160.0, 470.0)
         };
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt(id)
             .max_height(height)
             .min_scrolled_height(height)
@@ -475,6 +476,7 @@ impl Sideboard {
             ] {
                 ui.strong(format!("{title} · {}", self.deck.section(zone).total()));
                 egui::ScrollArea::both()
+                    .scroll_source(crate::theme::SCROLL)
                     .id_salt(("match-sideboard-pictures", zone))
                     .auto_shrink([false, false])
                     .max_height(room * share - 24.0)
@@ -509,6 +511,7 @@ impl Sideboard {
                 let section = self.deck.section(zone);
                 column.strong(format!("{name} · {}", section.total()));
                 egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
                     .id_salt(("match-sideboard", zone))
                     .show(column, |ui| {
                         for (index, entry) in section.entries.iter().enumerate() {
@@ -2370,6 +2373,7 @@ impl Lobby {
         let mut whisper = None;
         let mut toggle_ignore = None;
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt("room-players-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -3628,6 +3632,7 @@ impl Lobby {
                         ui.weak(notice);
                     }
                     egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
                             create_fields(ui, snapshot, options, &decks.decks);
@@ -3700,6 +3705,7 @@ impl Lobby {
                         ui.weak(notice);
                     }
                     egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
                             tournament_fields(
@@ -3761,6 +3767,7 @@ impl Lobby {
             };
             if let Some((error, true)) = &self.notice {
                 egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
                     .id_salt("match-rejection")
                     .max_height(140.0)
                     .show(ui, |ui| {
@@ -4248,6 +4255,7 @@ fn tournament_fields(
                 let query = set_search.trim().to_lowercase();
                 if !query.is_empty() {
                     egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
                         .max_height(120.0)
                         .id_salt("booster-set-results")
                         .show(ui, |ui| {
@@ -4708,6 +4716,7 @@ fn pool_fields(
     });
     let query = search.trim().to_lowercase();
     egui::ScrollArea::vertical()
+        .scroll_source(crate::theme::SCROLL)
         .max_height(180.0)
         .id_salt("pool-sets")
         .show(ui, |ui| {

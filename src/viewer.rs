@@ -1363,6 +1363,7 @@ impl Viewer {
                 let mut quick_add = None;
                 let decks = self.screen == Screen::Decks;
                 egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
                     .id_salt(("printings", &self.query, self.page, &self.filter))
                     .show(ui, |ui| {
                         for result in &self.results {
@@ -1576,6 +1577,7 @@ impl Viewer {
         let shown = theme::modal(context, egui::Id::new("card-details"), |ui| {
             ui.set_width(width);
             egui::ScrollArea::vertical()
+                .scroll_source(crate::theme::SCROLL)
                 .id_salt("card-details")
                 .max_height(height)
                 // A long card fills the height before it scrolls.
@@ -2159,6 +2161,7 @@ impl eframe::App for Viewer {
                 }
                 if self.screen == Screen::Preferences {
                     let change = egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
                         .id_salt("preferences")
                         .show(ui, |ui| {
                             self.preferences.show(
@@ -2205,6 +2208,7 @@ impl eframe::App for Viewer {
                     return;
                 }
                 egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
                     .id_salt(match self.screen {
                         Screen::Lobby if self.lobby.waiting() => "waiting-room",
                         Screen::Lobby if self.lobby.in_tournament() => "tournament-screen",

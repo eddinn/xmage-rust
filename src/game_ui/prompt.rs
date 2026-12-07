@@ -627,8 +627,10 @@ impl Prompt {
                 if amount_field(ui, &shown, &mut self.amounts[0]) {
                     *answer = Some(Answer::Integer(self.amounts[0]));
                 }
+                // No Cancel: XMage 1.4.63 asks a number again until it gets one
+                // (`HumanPlayer.getAmount`, `announceX`), and the stock dialog hides its button.
+                // A spell with X is taken back at its targets or its payment.
                 main(ui, "Confirm", Answer::Integer(self.amounts[0]), answer);
-                respond(ui, "Cancel", Answer::Boolean(false), answer);
             }
             GamePrompt::MultiAmount {
                 range,

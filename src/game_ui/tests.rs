@@ -188,21 +188,53 @@ fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
         })
     };
     let mine = view(1, 1, "You", 20);
-    panel.follow_turns(&mine);
+    panel.follow_turns(&mine, true);
     assert_eq!(panel.waiting_clock(&mine), None, "your own priority");
-    let theirs = view(2, 2, "Computer 1", 20);
+    // You pass on to your next turn; later in your own turn, a view that asks you nothing
+    // shows a burn spell's damage. You never saw it, so it belongs in the recap.
+    let passed = view(1, 1, "Computer 1", 18);
+    panel.recording.record_view(&passed);
+    panel.follow_turns(&passed, false);
+    let theirs = view(2, 2, "Computer 1", 18);
     panel.recording.record_view(&theirs);
-    panel.follow_turns(&theirs);
+    panel.follow_turns(&theirs, false);
     assert_eq!(
         panel.waiting_clock(&theirs),
         Some(("Waiting for Computer 1 · 0:00".to_owned(), false))
     );
     assert!(panel.recap.is_none());
+    // The computer's spell resolves with no view showing it on the stack; the log tells it.
+    panel.view = Some(Arc::clone(&theirs));
+    panel.receive_chat(ChatEvent {
+        room: Uuid::nil(),
+        message_id: 1,
+        kind: "GAME".into(),
+        sender: String::new(),
+        message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000030'>Sign in Blood</font> targeting You".into(),
+        sound: None,
+    });
+    assert_eq!(panel.spells_cast, 0, "the computer's spell isn't yours");
+    // Your spells count from the log too, one cast from exile by cascade among them, which
+    // left no card in your hand to count by.
+    for (id, spell) in [(2, "Bloodbraid Elf"), (3, "Fireball")] {
+        panel.receive_chat(ChatEvent {
+            room: Uuid::nil(),
+            message_id: id,
+            kind: "GAME".into(),
+            sender: String::new(),
+            message: format!("You casts <font color='#FF9933' object_id='00000000-0000-0000-0000-00000000004{id}'>{spell}</font>"),
+            sound: None,
+        });
+    }
+    assert_eq!(panel.spells_cast, 2);
     let back = view(3, 1, "You", 17);
-    panel.follow_turns(&back);
+    panel.follow_turns(&back, true);
     assert_eq!(
         panel.shown_recap().map(|recap| recap.lines.clone()),
-        Some(vec!["You lost 3 life (17 now)".to_owned()]),
+        Some(vec![
+            "Computer 1 cast Sign in Blood".to_owned(),
+            "You lost 3 life (17 now)".to_owned()
+        ]),
         "your turn starts with what happened"
     );
     // With the recap turned off, the next turn starts without one.
@@ -210,10 +242,126 @@ fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
     panel.turn_recap = false;
     let theirs = view(4, 2, "Computer 1", 17);
     panel.recording.record_view(&theirs);
-    panel.follow_turns(&theirs);
+    panel.follow_turns(&theirs, false);
     let back = view(5, 1, "You", 14);
-    panel.follow_turns(&back);
+    panel.follow_turns(&back, true);
     assert!(panel.recap.is_none(), "the recap is a setting");
+}
+
+#[test]
+fn a_creature_killed_in_the_main_phase_it_was_cast_in_counts_as_died() {
+    // Seen on macOS, 2026-12-07: Shivan Dragon resolved in main 1 and a Doom Blade killed it
+    // in the same main phase; the step's last view showed neither, and the result said no
+    // creature of yours died.
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    let dragon = GameCard {
+        id: Uuid::from_u128(40),
+        name: "Shivan Dragon".into(),
+        types: "CREATURE".into(),
+        ..GameCard::default()
+    };
+    let view = |battlefield: Vec<GameCard>, graveyard: Vec<GameCard>| {
+        Arc::new(GameView {
+            turn: 12,
+            step: "PRECOMBAT_MAIN".into(),
+            players: vec![
+                GamePlayer {
+                    id: me,
+                    name: "You".into(),
+                    active: true,
+                    battlefield,
+                    graveyard,
+                    ..GamePlayer::default()
+                },
+                GamePlayer {
+                    id: Uuid::from_u128(2),
+                    name: "Computer 1".into(),
+                    ..GamePlayer::default()
+                },
+            ],
+            ..GameView::default()
+        })
+    };
+    for (message_id, view) in [
+        (1, view(Vec::new(), Vec::new())),
+        (2, view(vec![dragon.clone()], Vec::new())),
+        (3, view(Vec::new(), vec![dragon])),
+    ] {
+        panel.update(GameEvent {
+            game: Uuid::from_u128(9),
+            message_id,
+            view,
+            kind: GameUpdate::View,
+        });
+    }
+    assert_eq!(panel.creatures_died, (1, 0));
+}
+
+#[test]
+fn done_on_a_choice_of_targets_asked_again_is_answered_again() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let computer = Uuid::from_u128(2);
+    let fireball = |chosen: Vec<Uuid>| GamePrompt::Target {
+        message: "Select any target".into(),
+        targets: vec![Uuid::from_u128(1), computer],
+        chosen,
+        cards: Vec::new(),
+        required: false,
+    };
+    let ask = |panel: &mut MatchPanel, message_id: i64, kind: GamePrompt| {
+        panel.update(GameEvent {
+            game: Uuid::from_u128(9),
+            message_id,
+            view: Arc::new(GameView::default()),
+            kind: GameUpdate::Prompt(kind),
+        });
+    };
+    let done = |message_id| MatchAction::Answer {
+        message_id,
+        answer: Answer::Boolean(false),
+    };
+    // Fireball: the computer chosen, you press Done; XMage asks the same again (as 1.4.63
+    // does after a round that added a target), and the client answers Done for you.
+    ask(&mut panel, 7, fireball(vec![computer]));
+    panel.note_done(Some(&done(7)));
+    ask(&mut panel, 8, fireball(vec![computer]));
+    assert_eq!(panel.done_again, Some(8));
+    // Once: Done answered for you sets up no other.
+    panel.done_again = None;
+    ask(&mut panel, 9, fireball(vec![computer]));
+    assert_eq!(panel.done_again, None, "each Done once");
+    // Another question after Done is yours to answer, and an identical one later is a new
+    // choice (the next Fireball), not the same asked again.
+    ask(&mut panel, 10, fireball(vec![computer]));
+    panel.note_done(Some(&done(10)));
+    ask(&mut panel, 11, fireball(vec![Uuid::from_u128(1), computer]));
+    assert_eq!(panel.done_again, None, "a different choice");
+    ask(&mut panel, 12, fireball(vec![computer]));
+    assert_eq!(panel.done_again, None, "not right after Done");
+    // Cancel with nothing chosen isn't a Done.
+    ask(&mut panel, 13, fireball(Vec::new()));
+    panel.note_done(Some(&done(13)));
+    ask(&mut panel, 14, fireball(Vec::new()));
+    assert_eq!(panel.done_again, None, "Cancel");
 }
 
 #[test]
@@ -702,4 +850,57 @@ fn a_card_named_out_of_view_shows_in_the_printing_this_game_plays() {
     hidden.face_down = true;
     seen.record([&hidden]);
     assert!(seen.named("Morph").is_none());
+}
+
+#[test]
+fn more_below_scrolls_a_long_question_to_its_answers() {
+    // Seen on macOS, 2026-12-07: in the smallest window, trample damage to assign pushed its
+    // Confirm below the dock's fold, and nothing showed there was more.
+    let frame = |jump: Option<f32>| {
+        let mut shown = (0.0, 0.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            ..Default::default()
+        };
+        let context = egui::Context::default();
+        for _ in 0..2 {
+            let _ = context.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut area = egui::ScrollArea::vertical()
+                        .id_salt("game-choice")
+                        .auto_shrink([false, false]);
+                    if let Some(offset) = jump {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    let scrolled = area.show(ui, |ui| {
+                        for line in 0..12 {
+                            ui.label(format!("Line {line}"));
+                        }
+                    });
+                    shown = (
+                        table::hidden_below(
+                            scrolled.content_size.y,
+                            scrolled.inner_rect.height(),
+                            scrolled.state.offset.y,
+                        ),
+                        scrolled.state.offset.y,
+                    );
+                });
+            });
+        }
+        shown
+    };
+    let (below, offset) = frame(None);
+    assert!(below > 100.0, "the end is hidden: {below}");
+    assert_eq!(offset, 0.0);
+    let (after, _) = frame(Some(offset + below));
+    assert_eq!(after, 0.0, "the end shows");
+    assert_eq!(
+        table::hidden_below(100.0, 100.0, 0.0),
+        0.0,
+        "all of it shows"
+    );
 }

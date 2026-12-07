@@ -708,6 +708,7 @@ impl Editor {
         let mut action = None;
         let tiles = self.wall_tiles.as_deref().unwrap_or_default();
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt("deck-wall")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -2362,6 +2363,7 @@ impl Editor {
                         field.request_focus();
                         let query = lands.search.to_lowercase();
                         egui::ScrollArea::vertical()
+                            .scroll_source(crate::theme::SCROLL)
                             .max_height(260.0)
                             .show(ui, |ui| {
                                 for (code, name) in &lands.sets {
@@ -2448,7 +2450,7 @@ impl Editor {
                 .color(ui.visuals().weak_text_color()),
             );
             ui.add_space(4.0);
-            let field = egui::ScrollArea::vertical()
+            let field = egui::ScrollArea::vertical().scroll_source(crate::theme::SCROLL)
                 .max_height(320.0)
                 .show(ui, |ui| {
                     ui.add(
@@ -2955,6 +2957,7 @@ fn popular_picker(
         ui.vertical(|ui| {
             ui.set_width(300.0);
             egui::ScrollArea::vertical()
+                .scroll_source(crate::theme::SCROLL)
                 .id_salt("popular-decks")
                 .max_height((room - 370.0).clamp(140.0, 400.0))
                 .show(ui, |ui| {
@@ -3019,6 +3022,7 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
     ui.add_space(4.0);
     let commander = deck.style == "Commander" || deck.kind == popular_decks::Kind::Precon;
     egui::ScrollArea::vertical()
+        .scroll_source(crate::theme::SCROLL)
         .id_salt(("popular-list", &deck.name))
         .max_height((room - 600.0).clamp(80.0, 240.0))
         .show(ui, |ui| {

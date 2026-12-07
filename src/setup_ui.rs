@@ -112,7 +112,7 @@ impl SetupScreen {
                     .inner_margin(egui::Margin::same(32)),
             )
             .show(context, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().scroll_source(crate::theme::SCROLL).show(ui, |ui| {
                     ui.set_max_width(760.0);
                     ui.heading("Welcome to XMage Rust");
                     ui.add_space(6.0);

@@ -137,6 +137,7 @@ impl MatchPanel {
                     }
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
                         .max_height(table.height() * 0.55)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
@@ -540,6 +541,7 @@ impl MatchPanel {
             ui.weak(format!("Muted: {}", names.join(", ")));
         }
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt(("match-activity-scroll", self.log_selected))
             .auto_shrink([false, false])
             .stick_to_bottom(true)
@@ -632,6 +634,7 @@ impl MatchPanel {
             let response = crate::theme::modal(context, egui::Id::new("phase-stops"), |ui| {
                 ui.heading("Phase stops and priority");
                 egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
                     .max_height(520.0)
                     .show(ui, |ui| {
                         game_preferences_form(ui, settings);
@@ -682,6 +685,7 @@ impl MatchPanel {
                      Copy the report to send it to the server's operators.",
                 );
                 egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
                     .max_height(320.0)
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(error).monospace()).selectable(true));
@@ -824,7 +828,7 @@ impl MatchPanel {
                                 player.name.clone()
                             };
                             if player.left {
-                                name.push_str(" · left");
+                                name.push_str(" · out");
                             }
                             ui.label(name);
                             ui.label(player.life.to_string());
@@ -848,6 +852,7 @@ impl MatchPanel {
             ui.set_width(320.0);
             ui.heading(&list.title);
             egui::ScrollArea::vertical()
+                .scroll_source(crate::theme::SCROLL)
                 .max_height(440.0)
                 .show(ui, |ui| {
                     for section in &list.sections {

@@ -184,6 +184,16 @@ impl ThemeChoice {
 pub const SMOOTH: egui::TextureOptions =
     egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
 
+/// How lists and forms scroll: with the wheel or trackpad and the scroll bar, not by dragging
+/// their contents. egui's drag to scroll is meant for touch screens; with a mouse it takes the
+/// press on a button or menu inside the list (they sense clicks only) and applies any pointer
+/// move that arrived in the same frame, so a quick move and click jumped the list away from
+/// what was clicked (a menu at the foot of Create match opened over the top of the form).
+pub const SCROLL: egui::scroll_area::ScrollSource = egui::scroll_area::ScrollSource {
+    drag: false,
+    ..egui::scroll_area::ScrollSource::ALL
+};
+
 /// The setting key of [`Appearance`].
 pub const APPEARANCE_SETTING: &str = "appearance";
 
@@ -864,6 +874,66 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scrolls a long list of buttons part way down, then clicks a button lower in it with the
+    /// move and the press in the same frame, as a quick mouse or a remote screen sends them;
+    /// returns how far the list moved.
+    fn list_shift_on_a_quick_click(source: egui::scroll_area::ScrollSource) -> f32 {
+        let context = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let frame = |events: Vec<egui::Event>, start: Option<f32>| {
+            let mut offset = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = context.run(input, |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    let mut area = egui::ScrollArea::vertical().scroll_source(source);
+                    if let Some(start) = start {
+                        area = area.vertical_scroll_offset(start);
+                    }
+                    offset = area
+                        .show(ui, |ui| {
+                            for row in 0..100 {
+                                let _ = ui.button(format!("Row {row}"));
+                            }
+                        })
+                        .state
+                        .offset
+                        .y;
+                });
+            });
+            offset
+        };
+        frame(
+            vec![egui::Event::PointerMoved(egui::pos2(60.0, 20.0))],
+            Some(500.0),
+        );
+        let before = frame(Vec::new(), None);
+        let at = egui::pos2(30.0, 250.0);
+        let after = frame(
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            None,
+        );
+        after - before
+    }
+
+    #[test]
+    fn a_quick_click_in_a_list_leaves_it_where_it_is() {
+        // egui's own default moves the list by the pointer's jump: the bug this guards.
+        assert!(list_shift_on_a_quick_click(egui::scroll_area::ScrollSource::ALL).abs() > 100.0);
+        assert_eq!(list_shift_on_a_quick_click(SCROLL), 0.0);
+    }
 
     #[test]
     fn a_game_keeps_its_room_and_other_screens_their_size() {

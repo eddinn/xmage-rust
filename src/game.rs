@@ -583,6 +583,8 @@ pub struct GamePlayer {
     pub initiative: bool,
     /// Other designations XMage names, such as "City's Blessing".
     pub designations: Vec<String>,
+    /// XMage's `hasLeft`: the player is out of the game. XMage sets it for a player who lost as
+    /// well as one who conceded or left (rule 800.4a), so it is shown as "out", not "left".
     pub left: bool,
     /// The player's flag code from their user data, as the stock seat shows it.
     pub flag: String,
@@ -622,6 +624,10 @@ pub struct GameCard {
     /// in their command zone earlier in the game; set by the match view, not decoded.
     pub commander: bool,
     pub stats: String,
+    /// A permanent's controller by name (XMage's `nameController`); empty for a card elsewhere.
+    /// XMage lists an aura or equipment with the permanent it is attached to, under that
+    /// permanent's controller, so this tells whose it is.
+    pub controller: String,
     pub attached_to: Option<Uuid>,
     pub damage: i64,
     pub counters: Vec<(String, i64)>,
@@ -881,6 +887,7 @@ pub struct ResultPlayer {
     pub name: String,
     pub life: i64,
     pub wins: i64,
+    /// Out of the game (XMage's `hasLeft`; see `GamePlayer::left`).
     pub left: bool,
     pub local: bool,
 }
@@ -1174,6 +1181,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         entered: false,
         commander: false,
         stats,
+        controller: field_text(card, "nameController").to_owned(),
         attached_to: field_uuid(card, "attachedTo"),
         damage: field_number(card, "damage"),
         counters,

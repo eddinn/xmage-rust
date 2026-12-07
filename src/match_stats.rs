@@ -2,8 +2,9 @@
 //! turns, damage dealt and life lost, spells cast, creatures that died on each side, and your
 //! star, the creature of yours that attacked most. Counted from the views the client recorded
 //! (the last view of each step), so it reads what the views show: damage is life lost by the
-//! opponents, whatever its cause. Spells are counted by the game panel as each view arrives,
-//! since most are cast and resolved within one step.
+//! opponents, whatever its cause. Spells and deaths are counted by the game panel as each view
+//! and log line arrives, since most spells are cast and resolved within one step, and a
+//! creature cast and killed in the same main phase shows in no step's last view.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -26,15 +27,21 @@ pub struct MatchStats {
     pub star: Option<(String, usize)>,
 }
 
-/// The game in numbers, from its recorded steps in order and the spells you cast; none for a
-/// game with fewer than two steps.
-pub fn stats(steps: &[Arc<GameView>], me: Uuid, spells_cast: usize) -> Option<MatchStats> {
+/// The game in numbers, from its recorded steps in order, the spells you cast and the
+/// creatures that died (see `deaths`); none for a game with fewer than two steps.
+pub fn stats(
+    steps: &[Arc<GameView>],
+    me: Uuid,
+    spells_cast: usize,
+    creatures_died: (usize, usize),
+) -> Option<MatchStats> {
     if steps.len() < 2 {
         return None;
     }
     let mut stats = MatchStats {
         turns: steps.last().map_or(0, |view| view.turn),
         spells_cast,
+        creatures_died,
         ..MatchStats::default()
     };
     let mut attacks: HashMap<Uuid, (String, HashSet<(i64, Uuid)>)> = HashMap::new();
@@ -53,24 +60,6 @@ pub fn stats(steps: &[Arc<GameView>], me: Uuid, spells_cast: usize) -> Option<Ma
                 }
             } else if change < 0 {
                 stats.damage_dealt -= change;
-            }
-            // Creatures that left the battlefield for a graveyard died.
-            for card in old.battlefield.iter().filter(|card| card.is_creature()) {
-                let gone = !after
-                    .players
-                    .iter()
-                    .any(|seat| seat.battlefield.iter().any(|now| now.id == card.id));
-                let buried = after
-                    .players
-                    .iter()
-                    .any(|seat| seat.graveyard.iter().any(|dead| dead.id == card.id));
-                if gone && buried {
-                    if player.id == me {
-                        stats.creatures_died.0 += 1;
-                    } else {
-                        stats.creatures_died.1 += 1;
-                    }
-                }
             }
         }
         let mine: HashSet<Uuid> = after
@@ -98,6 +87,35 @@ pub fn stats(steps: &[Arc<GameView>], me: Uuid, spells_cast: usize) -> Option<Ma
         .map(|(name, times)| (name, times.len()))
         .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)));
     Some(stats)
+}
+
+/// The creatures that died between two views, yours and the opponents': those that left the
+/// battlefield for a graveyard. A token is never seen in a graveyard (it ceases to exist
+/// there), so a creature token that left counts as died; one exiled or returned to hand
+/// instead can't be told apart in the views.
+pub fn deaths(before: &GameView, after: &GameView, me: Uuid) -> (usize, usize) {
+    let mut died = (0, 0);
+    for player in &before.players {
+        for card in player.battlefield.iter().filter(|card| card.is_creature()) {
+            let gone = !after
+                .players
+                .iter()
+                .any(|seat| seat.battlefield.iter().any(|now| now.id == card.id));
+            let buried = card.token
+                || after
+                    .players
+                    .iter()
+                    .any(|seat| seat.graveyard.iter().any(|dead| dead.id == card.id));
+            if gone && buried {
+                if player.id == me {
+                    died.0 += 1;
+                } else {
+                    died.1 += 1;
+                }
+            }
+        }
+    }
+    died
 }
 
 #[cfg(test)]
@@ -185,7 +203,11 @@ mod tests {
             step(3, 18, 18, vec![], vec![], vec![], vec![], true),
             step(5, 19, 16, vec![], vec![], vec![], vec![], true),
         ];
-        let stats = stats(&steps, me, 1).expect("a game");
+        let died = steps.windows(2).fold((0, 0), |sum, pair| {
+            let died = deaths(&pair[0], &pair[1], me);
+            (sum.0 + died.0, sum.1 + died.1)
+        });
+        let stats = stats(&steps, me, 1, died).expect("a game");
         assert_eq!(
             stats,
             MatchStats {
@@ -198,6 +220,33 @@ mod tests {
                 star: Some(("Grizzly Bears".into(), 2)),
             }
         );
-        assert_eq!(super::stats(&steps[..1], me, 0), None);
+        assert_eq!(super::stats(&steps[..1], me, 0, (0, 0)), None);
+    }
+
+    #[test]
+    fn a_creature_token_that_left_the_battlefield_died() {
+        // Seen on macOS, 2026-12-07: two Soldier tokens died blocking and the result said one
+        // creature of theirs died, the Savannah Lions that reached the graveyard.
+        let me = Uuid::from_u128(1);
+        let mut soldier = card(20, "Soldier Token", "CREATURE");
+        soldier.token = true;
+        let view = |theirs: Vec<GameCard>| {
+            Arc::new(GameView {
+                turn: 3,
+                players: vec![
+                    GamePlayer {
+                        id: me,
+                        ..GamePlayer::default()
+                    },
+                    GamePlayer {
+                        id: Uuid::from_u128(2),
+                        battlefield: theirs,
+                        ..GamePlayer::default()
+                    },
+                ],
+                ..GameView::default()
+            })
+        };
+        assert_eq!(deaths(&view(vec![soldier]), &view(Vec::new()), me), (0, 1));
     }
 }

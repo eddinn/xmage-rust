@@ -1027,7 +1027,7 @@ pub(super) fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, e
             crate::flags::show(ui, &seat.flag);
         });
         let (state, tone) = if seat.left {
-            ("Left the game", theme::DANGER)
+            ("Out of the game", theme::DANGER)
         } else if seat.priority {
             ("Priority", theme::WARNING)
         } else if seat.active {

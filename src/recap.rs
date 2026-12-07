@@ -1,7 +1,8 @@
 //! What happened since your turn ended, told when your next turn starts, as XMage Nexus sums up
-//! the opponents' turns and MTG Arena marks what is new: who played what, who attacked with
-//! what, what left the battlefield, and how life totals moved. Built from the game views
-//! before and after, so it needs nothing from the server beyond them.
+//! the opponents' turns and MTG Arena marks what is new: who played what, who cast what, who
+//! attacked with what, what left the battlefield, and how life totals moved. Built from the
+//! game views before, between and after and the game log's casts, so it needs nothing from
+//! the server beyond them.
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -17,62 +18,82 @@ pub struct Recap {
 }
 
 /// The recap of the turns between `before` (the last view of your turn) and `after` (the
-/// first of your next one), with the views between them for the attacks; none when nothing
-/// worth telling happened.
+/// first of your next one), with the views between them for the attacks and the spells other
+/// players cast meanwhile (caster and spell, in order, as the game log told them); none when
+/// nothing worth telling happened.
 pub fn recap(
     before: &GameView,
     after: &GameView,
     between: &[Arc<GameView>],
+    cast: &[(String, String)],
     me: Uuid,
 ) -> Option<Recap> {
-    let on_battlefield = |view: &GameView| -> HashSet<Uuid> {
-        view.players
-            .iter()
-            .flat_map(|player| player.battlefield.iter().map(|card| card.id))
-            .collect()
-    };
-    let earlier = on_battlefield(before);
+    let earlier = Permanents::of(before, me);
+    let now = Permanents::of(after, me);
     let mut recap = Recap::default();
+    // Your own line comes last, after what the others did to you, whoever went first.
+    let mut yours = None;
     for player in &after.players {
         let previous = before.players.iter().find(|old| old.id == player.id);
-        let played: Vec<&GameCard> = player
-            .battlefield
-            .iter()
-            .filter(|card| !earlier.contains(&card.id))
+        // Each permanent counts for its controller: an opponent's aura on your creature is
+        // listed with your permanents, but it is theirs to have played.
+        let played: Vec<&GameCard> = now
+            .controlled_by(&player.name)
+            .filter(|card| !earlier.has(card.id))
             .collect();
-        let gone: Vec<&GameCard> = previous
-            .map(|old| {
-                old.battlefield
-                    .iter()
-                    .filter(|card| !player.battlefield.iter().any(|now| now.id == card.id))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let gone: Vec<&GameCard> = if previous.is_some() {
+            earlier
+                .controlled_by(&player.name)
+                .filter(|card| !now.has(card.id))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let life = previous.map_or(0, |old| player.life - old.life);
         let mut parts = Vec::new();
         if player.id == me {
             if !gone.is_empty() {
-                parts.push(format!("you lost {}", names(&gone)));
+                parts.push(format!("you lost {}", names(&earlier.labels(&gone))));
             }
             if life != 0 {
                 parts.push(life_change("you", life, player.life));
             }
             if !parts.is_empty() {
-                recap.lines.push(capitalise(&parts.join("; ")));
+                yours = Some(capitalise(&parts.join("; ")));
             }
             continue;
         }
         if !played.is_empty() {
-            parts.push(format!("played {}", names(&played)));
+            parts.push(format!("played {}", names(&now.labels(&played))));
             recap.fresh.extend(played.iter().map(|card| card.id));
+        }
+        // A spell that became one of their new permanents is told once, as played; what is
+        // left are spells that went to a graveyard or exile: an instant, a sorcery, a
+        // countered creature.
+        let mut permanents: Vec<&str> = played.iter().map(|card| card.name.as_str()).collect();
+        let spells: Vec<String> = cast
+            .iter()
+            .filter(|(caster, _)| *caster == player.name)
+            .filter_map(
+                |(_, name)| match permanents.iter().position(|played| played == name) {
+                    Some(index) => {
+                        permanents.remove(index);
+                        None
+                    }
+                    None => Some(name.clone()),
+                },
+            )
+            .collect();
+        if !spells.is_empty() {
+            parts.push(format!("cast {}", names(&spells)));
         }
         let attackers: Vec<GameCard> = attacks(between, &player.name);
         if !attackers.is_empty() {
             let attackers: Vec<&GameCard> = attackers.iter().collect();
-            parts.push(format!("attacked with {}", names(&attackers)));
+            parts.push(format!("attacked with {}", names(&now.labels(&attackers))));
         }
         if !gone.is_empty() {
-            parts.push(format!("lost {}", names(&gone)));
+            parts.push(format!("lost {}", names(&earlier.labels(&gone))));
         }
         if life != 0 {
             parts.push(life_change("", life, player.life));
@@ -83,6 +104,7 @@ pub fn recap(
                 .push(format!("{} {}", player.name, parts.join(", ")));
         }
     }
+    recap.lines.extend(yours);
     (!recap.lines.is_empty()).then_some(recap)
 }
 
@@ -102,16 +124,95 @@ fn attacks(between: &[Arc<GameView>], player: &str) -> Vec<GameCard> {
     attackers
 }
 
+/// The permanents in one view, each with its controller's name, and whether it is yours.
+struct Permanents<'a> {
+    cards: Vec<(&'a GameCard, &'a str)>,
+    mine: Option<&'a str>,
+}
+
+impl<'a> Permanents<'a> {
+    fn of(view: &'a GameView, me: Uuid) -> Self {
+        let cards = view
+            .players
+            .iter()
+            .flat_map(|player| {
+                player.battlefield.iter().map(|card| {
+                    // A view without controllers (an old save) keeps the list's owner.
+                    let controller = if card.controller.is_empty() {
+                        player.name.as_str()
+                    } else {
+                        card.controller.as_str()
+                    };
+                    (card, controller)
+                })
+            })
+            .collect();
+        let mine = view
+            .players
+            .iter()
+            .find(|player| player.id == me)
+            .map(|player| player.name.as_str());
+        Self { cards, mine }
+    }
+
+    fn has(&self, id: Uuid) -> bool {
+        self.cards.iter().any(|(card, _)| card.id == id)
+    }
+
+    fn controlled_by<'b>(&'b self, name: &'b str) -> impl Iterator<Item = &'a GameCard> + 'b {
+        self.cards
+            .iter()
+            .filter(move |(_, controller)| *controller == name)
+            .map(|(card, _)| *card)
+    }
+
+    /// Each card's name, and for an aura or equipment what it is on: "Pacifism on your
+    /// Soldier Token". Those come last, so "Rancor on Llanowar Elves" never reads as if it
+    /// were on the cards after it as well.
+    fn labels(&self, cards: &[&GameCard]) -> Vec<String> {
+        let mut cards = cards.to_vec();
+        cards.sort_by_key(|card| card.attached_to.is_some());
+        cards
+            .iter()
+            .map(|card| {
+                let name = if card.name.is_empty() {
+                    "a face-down card".to_owned()
+                } else {
+                    card.name.clone()
+                };
+                let host = card
+                    .attached_to
+                    .and_then(|id| self.cards.iter().find(|(host, _)| host.id == id));
+                match host {
+                    Some((host, controller)) if Some(*controller) == self.mine => {
+                        let host = if host.name.is_empty() {
+                            "face-down card"
+                        } else {
+                            &host.name
+                        };
+                        format!("{name} on your {host}")
+                    }
+                    Some((host, _)) => {
+                        let host = if host.name.is_empty() {
+                            "a face-down card"
+                        } else {
+                            &host.name
+                        };
+                        format!("{name} on {host}")
+                    }
+                    None => name,
+                }
+            })
+            .collect()
+    }
+}
+
 /// Names in order of first appearance, with a count for repeats: "Mountain, 2 × Goblin".
-fn names(cards: &[&GameCard]) -> String {
+fn names(labels: &[String]) -> String {
     let mut counts: BTreeMap<usize, (String, usize)> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
-    for card in cards {
-        let name = if card.name.is_empty() {
-            "a face-down card".to_owned()
-        } else {
-            card.name.clone()
-        };
+    for name in labels {
+        let name = name.clone();
         match order.iter().position(|known| *known == name) {
             Some(index) => counts.entry(index).or_default().1 += 1,
             None => {
@@ -216,16 +317,154 @@ mod tests {
             }],
             ..GameView::default()
         });
-        let told = recap(&before, &after, &[combat], me).expect("something happened");
+        let told = recap(&before, &after, &[combat], &[], me).expect("something happened");
         assert_eq!(
             told.lines,
             [
-                "You lost Grizzly Bears; you lost 3 life (17 now)",
                 "Computer 1 played Mountain, Goblin Guide and 2 × Goblin, attacked with Goblin Guide",
+                "You lost Grizzly Bears; you lost 3 life (17 now)",
             ]
         );
         assert_eq!(told.fresh.len(), 4);
         assert!(!told.fresh.contains(&Uuid::from_u128(20)));
-        assert_eq!(recap(&before, &before, &[], me), None, "a quiet turn");
+        assert_eq!(recap(&before, &before, &[], &[], me), None, "a quiet turn");
+    }
+
+    #[test]
+    fn an_opponents_spells_are_told_as_cast() {
+        // Seen on macOS, 2026-12-07: Computer 1 cast Sign in Blood on you while you auto-passed,
+        // and the recap said only that you lost 2 life; no view showed the spell on the stack.
+        // A creature spell that resolved is told once, as played; a countered one as cast.
+        let me = Uuid::from_u128(1);
+        let before = GameView {
+            players: vec![
+                player(1, "You", 20, vec![]),
+                player(2, "Computer 1", 20, vec![card(20, "Swamp")]),
+            ],
+            ..GameView::default()
+        };
+        let after = GameView {
+            players: vec![
+                player(1, "You", 18, vec![]),
+                player(
+                    2,
+                    "Computer 1",
+                    20,
+                    vec![card(20, "Swamp"), card(21, "Gravedigger")],
+                ),
+            ],
+            ..GameView::default()
+        };
+        let cast = |spell: &str| ("Computer 1".to_owned(), spell.to_owned());
+        let casts = [
+            cast("Sign in Blood"),
+            cast("Gravedigger"),
+            cast("Gravedigger"),
+        ];
+        let told = recap(&before, &after, &[], &casts, me).expect("something happened");
+        assert_eq!(
+            told.lines,
+            [
+                "Computer 1 played Gravedigger, cast Sign in Blood and Gravedigger",
+                "You lost 2 life (18 now)",
+            ]
+        );
+        // Only spells: a turn of nothing but a cast is still told.
+        let quiet = recap(&before, &before, &[], &[cast("Opt")], me);
+        assert_eq!(
+            quiet.map(|told| told.lines),
+            Some(vec!["Computer 1 cast Opt".to_owned()])
+        );
+    }
+
+    #[test]
+    fn an_aura_is_told_after_the_other_permanents() {
+        // Seen on macOS, 2026-12-07: "Computer 1 played Rancor on Llanowar Elves, Bloodbraid
+        // Elf and Llanowar Elves" read as if Rancor were on all three.
+        let me = Uuid::from_u128(1);
+        let mut elves = card(20, "Llanowar Elves");
+        elves.controller = "Computer 1".into();
+        let before = GameView {
+            players: vec![
+                player(1, "You", 20, Vec::new()),
+                player(2, "Computer 1", 20, vec![elves.clone()]),
+            ],
+            ..GameView::default()
+        };
+        let mut rancor = card(21, "Rancor");
+        rancor.controller = "Computer 1".into();
+        rancor.attached_to = Some(elves.id);
+        let mut elf = card(22, "Bloodbraid Elf");
+        elf.controller = "Computer 1".into();
+        let mut cascaded = card(23, "Llanowar Elves");
+        cascaded.controller = "Computer 1".into();
+        let after = GameView {
+            players: vec![
+                player(1, "You", 20, Vec::new()),
+                player(2, "Computer 1", 20, vec![elves, rancor, elf, cascaded]),
+            ],
+            ..GameView::default()
+        };
+        let told = recap(&before, &after, &[], &[], me).expect("something happened");
+        assert_eq!(
+            told.lines,
+            ["Computer 1 played Bloodbraid Elf, Llanowar Elves and Rancor on Llanowar Elves"]
+        );
+    }
+
+    #[test]
+    fn an_opponents_aura_on_your_creature_is_theirs_to_have_played() {
+        // Seen on macOS, 2026-12-07: Computer 1 put Pacifism on a Soldier token, and the recap
+        // said only that it played a Plains. XMage lists the aura with the token, under you.
+        let me = Uuid::from_u128(1);
+        let mut soldier = card(10, "Soldier Token");
+        soldier.controller = "You".into();
+        let mut finks = card(20, "Kitchen Finks");
+        finks.controller = "Computer 1".into();
+        let mut ours = card(11, "Pacifism");
+        ours.controller = "You".into();
+        ours.attached_to = Some(finks.id);
+        let before = GameView {
+            players: vec![
+                player(1, "You", 18, vec![soldier.clone()]),
+                player(2, "Computer 1", 15, vec![finks.clone(), ours.clone()]),
+            ],
+            ..GameView::default()
+        };
+        let mut theirs = card(21, "Pacifism");
+        theirs.controller = "Computer 1".into();
+        theirs.attached_to = Some(soldier.id);
+        let mut plains = card(22, "Plains");
+        plains.controller = "Computer 1".into();
+        let after = GameView {
+            players: vec![
+                player(1, "You", 18, vec![soldier.clone(), theirs.clone()]),
+                player(2, "Computer 1", 15, vec![finks.clone(), ours, plains]),
+            ],
+            ..GameView::default()
+        };
+        let told = recap(&before, &after, &[], &[], me).expect("something happened");
+        assert_eq!(
+            told.lines,
+            ["Computer 1 played Plains and Pacifism on your Soldier Token"]
+        );
+        assert!(told.fresh.contains(&theirs.id));
+
+        // The token dies and the aura with it: you lost the token, they lost their aura.
+        let later = GameView {
+            players: vec![
+                player(1, "You", 18, Vec::new()),
+                player(2, "Computer 1", 15, after.players[1].battlefield.clone()),
+            ],
+            ..GameView::default()
+        };
+        let told = recap(&after, &later, &[], &[], me).expect("something happened");
+        assert_eq!(
+            told.lines,
+            [
+                "Computer 1 lost Pacifism on your Soldier Token",
+                "You lost Soldier Token",
+            ]
+        );
     }
 }

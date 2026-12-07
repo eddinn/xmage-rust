@@ -322,6 +322,7 @@ impl BoardInteraction<'_> {
         )
         .max(STACK_MIN_WIDTH);
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt("stack-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1039,7 +1040,7 @@ impl BoardInteraction<'_> {
                 let ask = if self.menus.shown.contains(&seat.name) {
                     Some("You see this hand already.")
                 } else if seat.left {
-                    Some("This player has left the game.")
+                    Some("This player is out of the game.")
                 } else if !self.menus.hand_requests {
                     Some("Not once the game is over.")
                 } else {

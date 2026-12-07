@@ -202,9 +202,16 @@ pub struct MatchPanel {
     replay_file: Option<crate::native_file::Pending>,
     /// What saving the replay did.
     replay_notice: Option<(String, bool)>,
-    /// The last view of your turn and how many steps the recording had then, so your next turn
-    /// can tell what happened in between.
+    /// The last view of your turn that asked you something, and how many steps the recording
+    /// had then, so your next turn can tell what happened since. Views of your turn that ask
+    /// nothing (you auto-passed) don't move it: a spell the computer cast in your main phase
+    /// while you passed on to your next turn went unseen, so the recap tells it.
     turn_base: Option<(Arc<GameView>, usize)>,
+    /// The spells other players cast, from the log, with how many steps the recording had
+    /// when each was told: the recap's casts since your last turn. XMage often sends no view
+    /// with such a spell on the stack (while you auto-pass, the computer's spells resolve
+    /// unseen), but the log tells each.
+    casts_told: Vec<(usize, String, String)>,
     /// Whether the last view was of your turn.
     my_turn: bool,
     /// What happened since your last turn, told when your turn starts, and when it was.
@@ -254,6 +261,13 @@ pub struct MatchPanel {
     /// answered, so each is answered once.
     smart_stops: bool,
     smart_passed: Option<i64>,
+    /// The choice of targets you just finished with Done (its prompt, message, targets and
+    /// those chosen), and the prompt that asked the same again, to answer Done for you.
+    /// XMage 1.4.63 asks a choice of several targets once more after Done whenever the round
+    /// before added one (`TargetImpl.chooseTarget` stops only on a round that adds none, a
+    /// workaround its code marks), so Fireball's Done took two clicks, in the stock client too.
+    done_sent: Option<(i64, DoneTargets)>,
+    done_again: Option<i64>,
     /// Whether your turn starts with a recap of the others' turns (a setting).
     turn_recap: bool,
     /// Whether the auto-passes show as buttons over the game's buttons (a setting).
@@ -266,9 +280,15 @@ pub struct MatchPanel {
     format: String,
     /// The game in numbers, counted when the result arrives.
     stats: Option<crate::match_stats::MatchStats>,
-    /// Spells you cast, counted as each view arrives: most are cast and resolved within one
-    /// step, so the recorded steps rarely show them on the stack.
+    /// Spells you cast, counted from the log's "Name casts ..." lines: most are cast and
+    /// resolved within one step, so the recorded steps rarely show them on the stack, and a
+    /// spell cast from elsewhere than your hand (a cascade's, a flashback) left no hand card to
+    /// count by.
     spells_cast: usize,
+    /// Creatures that died, yours and the opponents', counted between each view and the next:
+    /// one cast and killed in the same main phase shows in no step's last view, which is all
+    /// the recording keeps.
+    creatures_died: (usize, usize),
 }
 
 /// How long the recap shows and new permanents glow.
@@ -535,6 +555,7 @@ impl MatchPanel {
             replay_file: None,
             replay_notice: None,
             turn_base: None,
+            casts_told: Vec::new(),
             my_turn: false,
             recap: None,
             on_battlefield: None,
@@ -559,6 +580,8 @@ impl MatchPanel {
             library_types: None,
             smart_stops: false,
             smart_passed: None,
+            done_sent: None,
+            done_again: None,
             turn_recap: true,
             auto_pass_buttons: false,
             printed_stats: HashMap::new(),
@@ -566,6 +589,7 @@ impl MatchPanel {
             format: String::new(),
             stats: None,
             spells_cast: 0,
+            creatures_died: (0, 0),
         }
     }
 
@@ -731,22 +755,32 @@ impl MatchPanel {
                 for sound in view_sounds(previous, &event.view) {
                     sounds::play(sound);
                 }
-                self.spells_cast += own_casts(previous, &event.view).len();
             }
             for (target, commander, name, amount) in commander_damage(&event.view) {
                 self.commander_damage
                     .insert((target, commander), (target, name, amount));
             }
+            if let (Some(previous), Some(me)) = (&self.view, self.start.player) {
+                let (mine, theirs) = crate::match_stats::deaths(previous, &event.view, me);
+                self.creatures_died.0 += mine;
+                self.creatures_died.1 += theirs;
+            }
             self.seen.record_view(&event.view);
             self.view = Some(Arc::clone(&event.view));
             self.view_id = Some(event.message_id);
             self.recording.record_view(&event.view);
-            self.follow_turns(&event.view);
+            self.follow_turns(&event.view, matches!(event.kind, GameUpdate::Prompt(_)));
         }
         match event.kind {
             GameUpdate::Init => sounds::play(Sound::GameStarted),
             GameUpdate::Prompt(kind) => {
                 self.attention = true;
+                // The same choice of targets again, right after Done: answered Done again.
+                self.done_again = self
+                    .done_sent
+                    .take()
+                    .filter(|(id, done)| *id != event.message_id && done.asks_again(&kind))
+                    .map(|_| event.message_id);
                 if matches!(kind, GamePrompt::Select { combat: None, .. }) {
                     self.holding = false;
                 }
@@ -902,7 +936,8 @@ impl MatchPanel {
                     .iter()
                     .map(|step| Arc::clone(&step.view))
                     .collect();
-                self.stats = crate::match_stats::stats(&steps, me, self.spells_cast);
+                self.stats =
+                    crate::match_stats::stats(&steps, me, self.spells_cast, self.creatures_died);
             }
         }
     }
@@ -947,22 +982,35 @@ impl MatchPanel {
         });
     }
 
-    /// The spell a log line says another player cast ("Name casts Card ..."): its object, name
-    /// and alternative name, as XMage's `GameLog` names it.
-    fn cast_by_another(&self, pieces: &[LogPiece]) -> Option<Reveal> {
+    /// Whether a log line says you cast a spell ("Name casts Card ...").
+    fn cast_by_you(&self, pieces: &[LogPiece]) -> bool {
+        let (Some(view), Some(me)) = (self.view.as_ref(), self.start.player) else {
+            return false;
+        };
+        let Some(LogPiece::Text(lead)) = pieces.first() else {
+            return false;
+        };
+        view.players
+            .iter()
+            .find(|player| player.id == me)
+            .is_some_and(|player| lead.starts_with(&format!("{} casts ", player.name)))
+    }
+
+    /// The spell a log line says another player cast ("Name casts Card ..."): who cast it, and
+    /// its object, name and alternative name, as XMage's `GameLog` names it.
+    fn cast_by_another(&self, pieces: &[LogPiece]) -> Option<(String, Reveal)> {
         let view = self.view.as_ref()?;
         let LogPiece::Text(lead) = pieces.first()? else {
             return None;
         };
-        let by_another = view
+        let caster = view
             .players
             .iter()
             .filter(|player| Some(player.id) != self.start.player)
-            .any(|player| lead.starts_with(&format!("{} casts ", player.name)));
-        if !by_another {
-            return None;
-        }
-        pieces.iter().find_map(|piece| match piece {
+            .find(|player| lead.starts_with(&format!("{} casts ", player.name)))?
+            .name
+            .clone();
+        let reveal = pieces.iter().find_map(|piece| match piece {
             LogPiece::Object {
                 name,
                 id,
@@ -974,7 +1022,8 @@ impl MatchPanel {
                 shown: false,
             }),
             LogPiece::Text(_) => None,
-        })
+        })?;
+        Some((caster, reveal))
     }
 
     /// XMage sends a permanent's printed card only to its controller (and for tokens), so other
@@ -1087,7 +1136,18 @@ impl MatchPanel {
         }
         if game {
             let pieces = log_pieces(&event.message);
-            if let Some(reveal) = self.cast_by_another(&pieces) {
+            if self.cast_by_you(&pieces) {
+                self.spells_cast += 1;
+            }
+            if let Some((caster, reveal)) = self.cast_by_another(&pieces) {
+                let shown = pieces.iter().find_map(|piece| match piece {
+                    LogPiece::Object { name, .. } => Some(name.clone()),
+                    LogPiece::Text(_) => None,
+                });
+                if let Some(spell) = shown {
+                    self.casts_told
+                        .push((self.recording.steps.len(), caster, spell));
+                }
                 self.reveal = Some(reveal);
             }
             self.announce(&pieces);
@@ -1243,7 +1303,20 @@ impl MatchPanel {
             self.show_rewind(ui, index, store, images);
         } else if let Some(view) = self.view.clone() {
             self.show_game(ui, &view, busy, &mut action, store, images);
+            self.note_done(action.as_ref());
             if action.is_none()
+                && !busy
+                && let Some(again) = self.done_again.take()
+                && self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|prompt| prompt.id == again)
+            {
+                action = Some(MatchAction::Answer {
+                    message_id: again,
+                    answer: Answer::Boolean(false),
+                });
+            } else if action.is_none()
                 && !busy
                 && let Some(prompt) = self.smart_pass()
             {
@@ -1306,9 +1379,35 @@ impl MatchPanel {
         action
     }
 
-    /// Keeps the last view of your turn, and when your next turn starts, tells what happened in
-    /// between; keeps who holds priority for the waiting clock.
-    fn follow_turns(&mut self, view: &Arc<GameView>) {
+    /// Keeps the choice of targets this frame's answer finishes with Done, for the same
+    /// question asked again (see `done_sent`).
+    fn note_done(&mut self, action: Option<&MatchAction>) {
+        let message_id = match action {
+            Some(
+                MatchAction::Answer {
+                    message_id,
+                    answer: Answer::Boolean(false),
+                }
+                | MatchAction::ActionThenAnswer {
+                    message_id,
+                    answer: Answer::Boolean(false),
+                    ..
+                },
+            ) => *message_id,
+            _ => return,
+        };
+        if let Some(prompt) = &self.prompt
+            && prompt.id == message_id
+            && let Some(done) = DoneTargets::of(&prompt.kind)
+        {
+            self.done_sent = Some((message_id, done));
+        }
+    }
+
+    /// Keeps the last view of your turn that asked you something (`prompted`), and when your
+    /// next turn starts, tells what happened since; keeps who holds priority for the waiting
+    /// clock.
+    fn follow_turns(&mut self, view: &Arc<GameView>, prompted: bool) {
         let holder = &view.priority_player;
         if self
             .waiting_for
@@ -1362,12 +1461,20 @@ impl MatchPanel {
                 .skip(*step)
                 .map(|step| Arc::clone(&step.view))
                 .collect();
-            self.recap = crate::recap::recap(base, view, &between, me)
+            let casts: Vec<(String, String)> = self
+                .casts_told
+                .iter()
+                .filter(|(at, _, _)| at >= step)
+                .map(|(_, caster, spell)| (caster.clone(), spell.clone()))
+                .collect();
+            self.recap = crate::recap::recap(base, view, &between, &casts, me)
                 .filter(|_| self.turn_recap)
                 .map(|recap| (recap, std::time::Instant::now()));
         }
-        if mine {
-            self.turn_base = Some((Arc::clone(view), self.recording.steps.len()));
+        if mine && prompted {
+            let step = self.recording.steps.len();
+            self.casts_told.retain(|(at, _, _)| *at >= step);
+            self.turn_base = Some((Arc::clone(view), step));
         }
         self.my_turn = mine;
     }
@@ -1621,5 +1728,37 @@ impl MatchPanel {
             }
         });
         self.rewind = if back { None } else { Some(chosen) };
+    }
+}
+
+/// A choice of targets finished with Done: what it asked, among which, and what was chosen.
+#[derive(Debug, Clone, PartialEq)]
+struct DoneTargets {
+    message: String,
+    targets: Vec<Uuid>,
+    chosen: Vec<Uuid>,
+}
+
+impl DoneTargets {
+    /// The choice a Done finishes: one of several targets with some already chosen.
+    fn of(kind: &GamePrompt) -> Option<Self> {
+        match kind {
+            GamePrompt::Target {
+                message,
+                targets,
+                chosen,
+                ..
+            } if !chosen.is_empty() => Some(Self {
+                message: message.clone(),
+                targets: targets.clone(),
+                chosen: chosen.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether `kind` asks the very same again.
+    fn asks_again(&self, kind: &GamePrompt) -> bool {
+        Self::of(kind).as_ref() == Some(self)
     }
 }

@@ -666,6 +666,7 @@ impl DraftScreen {
         }
         let mut toggle = None;
         egui::ScrollArea::vertical()
+            .scroll_source(crate::theme::SCROLL)
             .id_salt("draft-picks-limited")
             .max_height(520.0)
             .show(ui, |ui| {
@@ -994,6 +995,7 @@ impl LimitedEditor {
             ] {
                 ui.strong(format!("{title} · {}", self.deck.section(zone).total()));
                 egui::ScrollArea::both()
+                    .scroll_source(crate::theme::SCROLL)
                     .id_salt(("limited-pictures", zone))
                     .auto_shrink([false, false])
                     .max_height(room * share - 24.0)
@@ -1145,6 +1147,7 @@ impl LimitedEditor {
                 let section = self.deck.section(zone);
                 column.strong(format!("{title} · {}", section.total()));
                 egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
                     .id_salt(("limited-editor", zone))
                     .auto_shrink([false, false])
                     .max_height(height)
