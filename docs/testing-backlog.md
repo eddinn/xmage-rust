@@ -385,6 +385,13 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       (fails with one dialog for both). Seen on archvillain at 70 % with Fit to window: Add basic lands with
       its X, which closes it. Not seen live: two dialogs at once (no way to have the server send a message
       while Phase stops is open on demand), resting on the test.
+- [ ] Review round 4: Fable APPROVE with three notes. Fixed: two game messages of the same words in a row
+      shared one dialog, so OK on the first seemed to do nothing and the second could open scrolled down
+      (each message's dialog is now counted, so the next one is new even with the same words). Not changed:
+      the X of a dialog that becomes the upper one shows a pass later (egui tells which modal is on top from
+      the last pass), and a dialog's scroll area is chosen a pass after its height changes (both one frame).
+      Test: two tall game messages of the same words, the second at its top after the first was scrolled
+      down (fails with one dialog for every message).
 
 ## Files and folders
 

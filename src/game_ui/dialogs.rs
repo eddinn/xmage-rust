@@ -576,6 +576,12 @@ impl MatchPanel {
             });
     }
 
+    /// The dialog of the message shown now: each message is its own, which opens at its top, even
+    /// with the same words as the last.
+    pub(super) fn message_dialog(&self) -> egui::Id {
+        egui::Id::new(("game-message", self.messages_dismissed))
+    }
+
     pub(super) fn show_dialogs(
         &mut self,
         context: &egui::Context,
@@ -705,15 +711,14 @@ impl MatchPanel {
                 self.error = None;
             }
         } else if let Some(message) = self.messages.front() {
-            // Each message is its own dialog, which opens at its top.
-            let id = egui::Id::new(("game-message", message));
-            let response = crate::theme::modal(context, id, |ui| {
+            let response = crate::theme::modal(context, self.message_dialog(), |ui| {
                 crate::theme::dialog_heading(ui, "Game message");
                 ui.label(message);
                 ui.button("OK").clicked()
             });
             if response.inner || response.should_close() {
                 self.messages.pop_front();
+                self.messages_dismissed += 1;
             }
         } else {
             self.show_result(context, true);

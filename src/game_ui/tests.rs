@@ -614,8 +614,9 @@ fn a_game_message_after_a_scrolled_one_opens_at_its_top() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    panel.messages.push_back(tall("First"));
-    panel.messages.push_back(tall("Second"));
+    // The same words twice: OK on the first must still show a new dialog.
+    panel.messages.push_back(tall("Same"));
+    panel.messages.push_back(tall("Same"));
     let context = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::theme::SCREEN_ROOM);
     let pass = |panel: &mut MatchPanel, events: Vec<egui::Event>| {
@@ -626,9 +627,10 @@ fn a_game_message_after_a_scrolled_one_opens_at_its_top() {
         };
         let _ = context.run(input, |ctx| panel.show_dialogs(ctx, &mut None));
     };
-    // Whether the dialog of `message` shows a widget above its top edge: scrolled down.
-    let scrolled = |context: &egui::Context, message: &str| {
-        let id = egui::Id::new(("game-message", message));
+    // Whether the dialog of the message shown now shows a widget above its top edge: scrolled
+    // down.
+    let scrolled = |context: &egui::Context, panel: &MatchPanel| {
+        let id = panel.message_dialog();
         let frame = context
             .memory(|memory| memory.area_rect(id))
             .expect("the message shows");
@@ -661,18 +663,18 @@ fn a_game_message_after_a_scrolled_one_opens_at_its_top() {
     for _ in 0..40 {
         pass(&mut panel, Vec::new());
     }
-    let first = panel.messages[0].clone();
     assert!(
-        scrolled(&context, &first),
+        scrolled(&context, &panel),
         "the first message scrolled down"
     );
-    // OK on the first: the second shows in the next pass.
+    // OK on the first: the second shows in the next pass, as its own dialog even with the same
+    // words.
     panel.messages.pop_front();
+    panel.messages_dismissed += 1;
     for _ in 0..3 {
         pass(&mut panel, Vec::new());
     }
-    let second = panel.messages[0].clone();
-    assert!(!scrolled(&context, &second), "the second opens at its top");
+    assert!(!scrolled(&context, &panel), "the second opens at its top");
 }
 
 #[test]
