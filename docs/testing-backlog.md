@@ -338,6 +338,18 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       headings missed (a card list the server shows, and Join on a table with a long name), now the same. Not
       seen live: those two (a card list comes only when the server sends one, Join needs another player's
       table); both have a set width, as the test's second case.
+- [ ] Review round 1, Codex BLOCK (the same two headings, and): a dialog of a set width wider than the window
+      (the file name dialog's 495 points with 380 to show them in, a 760 pixel window at 200 % without Fit to
+      window) ran past the window's edge, and the X, kept in the window, sat over its heading. Such dialogs are
+      now no wider than the window less 64 points, as the card details already were. Test: a 495 point dialog
+      in a 380 point window stays in it with the X in its corner (fails without the limit); the test now reads
+      the X where egui put it. Seen on archvillain: Import at 200 % without Fit to window in the standard
+      window (560 points) 496 points wide with its X in the corner; Generate's popular decks at 760 × 560 and
+      100 % without Fit to window 696 points wide, both columns readable.
+- [ ] Found on the way, not yet fixed: Generate's popular decks at 760 × 560 without Fit to window is taller
+      than the window (its heading and Cancel out of view), and at a large interface size without Fit to
+      window (fewer than 760 × 560 points) screens no longer fit: the tabs run off the bar, the deck editor is
+      cut off, a dialog runs past the window's bottom.
 
 ## Files and folders
 

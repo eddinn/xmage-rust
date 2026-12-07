@@ -325,7 +325,7 @@ pub fn show(
 ) -> Outcome {
     let mut outcome = Outcome::Open;
     let modal = crate::theme::modal(context, egui::Id::new("picture-download"), |ui| {
-        ui.set_width(560.0);
+        ui.set_width(crate::theme::dialog_width(ui, 560.0));
         crate::theme::dialog_heading(ui, "Download images");
         ui.add_space(4.0);
         let offered = PictureList::offered(&dialog.source);

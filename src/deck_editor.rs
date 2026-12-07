@@ -2077,7 +2077,10 @@ impl Editor {
         let mut generate = false;
         let mut use_popular = false;
         let modal = crate::theme::modal(context, egui::Id::new("deck-generator"), |ui| {
-            ui.set_width(if dialog.popular { 760.0 } else { 460.0 });
+            ui.set_width(crate::theme::dialog_width(
+                ui,
+                if dialog.popular { 760.0 } else { 460.0 },
+            ));
             crate::theme::dialog_heading(ui, "Generate a deck");
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut dialog.popular, true, "Popular decks")
@@ -2351,7 +2354,7 @@ impl Editor {
         let main = self.deck.section(Zone::Main).total();
         let mut suggest = false;
         let modal = crate::theme::modal(context, egui::Id::new("deck-lands-dialog"), |ui| {
-            ui.set_width(420.0);
+            ui.set_width(crate::theme::dialog_width(ui, 420.0));
             crate::theme::dialog_heading(ui, "Add basic lands");
             ui.weak(format!("The main deck has {main} cards."));
             ui.add_space(6.0);
@@ -2475,7 +2478,7 @@ impl Editor {
         let id = egui::Id::new("deck-list-text");
         let opening = context.memory(|memory| memory.data.get_temp::<bool>(id).is_none());
         let modal = crate::theme::modal(context, egui::Id::new("deck-list-dialog"), |ui| {
-            ui.set_width(560.0);
+            ui.set_width(crate::theme::dialog_width(ui, 560.0));
             crate::theme::dialog_heading(ui, "Import a deck list");
             ui.label(
                 RichText::new(

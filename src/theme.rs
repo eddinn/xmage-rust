@@ -949,6 +949,13 @@ pub fn modal<R>(
 /// The size of a dialog's close X.
 const CLOSE_SIZE: f32 = 22.0;
 
+/// A dialog's width: `wanted`, or less where the window has less room (a small window at a large
+/// interface size), so the dialog stays in the window and its close X in its corner, where the X
+/// would otherwise be kept in the window over the dialog's heading.
+pub fn dialog_width(ui: &egui::Ui, wanted: f32) -> f32 {
+    wanted.min((ui.ctx().content_rect().width() - 64.0).max(0.0))
+}
+
 /// A dialog's heading, clear of the close X in its corner: a long one wraps short of it, and
 /// room as wide as the X stays at the heading's end, so a dialog its heading sizes is wider
 /// than the heading by that much and the X sits in the room.
@@ -1338,12 +1345,17 @@ mod tests {
         appearance.scale
     }
 
-    /// The heading's rect and the close X's in a dialog of `width` (or sized by its content)
-    /// whose only line is `heading`, in a window of the standard size.
-    fn heading_and_close_x(heading: &str, width: Option<f32>) -> (egui::Rect, egui::Rect) {
+    /// The heading's rect, the close X's where egui put it, the dialog's and the window's, for a
+    /// dialog of `width` (or sized by its content) whose only line is `heading`, in a window
+    /// `window` points wide.
+    fn heading_and_close_x(
+        heading: &str,
+        width: Option<f32>,
+        window: f32,
+    ) -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect) {
         let context = egui::Context::default();
         let id = egui::Id::new("heading-test");
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1120.0, 760.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window, 760.0));
         let mut shown = egui::Rect::NOTHING;
         for _ in 0..3 {
             let input = egui::RawInput {
@@ -1353,35 +1365,47 @@ mod tests {
             let _ = context.run(input, |ctx| {
                 shown = modal(ctx, id, |ui| {
                     if let Some(width) = width {
-                        ui.set_width(width);
+                        ui.set_width(dialog_width(ui, width));
                     }
                     dialog_heading(ui, heading).rect
                 })
                 .inner;
             });
         }
-        let frame = context
-            .memory(|memory| memory.area_rect(id))
-            .expect("the dialog shows");
-        let x = egui::Rect::from_min_size(
-            frame.right_top() + egui::vec2(-CLOSE_SIZE - 6.0, 6.0),
-            egui::vec2(CLOSE_SIZE, CLOSE_SIZE),
-        );
-        (shown, x)
+        let (frame, x) = context.memory(|memory| {
+            (
+                memory.area_rect(id).expect("the dialog shows"),
+                memory.area_rect(id.with("close-x")).expect("the X shows"),
+            )
+        });
+        (shown, x, frame, screen)
     }
 
     #[test]
     fn a_dialog_heading_keeps_clear_of_the_close_x() {
+        const LONG: &str = "Save the changes to this deck before you close the deck editor?";
         // Seen live on 0.2.0-rc.9: the game result's heading, its widest line, ran under the X.
-        let (heading, x) = heading_and_close_x("You lost the game on turn 3.", None);
+        let (heading, x, frame, _) =
+            heading_and_close_x("You lost the game on turn 3.", None, 1120.0);
         assert!(heading.right() < x.left(), "{heading:?} under {x:?}");
-        // In a dialog of a set width a long heading wraps short of the X.
-        let (heading, x) = heading_and_close_x(
-            "Save the changes to this deck before you close the deck editor?",
-            Some(300.0),
+        assert!(
+            (x.right() - (frame.right() - 6.0)).abs() < 0.5,
+            "X in the corner: {x:?} {frame:?}"
         );
+        // In a dialog of a set width a long heading wraps short of the X.
+        let (heading, x, _, _) = heading_and_close_x(LONG, Some(300.0), 1120.0);
         assert!(heading.right() < x.left(), "{heading:?} under {x:?}");
         assert!(heading.height() > 40.0, "wrapped: {heading:?}");
+        // A dialog wider than the window's room, as the file name dialog's 495 points in a 760
+        // pixel window at 200 % (380 points), is narrowed, so the X stays in its corner rather
+        // than kept in the window over the heading.
+        let (heading, x, frame, screen) = heading_and_close_x(LONG, Some(495.0), 380.0);
+        assert!(screen.contains_rect(frame), "{frame:?} in {screen:?}");
+        assert!(
+            (x.right() - (frame.right() - 6.0)).abs() < 0.5,
+            "X in the corner: {x:?} {frame:?}"
+        );
+        assert!(heading.right() < x.left(), "{heading:?} under {x:?}");
     }
 
     #[test]

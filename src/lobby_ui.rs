@@ -3582,7 +3582,7 @@ impl Lobby {
         };
         let mut form_notice = self.form_notice.take();
         let modal = crate::theme::modal(context, egui::Id::new("match-form"), |ui| {
-            ui.set_width(510.0);
+            ui.set_width(crate::theme::dialog_width(ui, 510.0));
             let (ready, submit_label) = match &mut dialog {
                 Dialog::Create {
                     options,
