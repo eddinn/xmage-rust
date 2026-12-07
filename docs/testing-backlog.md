@@ -190,9 +190,27 @@ Found after 0.2.0-rc.5 (2026-12-07) and fixed:
       and Fury's WSL (pointers only the tests had made, removed). The installed clients were not affected
       while running, and no catalogue, picture or deck was touched.
 
-The automatic update is checked at the next XMage release. The macOS package stays a beta: it has been tried on a
-Mac test machine (the catalogue, pictures, decks, folders and XMage Beta's lobby), but no game has been played on a
-Mac yet. The README and release notes say so.
+0.2.0-rc.6 seen on mactest (macOS Tahoe 26.7.3, an x86_64 virtual machine), 2026-12-07:
+
+- [x] The update: 0.2.0-rc.5 showed "Version 0.2.0-rc.6 is out". The rc.6 download is a universal app (x86_64 and
+      arm64); it started showing 0.2.0-rc.6 and no update notice.
+- [x] The player's own data: 117,442 printings with pictures in the card catalogue, a sharp picture in the card
+      details, the deck "mac vm smoke test" opened in the deck editor, a test hand of 7 with 53 left.
+- [x] Folders: pictures' folder then catalogue folder chosen before one restart, and the other order; both moved
+      each time and the old copies were removed. The pictures' folder moved away: the client fell back to the
+      catalogue's folder and downloaded 60 pictures there; after the catalogue moved and a restart those pictures
+      were still in use.
+- [x] XMage Beta's lobby as a guest, with its live tables. Play vs computer is greyed there, as Beta offers no
+      computer players.
+- [x] A game against the computer on the lab server (archvillain's XMage 1.4.63-V2, reached from the Mac through
+      an SSH tunnel as "This computer"): Two Player Duel, Modern, the player's deck. Play first, a mulligan with
+      one card put on the bottom, a Mountain played, Lightning Bolt cast at the computer, its target chosen and
+      paid with Auto-pay; the computer went to 17 and the game log said so. The computer took its turn (drew,
+      played a Mountain). Conceded from Game actions: the result showed the loss on turn 2 and the match stats,
+      and Close match went back to the lobby, still connected.
+
+The automatic update is checked at the next XMage release. The macOS package is labelled a beta in the README and
+the release notes; one game has now been played on a Mac test machine, as above.
 
 ## Files and folders
 
