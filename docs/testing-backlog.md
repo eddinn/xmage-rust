@@ -419,6 +419,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       scrolls, the list where it was (fails without the one id: 400 back to 0). Seen on archvillain at 100 %
       without Fit to window: Generate's popular decks scrolled to The Rock, the window maximized so the dialog
       stops scrolling, the list still at The Rock.
+- [ ] Review round 7: Codex and Fable both APPROVE the series, no findings.
 
 ## Files and folders
 
