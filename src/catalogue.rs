@@ -339,6 +339,65 @@ mod tests {
         Ok(())
     }
 
+    /// As `move_catalogue` copies the catalogue (it needs the client's own folders to run).
+    fn copy_catalogue_as_moved(store: &Store, new: &Path) -> Result<()> {
+        store.keep_folders()?;
+        let old_file = store.catalogue_file()?;
+        store.save_setting(CATALOGUE_LEFT_BEHIND, &old_file.to_string_lossy())?;
+        store.save_setting(CATALOGUE_MOVE_PENDING, &true)?;
+        store.0.execute(
+            "VACUUM main INTO ?1",
+            [new.join("catalogue.sqlite3").to_string_lossy()],
+        )?;
+        store.0.execute(
+            "DELETE FROM settings WHERE key IN (?, ?)",
+            [CATALOGUE_LEFT_BEHIND, CATALOGUE_MOVE_PENDING],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn pictures_and_the_catalogue_moved_in_one_run_both_move() -> Result<()> {
+        // Pictures first, then the catalogue, and the other way round.
+        for pictures_first in [true, false] {
+            let (old, new, chosen) = (
+                tempfile::tempdir()?,
+                tempfile::tempdir()?,
+                tempfile::tempdir()?,
+            );
+            let store = Store::open(old.path())?;
+            store.0.execute(
+                "INSERT INTO picture_cache (address, bytes) VALUES ('https://example.com/a.jpg', x'0102')",
+                [],
+            )?;
+            if pictures_first {
+                store.move_pictures(chosen.path())?;
+                copy_catalogue_as_moved(&store, new.path())?;
+                assert!(
+                    store
+                        .next_picture_folder()?
+                        .is_some_and(|folder| same_path(&folder, chosen.path())),
+                    "the pictures' choice still waits for the next start"
+                );
+            } else {
+                copy_catalogue_as_moved(&store, new.path())?;
+                store.move_pictures(chosen.path())?;
+            }
+            drop(store);
+            forget_pictures_choice(old.path());
+            let moved = Store::open(new.path())?;
+            assert!(
+                same_path(&moved.pictures_file()?, &chosen.path().join(PICTURES_FILE)),
+                "pictures first: {pictures_first}"
+            );
+            assert_eq!(moved.picture_cache_bytes()?, 2);
+            assert_eq!(moved.next_picture_folder()?, None);
+            assert!(!old.path().join(PICTURES_FILE).exists());
+            assert!(!old.path().join("catalogue.sqlite3").exists());
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_catalogue_that_cant_be_copied_again_stays_where_it_was() -> Result<()> {
         let (old, new) = (tempfile::tempdir()?, tempfile::tempdir()?);
@@ -1831,7 +1890,6 @@ impl Store {
     /// those that followed the catalogue's folder stay where they are. Refused without a
     /// pointer file, as with `--data-dir`.
     pub fn move_catalogue(&self, folder: &Path) -> Result<PathBuf> {
-        use crate::locations::Place;
         let current = self.catalogue_file()?;
         let target = folder.join("catalogue.sqlite3");
         ensure!(
@@ -1853,10 +1911,7 @@ impl Store {
                 .is_some(),
             "started with --data-dir, the catalogue stays in that folder"
         );
-        for place in Place::ALL {
-            let now = self.folder(place)?;
-            self.set_folder(place, &now)?;
-        }
+        self.keep_folders()?;
         self.save_setting(CATALOGUE_LEFT_BEHIND, &current.to_string_lossy())?;
         self.save_setting(CATALOGUE_MOVE_PENDING, &true)?;
         fs::create_dir_all(folder)?;
@@ -1879,6 +1934,19 @@ impl Store {
         );
         crate::locations::point_to(folder)?;
         Ok(target)
+    }
+
+    /// Keeps each folder that follows the catalogue's as a setting, so it stays where it is when
+    /// the catalogue moves. A folder chosen already stays chosen: the pictures' one may be
+    /// waiting for the next start, which the folder in use now would replace.
+    fn keep_folders(&self) -> Result<()> {
+        for place in crate::locations::Place::ALL {
+            if self.setting::<String>(place.setting())?.is_none() {
+                let now = self.folder(place)?;
+                self.set_folder(place, &now)?;
+            }
+        }
+        Ok(())
     }
 
     /// Keeps a folder for decks, draft logs or replays (pictures move with `move_pictures`).

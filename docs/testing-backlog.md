@@ -166,6 +166,15 @@ Reported by the owner after 0.2.0-rc.4 (2026-12-06) and fixed:
       language switched to German (the catalogue's sharp German pictures shown, the rest English) and back,
       every picture English again.
 
+Found after 0.2.0-rc.5 (2026-12-07) and fixed:
+
+- [x] A picture folder chosen, then a catalogue folder chosen before the restart: the catalogue's move kept
+      the pictures' folder in use then and dropped the choice, so the pictures stayed where they were and
+      their copy went unused (found in a test on macOS Tahoe; the same code runs on every system). A folder
+      already chosen now stays chosen; a test moves both in one run in either order. Seen on archvillain on
+      2026-12-07: with 0.2.0-rc.5 the same steps left the pictures in their old folder; with the fix both
+      moved, the old copies were removed at the restart and the catalogue showed its pictures.
+
 The automatic update is checked at the next XMage release. The macOS package stays a beta, not tested, and the
 README and release notes say so.
 
