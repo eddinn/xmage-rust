@@ -4264,8 +4264,7 @@ fn tournament_fields(
                 );
                 let query = set_search.trim().to_lowercase();
                 if !query.is_empty() {
-                    egui::ScrollArea::vertical()
-                        .scroll_source(crate::theme::SCROLL)
+                    crate::theme::dialog_scroll_area(ui)
                         .max_height(120.0)
                         .id_salt("booster-set-results")
                         .show(ui, |ui| {
@@ -4725,8 +4724,7 @@ fn pool_fields(
         );
     });
     let query = search.trim().to_lowercase();
-    egui::ScrollArea::vertical()
-        .scroll_source(crate::theme::SCROLL)
+    crate::theme::dialog_scroll_area(ui)
         .max_height(180.0)
         .id_salt("pool-sets")
         .show(ui, |ui| {

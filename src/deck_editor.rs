@@ -2992,8 +2992,7 @@ fn popular_picker(
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(300.0);
-            egui::ScrollArea::vertical()
-                .scroll_source(crate::theme::SCROLL)
+            crate::theme::dialog_scroll_area(ui)
                 .id_salt("popular-decks")
                 .max_height((room - 370.0).clamp(140.0, 400.0))
                 .show(ui, |ui| {
@@ -3057,8 +3056,7 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
     });
     ui.add_space(4.0);
     let commander = deck.style == "Commander" || deck.kind == popular_decks::Kind::Precon;
-    egui::ScrollArea::vertical()
-        .scroll_source(crate::theme::SCROLL)
+    crate::theme::dialog_scroll_area(ui)
         .id_salt(("popular-list", &deck.name))
         .max_height((room - 600.0).clamp(80.0, 240.0))
         .show(ui, |ui| {
