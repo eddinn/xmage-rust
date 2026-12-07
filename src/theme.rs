@@ -631,29 +631,53 @@ pub fn set_zoom(context: &egui::Context, appearance: &Appearance, game: bool) {
 }
 
 /// The interface size after Ctrl and + or − changed the zoom since the client last set it,
-/// none when they didn't. Ctrl and 0 returns to 100 %.
+/// none when they didn't. Ctrl and 0 returns to 100 %. Called at the start of every frame.
 pub fn keyboard_scale(context: &egui::Context, appearance: &Appearance) -> Option<f32> {
+    // egui takes the keys at the end of the frame they come in, so their zoom shows in the
+    // next. Which key it was is noted here for that frame: a step of + or − can land on 100 %
+    // too (Codex, 2026-12-07: + from 87.5 % in a small window had been taken for Ctrl and 0).
+    let id = egui::Id::new(RESET_KEYED);
+    let reset = context
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(false);
+    let reset_now = context.input(|input| {
+        let shortcut = egui::gui_zoom::kb_shortcuts::ZOOM_RESET;
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key { key, modifiers, pressed: true, .. }
+                    if *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers)
+            )
+        })
+    });
+    context.data_mut(|data| data.insert_temp(id, reset_now));
     let applied: f32 = context.data(|data| data.get_temp(egui::Id::new(APPLIED_ZOOM)))?;
     keyed_scale(
         appearance.scale,
         applied,
         context.zoom_factor(),
         fit_factor(context, appearance),
+        reset,
     )
 }
 
+/// Whether Ctrl and 0 came in the last frame.
+const RESET_KEYED: &str = "zoom-reset-keyed";
+
 /// [`keyboard_scale`] from the interface size, the zoom the client set, the zoom after the
-/// keys and Fit to window's factor. A game shown smaller than the size to have its room
-/// shrinks from the size it shows at, and a step up doesn't lower the size.
-fn keyed_scale(scale: f32, applied: f32, zoom: f32, fit: f32) -> Option<f32> {
+/// keys, Fit to window's factor and whether the keys were Ctrl and 0 (100 %, even where the
+/// zoom already was 100 %). A game shown smaller than the size to have its room shrinks from
+/// the size it shows at, and a step up doesn't lower the size.
+fn keyed_scale(scale: f32, applied: f32, zoom: f32, fit: f32, reset: bool) -> Option<f32> {
+    if reset {
+        return Some(1.0);
+    }
     if (zoom - applied).abs() <= 0.001 {
         return None;
     }
     // The interface size the new zoom stands for.
     let keyed = zoom / fit;
-    let scale = if (zoom - 1.0).abs() <= 0.001 {
-        1.0
-    } else if zoom > applied {
+    let scale = if zoom > applied {
         scale.max(keyed)
     } else {
         scale.min(keyed)
@@ -1206,15 +1230,21 @@ mod tests {
     #[test]
     fn ctrl_and_plus_or_minus_step_from_what_shows() {
         // Shown as chosen, a step changes the size by the step.
-        assert_eq!(keyed_scale(1.0, 1.0, 1.1, 1.0), Some(1.1));
-        assert_eq!(keyed_scale(1.0, 0.6, 0.54, 0.6), Some(0.9));
-        assert_eq!(keyed_scale(1.0, 1.0, 1.0, 1.0), None);
+        assert_eq!(keyed_scale(1.0, 1.0, 1.1, 1.0, false), Some(1.1));
+        assert_eq!(keyed_scale(1.0, 0.6, 0.54, 0.6, false), Some(0.9));
+        assert_eq!(keyed_scale(1.0, 1.0, 1.0, 1.0, false), None);
         // 150 % in a game shown at 99 % for its room: a step down shows at once,
-        assert_eq!(keyed_scale(1.5, 0.99, 0.891, 1.0), Some(0.89));
+        assert_eq!(keyed_scale(1.5, 0.99, 0.891, 1.0, false), Some(0.89));
         // and a step up can't grow the game, nor lowers the size.
-        assert_eq!(keyed_scale(1.5, 0.99, 1.089, 1.0), Some(1.5));
-        // Ctrl and 0 returns to 100 %.
-        assert_eq!(keyed_scale(1.5, 0.99, 1.0, 1.0), Some(1.0));
+        assert_eq!(keyed_scale(1.5, 0.99, 1.089, 1.0, false), Some(1.5));
+        // Ctrl and 0 returns to 100 %,
+        assert_eq!(keyed_scale(1.5, 0.99, 1.0, 1.0, true), Some(1.0));
+        // also where the zoom was 100 % already (150 % in a game shown at 100 % for its room).
+        assert_eq!(keyed_scale(1.5, 1.0, 1.0, 1.0, true), Some(1.0));
+        // A step of + that lands on 100 % is a step up (Codex, 2026-12-07: 150 % with Fit to
+        // window in a 760 × 560 window shows at 87.5 %, and + had been taken for Ctrl and 0).
+        let fit = fit_in(egui::vec2(760.0, 560.0));
+        assert_eq!(keyed_scale(1.5, 1.5 * fit, 1.0, fit, false), Some(1.71));
     }
 
     #[test]
@@ -1240,6 +1270,55 @@ mod tests {
             true,
         );
         assert!(close(game, 0.5), "{game}");
+    }
+
+    /// The interface size kept after each frame of a 760 × 560 window at 150 % with Fit to
+    /// window, with `keys` pressed in the second frame, as the client's frames run: the keys'
+    /// size first, then the zoom.
+    fn size_after_keys(keys: egui::Key) -> f32 {
+        let context = egui::Context::default();
+        let mut appearance = Appearance {
+            scale: 1.5,
+            fit_window: true,
+            ..Appearance::default()
+        };
+        for frame in 0..4 {
+            let events = if frame == 1 {
+                vec![egui::Event::Key {
+                    key: keys,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }]
+            } else {
+                Vec::new()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(760.0, 560.0) / context.zoom_factor(),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                if let Some(scale) = keyboard_scale(ctx, &appearance) {
+                    appearance.scale = scale;
+                }
+                set_zoom(ctx, &appearance, false);
+            });
+        }
+        appearance.scale
+    }
+
+    #[test]
+    fn ctrl_and_0_is_told_from_a_step_that_lands_on_100_percent() {
+        // Codex, 2026-12-07: shown at 87.5 %, + steps to 100 % and had been taken for Ctrl and 0.
+        assert_eq!(size_after_keys(egui::Key::Plus), 1.71);
+        assert_eq!(size_after_keys(egui::Key::Num0), 1.0);
+        // − steps to 80 % (egui rounds to tenths), 137 % at this window's 58 %.
+        assert_eq!(size_after_keys(egui::Key::Minus), 1.37);
     }
 
     #[test]

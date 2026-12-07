@@ -307,6 +307,17 @@ Found after 0.2.0-rc.8 (2026-12-07) and fixed:
       archvillain at 100 % with Fit to window: the 1120 × 760 window "shown at 58 %" as before, and 760 × 560
       now also at 58 %, with Preferences' notes wrapping and the deck editor rearranged, six type columns to a
       row, readable.
+- [x] Review (Codex BLOCK, Fable APPROVE with two wording notes): Ctrl and + from a size shown at 87.5 % (150 %
+      with Fit to window at 760 × 560, now that the floor holds it there) stepped to 100 %, and the client took
+      a zoom of exactly 100 % for Ctrl and 0, so the size went back to 100 % instead of up to 171 %. It could
+      happen before at other sizes too. The client now notes which key came, as egui takes it at the end of the
+      frame, so Ctrl and 0 is told from a step that lands on 100 %; it also returns to 100 % where the zoom
+      already was 100 % (150 % in a game shown at 100 % for its room), where it did nothing. Test: Ctrl and +,
+      0 and − as key presses through egui at 760 × 560 and 150 % (+ fails on the old rule), and the size rule's
+      cases. Fable's notes: Preferences' wording reads without the seeming contradiction, and the guide says a
+      Full HD window on a screen scaled above about 170 % (a Retina Mac at 200 %) rearranges too. Seen on
+      archvillain at 760 × 560 with Fit to window: 150 % "shown at 88 %", Ctrl and + (the keypad's) made it
+      171 % shown at 100 %, and Ctrl and 0 then 100 % shown at 58 %.
 
 ## Files and folders
 
