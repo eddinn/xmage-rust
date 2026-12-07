@@ -288,6 +288,11 @@ Found after 0.2.0-rc.7 (2026-12-07, the owner's reports) and fixed:
         tries 420 points inside such an area.
       - Fable: a doc line had slipped from `theme::pill` onto `LEAST_ACROSS`; moved back.
       270 passed, 1 ignored on Linux; clippy for Linux and Windows clean.
+- [x] Second round: Codex APPROVE, no findings; Fable APPROVE with one: once a long hand scrolls, the scroll
+      bar's room left six cards to a row in a window wide enough for seven. The dialog is wider by the bar now.
+      Seen on archvillain maximised: 29 cards seven to a row, scrolled to the last, the bar clear of the
+      cards; a mulligan's card clicked to the bottom, and at 760×560 a card reached by scrolling clicked to the
+      bottom (the clicks Codex noted the tests don't cover).
 - Not changed: with **Fit to window** on, the client lays out as in a Full HD window and scales it to the window,
   so a smaller window shows the same screen smaller rather than rearranged; that is what the setting does.
 - Not seen live: a draft's pack, sideboarding between games and the server's request buttons (each uses the

@@ -1955,9 +1955,11 @@ impl Editor {
         const WIDTH: f32 = 140.0;
         let mut close = false;
         let shown = crate::theme::modal(context, egui::Id::new("deck-test-hand"), |ui| {
-            // Seven cards to a row where the window has room for them, else narrower.
+            // Seven cards to a row where the window has room for them, else narrower; with room
+            // for the scroll bar a long hand shows.
             let room = ui.ctx().content_rect().width() - 80.0;
-            ui.set_width(((WIDTH + 8.0) * 7.0).min(room));
+            let bar = ui.spacing().scroll.allocated_width();
+            ui.set_width(((WIDTH + 8.0) * 7.0 + bar).min(room));
             ui.heading("Test hand");
             let status = if hand.to_bottom > 0 {
                 format!(
