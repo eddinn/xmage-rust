@@ -339,23 +339,6 @@ mod tests {
         Ok(())
     }
 
-    /// As `move_catalogue` copies the catalogue (it needs the client's own folders to run).
-    fn copy_catalogue_as_moved(store: &Store, new: &Path) -> Result<()> {
-        store.keep_folders()?;
-        let old_file = store.catalogue_file()?;
-        store.save_setting(CATALOGUE_LEFT_BEHIND, &old_file.to_string_lossy())?;
-        store.save_setting(CATALOGUE_MOVE_PENDING, &true)?;
-        store.0.execute(
-            "VACUUM main INTO ?1",
-            [new.join("catalogue.sqlite3").to_string_lossy()],
-        )?;
-        store.0.execute(
-            "DELETE FROM settings WHERE key IN (?, ?)",
-            [CATALOGUE_LEFT_BEHIND, CATALOGUE_MOVE_PENDING],
-        )?;
-        Ok(())
-    }
-
     #[test]
     fn pictures_and_the_catalogue_moved_in_one_run_both_move() -> Result<()> {
         // Pictures first, then the catalogue, and the other way round.
@@ -372,7 +355,7 @@ mod tests {
             )?;
             if pictures_first {
                 store.move_pictures(chosen.path())?;
-                copy_catalogue_as_moved(&store, new.path())?;
+                store.copy_into(new.path())?;
                 assert!(
                     store
                         .next_picture_folder()?
@@ -380,7 +363,7 @@ mod tests {
                     "the pictures' choice still waits for the next start"
                 );
             } else {
-                copy_catalogue_as_moved(&store, new.path())?;
+                store.copy_into(new.path())?;
                 store.move_pictures(chosen.path())?;
             }
             drop(store);
@@ -395,6 +378,37 @@ mod tests {
             assert!(!old.path().join(PICTURES_FILE).exists());
             assert!(!old.path().join("catalogue.sqlite3").exists());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pictures_in_use_while_their_folder_is_missing_stay_in_use_when_the_catalogue_moves()
+    -> Result<()> {
+        let (old, new) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        // Pictures kept on a drive that isn't there at this start: they fall back to the
+        // catalogue's folder.
+        let store = Store::open(old.path())?;
+        store.save_setting(
+            PICTURE_FOLDER,
+            &old.path().join("unplugged").to_string_lossy(),
+        )?;
+        drop(store);
+        forget_pictures_choice(old.path());
+        let store = Store::open(old.path())?;
+        assert_eq!(store.next_picture_folder()?, None);
+        store.0.execute(
+            "INSERT INTO picture_cache (address, bytes) VALUES ('https://example.com/a.jpg', x'0102')",
+            [],
+        )?;
+        store.copy_into(new.path())?;
+        drop(store);
+        forget_pictures_choice(old.path());
+        let moved = Store::open(new.path())?;
+        assert!(same_path(
+            &moved.pictures_file()?,
+            &old.path().join(PICTURES_FILE)
+        ));
+        assert_eq!(moved.picture_cache_bytes()?, 2);
         Ok(())
     }
 
@@ -1911,6 +1925,15 @@ impl Store {
                 .is_some(),
             "started with --data-dir, the catalogue stays in that folder"
         );
+        self.copy_into(folder)?;
+        crate::locations::point_to(folder)?;
+        Ok(target)
+    }
+
+    /// Copies the catalogue into `folder` as `move_catalogue` does, without pointing to it.
+    fn copy_into(&self, folder: &Path) -> Result<()> {
+        let current = self.catalogue_file()?;
+        let target = folder.join("catalogue.sqlite3");
         self.keep_folders()?;
         self.save_setting(CATALOGUE_LEFT_BEHIND, &current.to_string_lossy())?;
         self.save_setting(CATALOGUE_MOVE_PENDING, &true)?;
@@ -1932,19 +1955,22 @@ impl Store {
             "DELETE FROM settings WHERE key IN (?, ?)",
             [CATALOGUE_LEFT_BEHIND, CATALOGUE_MOVE_PENDING],
         );
-        crate::locations::point_to(folder)?;
-        Ok(target)
+        Ok(())
     }
 
-    /// Keeps each folder that follows the catalogue's as a setting, so it stays where it is when
-    /// the catalogue moves. A folder chosen already stays chosen: the pictures' one may be
-    /// waiting for the next start, which the folder in use now would replace.
+    /// Keeps each folder in use as a setting, so those that follow the catalogue's folder stay
+    /// where they are when it moves. A pictures' folder chosen for the next start stays chosen;
+    /// one that isn't there (a drive unplugged) gives way to the folder whose pictures are in
+    /// use, as they would be left behind otherwise.
     fn keep_folders(&self) -> Result<()> {
-        for place in crate::locations::Place::ALL {
-            if self.setting::<String>(place.setting())?.is_none() {
-                let now = self.folder(place)?;
-                self.set_folder(place, &now)?;
+        use crate::locations::Place;
+        let waiting = self.next_picture_folder().ok().flatten().is_some();
+        for place in Place::ALL {
+            if place == Place::Pictures && waiting {
+                continue;
             }
+            let now = self.folder(place)?;
+            self.set_folder(place, &now)?;
         }
         Ok(())
     }

@@ -742,8 +742,15 @@ mod tests {
         );
     }
 
+    /// The tests that write a pointer, so they don't overwrite each other's lead in the tests'
+    /// one user folder.
+    static POINTER_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_tests_leave_the_players_own_pointer_alone() -> Result<()> {
+        let _pointers = POINTER_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let own = crate::catalogue::default_directory()?.join(POINTER);
         let before = std::fs::read(&own).ok();
         // Files kept elsewhere: the lead to them goes to the tests' own user folder.
@@ -757,6 +764,9 @@ mod tests {
 
     #[test]
     fn a_pointer_names_its_catalogue_relative_to_itself() -> Result<()> {
+        let _pointers = POINTER_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir()?;
         let layout = Layout::under(home.path());
         write_pointer(&layout)?;
@@ -894,6 +904,9 @@ mod tests {
 
     #[test]
     fn data_dir_keeps_a_pointers_layout() -> Result<()> {
+        let _pointers = POINTER_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir()?;
         let layout = Layout::under(home.path());
         write_pointer(&layout)?;
