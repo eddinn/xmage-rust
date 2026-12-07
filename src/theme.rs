@@ -693,6 +693,77 @@ pub fn use_dark(ui: &mut egui::Ui) {
 }
 
 /// A small rounded label, such as a status or a count.
+/// The fewest tiles a row holds: below it, tiles shrink rather than wrap (the owner's rule,
+/// 2026-12-07: "it tiles up and wraps when needed to min of 4 per row").
+pub const LEAST_ACROSS: usize = 4;
+
+/// Tiles of one size in rows, as the Card catalogue lays out its cards: as many to a row as
+/// fit at `width`, `gap` apart, each row under the last; where fewer than `least` would fit,
+/// `least` to a row, narrower. `add` draws tile `index` in a column of the width it is given.
+/// (`horizontal_wrapped` can't do this with columns: egui wraps a row only for space asked for
+/// up front, so a column, whose size it learns after placing it, never wraps.)
+pub fn tile_grid(
+    ui: &mut egui::Ui,
+    width: f32,
+    gap: f32,
+    least: usize,
+    count: usize,
+    mut add: impl FnMut(&mut egui::Ui, usize, f32),
+) {
+    // Inside an area that scrolls sideways the room is endless: the visible width it is.
+    let room = Some(ui.available_width())
+        .filter(|room| room.is_finite())
+        .unwrap_or_else(|| ui.clip_rect().width());
+    let (across, width) = tile_layout(room, width, gap, least);
+    // The gap between tiles only; inside a tile, the spacing it was given.
+    let inside = ui.spacing().item_spacing;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+        for start in (0..count).step_by(across) {
+            ui.horizontal_top(|ui| {
+                for index in start..(start + across).min(count) {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = inside;
+                        ui.set_width(width);
+                        add(ui, index, width);
+                    });
+                }
+            });
+        }
+    });
+}
+
+/// How many tiles go to a row of `room`, and how wide each is: as many as fit at `width`,
+/// `gap` apart, and never fewer than `least`, narrowed to fit.
+pub fn tile_layout(room: f32, width: f32, gap: f32, least: usize) -> (usize, f32) {
+    let least = least.max(1);
+    let fit = ((room + gap) / (width + gap)).floor().max(0.0) as usize;
+    if fit >= least {
+        (fit, width)
+    } else {
+        let narrowed = (room - gap * (least - 1) as f32) / least as f32;
+        (least, narrowed.clamp(1.0, width))
+    }
+}
+
+/// In a row that wraps, starts the next row unless a button reading `text` still fits in this
+/// one. egui wraps a row only for a widget it can measure first; a button inside a nested
+/// area (one that enables or disables it, a menu's) squeezes into what is left of the row
+/// instead, a letter a line.
+pub fn wrap_before_button(ui: &mut egui::Ui, text: &str) {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let width = galley.size().x + 2.0 * ui.spacing().button_padding.x;
+    let row_started = ui.cursor().left() > ui.max_rect().left() + 0.5;
+    if row_started && ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+}
+
 pub fn pill(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui::Response {
     // One widget of its own size, so a wrapping row moves the whole pill to the next line
     // instead of squeezing its text.
@@ -874,6 +945,165 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_fill_a_row_and_shrink_rather_than_fall_below_four() {
+        // The owner's rule, 2026-12-07: tiles fill each row at their size, and where fewer
+        // than four would fit, four narrower ones.
+        assert_eq!(tile_layout(1000.0, 150.0, 10.0, LEAST_ACROSS), (6, 150.0));
+        assert_eq!(tile_layout(640.0, 150.0, 10.0, LEAST_ACROSS), (4, 150.0));
+        let (across, width) = tile_layout(500.0, 150.0, 10.0, LEAST_ACROSS);
+        assert_eq!(across, 4);
+        assert!((width * 4.0 + 30.0 - 500.0).abs() < 0.01, "{width}");
+        // Never wider than asked, never nothing.
+        assert_eq!(tile_layout(0.0, 150.0, 10.0, LEAST_ACROSS).1, 1.0);
+        assert_eq!(tile_layout(100.0, 150.0, 10.0, 1), (1, 100.0));
+    }
+
+    /// The rectangles of `count` tiles drawn by [`tile_grid`] in a window `window` points wide,
+    /// inside an area that scrolls sideways when `sideways`.
+    fn grid_in(window: f32, count: usize, sideways: bool) -> (egui::Rect, Vec<egui::Rect>) {
+        let context = egui::Context::default();
+        let mut tiles = Vec::new();
+        let mut panel = egui::Rect::NOTHING;
+        for _ in 0..2 {
+            tiles.clear();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(window, 900.0),
+                )),
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    panel = ui.max_rect();
+                    let mut draw = |ui: &mut egui::Ui| {
+                        tile_grid(ui, 150.0, 10.0, LEAST_ACROSS, count, |ui, _, width| {
+                            let size = egui::vec2(width, width * 1.4);
+                            tiles.push(ui.allocate_exact_size(size, egui::Sense::hover()).0);
+                        });
+                    };
+                    if sideways {
+                        egui::ScrollArea::both().show(ui, |ui| draw(ui));
+                    } else {
+                        draw(ui);
+                    }
+                });
+            });
+        }
+        (panel, tiles)
+    }
+
+    /// The rectangle of the text "Import" on a 300-point row that a wide button has mostly
+    /// filled, the menu in an area that may disable it, as the deck editor's toolbar has it;
+    /// `wrap` puts [`wrap_before_button`] before it.
+    fn import_after_a_wide_button(wrap: bool) -> egui::Rect {
+        let context = egui::Context::default();
+        let mut found = egui::Rect::NOTHING;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(316.0, 300.0),
+                )),
+                ..Default::default()
+            };
+            let output = context.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_sized([260.0, 20.0], egui::Button::new("Saved decks"));
+                        if wrap {
+                            wrap_before_button(ui, "Import");
+                        }
+                        ui.add_enabled_ui(true, |ui| {
+                            ui.menu_button("Import", |_| {});
+                        });
+                    });
+                });
+            });
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.galley.text().starts_with('I')
+                {
+                    found = text.galley.rect.translate(text.pos.to_vec2());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_menu_button_goes_whole_to_the_next_row() {
+        // Seen on 2026-12-07 in the deck editor at 760 points: Import and Export stood a letter
+        // a line in the room left of their row.
+        let squeezed = import_after_a_wide_button(false);
+        assert!(
+            squeezed.height() > 25.0,
+            "the fault it guards against: {squeezed:?}"
+        );
+        let wrapped = import_after_a_wide_button(true);
+        assert!(wrapped.height() < 25.0, "on one line: {wrapped:?}");
+        assert!(
+            wrapped.left() < 40.0,
+            "at the next row's start: {wrapped:?}"
+        );
+    }
+
+    #[test]
+    fn a_grid_wraps_into_rows_within_the_window() {
+        // Found on 2026-12-07: My decks laid every deck in one row, past the window's edge.
+        for (window, sideways) in [
+            (1200.0, false),
+            (700.0, false),
+            (420.0, false),
+            (700.0, true),
+        ] {
+            let (panel, tiles) = grid_in(window, 11, sideways);
+            assert_eq!(tiles.len(), 11);
+            let across = tiles
+                .iter()
+                .filter(|tile| tile.top() == tiles[0].top())
+                .count();
+            assert!(across >= LEAST_ACROSS, "{window}: {across} across");
+            for (index, tile) in tiles.iter().enumerate() {
+                assert!(
+                    tile.right() <= panel.right() + 0.5,
+                    "{window} {sideways}: tile {index} {tile:?} past {panel:?}"
+                );
+                // Rows under each other, columns lined up.
+                let (row, column) = (index / across, index % across);
+                assert_eq!(
+                    tile.left(),
+                    tiles[column].left(),
+                    "{window}: column of {index}"
+                );
+                if row > 0 {
+                    assert!(
+                        tile.top() > tiles[index - across].bottom(),
+                        "{window}: row of {index}"
+                    );
+                }
+            }
+        }
+        // A wide window takes more to a row; a narrow one keeps four, narrower.
+        let (_, wide) = grid_in(1200.0, 11, false);
+        let (_, narrow) = grid_in(420.0, 11, false);
+        assert!(
+            wide.iter()
+                .filter(|tile| tile.top() == wide[0].top())
+                .count()
+                > LEAST_ACROSS
+        );
+        assert_eq!(
+            narrow
+                .iter()
+                .filter(|tile| tile.top() == narrow[0].top())
+                .count(),
+            4
+        );
+        assert!(narrow[0].width() < 150.0);
+    }
 
     /// Scrolls a long list of buttons part way down, then clicks a button lower in it with the
     /// move and the press in the same frame, as a quick mouse or a remote screen sends them;

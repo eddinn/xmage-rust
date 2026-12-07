@@ -248,6 +248,34 @@ again and seen on the Mac before it was ticked:
 - Not changed: Auto-pay isn't offered for a cost that needs a three-colour land such as Savage Lands (the guide
   says so); such lands are tapped by hand, then Auto-pay pays the rest.
 
+Found after 0.2.0-rc.7 (2026-12-07, the owner's reports) and fixed:
+- [x] My decks put every deck box in one row, past the window's edge: egui's wrapping row never wraps a column,
+      whose size it learns only after placing it. The owner's rule: "everything should be like the Card catalogue,
+      tiled up or auto-wrapped", "it tiles up and wraps when needed to min of 4 per row". One grid
+      (`theme::tile_grid`) now lays out the catalogue's pictures, My decks, the deck editor's columns and sideboard,
+      the test hand, a draft's pack, the Limited deck builder's and sideboarding's columns, and Match history's
+      record: as many to a row as fit, the rest in rows below, and below four to a row narrower instead. The
+      Limited areas scroll down only now (sideways, the room had no end, so nothing wrapped). Seen on archvillain
+      at 100 % without Fit to window: My decks 4 to a row in the 1120-point window, 8 maximised, 4 narrower at
+      760; the catalogue 4 at 760; the deck editor's six type columns in one row maximised, 4 and 2 at 760; the test
+      hand 4 and 3 at 760; a Sealed pool's columns 5 and 2; Match history's three record columns side by side at
+      760, where before the third and the match list's Result column ran past the edge.
+- [x] The catalogue's result list ran a long name under its set's symbol when the sidebar was narrowed
+      ("1997 World Championships Ad"): the symbol has a place of its own in the row now, and the name wraps before
+      it. Seen on archvillain with the sidebar narrowed.
+- [x] Found while checking: at 760 points the deck editor's **Import** and **Export** stood a letter a line, as
+      a button inside an area that disables it squeezed into the rest of its row; such a button now starts the
+      next row when it doesn't fit (`theme::wrap_before_button`), seen whole on archvillain. The booster set
+      fields of Create tournament and the server's request buttons wrap the same way.
+- [x] Tests: the grid's sizing, the grid drawn at three widths and inside an area scrolling sideways (fails on
+      the old layout: a tile past the edge), the result row's symbol clear of its text at three widths, and the
+      menu button on a full row (fails without the fix). 268 passed, 1 ignored on Linux; clippy for Linux and
+      Windows clean.
+- Not changed: with **Fit to window** on, the client lays out as in a Full HD window and scales it to the window,
+  so a smaller window shows the same screen smaller rather than rearranged; that is what the setting does.
+- Not seen live: a draft's pack, sideboarding between games and the server's request buttons (each uses the
+  same grid or wrapping, covered by the grid's tests).
+
 ## Files and folders
 
 - [x] Stock XMage pictures on Windows: Preferences → Folders → Stock XMage pictures pointed at

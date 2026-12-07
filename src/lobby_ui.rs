@@ -475,7 +475,8 @@ impl Sideboard {
                 ),
             ] {
                 ui.strong(format!("{title} · {}", self.deck.section(zone).total()));
-                egui::ScrollArea::both()
+                // Down only: the columns wrap into rows to the area's width.
+                egui::ScrollArea::vertical()
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt(("match-sideboard-pictures", zone))
                     .auto_shrink([false, false])
@@ -2453,25 +2454,31 @@ impl Lobby {
             egui::CollapsingHeader::new(RichText::new("Your record on this device").strong())
                 .default_open(true)
                 .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        for (heading, rows) in ["By format", "By deck", "By opponent"]
-                            .into_iter()
-                            .zip(record)
-                        {
-                            ui.vertical(|ui| {
-                                ui.set_max_width(260.0);
-                                ui.label(RichText::new(heading).small().strong());
-                                for (name, tally) in rows.iter().take(8) {
-                                    ui.horizontal(|ui| {
+                    // Three columns side by side, narrower in a narrow window; a long name
+                    // shortens before its tally.
+                    const HEADINGS: [&str; 3] = ["By format", "By deck", "By opponent"];
+                    theme::tile_grid(
+                        ui,
+                        260.0,
+                        14.0,
+                        HEADINGS.len(),
+                        HEADINGS.len(),
+                        |ui, index, _| {
+                            ui.label(RichText::new(HEADINGS[index]).small().strong());
+                            for (name, tally) in record[index].iter().take(8) {
+                                egui::Sides::new().shrink_left().show(
+                                    ui,
+                                    |ui| {
                                         ui.add(egui::Label::new(name).truncate())
                                             .on_hover_text(name);
+                                    },
+                                    |ui| {
                                         ui.weak(tally.text());
-                                    });
-                                }
-                            });
-                            ui.add_space(14.0);
-                        }
-                    });
+                                    },
+                                );
+                            }
+                        },
+                    );
                 });
             ui.add_space(8.0);
         }
@@ -4278,14 +4285,14 @@ fn tournament_fields(
             ui.label("Booster set codes");
             ui.horizontal_wrapped(|ui| {
                 for (index, pack) in options.packs.iter_mut().enumerate() {
-                    ui.push_id(index, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(pack)
-                                .desired_width(46.0)
-                                .char_limit(12),
-                        )
-                        .on_hover_text(format!("Pack {}", index + 1));
-                    });
+                    // No nested area around the field: egui wraps a row only for a widget.
+                    ui.add(
+                        egui::TextEdit::singleline(pack)
+                            .id_salt(("booster-set", index))
+                            .desired_width(46.0)
+                            .char_limit(12),
+                    )
+                    .on_hover_text(format!("Pack {}", index + 1));
                 }
             });
         }

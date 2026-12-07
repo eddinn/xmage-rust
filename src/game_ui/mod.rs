@@ -1362,7 +1362,7 @@ impl MatchPanel {
                     ui.strong(&request.requester);
                 }
                 ui.label(plain_text(&request.message));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for (button, (label, _)) in request.buttons.iter().enumerate() {
                         if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
                             action = Some(MatchAction::Request {

@@ -523,84 +523,85 @@ impl DraftScreen {
                     .filter(|card| !self.hidden.contains(&card.id))
                     .map(|card| details.get(&card.printing, store).facts())
                     .collect();
-                let width = 146.0;
-                let size = egui::vec2(width, width * board::CARD_ASPECT);
-                let columns = ((ui.available_width() + 10.0) / (size.x + 10.0))
-                    .floor()
-                    .max(1.0) as usize;
-                for row in self.booster.chunks(columns) {
-                    ui.horizontal(|ui| {
-                        for card in row {
-                            let (rect, response) = ui.allocate_exact_size(
-                                size,
-                                if ready && !busy {
-                                    egui::Sense::click()
-                                } else {
-                                    egui::Sense::hover()
-                                },
-                            );
-                            let name = details.get(&card.printing, store).name.clone();
-                            let selected = self.selected == Some(card.id);
-                            board::printing_picture(
-                                ui,
+                let count = self.booster.len();
+                theme::tile_grid(
+                    ui,
+                    146.0,
+                    10.0,
+                    theme::LEAST_ACROSS,
+                    count,
+                    |ui, index, width| {
+                        let card = &self.booster[index];
+                        let size = egui::vec2(width, width * board::CARD_ASPECT);
+                        let (rect, response) = ui.allocate_exact_size(
+                            size,
+                            if ready && !busy {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        let name = details.get(&card.printing, store).name.clone();
+                        let selected = self.selected == Some(card.id);
+                        board::printing_picture(
+                            ui,
+                            rect,
+                            &name,
+                            (&card.printing.set, &card.printing.number, false),
+                            images,
+                        );
+                        if selected || response.hovered() {
+                            ui.painter().rect_stroke(
                                 rect,
-                                &name,
-                                (&card.printing.set, &card.printing.number, false),
-                                images,
+                                rect.width() * 0.05,
+                                egui::Stroke::new(
+                                    if selected { 3.0_f32 } else { 1.5_f32 },
+                                    theme::palette().accent,
+                                ),
+                                // Inside the picture, where no scrolling edge cuts it off.
+                                egui::StrokeKind::Inside,
                             );
-                            if selected || response.hovered() {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    rect.width() * 0.05,
-                                    egui::Stroke::new(
-                                        if selected { 3.0_f32 } else { 1.5_f32 },
-                                        theme::palette().accent,
-                                    ),
-                                    // Inside the picture, where no scrolling edge cuts it off.
-                                    egui::StrokeKind::Inside,
+                        }
+                        // The server's suggestion, as the stock grid's numbered icon.
+                        let suggested: Vec<&PickSuggestion> = self
+                            .suggestions
+                            .iter()
+                            .filter(|suggestion| suggestion.card == card.id)
+                            .collect();
+                        if let Some(best) = suggested.iter().map(|s| s.rank).min() {
+                            suggestion_badge(ui, rect, best);
+                        }
+                        let reasons = crate::draft_reasons::reasons(
+                            &details.get(&card.printing, store).facts(),
+                            &pick_facts,
+                        );
+                        // The first reason on a strip along the card's foot.
+                        if let Some(first) = reasons.first() {
+                            reason_strip(ui, rect, first, reasons.len());
+                        }
+                        if response.double_clicked() {
+                            picked = Some(pick(card.id));
+                        } else if response.clicked() {
+                            self.selected = Some(card.id);
+                            // The stock grid marks the selected card for the server,
+                            // which takes it if time runs out.
+                            self.mark = Some(card.id);
+                        }
+                        response.on_hover_ui(|ui| {
+                            // The server's suggestions above the card, in one tooltip.
+                            for suggestion in &suggested {
+                                ui.colored_label(
+                                    theme::palette().accent,
+                                    suggestion_hint(suggestion),
                                 );
                             }
-                            // The server's suggestion, as the stock grid's numbered icon.
-                            let suggested: Vec<&PickSuggestion> = self
-                                .suggestions
-                                .iter()
-                                .filter(|suggestion| suggestion.card == card.id)
-                                .collect();
-                            if let Some(best) = suggested.iter().map(|s| s.rank).min() {
-                                suggestion_badge(ui, rect, best);
+                            for reason in &reasons {
+                                ui.colored_label(theme::palette().info, format!("• {reason}"));
                             }
-                            let reasons = crate::draft_reasons::reasons(
-                                &details.get(&card.printing, store).facts(),
-                                &pick_facts,
-                            );
-                            // The first reason on a strip along the card's foot.
-                            if let Some(first) = reasons.first() {
-                                reason_strip(ui, rect, first, reasons.len());
-                            }
-                            if response.double_clicked() {
-                                picked = Some(pick(card.id));
-                            } else if response.clicked() {
-                                self.selected = Some(card.id);
-                                // The stock grid marks the selected card for the server,
-                                // which takes it if time runs out.
-                                self.mark = Some(card.id);
-                            }
-                            response.on_hover_ui(|ui| {
-                                // The server's suggestions above the card, in one tooltip.
-                                for suggestion in &suggested {
-                                    ui.colored_label(
-                                        theme::palette().accent,
-                                        suggestion_hint(suggestion),
-                                    );
-                                }
-                                for reason in &reasons {
-                                    ui.colored_label(theme::palette().info, format!("• {reason}"));
-                                }
-                                details.show_card(ui, &card.printing, store, images);
-                            });
-                        }
-                    });
-                }
+                            details.show_card(ui, &card.printing, store, images);
+                        });
+                    },
+                );
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -994,7 +995,8 @@ impl LimitedEditor {
                 (Zone::Main, "Deck", 0.45_f32),
             ] {
                 ui.strong(format!("{title} · {}", self.deck.section(zone).total()));
-                egui::ScrollArea::both()
+                // Down only: the columns wrap into rows to the area's width.
+                egui::ScrollArea::vertical()
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt(("limited-pictures", zone))
                     .auto_shrink([false, false])
@@ -1330,94 +1332,101 @@ pub(crate) fn picture_columns<T: Copy>(
         });
         return None;
     }
-    let height = WIDTH * board::CARD_ASPECT;
     let mut chosen = None;
-    ui.horizontal_top(|ui| {
-        for (column, indices) in columns.iter().enumerate() {
-            if indices.is_empty() {
-                continue;
-            }
-            ui.vertical(|ui| {
-                let count: u32 = indices
-                    .iter()
-                    .map(|index| u32::from(entries[*index].quantity))
-                    .sum();
-                let title = match column {
-                    column if column == steps => format!("Lands · {count}"),
-                    column if column == steps - 1 => format!("{column}+ · {count}"),
-                    value => format!("{value} · {count}"),
-                };
-                ui.label(egui::RichText::new(title).small().strong());
-                let stack = egui::vec2(WIDTH, STRIP * (indices.len() - 1) as f32 + height);
-                let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
-                let mut hovered = None;
-                let mut rects = Vec::new();
-                // Cards overlap, so the pointer can be over several: only the topmost one under
-                // it (the last in the column there) shows its picture and text.
-                let pointer = ui.input(|input| input.pointer.hover_pos());
-                let under = pointer.and_then(|at| {
-                    (0..indices.len()).rev().find(|row| {
-                        egui::Rect::from_min_size(
-                            area.min + egui::vec2(0.0, STRIP * *row as f32),
-                            egui::vec2(WIDTH, height),
-                        )
-                        .contains(at)
-                    })
-                });
-                for (row, index) in indices.iter().enumerate() {
-                    let entry = &entries[*index];
-                    let rect = egui::Rect::from_min_size(
-                        area.min + egui::vec2(0.0, STRIP * row as f32),
-                        egui::vec2(WIDTH, height),
-                    );
-                    let choice = action(entry);
-                    let response = ui.interact(
-                        rect,
-                        ui.id().with((salt, *index)),
-                        if editing && choice.is_some() {
-                            egui::Sense::click()
-                        } else {
-                            egui::Sense::hover()
-                        },
-                    );
-                    let topmost = Some(row) == under;
-                    if response.hovered() && topmost {
-                        hovered = Some(rects.len());
-                    }
-                    let printing = PrintingRef {
-                        set: entry.set_code.clone(),
-                        number: entry.number.clone(),
-                    };
-                    let response = if topmost {
-                        response.on_hover_ui(|ui| {
-                            if let Some((_, hint)) = choice {
-                                ui.colored_label(theme::palette().accent, hint);
-                            }
-                            details.show_card(ui, &printing, store, images);
-                        })
-                    } else {
-                        response
-                    };
-                    if response.clicked()
-                        && topmost
-                        && let Some((choice, _)) = choice
-                    {
-                        chosen = Some((*index, choice));
-                    }
-                    rects.push((rect, *index));
-                }
-                // The hovered card draws last, whole, over the cards below it.
-                let order = (0..rects.len())
-                    .filter(|row| Some(*row) != hovered)
-                    .chain(hovered);
-                for row in order {
-                    let (rect, index) = rects[row];
-                    crate::deck_editor::deck_card(ui, rect, &entries[index], images);
-                }
+    // The columns in rows, as many to a row as the width takes and at least four.
+    let shown: Vec<usize> = (0..columns.len())
+        .filter(|column| !columns[*column].is_empty())
+        .collect();
+    theme::tile_grid(
+        ui,
+        WIDTH,
+        6.0,
+        theme::LEAST_ACROSS,
+        shown.len(),
+        |ui, place, width| {
+            let column = shown[place];
+            let indices = &columns[column];
+            let height = width * board::CARD_ASPECT;
+            // The names' strip narrows with the card.
+            let strip = STRIP * width / WIDTH;
+            let count: u32 = indices
+                .iter()
+                .map(|index| u32::from(entries[*index].quantity))
+                .sum();
+            let title = match column {
+                column if column == steps => format!("Lands · {count}"),
+                column if column == steps - 1 => format!("{column}+ · {count}"),
+                value => format!("{value} · {count}"),
+            };
+            ui.label(egui::RichText::new(title).small().strong());
+            let stack = egui::vec2(width, strip * (indices.len() - 1) as f32 + height);
+            let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
+            let mut hovered = None;
+            let mut rects = Vec::new();
+            // Cards overlap, so the pointer can be over several: only the topmost one under
+            // it (the last in the column there) shows its picture and text.
+            let pointer = ui.input(|input| input.pointer.hover_pos());
+            let under = pointer.and_then(|at| {
+                (0..indices.len()).rev().find(|row| {
+                    egui::Rect::from_min_size(
+                        area.min + egui::vec2(0.0, strip * *row as f32),
+                        egui::vec2(width, height),
+                    )
+                    .contains(at)
+                })
             });
-            ui.add_space(6.0);
-        }
-    });
+            for (row, index) in indices.iter().enumerate() {
+                let entry = &entries[*index];
+                let rect = egui::Rect::from_min_size(
+                    area.min + egui::vec2(0.0, strip * row as f32),
+                    egui::vec2(width, height),
+                );
+                let choice = action(entry);
+                let response = ui.interact(
+                    rect,
+                    ui.id().with((salt, *index)),
+                    if editing && choice.is_some() {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
+                );
+                let topmost = Some(row) == under;
+                if response.hovered() && topmost {
+                    hovered = Some(rects.len());
+                }
+                let printing = PrintingRef {
+                    set: entry.set_code.clone(),
+                    number: entry.number.clone(),
+                };
+                let response = if topmost {
+                    response.on_hover_ui(|ui| {
+                        if let Some((_, hint)) = choice {
+                            ui.colored_label(theme::palette().accent, hint);
+                        }
+                        details.show_card(ui, &printing, store, images);
+                    })
+                } else {
+                    response
+                };
+                if response.clicked()
+                    && topmost
+                    && let Some((choice, _)) = choice
+                {
+                    chosen = Some((*index, choice));
+                }
+                rects.push((rect, *index));
+            }
+            // The hovered card draws last, whole, over the cards below it.
+            let order = (0..rects.len())
+                .filter(|row| Some(*row) != hovered)
+                .chain(hovered);
+            for row in order {
+                let (rect, index) = rects[row];
+                crate::deck_editor::deck_card(ui, rect, &entries[index], images);
+            }
+        },
+    );
     chosen
 }
 

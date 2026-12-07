@@ -703,7 +703,6 @@ impl Editor {
             ui.colored_label(color, notice);
         }
         const WIDTH: f32 = 168.0;
-        let height = WIDTH * crate::board::CARD_ASPECT;
         let palette = theme::palette();
         let mut action = None;
         let tiles = self.wall_tiles.as_deref().unwrap_or_default();
@@ -712,125 +711,131 @@ impl Editor {
             .id_salt("deck-wall")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
-                    // A new deck, as Arena's first box.
-                    ui.vertical(|ui| {
-                        ui.set_width(WIDTH);
-                        let (rect, response) =
-                            ui.allocate_exact_size(egui::vec2(WIDTH, height), egui::Sense::click());
-                        let hovered = response.hovered();
-                        ui.painter().rect(
-                            rect,
-                            rect.width() * 0.05,
-                            palette.raised,
-                            egui::Stroke::new(
-                                if hovered { 2.0_f32 } else { 1.0_f32 },
-                                if hovered {
-                                    palette.accent
-                                } else {
-                                    palette.border
-                                },
-                            ),
-                            egui::StrokeKind::Inside,
-                        );
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "+",
-                            egui::FontId::proportional(54.0),
-                            palette.muted,
-                        );
-                        if response.clicked() {
-                            action = Some(Switch::New);
-                        }
-                        ui.label(RichText::new("New deck").strong());
-                        ui.label(RichText::new(" ").small());
-                    });
-                    for tile in tiles {
-                        ui.vertical(|ui| {
-                            ui.set_width(WIDTH);
+                // A new deck first, as Arena's first box, then each deck.
+                let count = tiles.len() + 1;
+                theme::tile_grid(
+                    ui,
+                    WIDTH,
+                    14.0,
+                    theme::LEAST_ACROSS,
+                    count,
+                    |ui, index, width| {
+                        let height = width * crate::board::CARD_ASPECT;
+                        let Some(tile) = index.checked_sub(1).map(|index| &tiles[index]) else {
                             let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(WIDTH, height),
+                                egui::vec2(width, height),
                                 egui::Sense::click(),
                             );
-                            match &tile.cover {
-                                Some((set, number, name)) => crate::board::printing_picture(
-                                    ui,
-                                    rect,
-                                    name,
-                                    (set, number, false),
-                                    images,
-                                ),
-                                None => {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        rect.width() * 0.05,
-                                        palette.raised,
-                                    );
-                                }
-                            }
-                            let open = tile.id == self.deck.id;
-                            if open || response.hovered() {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    rect.width() * 0.05,
-                                    egui::Stroke::new(
-                                        if open { 3.0_f32 } else { 1.5_f32 },
-                                        palette.accent,
-                                    ),
-                                    // Inside the picture, where no scrolling edge cuts it off.
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if response
-                                .on_hover_text(if open {
-                                    "The deck you have open. Click to edit it."
-                                } else {
-                                    "Click to open this deck."
-                                })
-                                .clicked()
-                            {
-                                action = Some(Switch::Open(tile.id.clone()));
-                            }
-                            ui.add(egui::Label::new(RichText::new(&tile.name).strong()).truncate());
-                            ui.horizontal(|ui| {
-                                let mut details = format!("{} cards", tile.cards);
-                                if let Some(format) = tile.format {
-                                    details.push_str(&format!(" · {format}"));
-                                }
-                                // Your record with the deck, as XMage Nexus keeps it.
-                                if let Some(record) = tile.record {
-                                    details.push_str(&format!(
-                                        " · {} of {} won",
-                                        record.wins, record.games
-                                    ));
-                                }
-                                ui.label(RichText::new(details).small().color(palette.muted));
-                                if let Some((verdict, problems)) = &tile.verdict
-                                    && matches!(verdict, Verdict::NotLegal | Verdict::Incomplete)
-                                {
-                                    let colour = if *verdict == Verdict::NotLegal {
-                                        palette.danger
+                            let hovered = response.hovered();
+                            ui.painter().rect(
+                                rect,
+                                rect.width() * 0.05,
+                                palette.raised,
+                                egui::Stroke::new(
+                                    if hovered { 2.0_f32 } else { 1.0_f32 },
+                                    if hovered {
+                                        palette.accent
                                     } else {
-                                        palette.warning
-                                    };
-                                    ui.label(RichText::new("⚠").color(colour))
-                                        .on_hover_ui(|ui| {
-                                            ui.strong(if *verdict == Verdict::NotLegal {
-                                                "Not legal in its format"
-                                            } else {
-                                                "Not the right size for its format"
-                                            });
-                                            for problem in problems {
-                                                ui.label(problem);
-                                            }
+                                        palette.border
+                                    },
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "+",
+                                egui::FontId::proportional(54.0),
+                                palette.muted,
+                            );
+                            if response.clicked() {
+                                action = Some(Switch::New);
+                            }
+                            ui.label(RichText::new("New deck").strong());
+                            ui.label(RichText::new(" ").small());
+                            return;
+                        };
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+                        match &tile.cover {
+                            Some((set, number, name)) => crate::board::printing_picture(
+                                ui,
+                                rect,
+                                name,
+                                (set, number, false),
+                                images,
+                            ),
+                            None => {
+                                ui.painter()
+                                    .rect_filled(rect, rect.width() * 0.05, palette.raised);
+                            }
+                        }
+                        let open = tile.id == self.deck.id;
+                        if open || response.hovered() {
+                            ui.painter().rect_stroke(
+                                rect,
+                                rect.width() * 0.05,
+                                egui::Stroke::new(
+                                    if open { 3.0_f32 } else { 1.5_f32 },
+                                    palette.accent,
+                                ),
+                                // Inside the picture, where no scrolling edge cuts it off.
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if response
+                            .on_hover_text(if open {
+                                "The deck you have open. Click to edit it."
+                            } else {
+                                "Click to open this deck."
+                            })
+                            .clicked()
+                        {
+                            action = Some(Switch::Open(tile.id.clone()));
+                        }
+                        ui.add(egui::Label::new(RichText::new(&tile.name).strong()).truncate());
+                        ui.horizontal(|ui| {
+                            let mut details = format!("{} cards", tile.cards);
+                            if let Some(format) = tile.format {
+                                details.push_str(&format!(" · {format}"));
+                            }
+                            // Your record with the deck, as XMage Nexus keeps it.
+                            if let Some(record) = tile.record {
+                                details.push_str(&format!(
+                                    " · {} of {} won",
+                                    record.wins, record.games
+                                ));
+                            }
+                            if let Some((verdict, problems)) = &tile.verdict
+                                && matches!(verdict, Verdict::NotLegal | Verdict::Incomplete)
+                            {
+                                let colour = if *verdict == Verdict::NotLegal {
+                                    palette.danger
+                                } else {
+                                    palette.warning
+                                };
+                                ui.label(RichText::new("⚠").color(colour))
+                                    .on_hover_ui(|ui| {
+                                        ui.strong(if *verdict == Verdict::NotLegal {
+                                            "Not legal in its format"
+                                        } else {
+                                            "Not the right size for its format"
                                         });
-                                }
-                            });
+                                        for problem in problems {
+                                            ui.label(problem);
+                                        }
+                                    });
+                            }
+                            // Within the column: the whole line shows on hover.
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(details).small().color(palette.muted),
+                                )
+                                .truncate(),
+                            );
                         });
-                    }
-                });
+                    },
+                );
             });
         if let Some(action) = action {
             // The open deck shows again without reloading it, keeping unsaved changes.
@@ -901,6 +906,9 @@ impl Editor {
                 };
                 self.file = Some((FileAction::SaveAs, pending));
             }
+            // Each menu whole on a row: in the area that disables it, a button would squeeze into
+            // what is left of the row, a letter a line, rather than wrap.
+            theme::wrap_before_button(ui, "Import");
             ui.add_enabled_ui(idle, |ui| {
                 ui.menu_button("Import", |ui| {
                     if ui
@@ -938,6 +946,9 @@ impl Editor {
                         ui.close();
                     }
                 });
+            });
+            theme::wrap_before_button(ui, "Export");
+            ui.add_enabled_ui(idle, |ui| {
                 ui.menu_button("Export", |ui| {
                     for (label, format) in [
                         ("Copy for MTG Arena", ExportFormat::Arena),
@@ -1403,119 +1414,114 @@ impl Editor {
         groups.sort_by_key(|(order, _, _)| *order);
         let titles: Vec<String> = groups.iter().map(|(_, title, _)| title.clone()).collect();
         let columns: Vec<Vec<usize>> = groups.into_iter().map(|(_, _, members)| members).collect();
-        let height = WIDTH * crate::board::CARD_ASPECT;
         let mut edit: Option<(usize, i32)> = None;
         let mut moved = None;
         let mut cover = None;
-        // The wheel scrolls the page down to the sideboard, not the columns sideways; the
-        // scroll bar and a drag move the columns.
-        egui::ScrollArea::horizontal()
-            .id_salt("deck-cards")
-            .scroll_source(egui::scroll_area::ScrollSource {
-                mouse_wheel: false,
-                ..egui::scroll_area::ScrollSource::ALL
-            })
-            .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    for (column, indices) in columns.iter().enumerate() {
-                        if indices.is_empty() {
-                            continue;
-                        }
-                        ui.vertical(|ui| {
-                            let count: u32 = indices
-                                .iter()
-                                .map(|index| u32::from(entries[*index].quantity))
-                                .sum();
-                            let title = format!("{} · {count}", titles[column]);
-                            ui.label(RichText::new(title).small().strong());
-                            let stack =
-                                egui::vec2(WIDTH, STRIP * (indices.len() - 1) as f32 + height);
-                            let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
-                            let mut hovered = None;
-                            let mut rects = Vec::new();
-                            // Cards overlap, so the pointer can be over several: only the
-                            // topmost one under it (the last in the column there) shows its
-                            // picture and text and takes clicks.
-                            let row_rect = |row: usize| {
-                                egui::Rect::from_min_size(
-                                    area.min + egui::vec2(0.0, STRIP * row as f32),
-                                    egui::vec2(WIDTH, height),
-                                )
-                            };
-                            let under =
-                                ui.input(|input| input.pointer.hover_pos()).and_then(|at| {
-                                    (0..indices.len())
-                                        .rev()
-                                        .find(|row| row_rect(*row).contains(at))
-                                });
-                            for (row, index) in indices.iter().enumerate() {
-                                let rect = row_rect(row);
-                                let topmost = Some(row) == under;
-                                let response = ui.interact(
-                                    rect,
-                                    ui.id().with(("deck-card", *index)),
-                                    if topmost {
-                                        egui::Sense::click()
-                                    } else {
-                                        egui::Sense::hover()
-                                    },
-                                );
-                                if response.hovered() && topmost {
-                                    hovered = Some(rects.len());
-                                }
-                                // Hover shows the card whole with its text; a click, left or
-                                // right, opens its menu.
-                                let response = if topmost {
-                                    response.on_hover_ui(|ui| {
-                                        entry_preview(ui, &entries[*index], store, images)
-                                    })
-                                } else {
-                                    response
-                                };
-                                card_menu(&response).show(|ui| {
-                                    let entry = &entries[*index];
-                                    ui.label(RichText::new(&entry.name).strong());
-                                    if ui.button("Add a copy").clicked() {
-                                        edit = Some((*index, 1));
-                                        ui.close();
-                                    }
-                                    if ui.button("Remove a copy").clicked() {
-                                        edit = Some((*index, -1));
-                                        ui.close();
-                                    }
-                                    if ui.button("Move a copy to the sideboard").clicked() {
-                                        moved = Some(*index);
-                                        ui.close();
-                                    }
-                                    if ui.button("Remove every copy").clicked() {
-                                        edit = Some((*index, -i32::from(entry.quantity)));
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui
-                                        .button("Use as deck box")
-                                        .on_hover_text("Show this card for the deck on My decks.")
-                                        .clicked()
-                                    {
-                                        cover = Some(*index);
-                                        ui.close();
-                                    }
-                                });
-                                rects.push((rect, *index));
-                            }
-                            // The hovered card draws last, whole, over the cards below it.
-                            let order = (0..rects.len())
-                                .filter(|row| Some(*row) != hovered)
-                                .chain(hovered);
-                            for row in order {
-                                let (rect, index) = rects[row];
-                                deck_card(ui, rect, &entries[index], images);
-                            }
-                        });
-                        ui.add_space(6.0);
-                    }
+        // The columns in rows, as many to a row as the width takes and at least four, so the
+        // whole deck shows without scrolling sideways.
+        let shown: Vec<usize> = (0..columns.len())
+            .filter(|column| !columns[*column].is_empty())
+            .collect();
+        theme::tile_grid(
+            ui,
+            WIDTH,
+            6.0,
+            theme::LEAST_ACROSS,
+            shown.len(),
+            |ui, place, width| {
+                let column = shown[place];
+                let indices = &columns[column];
+                let height = width * crate::board::CARD_ASPECT;
+                // The names' strip narrows with the card.
+                let strip = STRIP * width / WIDTH;
+                let count: u32 = indices
+                    .iter()
+                    .map(|index| u32::from(entries[*index].quantity))
+                    .sum();
+                let title = format!("{} · {count}", titles[column]);
+                ui.label(RichText::new(title).small().strong());
+                let stack = egui::vec2(width, strip * (indices.len() - 1) as f32 + height);
+                let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
+                let mut hovered = None;
+                let mut rects = Vec::new();
+                // Cards overlap, so the pointer can be over several: only the
+                // topmost one under it (the last in the column there) shows its
+                // picture and text and takes clicks.
+                let row_rect = |row: usize| {
+                    egui::Rect::from_min_size(
+                        area.min + egui::vec2(0.0, strip * row as f32),
+                        egui::vec2(width, height),
+                    )
+                };
+                let under = ui.input(|input| input.pointer.hover_pos()).and_then(|at| {
+                    (0..indices.len())
+                        .rev()
+                        .find(|row| row_rect(*row).contains(at))
                 });
-            });
+                for (row, index) in indices.iter().enumerate() {
+                    let rect = row_rect(row);
+                    let topmost = Some(row) == under;
+                    let response = ui.interact(
+                        rect,
+                        ui.id().with(("deck-card", *index)),
+                        if topmost {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    if response.hovered() && topmost {
+                        hovered = Some(rects.len());
+                    }
+                    // Hover shows the card whole with its text; a click, left or
+                    // right, opens its menu.
+                    let response = if topmost {
+                        response
+                            .on_hover_ui(|ui| entry_preview(ui, &entries[*index], store, images))
+                    } else {
+                        response
+                    };
+                    card_menu(&response).show(|ui| {
+                        let entry = &entries[*index];
+                        ui.label(RichText::new(&entry.name).strong());
+                        if ui.button("Add a copy").clicked() {
+                            edit = Some((*index, 1));
+                            ui.close();
+                        }
+                        if ui.button("Remove a copy").clicked() {
+                            edit = Some((*index, -1));
+                            ui.close();
+                        }
+                        if ui.button("Move a copy to the sideboard").clicked() {
+                            moved = Some(*index);
+                            ui.close();
+                        }
+                        if ui.button("Remove every copy").clicked() {
+                            edit = Some((*index, -i32::from(entry.quantity)));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .button("Use as deck box")
+                            .on_hover_text("Show this card for the deck on My decks.")
+                            .clicked()
+                        {
+                            cover = Some(*index);
+                            ui.close();
+                        }
+                    });
+                    rects.push((rect, *index));
+                }
+                // The hovered card draws last, whole, over the cards below it.
+                let order = (0..rects.len())
+                    .filter(|row| Some(*row) != hovered)
+                    .chain(hovered);
+                for row in order {
+                    let (rect, index) = rects[row];
+                    deck_card(ui, rect, &entries[index], images);
+                }
+            },
+        );
         if let Some(index) = cover {
             let entry = &entries[index];
             let chosen = (
@@ -1568,11 +1574,17 @@ impl Editor {
         }
         let mut edit: Option<(usize, i32)> = None;
         let mut moved = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for (index, entry) in entries.iter().enumerate() {
+        let count = entries.len();
+        theme::tile_grid(
+            ui,
+            WIDTH,
+            6.0,
+            theme::LEAST_ACROSS,
+            count,
+            |ui, index, width| {
+                let entry = &entries[index];
                 let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(WIDTH, WIDTH * crate::board::CARD_ASPECT),
+                    egui::vec2(width, width * crate::board::CARD_ASPECT),
                     egui::Sense::click(),
                 );
                 deck_card(ui, rect, entry, images);
@@ -1596,8 +1608,8 @@ impl Editor {
                         ui.close();
                     }
                 });
-            }
-        });
+            },
+        );
         let used = ui.min_rect();
         self.sideboard_zone = Some(egui::Rect::from_min_max(
             egui::pos2(used.left(), top),
@@ -1939,7 +1951,9 @@ impl Editor {
         const WIDTH: f32 = 140.0;
         let mut close = false;
         let shown = crate::theme::modal(context, egui::Id::new("deck-test-hand"), |ui| {
-            ui.set_width((WIDTH + 8.0) * 7.0);
+            // Seven cards to a row where the window has room for them, else narrower.
+            let room = ui.ctx().content_rect().width() - 80.0;
+            ui.set_width(((WIDTH + 8.0) * 7.0).min(room));
             ui.heading("Test hand");
             let status = if hand.to_bottom > 0 {
                 format!(
@@ -1967,11 +1981,17 @@ impl Editor {
             ui.weak(status);
             ui.add_space(6.0);
             let mut bottom = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                for (index, entry) in hand.hand.iter().enumerate() {
+            let count = hand.hand.len();
+            theme::tile_grid(
+                ui,
+                WIDTH,
+                8.0,
+                theme::LEAST_ACROSS,
+                count,
+                |ui, index, width| {
+                    let entry = &hand.hand[index];
                     let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(WIDTH, WIDTH * crate::board::CARD_ASPECT),
+                        egui::vec2(width, width * crate::board::CARD_ASPECT),
                         if hand.to_bottom > 0 {
                             egui::Sense::click()
                         } else {
@@ -1988,7 +2008,7 @@ impl Editor {
                     if hand.to_bottom > 0 && response.hovered() {
                         ui.painter().rect_stroke(
                             rect,
-                            WIDTH * 0.05,
+                            width * 0.05,
                             egui::Stroke::new(2.0_f32, theme::palette().accent),
                             // Inside the picture, where no scrolling edge cuts it off.
                             egui::StrokeKind::Inside,
@@ -1997,8 +2017,8 @@ impl Editor {
                     if response.on_hover_text(&entry.name).clicked() {
                         bottom = Some(index);
                     }
-                }
-            });
+                },
+            );
             if let Some(index) = bottom {
                 let card = hand.hand.remove(index);
                 hand.library.push(card);

@@ -1383,22 +1383,21 @@ impl Viewer {
                                 printing.set_code.to_uppercase(),
                                 printing.number
                             );
-                            let button = egui::Button::selectable(selected, row)
-                                .wrap()
-                                .min_size(Vec2::new(ui.available_width(), 43.0));
-                            let response = ui.add(button);
-                            // The set's symbol at the row's right, coloured by rarity.
-                            let icon = egui::Rect::from_center_size(
-                                egui::pos2(response.rect.right() - 16.0, response.rect.center().y),
-                                Vec2::splat(18.0),
-                            );
-                            self.images.icons.paint(
-                                ui,
-                                icon,
-                                &self.store,
-                                &printing.set_code,
-                                Some(&printing.number),
-                            );
+                            // The set's symbol at the row's right, coloured by rarity, in a
+                            // place of its own: a long name wraps before it rather than
+                            // running under it in a narrow sidebar.
+                            let symbol = ui.id().with(("set-symbol", &printing.id));
+                            let shown = result_row(ui, selected, row, symbol);
+                            if let Some(icon) = shown.rect(symbol) {
+                                self.images.icons.paint(
+                                    ui,
+                                    icon,
+                                    &self.store,
+                                    &printing.set_code,
+                                    Some(&printing.number),
+                                );
+                            }
+                            let response = shown.response;
                             // Pointing at a row shows the card, picture and text, as the deck
                             // editor's rows do.
                             let response = response.on_hover_ui(|ui| {
@@ -1485,53 +1484,54 @@ impl Viewer {
     /// The current page of results as card pictures; a click opens a printing's details.
     fn picture_grid(&mut self, ui: &mut egui::Ui) {
         const WIDTH: f32 = 150.0;
-        let size = Vec2::new(WIDTH, WIDTH * crate::board::CARD_ASPECT);
-        let columns = ((ui.available_width() + 10.0) / (size.x + 10.0))
-            .floor()
-            .max(1.0) as usize;
         let mut chosen = None;
-        for row in self.results.chunks(columns) {
-            ui.horizontal(|ui| {
-                for result in row {
-                    let printing = &result.printing;
-                    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-                    crate::board::printing_picture(
-                        ui,
+        let count = self.results.len();
+        theme::tile_grid(
+            ui,
+            WIDTH,
+            10.0,
+            theme::LEAST_ACROSS,
+            count,
+            |ui, index, width| {
+                let size = Vec2::new(width, width * crate::board::CARD_ASPECT);
+                let printing = &self.results[index].printing;
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                crate::board::printing_picture(
+                    ui,
+                    rect,
+                    &printing.name,
+                    (&printing.set_code, &printing.number, printing.token),
+                    &mut self.images,
+                );
+                let selected = self.selected.as_ref().is_some_and(|card| {
+                    card.printing.name == printing.name && card.printing.token == printing.token
+                });
+                if selected || response.hovered() {
+                    ui.painter().rect_stroke(
                         rect,
-                        &printing.name,
-                        (&printing.set_code, &printing.number, printing.token),
+                        rect.width() * 0.05,
+                        egui::Stroke::new(
+                            if selected { 3.0_f32 } else { 1.5_f32 },
+                            theme::palette().accent,
+                        ),
+                        // Inside the picture, where no scrolling edge cuts it off.
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let clicked = response.clicked();
+                response.on_hover_ui(|ui| {
+                    crate::deck_editor::printing_preview(
+                        ui,
+                        printing,
+                        &self.store,
                         &mut self.images,
                     );
-                    let selected = self.selected.as_ref().is_some_and(|card| {
-                        card.printing.name == printing.name && card.printing.token == printing.token
-                    });
-                    if selected || response.hovered() {
-                        ui.painter().rect_stroke(
-                            rect,
-                            rect.width() * 0.05,
-                            egui::Stroke::new(
-                                if selected { 3.0_f32 } else { 1.5_f32 },
-                                theme::palette().accent,
-                            ),
-                            // Inside the picture, where no scrolling edge cuts it off.
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    let clicked = response.clicked();
-                    response.on_hover_ui(|ui| {
-                        crate::deck_editor::printing_preview(
-                            ui,
-                            printing,
-                            &self.store,
-                            &mut self.images,
-                        );
-                    });
-                    if clicked {
-                        chosen = Some(printing.clone());
-                    }
+                });
+                if clicked {
+                    chosen = Some(printing.clone());
                 }
-            });
-        }
+            },
+        );
         if let Some(printing) = chosen {
             match self.select(printing) {
                 Ok(()) => self.details_open = true,
@@ -1737,6 +1737,27 @@ impl Viewer {
             }
         }
     }
+}
+
+/// One row of the catalogue's results: the name over the set, number and printings, and at
+/// its right a place of `symbol`'s own for the set's symbol, which the text never runs under.
+pub(crate) fn result_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    text: String,
+    symbol: egui::Id,
+) -> egui::AtomLayoutResponse {
+    egui::Button::selectable(
+        selected,
+        (
+            text,
+            egui::Atom::grow(),
+            egui::Atom::custom(symbol, Vec2::splat(18.0)),
+        ),
+    )
+    .wrap()
+    .min_size(Vec2::new(ui.available_width(), 43.0))
+    .atom_ui(ui)
 }
 
 /// The card details popup's width for a window `window` points wide: 760, or less where the
@@ -2244,6 +2265,49 @@ impl eframe::App for Viewer {
 #[cfg(test)]
 mod tests {
     use super::details_width;
+    use eframe::egui;
+
+    #[test]
+    fn a_long_name_in_the_results_stays_clear_of_the_set_symbol() {
+        // Seen on 2026-12-07 with the sidebar narrowed: "1997 World Championships Ad" ran under
+        // its set's symbol.
+        let context = egui::Context::default();
+        for width in [180.0, 240.0, 320.0] {
+            let mut found = None;
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 200.0),
+                    )),
+                    ..Default::default()
+                };
+                let output = context.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let symbol = egui::Id::new("symbol");
+                        let text = "1997 World Championships Ad\nWC97 · #0 · Token".to_owned();
+                        let shown = super::result_row(ui, false, text, symbol);
+                        found = shown.rect(symbol).map(|icon| (icon, shown.response.rect));
+                    });
+                });
+                let (icon, row) = found.expect("a place for the symbol");
+                assert!(row.contains_rect(icon), "{width}: {icon:?} in {row:?}");
+                assert!(
+                    row.right() <= width + 0.5,
+                    "{width}: the row runs to {row:?}"
+                );
+                for clipped in &output.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        let right = text.pos.x + text.galley.rect.right();
+                        assert!(
+                            right <= icon.left(),
+                            "{width}: text to {right}, symbol at {icon:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_card_details_fit_a_narrow_window() {
