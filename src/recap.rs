@@ -37,7 +37,9 @@ pub fn recap(
         let previous = before.players.iter().find(|old| old.id == player.id);
         // Each permanent counts for its controller: an opponent's aura on your creature is
         // listed with your permanents, but it is theirs to have played.
-        // A permanent that changed controller is gone for one and taken by the other.
+        // A permanent that changed controller is gone for one and taken by the other. XMage
+        // keeps a card's id across zones, so one that died and came back under another player
+        // (reanimated by them) reads as taken too, which is true enough.
         let (taken, played): (Vec<&GameCard>, Vec<&GameCard>) = now
             .controlled_by(&player.name)
             .filter(|card| !earlier.controls(&player.name, card.id))
@@ -54,8 +56,8 @@ pub fn recap(
         let mut parts = Vec::new();
         if player.id == me {
             if !taken.is_empty() {
+                // Only other players' new permanents glow.
                 parts.push(format!("you took {}", names(&now.labels(&taken))));
-                recap.fresh.extend(taken.iter().map(|card| card.id));
             }
             if !gone.is_empty() {
                 parts.push(format!("you lost {}", names(&earlier.labels(&gone))));
@@ -464,6 +466,7 @@ mod tests {
         assert!(told.fresh.contains(&bears.id));
         // Taken back: yours again, theirs lost.
         let back = recap(&after, &before, &[], &[], me).expect("something happened");
+        assert!(back.fresh.is_empty(), "yours don't glow");
         assert_eq!(
             back.lines,
             [

@@ -306,6 +306,34 @@ fn a_spell_seen_while_you_were_asked_is_not_told_again() {
         "a quiet turn: {:?}",
         panel.shown_recap()
     );
+    // Found in the next review: asked with the Bolt on the stack, you pass on to your next
+    // turn, and it resolves with no question after it. Its damage is told with its cast.
+    panel.view = Some(Arc::clone(&back));
+    panel.receive_chat(ChatEvent {
+        room: Uuid::nil(),
+        message_id: 2,
+        kind: "GAME".into(),
+        sender: String::new(),
+        message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000031'>Lightning Bolt</font> targeting You".into(),
+        sound: None,
+    });
+    let mut on_stack = (*view(3, 1, 17)).clone();
+    on_stack.stack.push(GameCard {
+        name: "Lightning Bolt".into(),
+        ..GameCard::default()
+    });
+    panel.follow_turns(&Arc::new(on_stack), true);
+    let theirs = view(4, 2, 14);
+    panel.follow_turns(&theirs, false);
+    let next = view(5, 1, 14);
+    panel.follow_turns(&next, true);
+    assert_eq!(
+        panel.shown_recap().map(|recap| recap.lines.clone()),
+        Some(vec![
+            "Computer 1 cast Lightning Bolt".to_owned(),
+            "You lost 3 life (14 now)".to_owned()
+        ])
+    );
 }
 
 #[test]
@@ -985,7 +1013,7 @@ fn more_below_scrolls_a_long_question_to_its_answers() {
     let context = egui::Context::default();
     // One frame of the dock's column, a question of 12 lines in 120 points, with the pointer
     // events given: how far it runs below, and where More below shows.
-    let frame = |question: i64, events: Vec<egui::Event>| {
+    let frame = |question: &str, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -997,7 +1025,8 @@ fn more_below_scrolls_a_long_question_to_its_answers() {
         let mut below = 0.0;
         let output = context.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                below = table::choice_scroll(ui, Some(question), |ui| {
+                let game = egui::Id::new("game");
+                below = table::choice_scroll(ui, game, Some(egui::Id::new(question)), |ui| {
                     for line in 0..12 {
                         ui.label(format!("Line {line}"));
                     }
@@ -1033,18 +1062,20 @@ fn more_below_scrolls_a_long_question_to_its_answers() {
             },
         ]
     };
-    frame(1, Vec::new());
-    let (below, button) = frame(1, Vec::new());
+    let trample = "Assign combat damage";
+    frame(trample, Vec::new());
+    let (below, button) = frame(trample, Vec::new());
     assert!(below > 100.0, "the end is hidden: {below}");
     let button = button.expect("More below shows");
-    frame(1, click(button));
-    frame(1, Vec::new());
-    let (below, button) = frame(1, Vec::new());
+    frame(trample, click(button));
+    frame(trample, Vec::new());
+    let (below, button) = frame(trample, Vec::new());
     assert_eq!(below, 0.0, "the end shows");
     assert!(button.is_none(), "with nothing more below");
     // The next question starts from its top.
-    frame(2, Vec::new());
-    let (below, button) = frame(2, Vec::new());
+    let x = "Choose X";
+    frame(x, Vec::new());
+    let (below, button) = frame(x, Vec::new());
     assert!(below > 100.0 && button.is_some(), "from the top: {below}");
     assert_eq!(
         table::hidden_below(100.0, 100.0, 0.0),

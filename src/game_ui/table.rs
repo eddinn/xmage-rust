@@ -482,8 +482,11 @@ impl MatchPanel {
                 Some(_) => None,
                 None => pass_destination(&prompt.view, player_id, &stops),
             });
-        let question = self.prompt.as_ref().map(|prompt| prompt.id);
-        choice_scroll(&mut prompt_ui, question, |ui| {
+        let question = self.prompt.as_ref().map(|prompt| {
+            egui::Id::new((std::mem::discriminant(&prompt.kind), prompt.shown_message()))
+        });
+        let game = egui::Id::new(("game", self.start.game));
+        choice_scroll(&mut prompt_ui, game, question, |ui| {
             if let Some(prompt) = &mut self.prompt {
                 mana::label(ui, &prompt.shown_message(), |text| {
                     RichText::new(text).strong()
@@ -2064,25 +2067,28 @@ pub(super) fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
 
 /// The dock's question in a column that scrolls. A long question can push its answers below
 /// the fold, as trample damage does in the smallest window: the bar then stays in view, More
-/// below at the foot scrolls to the end, and each new question (`question`, its message id)
-/// starts from its top. Returns what `add` returned and how far the content still runs below.
+/// below at the foot scrolls to the end, and each new question starts from its top. `question`
+/// is its kind and text, not its message id: XMage asks a question again after each pick of
+/// several (targets one at a time), which keeps its place. `game` keeps each game's column
+/// apart. Returns what `add` returned and how far the content still runs below.
 pub(super) fn choice_scroll<R>(
     ui: &mut egui::Ui,
-    question: Option<i64>,
+    game: egui::Id,
+    question: Option<egui::Id>,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (R, f32) {
     ui.style_mut().spacing.scroll.dormant_handle_opacity = 0.6;
-    let to_end = egui::Id::new("game-choice-to-end");
-    let shown_for = egui::Id::new("game-choice-question");
+    let to_end = game.with("game-choice-to-end");
+    let shown_for = game.with("game-choice-question");
     let mut jump: Option<f32> = ui.data_mut(|data| data.remove_temp(to_end));
-    let before: Option<Option<i64>> = ui.data(|data| data.get_temp(shown_for));
+    let before: Option<Option<egui::Id>> = ui.data(|data| data.get_temp(shown_for));
     if before.is_some_and(|before| before != question) {
         jump = Some(0.0);
     }
     ui.data_mut(|data| data.insert_temp(shown_for, question));
     let mut choice = egui::ScrollArea::vertical()
         .scroll_source(crate::theme::SCROLL)
-        .id_salt("game-choice")
+        .id_salt(game.with("game-choice"))
         .auto_shrink([false, false]);
     if let Some(offset) = jump {
         choice = choice.vertical_scroll_offset(offset);

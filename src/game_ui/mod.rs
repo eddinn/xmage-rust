@@ -214,7 +214,7 @@ pub struct MatchPanel {
     /// The spells other players cast since `turn_base`, from the log: caster and spell. XMage
     /// often sends no view with such a spell on the stack (while you auto-pass, the computer's
     /// spells resolve unseen), but the log tells each. A spell told before the base moved was
-    /// on the stack while you were asked, so it goes with the move.
+    /// on the stack while you were asked, so it goes with the move, unless it is still there.
     casts_told: Vec<(String, String)>,
     /// Whether the last view was of your turn.
     my_turn: bool,
@@ -1475,7 +1475,19 @@ impl MatchPanel {
         }
         if mine && prompted {
             self.since_base.clear();
-            self.casts_told.clear();
+            // A spell still on the stack hasn't done anything in the base: if it resolves
+            // after your last question of the turn, its damage is told with its cast.
+            let mut on_stack: Vec<&str> =
+                view.stack.iter().map(|card| card.name.as_str()).collect();
+            self.casts_told.retain(|(_, spell)| {
+                match on_stack.iter().position(|name| name == spell) {
+                    Some(index) => {
+                        on_stack.remove(index);
+                        true
+                    }
+                    None => false,
+                }
+            });
             self.turn_base = Some(Arc::clone(view));
         }
         self.my_turn = mine;
