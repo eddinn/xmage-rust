@@ -963,6 +963,9 @@ pub fn modal<R>(
         .data(|data| data.get_temp::<u64>(shown_id))
         .is_none_or(|last| last + 1 < pass);
     context.data_mut(|data| data.insert_temp(shown_id, pass));
+    // The contents have the same id in or out of the scroll area, so a list inside keeps its
+    // place when the window's size makes the dialog start or stop scrolling (Codex, 2026-12-07).
+    let contents = egui::UiBuilder::new().id(id.with("contents"));
     let shown = egui::Modal::new(id)
         .area(egui::Modal::default_area(id).sizing_pass(fresh))
         .show(context, |ui| {
@@ -990,10 +993,10 @@ pub fn modal<R>(
                 if opening {
                     area = area.vertical_scroll_offset(0.0);
                 }
-                let output = area.show(ui, add_contents);
+                let output = area.show(ui, |ui| ui.scope_builder(contents, add_contents).inner);
                 (output.inner, output.content_size.y)
             } else {
-                let inner = add_contents(ui);
+                let inner = ui.scope_builder(contents, add_contents).inner;
                 (inner, ui.min_rect().height())
             }
         });
@@ -1705,6 +1708,68 @@ mod tests {
             offset = pass(true, true, Vec::new());
         }
         assert_eq!(offset, Some(0.0), "the list shown again");
+    }
+
+    #[test]
+    fn a_list_keeps_its_place_when_its_dialog_starts_scrolling() {
+        // Codex, 2026-12-07: the dialog's scroll area gave the lists inside it other ids, so a
+        // window made smaller under an open dialog sent its list back to the top.
+        let context = egui::Context::default();
+        let id = egui::Id::new("resize-test");
+        // A pass in a window of `window` points; the list's offset and rect.
+        let pass = |window: egui::Vec2, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)),
+                events,
+                ..Default::default()
+            };
+            let mut list = (0.0, egui::Rect::NOTHING);
+            let _ = context.run(input, |ctx| {
+                list = modal(ctx, id, |ui| {
+                    dialog_heading(ui, "Generate a deck");
+                    let output = dialog_scroll_area(ui, "resize-list")
+                        .max_height(150.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for line in 0..100 {
+                                ui.label(format!("Deck {line}"));
+                            }
+                        });
+                    for line in 0..40 {
+                        ui.label(format!("Card {line}"));
+                    }
+                    (output.state.offset.y, output.inner_rect)
+                })
+                .inner;
+            });
+            list
+        };
+        let large = egui::vec2(1400.0, 1600.0);
+        let mut list = (0.0, egui::Rect::NOTHING);
+        for _ in 0..4 {
+            list = pass(large, Vec::new());
+        }
+        pass(
+            large,
+            vec![
+                egui::Event::PointerMoved(list.1.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -400.0),
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        for _ in 0..40 {
+            list = pass(large, Vec::new());
+        }
+        let scrolled = list.0;
+        assert!(scrolled > 50.0, "scrolled: {scrolled}");
+        // The window made the least: the dialog scrolls, the list where it was.
+        for _ in 0..5 {
+            list = pass(SCREEN_ROOM, Vec::new());
+        }
+        assert_eq!(list.0, scrolled, "in the scrolling dialog");
     }
 
     #[test]

@@ -410,6 +410,15 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       list test also hides and shows its list inside the open dialog (fails without the reset). Seen on
       archvillain at 70 % with Fit to window: Add basic lands, its set list scrolled to Duskmourn, closed with a
       click on From set and opened again at its top; the dialog closed with Escape and opened again at its size.
+- [ ] Review round 6: Codex BLOCK on three from round 5 (two already fixed above: the four lists in helpers, lists
+      shown after their dialog opened), Fable APPROVE with two notes. Fixed: a dialog's contents had other ids in
+      and out of its scroll area, so when the window's size made a dialog start or stop scrolling, a list in it
+      went back to its top and a text field lost its focus (the contents now keep one id). Not changed: each
+      opening has one pass in which the dialog is measured and not drawn, as its first opening always had, covered
+      by its fade-in. Test: a list scrolled in a dialog that fits, the window made the least so the dialog
+      scrolls, the list where it was (fails without the one id: 400 back to 0). Seen on archvillain at 100 %
+      without Fit to window: Generate's popular decks scrolled to The Rock, the window maximized so the dialog
+      stops scrolling, the list still at The Rock.
 
 ## Files and folders
 
