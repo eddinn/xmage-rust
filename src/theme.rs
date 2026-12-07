@@ -948,9 +948,25 @@ pub fn modal<R>(
     let scrolls = context
         .data(|data| data.get_temp::<bool>(scrolls_id))
         .unwrap_or(false);
+    // A dialog opens at its top, not where the last one of its id was left.
+    let pass = context.cumulative_pass_nr();
+    let shown_id = id.with("shown-pass");
+    let opening = context
+        .data(|data| data.get_temp::<u64>(shown_id))
+        .is_none_or(|last| last + 1 < pass);
+    context.data_mut(|data| data.insert_temp(shown_id, pass));
     let shown = egui::Modal::new(id).show(context, |ui| {
         if scrolls {
-            let output = egui::ScrollArea::vertical()
+            // The scroll bar starts below the X, so a click on its top end doesn't close the
+            // dialog.
+            let top = ui.available_rect_before_wrap().top();
+            let below_x =
+                CLOSE_INSET + CLOSE_SIZE + 2.0 - f32::from(ui.style().spacing.menu_margin.top);
+            let bar = egui::Rect::from_x_y_ranges(
+                ui.available_rect_before_wrap().x_range(),
+                (top + below_x)..=(top + room),
+            );
+            let mut area = egui::ScrollArea::vertical()
                 .scroll_source(SCROLL)
                 .id_salt("dialog")
                 .max_height(room)
@@ -958,7 +974,11 @@ pub fn modal<R>(
                 // dialog stayed as short as it first was.
                 .min_scrolled_height(room)
                 .auto_shrink([true, true])
-                .show(ui, add_contents);
+                .scroll_bar_rect(bar);
+            if opening {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            let output = area.show(ui, add_contents);
             (output.inner, output.content_size.y)
         } else {
             let inner = add_contents(ui);
@@ -979,6 +999,8 @@ pub fn modal<R>(
 
 /// The size of a dialog's close X.
 const CLOSE_SIZE: f32 = 22.0;
+/// How far the close X sits in from the dialog's top right corner.
+const CLOSE_INSET: f32 = 6.0;
 /// How much of the window's height a dialog leaves free; a taller one scrolls.
 const DIALOG_ROOM_TALL: f32 = 32.0;
 
@@ -1012,7 +1034,7 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
     const SIZE: f32 = CLOSE_SIZE;
     egui::Area::new(id.with("close-x"))
         .order(egui::Order::Tooltip)
-        .fixed_pos(frame.right_top() + egui::vec2(-SIZE - 6.0, 6.0))
+        .fixed_pos(frame.right_top() + egui::vec2(-SIZE - CLOSE_INSET, CLOSE_INSET))
         .show(context, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::click());
@@ -1491,6 +1513,101 @@ mod tests {
         assert!(
             frame.height() >= SCREEN_ROOM.y - DIALOG_ROOM_TALL - 1.0,
             "{frame:?}"
+        );
+        // Nothing to click or drag lies under its X, the scroll bar starting below it (Fable,
+        // 2026-12-07: a click on the bar's top end closed the dialog).
+        let x = context
+            .memory(|memory| memory.area_rect(id.with("close-x")))
+            .expect("the X shows");
+        let under_x: Vec<egui::Rect> = context.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .filter(|(layer, _)| layer.id != id.with("close-x"))
+                .flat_map(|(_, widgets)| widgets.iter())
+                .filter(|widget| {
+                    (widget.sense.senses_click() || widget.sense.senses_drag())
+                        && widget.interact_rect.width() < frame.width() / 2.0
+                        && widget.interact_rect.intersects(x)
+                })
+                .map(|widget| widget.interact_rect)
+                .collect()
+        });
+        assert!(under_x.is_empty(), "{under_x:?} under {x:?}");
+    }
+
+    /// Shows a dialog of 60 lines in the least window for a pass, when `show`, with `events`;
+    /// the heading's rect and the dialog's.
+    fn tall_dialog_pass(
+        context: &egui::Context,
+        show: bool,
+        events: Vec<egui::Event>,
+    ) -> (egui::Rect, egui::Rect) {
+        let id = egui::Id::new("reopen-test");
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_ROOM)),
+            events,
+            ..Default::default()
+        };
+        let mut heading = egui::Rect::NOTHING;
+        let _ = context.run(input, |ctx| {
+            if show {
+                heading = modal(ctx, id, |ui| {
+                    let heading = dialog_heading(ui, "Generate a deck").rect;
+                    for line in 0..60 {
+                        ui.label(format!("Line {line}"));
+                    }
+                    heading
+                })
+                .inner;
+            }
+        });
+        let frame = context
+            .memory(|memory| memory.area_rect(id))
+            .unwrap_or(egui::Rect::NOTHING);
+        (heading, frame)
+    }
+
+    #[test]
+    fn a_scrolled_dialog_opens_again_at_its_top() {
+        // Fable, 2026-12-07: a dialog kept its scroll from the last time its id was shown.
+        let context = egui::Context::default();
+        for _ in 0..4 {
+            tall_dialog_pass(&context, true, Vec::new());
+        }
+        let centre = (SCREEN_ROOM / 2.0).to_pos2();
+        tall_dialog_pass(
+            &context,
+            true,
+            vec![
+                egui::Event::PointerMoved(centre),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -3000.0),
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let mut shown = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        for _ in 0..40 {
+            shown = tall_dialog_pass(&context, true, Vec::new());
+        }
+        let (heading, frame) = shown;
+        assert!(
+            heading.top() < frame.top(),
+            "scrolled: {heading:?} {frame:?}"
+        );
+        for _ in 0..2 {
+            tall_dialog_pass(&context, false, Vec::new());
+        }
+        for _ in 0..3 {
+            shown = tall_dialog_pass(&context, true, Vec::new());
+        }
+        let (heading, frame) = shown;
+        assert!(
+            frame.contains_rect(heading),
+            "at its top: {heading:?} {frame:?}"
         );
     }
 

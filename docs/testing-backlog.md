@@ -360,11 +360,20 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       dialog of 60 lines stays in a 760 × 560 window at its full height with its heading (fails without the
       scroll area, and without the height kept from egui's last frame), and the Concede dialog keeps its text
       on one line at 41 % (fails with every dialog in a scroll area). Seen on archvillain: 200 % without Fit
-      to window at 760 × 560 shown at 100 % with the tabs whole and the note as above; maximized, 188 %; Ctrl
-      and − from there 90 %, Ctrl and 0 100 %; Generate's popular decks at 760 × 560 and 100 % the window's
+      to window at 760 × 560 shown at 100 % with the tabs whole and the note as above; maximized, 188 %; back
+      at 760 × 560, Ctrl and − 90 %, Ctrl and 0 100 %; Generate's popular decks at 760 × 560 and 100 % the window's
       height with a scroll bar, scrolled to Use this deck and Cancel, and Random deck back to its own size
       without one; at 70 % with Fit to window: Test hand, Add basic lands and its set list, Create match,
       Keyboard shortcuts, Concede, the game result and Leave this match as before, each on its lines.
+- [ ] Review round 2: Fable APPROVE with five small ones, Codex BLOCK on two of the same and a third. Fixed: the
+      X covered the top of a scrolling dialog's bar, so a click on its top end closed the dialog (the bar now
+      starts below the X); a dialog opened where the last one of its id had been scrolled to (a dialog now
+      opens at its top); the guide said every dialog was within the window (only those of a set width
+      narrow); the keys above read as stepping from 188 %. Not changed: a wheel over a list inside a
+      scrolling dialog scrolls the list, as nested scrolling does. Tests: nothing to click lies under the X of
+      a scrolling dialog (fails without the bar's rect), and a dialog scrolled down, closed and opened again
+      shows its heading (fails without the reset). Seen on archvillain at 760 × 560 and 100 % without Fit to
+      window: Generate's bar below its X, and scrolled to Cancel, closed and opened, at its top.
 
 ## Files and folders
 
