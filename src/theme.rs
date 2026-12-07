@@ -955,6 +955,18 @@ pub fn modal<R>(
     let opening = context
         .data(|data| data.get_temp::<u64>(scrolled_id))
         .is_none_or(|last| last + 1 < pass);
+    // Whether the dialog opens in this pass, for the lists inside it: see
+    // [`dialog_scroll_area`]. Kept for the pass while its contents are drawn.
+    let shown_id = id.with("shown-pass");
+    let fresh = context
+        .data(|data| data.get_temp::<u64>(shown_id))
+        .is_none_or(|last| last + 1 < pass);
+    let marker = egui::Id::new(DIALOG_OPENING);
+    let outer = context.data(|data| data.get_temp::<bool>(marker));
+    context.data_mut(|data| {
+        data.insert_temp(shown_id, pass);
+        data.insert_temp(marker, fresh);
+    });
     let shown = egui::Modal::new(id).show(context, |ui| {
         if scrolls {
             ui.ctx()
@@ -987,8 +999,15 @@ pub fn modal<R>(
             (inner, ui.min_rect().height())
         }
     });
+    context.data_mut(|data| match outer {
+        Some(outer) => data.insert_temp(marker, outer),
+        None => data.remove::<bool>(marker),
+    });
     // Only the topmost dialog has its X: one beneath another would show over the other's
-    // backdrop and close from underneath (Fable, 2026-12-07).
+    // backdrop and close from underneath (Fable, 2026-12-07). In the pass a dialog opens over
+    // another, egui still counts the lower one as topmost, as it does for the lower one's own
+    // buttons; the new one is invisible in that pass, so a click or Escape then is for the
+    // dialog on screen.
     let x = shown.is_top_modal && close_x(context, id, shown.response.rect);
     // Asked once: it takes Escape only when this dialog is the topmost.
     let closing = shown.should_close() || x;
@@ -999,6 +1018,25 @@ pub fn modal<R>(
         context.request_discard("a dialog's height passed the window's");
     }
     Dialog { inner, closing }
+}
+
+/// Where [`modal`] marks, while a dialog's contents are drawn, whether it opens in this pass.
+const DIALOG_OPENING: &str = "dialog-opening";
+
+/// A list's scroll area inside a dialog: it starts at its top each time the dialog opens, not
+/// where it was left the last time (Codex, 2026-12-07: the card details opened scrolled down).
+/// It goes below the dialog's heading, clear of the X.
+pub fn dialog_scroll_area(ui: &egui::Ui) -> egui::ScrollArea {
+    let area = egui::ScrollArea::vertical().scroll_source(SCROLL);
+    let opening = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(egui::Id::new(DIALOG_OPENING)))
+        .unwrap_or(false);
+    if opening {
+        area.vertical_scroll_offset(0.0)
+    } else {
+        area
+    }
 }
 
 /// The size of a dialog's close X.
@@ -1581,6 +1619,72 @@ mod tests {
             .memory(|memory| memory.area_rect(id))
             .unwrap_or(egui::Rect::NOTHING);
         (heading, frame)
+    }
+
+    #[test]
+    fn a_list_in_a_dialog_opens_again_at_its_top() {
+        // Codex, 2026-12-07: a list's scroll area inside a dialog, such as the card details,
+        // opened where it was left the last time.
+        let context = egui::Context::default();
+        let id = egui::Id::new("list-test");
+        let pass = |show: bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_ROOM)),
+                events,
+                ..Default::default()
+            };
+            let mut offset = None;
+            let _ = context.run(input, |ctx| {
+                if show {
+                    offset = Some(
+                        modal(ctx, id, |ui| {
+                            dialog_heading(ui, "Phase stops and priority");
+                            dialog_scroll_area(ui)
+                                .max_height(200.0)
+                                // The dialog's width, under the pointer at the window's centre.
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for line in 0..100 {
+                                        ui.label(format!("Line {line}"));
+                                    }
+                                })
+                                .state
+                                .offset
+                                .y
+                        })
+                        .inner,
+                    );
+                }
+            });
+            offset
+        };
+        for _ in 0..4 {
+            pass(true, Vec::new());
+        }
+        let centre = (SCREEN_ROOM / 2.0).to_pos2();
+        pass(
+            true,
+            vec![
+                egui::Event::PointerMoved(centre),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -3000.0),
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let mut offset = None;
+        for _ in 0..40 {
+            offset = pass(true, Vec::new());
+        }
+        assert!(offset.is_some_and(|y| y > 100.0), "scrolled: {offset:?}");
+        for _ in 0..2 {
+            pass(false, Vec::new());
+        }
+        for _ in 0..3 {
+            offset = pass(true, Vec::new());
+        }
+        assert_eq!(offset, Some(0.0), "at its top");
     }
 
     #[test]

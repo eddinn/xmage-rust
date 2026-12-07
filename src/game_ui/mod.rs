@@ -123,8 +123,8 @@ pub struct MatchPanel {
     /// cards carry it, read from the catalogue once.
     deck_terms: Option<HashMap<String, u32>>,
     messages: VecDeque<String>,
-    /// How many messages have been dismissed: each message's dialog is its own, so the next one
-    /// opens afresh even with the same words (Fable, 2026-12-07: OK seemed to do nothing).
+    /// How many messages have been dismissed: the next message's dialog is never the last one's,
+    /// so it opens afresh even with the same words (Fable, 2026-12-07: OK seemed to do nothing).
     messages_dismissed: u64,
     error: Option<String>,
     result: Option<GameResult>,

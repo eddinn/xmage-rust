@@ -385,13 +385,23 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       (fails with one dialog for both). Seen on archvillain at 70 % with Fit to window: Add basic lands with
       its X, which closes it. Not seen live: two dialogs at once (no way to have the server send a message
       while Phase stops is open on demand), resting on the test.
-- [ ] Review round 4: Fable APPROVE with three notes. Fixed: two game messages of the same words in a row
-      shared one dialog, so OK on the first seemed to do nothing and the second could open scrolled down
-      (each message's dialog is now counted, so the next one is new even with the same words). Not changed:
-      the X of a dialog that becomes the upper one shows a pass later (egui tells which modal is on top from
-      the last pass), and a dialog's scroll area is chosen a pass after its height changes (both one frame).
-      Test: two tall game messages of the same words, the second at its top after the first was scrolled
-      down (fails with one dialog for every message).
+- [ ] Review round 4: Fable APPROVE with three notes, Codex BLOCK on five. Fixed: two game messages of the same
+      words in a row shared one dialog, so OK on the first seemed to do nothing and the second could open
+      scrolled down (the next message's dialog is never the last one's; two take turns, so what egui keeps
+      of them doesn't grow with every message); a list inside a dialog opened where it was left (the card
+      details, Phase stops, the test hand, the Lands set list, the deck list, the game error, the card list
+      and the match form's lists now start at their top each time their dialog opens); the card details'
+      bar ran under the X, so a click on its top end closed them (the card's name is now the heading above
+      the scroll area). Not changed: in the pass a dialog opens over another, egui still counts the lower
+      one as topmost, its X and Escape included, as for its own buttons; the new dialog is invisible in
+      that pass, so a click or Escape then is for the dialog on screen. Still so from round 2: a wheel over
+      a list inside a scrolling dialog moves only the list. Tests: three tall game messages of the same
+      words, each after the last was scrolled down, at its top (fails with one dialog for every message); a
+      list in a dialog scrolled down, closed and opened again, at its top (fails without the reset). Seen on
+      archvillain at 760 × 560 and 100 % without Fit to window: the card details of "Brims" Barone with the
+      name above the bar, scrolled to Image download link with the name in view, closed with Escape and
+      opened again at the top, and a click on the bar's top end keeps them open; at 70 %, opened from a row
+      again after Escape.
 
 ## Files and folders
 

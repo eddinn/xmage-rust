@@ -614,9 +614,11 @@ fn a_game_message_after_a_scrolled_one_opens_at_its_top() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    // The same words twice: OK on the first must still show a new dialog.
-    panel.messages.push_back(tall("Same"));
-    panel.messages.push_back(tall("Same"));
+    // The same words three times: OK on each must still show a new dialog, and the third has
+    // the first one's dialog again (two take turns).
+    for _ in 0..3 {
+        panel.messages.push_back(tall("Same"));
+    }
     let context = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::theme::SCREEN_ROOM);
     let pass = |panel: &mut MatchPanel, events: Vec<egui::Event>| {
@@ -649,32 +651,33 @@ fn a_game_message_after_a_scrolled_one_opens_at_its_top() {
     for _ in 0..4 {
         pass(&mut panel, Vec::new());
     }
-    pass(
-        &mut panel,
-        vec![
-            egui::Event::PointerMoved(screen.center()),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -5000.0),
-                modifiers: egui::Modifiers::default(),
-            },
-        ],
-    );
-    for _ in 0..40 {
-        pass(&mut panel, Vec::new());
+    for next in ["the second", "the third"] {
+        pass(
+            &mut panel,
+            vec![
+                egui::Event::PointerMoved(screen.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        for _ in 0..40 {
+            pass(&mut panel, Vec::new());
+        }
+        assert!(
+            scrolled(&context, &panel),
+            "the message before {next} scrolled down"
+        );
+        // OK: the next shows in the next pass, in a dialog of its own even with the same words.
+        panel.messages.pop_front();
+        panel.messages_dismissed += 1;
+        for _ in 0..3 {
+            pass(&mut panel, Vec::new());
+        }
+        assert!(!scrolled(&context, &panel), "{next} opens at its top");
     }
-    assert!(
-        scrolled(&context, &panel),
-        "the first message scrolled down"
-    );
-    // OK on the first: the second shows in the next pass, as its own dialog even with the same
-    // words.
-    panel.messages.pop_front();
-    panel.messages_dismissed += 1;
-    for _ in 0..3 {
-        pass(&mut panel, Vec::new());
-    }
-    assert!(!scrolled(&context, &panel), "the second opens at its top");
 }
 
 #[test]

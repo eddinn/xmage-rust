@@ -1990,8 +1990,7 @@ impl Editor {
             let count = hand.hand.len();
             // The cards scroll in what the window leaves; the buttons stay in sight under them.
             let rows = (ui.ctx().content_rect().height() - TEST_HAND_FRAME).max(160.0);
-            egui::ScrollArea::vertical()
-                .scroll_source(crate::theme::SCROLL)
+            crate::theme::dialog_scroll_area(ui)
                 .id_salt("test-hand-cards")
                 .max_height(rows)
                 .auto_shrink([false, true])
@@ -2400,8 +2399,7 @@ impl Editor {
                         );
                         field.request_focus();
                         let query = lands.search.to_lowercase();
-                        egui::ScrollArea::vertical()
-                            .scroll_source(crate::theme::SCROLL)
+                        crate::theme::dialog_scroll_area(ui)
                             .max_height(260.0)
                             .show(ui, |ui| {
                                 for (code, name) in &lands.sets {
@@ -2488,7 +2486,7 @@ impl Editor {
                 .color(ui.visuals().weak_text_color()),
             );
             ui.add_space(4.0);
-            let field = egui::ScrollArea::vertical().scroll_source(crate::theme::SCROLL)
+            let field = crate::theme::dialog_scroll_area(ui)
                 .max_height(320.0)
                 .show(ui, |ui| {
                     ui.add(

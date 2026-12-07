@@ -576,10 +576,12 @@ impl MatchPanel {
             });
     }
 
-    /// The dialog of the message shown now: each message is its own, which opens at its top, even
-    /// with the same words as the last.
+    /// The dialog of the message shown now: never the last message's, so it opens at its top,
+    /// even with the same words. Two take turns, so what egui keeps of a dialog doesn't grow
+    /// with every message (Codex, 2026-12-07); the one two back wasn't shown in between, which
+    /// is enough for it to open afresh.
     pub(super) fn message_dialog(&self) -> egui::Id {
-        egui::Id::new(("game-message", self.messages_dismissed))
+        egui::Id::new(("game-message", self.messages_dismissed % 2))
     }
 
     pub(super) fn show_dialogs(
@@ -639,8 +641,7 @@ impl MatchPanel {
         if let Some(settings) = &mut self.settings {
             let response = crate::theme::modal(context, egui::Id::new("phase-stops"), |ui| {
                 crate::theme::dialog_heading(ui, "Phase stops and priority");
-                egui::ScrollArea::vertical()
-                    .scroll_source(crate::theme::SCROLL)
+                crate::theme::dialog_scroll_area(ui)
                     .max_height(520.0)
                     .show(ui, |ui| {
                         game_preferences_form(ui, settings);
@@ -690,8 +691,7 @@ impl MatchPanel {
                     "The server hit an error while running this game. \
                      Copy the report to send it to the server's operators.",
                 );
-                egui::ScrollArea::vertical()
-                    .scroll_source(crate::theme::SCROLL)
+                crate::theme::dialog_scroll_area(ui)
                     .max_height(320.0)
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(error).monospace()).selectable(true));
@@ -860,8 +860,7 @@ impl MatchPanel {
         let shown = crate::theme::modal(context, egui::Id::new("match-card-list"), |ui| {
             ui.set_width(crate::theme::dialog_width(ui, 320.0));
             crate::theme::dialog_heading(ui, &list.title);
-            egui::ScrollArea::vertical()
-                .scroll_source(crate::theme::SCROLL)
+            crate::theme::dialog_scroll_area(ui)
                 .max_height(440.0)
                 .show(ui, |ui| {
                     for section in &list.sections {

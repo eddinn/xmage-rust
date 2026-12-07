@@ -3644,8 +3644,7 @@ impl Lobby {
                     if let Some(notice) = &form_notice {
                         ui.weak(notice);
                     }
-                    egui::ScrollArea::vertical()
-                        .scroll_source(crate::theme::SCROLL)
+                    crate::theme::dialog_scroll_area(ui)
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
                             create_fields(ui, snapshot, options, &decks.decks);
@@ -3717,8 +3716,7 @@ impl Lobby {
                     if let Some(notice) = &form_notice {
                         ui.weak(notice);
                     }
-                    egui::ScrollArea::vertical()
-                        .scroll_source(crate::theme::SCROLL)
+                    crate::theme::dialog_scroll_area(ui)
                         .max_height((context.content_rect().height() - 130.0).max(200.0))
                         .show(ui, |ui| {
                             tournament_fields(
@@ -3779,8 +3777,7 @@ impl Lobby {
                 }
             };
             if let Some((error, true)) = &self.notice {
-                egui::ScrollArea::vertical()
-                    .scroll_source(crate::theme::SCROLL)
+                crate::theme::dialog_scroll_area(ui)
                     .id_salt("match-rejection")
                     .max_height(140.0)
                     .show(ui, |ui| {

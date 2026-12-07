@@ -1574,10 +1574,16 @@ impl Viewer {
         // Never wider than the window, as at a large interface size on a small screen; the
         // picture and text inside follow the width.
         let width = details_width(context.content_rect().width());
+        let name = self
+            .selected
+            .as_ref()
+            .map_or_else(String::new, |card| card.faces[card.face_index].name.clone());
         let shown = theme::modal(context, egui::Id::new("card-details"), |ui| {
             ui.set_width(width);
-            egui::ScrollArea::vertical()
-                .scroll_source(crate::theme::SCROLL)
+            // Above the scroll area, so the area's bar starts below the X (Codex, 2026-12-07:
+            // a click on the bar's top end closed the details).
+            theme::dialog_heading(ui, RichText::new(name).size(26.0).strong());
+            crate::theme::dialog_scroll_area(ui)
                 .id_salt("card-details")
                 .max_height(height)
                 // A long card fills the height before it scrolls.
@@ -1589,18 +1595,13 @@ impl Viewer {
         }
     }
 
-    /// The chosen printing's details: its name and set, its other printings and faces, its
+    /// The chosen printing's details below its name: its set, its other printings and faces, its
     /// picture and text, and a link to save a picture of it from.
     fn card_details(&mut self, context: &egui::Context, ui: &mut egui::Ui) {
         let Some(card) = &self.selected else {
             return;
         };
         let face = &card.faces[card.face_index];
-        // Clear of the popup's X in its corner.
-        ui.horizontal(|ui| {
-            ui.set_max_width(ui.available_width() - 34.0);
-            ui.add(egui::Label::new(RichText::new(&face.name).size(26.0).strong()).wrap());
-        });
         ui.horizontal(|ui| {
             self.images.icons.show(
                 ui,
