@@ -255,7 +255,7 @@ Found after 0.2.0-rc.7 (2026-12-07, the owner's reports) and fixed:
       (`theme::tile_grid`) now lays out the catalogue's pictures, My decks, the deck editor's columns and sideboard,
       the test hand, a draft's pack, the Limited deck builder's and sideboarding's columns, and Match history's
       record: as many to a row as fit, the rest in rows below, and below four to a row narrower instead. The
-      Limited areas scroll down only now (sideways, the room had no end, so nothing wrapped). Seen on archvillain
+      Limited areas scroll down only now, as their columns no longer run past the edge. Seen on archvillain
       at 100 % without Fit to window: My decks 4 to a row in the 1120-point window, 8 maximised, 4 narrower at
       760; the catalogue 4 at 760; the deck editor's six type columns in one row maximised, 4 and 2 at 760; the test
       hand 4 and 3 at 760; a Sealed pool's columns 5 and 2; Match history's three record columns side by side at
@@ -271,6 +271,23 @@ Found after 0.2.0-rc.7 (2026-12-07, the owner's reports) and fixed:
       the old layout: a tile past the edge), the result row's symbol clear of its text at three widths, and the
       menu button on a full row (fails without the fix). 268 passed, 1 ignored on Linux; clippy for Linux and
       Windows clean.
+- [x] Reviewed by Codex (BLOCK, one finding) and Fable (APPROVE, five small ones), all fixed:
+      - Codex: in a 760×560 window a test hand of nine cards, four to a row, pushed **New hand**, **Draw a
+        card**, **Mulligan** and **Close** off the window. The cards scroll in the room the window leaves
+        and the buttons stay under them. Test: nine cards at 760×560 keep the whole dialog in the window (fails
+        on the old layout: the dialog ran from −66 to 626). Seen on archvillain at 760×560: seven cards
+        already scroll, nine reach the third row by scrolling, and the buttons are in sight throughout.
+      - Fable: a stacked card's ×N badge was cut where the columns narrow, as the strip each card shows
+        narrowed with it. The strip now never goes under the badge. Seen on archvillain with the deck editor's
+        columns narrowed at 760: every ×2 to ×11 whole.
+      - Fable: no test drew My decks itself. Test: nine decks at 760 lie four to a row within the window (fails
+        on the code before the grid fix: a box past the edge).
+      - Fable: `tile_layout` gave NaN or panicked for an unusable room or width; now it gives a 1-point tile
+        (tested). A fallback for an endless room was removed instead of corrected: egui 0.33.3 gives the
+        contents of a sideways scroll area the visible width, so it could never run. The grid test now also
+        tries 420 points inside such an area.
+      - Fable: a doc line had slipped from `theme::pill` onto `LEAST_ACROSS`; moved back.
+      270 passed, 1 ignored on Linux; clippy for Linux and Windows clean.
 - Not changed: with **Fit to window** on, the client lays out as in a Full HD window and scales it to the window,
   so a smaller window shows the same screen smaller rather than rearranged; that is what the setting does.
 - Not seen live: a draft's pack, sideboarding between games and the server's request buttons (each uses the

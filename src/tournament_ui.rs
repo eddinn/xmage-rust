@@ -1347,8 +1347,8 @@ pub(crate) fn picture_columns<T: Copy>(
             let column = shown[place];
             let indices = &columns[column];
             let height = width * board::CARD_ASPECT;
-            // The names' strip narrows with the card.
-            let strip = STRIP * width / WIDTH;
+            // The names' strip narrows with the card, never under its count.
+            let strip = (STRIP * width / WIDTH).max(crate::deck_editor::BADGE_ROOM);
             let count: u32 = indices
                 .iter()
                 .map(|index| u32::from(entries[*index].quantity))

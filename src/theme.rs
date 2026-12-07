@@ -692,7 +692,6 @@ pub fn use_dark(ui: &mut egui::Ui) {
     }
 }
 
-/// A small rounded label, such as a status or a count.
 /// The fewest tiles a row holds: below it, tiles shrink rather than wrap (the owner's rule,
 /// 2026-12-07: "it tiles up and wraps when needed to min of 4 per row").
 pub const LEAST_ACROSS: usize = 4;
@@ -710,11 +709,8 @@ pub fn tile_grid(
     count: usize,
     mut add: impl FnMut(&mut egui::Ui, usize, f32),
 ) {
-    // Inside an area that scrolls sideways the room is endless: the visible width it is.
-    let room = Some(ui.available_width())
-        .filter(|room| room.is_finite())
-        .unwrap_or_else(|| ui.clip_rect().width());
-    let (across, width) = tile_layout(room, width, gap, least);
+    // egui gives the contents of an area that scrolls sideways its visible width too.
+    let (across, width) = tile_layout(ui.available_width(), width, gap, least);
     // The gap between tiles only; inside a tile, the spacing it was given.
     let inside = ui.spacing().item_spacing;
     ui.scope(|ui| {
@@ -737,6 +733,8 @@ pub fn tile_grid(
 /// `gap` apart, and never fewer than `least`, narrowed to fit.
 pub fn tile_layout(room: f32, width: f32, gap: f32, least: usize) -> (usize, f32) {
     let least = least.max(1);
+    let width = width.max(1.0);
+    let room = if room.is_finite() { room } else { 0.0 };
     let fit = ((room + gap) / (width + gap)).floor().max(0.0) as usize;
     if fit >= least {
         (fit, width)
@@ -764,6 +762,7 @@ pub fn wrap_before_button(ui: &mut egui::Ui, text: &str) {
     }
 }
 
+/// A small rounded label, such as a status or a count.
 pub fn pill(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui::Response {
     // One widget of its own size, so a wrapping row moves the whole pill to the next line
     // instead of squeezing its text.
@@ -958,6 +957,12 @@ mod tests {
         // Never wider than asked, never nothing.
         assert_eq!(tile_layout(0.0, 150.0, 10.0, LEAST_ACROSS).1, 1.0);
         assert_eq!(tile_layout(100.0, 150.0, 10.0, 1), (1, 100.0));
+        assert_eq!(tile_layout(f32::NAN, 150.0, 10.0, LEAST_ACROSS), (4, 1.0));
+        assert_eq!(
+            tile_layout(f32::INFINITY, 150.0, 10.0, LEAST_ACROSS),
+            (4, 1.0)
+        );
+        assert_eq!(tile_layout(100.0, 0.0, 10.0, LEAST_ACROSS), (10, 1.0));
     }
 
     /// The rectangles of `count` tiles drawn by [`tile_grid`] in a window `window` points wide,
@@ -1058,6 +1063,7 @@ mod tests {
             (700.0, false),
             (420.0, false),
             (700.0, true),
+            (420.0, true),
         ] {
             let (panel, tiles) = grid_in(window, 11, sideways);
             assert_eq!(tiles.len(), 11);

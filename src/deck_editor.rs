@@ -76,6 +76,10 @@ enum Dialog {
     TestHand(Box<TestHand>),
 }
 
+/// The height the test hand's dialog takes besides its cards: the frame, the heading, the
+/// status line and the buttons.
+const TEST_HAND_FRAME: f32 = 200.0;
+
 /// A sample opening hand from the main deck, as deck-building sites deal one: seven cards
 /// from a shuffled deck, more on request, and the London mulligan, which deals seven again and
 /// puts one card per mulligan on the bottom.
@@ -1432,8 +1436,8 @@ impl Editor {
                 let column = shown[place];
                 let indices = &columns[column];
                 let height = width * crate::board::CARD_ASPECT;
-                // The names' strip narrows with the card.
-                let strip = STRIP * width / WIDTH;
+                // The names' strip narrows with the card, never under its count.
+                let strip = (STRIP * width / WIDTH).max(BADGE_ROOM);
                 let count: u32 = indices
                     .iter()
                     .map(|index| u32::from(entries[*index].quantity))
@@ -1982,43 +1986,52 @@ impl Editor {
             ui.add_space(6.0);
             let mut bottom = None;
             let count = hand.hand.len();
-            theme::tile_grid(
-                ui,
-                WIDTH,
-                8.0,
-                theme::LEAST_ACROSS,
-                count,
-                |ui, index, width| {
-                    let entry = &hand.hand[index];
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(width, width * crate::board::CARD_ASPECT),
-                        if hand.to_bottom > 0 {
-                            egui::Sense::click()
-                        } else {
-                            egui::Sense::hover()
+            // The cards scroll in what the window leaves; the buttons stay in sight under them.
+            let rows = (ui.ctx().content_rect().height() - TEST_HAND_FRAME).max(160.0);
+            egui::ScrollArea::vertical()
+                .scroll_source(crate::theme::SCROLL)
+                .id_salt("test-hand-cards")
+                .max_height(rows)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    theme::tile_grid(
+                        ui,
+                        WIDTH,
+                        8.0,
+                        theme::LEAST_ACROSS,
+                        count,
+                        |ui, index, width| {
+                            let entry = &hand.hand[index];
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(width, width * crate::board::CARD_ASPECT),
+                                if hand.to_bottom > 0 {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
+                            );
+                            crate::board::printing_picture(
+                                ui,
+                                rect,
+                                &entry.name,
+                                (&entry.set_code, &entry.number, false),
+                                images,
+                            );
+                            if hand.to_bottom > 0 && response.hovered() {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    width * 0.05,
+                                    egui::Stroke::new(2.0_f32, theme::palette().accent),
+                                    // Inside the picture, where no scrolling edge cuts it off.
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if response.on_hover_text(&entry.name).clicked() {
+                                bottom = Some(index);
+                            }
                         },
                     );
-                    crate::board::printing_picture(
-                        ui,
-                        rect,
-                        &entry.name,
-                        (&entry.set_code, &entry.number, false),
-                        images,
-                    );
-                    if hand.to_bottom > 0 && response.hovered() {
-                        ui.painter().rect_stroke(
-                            rect,
-                            width * 0.05,
-                            egui::Stroke::new(2.0_f32, theme::palette().accent),
-                            // Inside the picture, where no scrolling edge cuts it off.
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    if response.on_hover_text(&entry.name).clicked() {
-                        bottom = Some(index);
-                    }
-                },
-            );
+                });
             if let Some(index) = bottom {
                 let card = hand.hand.remove(index);
                 hand.library.push(card);
@@ -3249,6 +3262,11 @@ fn card_preview(
     });
 }
 
+/// How much of a card's top its count badge takes: a stacked card shows at least this much.
+pub(crate) const BADGE_ROOM: f32 = BADGE_TOP + BADGE_HEIGHT + 1.0;
+const BADGE_TOP: f32 = 5.0;
+const BADGE_HEIGHT: f32 = 18.0;
+
 /// One deck entry as its picture, with its count.
 pub(crate) fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: &mut CardImages) {
     crate::board::printing_picture(
@@ -3261,8 +3279,8 @@ pub(crate) fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: 
     if entry.quantity > 1 {
         let painter = ui.painter();
         let badge = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 30.0, rect.top() + 5.0),
-            egui::vec2(25.0, 18.0),
+            egui::pos2(rect.right() - 30.0, rect.top() + BADGE_TOP),
+            egui::vec2(25.0, BADGE_HEIGHT),
         );
         painter.rect_filled(badge, 9.0_f32, egui::Color32::from_black_alpha(200));
         painter.text(
@@ -3439,6 +3457,101 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The widgets drawn in a `window` of the given size, after a few frames of `draw`: what
+    /// egui laid out, as the screen shows it.
+    fn widgets_in(
+        window: egui::Vec2,
+        mut draw: impl FnMut(&egui::Context),
+    ) -> (egui::Rect, Vec<egui::Rect>, egui::Context) {
+        let context = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| draw(ctx));
+        }
+        let rects = context.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, widgets)| widgets.iter().map(|widget| widget.rect))
+                .collect()
+        });
+        (screen, rects, context)
+    }
+
+    #[test]
+    fn my_decks_wrap_into_rows_within_the_window() -> Result<()> {
+        // Found on 2026-12-07: My decks laid every deck in one row, past the window's edge.
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        for number in 0..9 {
+            let mut deck = Deck::parse("4 [M10:146] Lightning Bolt\n", "")?;
+            deck.name = format!("Deck {number}");
+            store.save_deck(&deck, None)?;
+        }
+        let mut editor = Editor::new(&store)?;
+        let mut images = CardImages::new(directory.path().to_owned());
+        let mut panel = egui::Rect::NOTHING;
+        let (_, rects, _) = widgets_in(egui::vec2(760.0, 900.0), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel = ui.max_rect();
+                editor.deck_wall(ui, &store, &mut images);
+            });
+        });
+        // The boxes: the new deck's and one per deck, each a card's shape.
+        let boxes: Vec<egui::Rect> = rects
+            .into_iter()
+            .filter(|rect| {
+                rect.width() > 40.0
+                    && (rect.height() - rect.width() * crate::board::CARD_ASPECT).abs() < 0.5
+            })
+            .collect();
+        assert_eq!(boxes.len(), 10, "{boxes:?}");
+        for rect in &boxes {
+            assert!(
+                rect.right() <= panel.right() + 0.5,
+                "{rect:?} past {panel:?}"
+            );
+        }
+        let across = boxes
+            .iter()
+            .filter(|rect| rect.top() == boxes[0].top())
+            .count();
+        assert_eq!(across, theme::LEAST_ACROSS);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_test_hand_keeps_its_buttons_in_a_small_window() -> Result<()> {
+        // Codex, 2026-12-07: nine cards, four to a row, pushed the buttons off a 760x560 window.
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let mut editor = Editor::new(&store)?;
+        editor.deck = Deck::parse("20 [M10:146] Lightning Bolt\n", "")?;
+        let mut hand = TestHand::new(&editor.deck);
+        hand.draw();
+        hand.draw();
+        assert_eq!(hand.hand.len(), 9);
+        editor.dialog = Some(Dialog::TestHand(Box::new(hand)));
+        let mut images = CardImages::new(directory.path().to_owned());
+        let (screen, _, context) = widgets_in(egui::vec2(760.0, 560.0), |ctx| {
+            if let Some(Dialog::TestHand(hand)) = editor.dialog.take() {
+                editor.show_test_hand(ctx, &mut images, *hand);
+            }
+        });
+        assert!(matches!(editor.dialog, Some(Dialog::TestHand(_))));
+        let shown = context
+            .memory(|memory| memory.area_rect(egui::Id::new("deck-test-hand")))
+            .expect("the test hand's dialog");
+        // The whole dialog, its buttons last, inside the window.
+        assert!(screen.contains_rect(shown), "{shown:?} outside {screen:?}");
+        Ok(())
+    }
 
     #[test]
     fn a_popular_deck_waiting_on_unsaved_changes_leaves_the_open_decks_format() -> Result<()> {
