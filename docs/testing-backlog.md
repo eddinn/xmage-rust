@@ -209,8 +209,44 @@ Found after 0.2.0-rc.5 (2026-12-07) and fixed:
       played a Mountain). Conceded from Game actions: the result showed the loss on turn 2 and the match stats,
       and Close match went back to the lobby, still connected.
 
-The automatic update is checked at the next XMage release. The macOS package is labelled a beta in the README and
-the release notes; one game has now been played on a Mac test machine, as above.
+The automatic update is checked at the next XMage release.
+
+Thorough testing on mactest, 2026-12-07 (the owner's order: several games with different decks, then macOS out of
+beta). A build of the working tree ran as "XMage Rust dev.app" against the lab server; every fix below was built
+again and seen on the Mac before it was ticked:
+- [x] Jund against UB control, a best of three won 2-0: Counterspell on a spell on the stack, scry both ways, a
+      discard, the result and match history. GW creatures: Pacifism, Glorious Anthem, summoning sickness, Draw
+      first and Play first, wins required, the computer's deck chosen.
+- [x] Jund against the computer, won on turn 19 and on turn 16: Blightning, Terminate, Shivan Dragon paid land by
+      land, Rancor, Kolaghan's Command with two modes and its targets, Rampant Growth and Terramorphic Expanse
+      searching the library, Bloodbraid Elf's cascade (Terminate revealed, declined, put on the bottom), trample
+      damage assigned to a blocker, concede. Match stats checked against the game each time (damage dealt 22 and
+      21, life lost 10 and 12, spells cast 5 and 6, creatures died, the star).
+- [x] A multi-target burn deck (Fireball, Rolling Thunder, Forked Bolt and others) against the computer: Fireball
+      at one target and at two (X 4, 2 damage each, the extra target's cost in the payment) with a single Done,
+      Rolling Thunder and Forked Bolt divided between a creature and the player, X chosen with the stepper,
+      Fireball taken back at its payment, concede; the stats again (damage dealt 4, spells cast 4, 3 creatures).
+- [x] The deck combo box in Create match and beside Play vs computer opens, closes and picks on every click (a
+      frame log showed each click toggling it); the quick-play deck is remembered over a restart.
+- [x] Fixed after these games and seen on the Mac: the recap told spells cast in your own turn while you
+      auto-passed, your line last ("Computer 1 played Swamp, cast Kolaghan's Command", then "You lost 2 life (18
+      now)") and an aura last in its list; Fireball's second question after Done answered for you; creatures
+      killed in the phase they were cast in counted as died; More below and a visible scroll bar where the dock's
+      question is longer than the dock (trample damage, the value for X in the smallest window); no Cancel for a
+      number, which XMage asks again until it gets one.
+- [x] Reviewed by Codex and Fable (Fable approved, Codex blocked on one finding), and fixed: a spell seen on the
+      stack while you were asked was told again; the recap now shows at your turn's first question, so a spell
+      cast in your upkeep while you passed is told; a stolen creature is told ("Computer 1 took Grizzly Bears",
+      "You lost Grizzly Bears"); a spell still on the stack at your last question is told with its damage; each
+      new question in the dock starts from its top. Both re-reviews approved. Seen on the Mac with the final
+      build, a game with Jund: the recap at the first question of turns 4, 6 and 8 ("Computer 1 played 2 × Swamp,
+      cast Rampant Growth"; "Computer 1 played Mountain, cast Kolaghan's Command" and "You lost 2 life (18
+      now)"; "Computer 1 played Mountain"), your own spells not told. The computer never cast a spell in my turn
+      and never stole a creature, so those two cases rest on their tests.
+- [x] The test suite on the Mac (263 passed, 1 ignored), on Windows (wintest, the test program built for Windows:
+      262 passed, 1 ignored) and on Linux (264 passed, 1 ignored); the counts differ by platform-only tests.
+- Not changed: Auto-pay isn't offered for a cost that needs a three-colour land such as Savage Lands (the guide
+  says so); such lands are tapped by hand, then Auto-pay pays the rest.
 
 ## Files and folders
 
