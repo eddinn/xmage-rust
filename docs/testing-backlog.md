@@ -9,9 +9,9 @@ fix. Kept since 2026-11-28.
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
-Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 added the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request. Its narrow-window layout was broken; 0.2.0-rc.3 (2026-12-05) has that fix and the ones after it below, each seen working first. 0.2.0-rc.4 (2026-12-06) has the fixes for the owner's reports after it, below, seen on Linux and Windows; the owner chose to release it before the one case not yet seen (a choice naming a card). 0.2.0-rc.5 (2026-12-06) has the fixes after it below, from the owner's reports and a review of the whole code that both reviewers approved, seen on Linux and Windows. 0.2.0-rc.6 (2026-12-07) has the folder fix after it below, reviewed and approved by both reviewers and seen on Linux, Windows and macOS. 0.2.0-rc.7 (2026-12-07) has the fixes from thorough testing on macOS after it below, reviewed and approved by both reviewers, seen on macOS, with the test suite run on Linux, Windows and macOS; macOS is no longer a beta. The owner chose to release it before three cases not yet seen in play (a spell the computer casts in your turn, a stolen creature, the dock's scroll reset for a new question), which rest on their tests. 0.2.0-rc.8 (2026-12-07) has the layout fixes for the owner's reports after it below (every wall of cards wraps into rows, at least four to a row), reviewed over two rounds and approved by both reviewers, seen on Linux, with the test suite run on Linux, Windows and macOS. The owner chose to release it before three places not yet seen (a draft's pack, sideboarding between games, the server's request buttons), which use the same grid or wrapping and rest on its tests. 0.2.0-rc.9 (2026-12-07) has the owner's floor for Fit to window after it below and the keyboard size fix its review found, reviewed over two rounds and approved by both reviewers, seen on Linux, with the test suite run on Linux, Windows and macOS. The owner chose to release it before two last small changes were seen (Ctrl and 0 drawing at once where the zoom already is 100 %, and a held Ctrl and 0 saving only a change), which rest on review and tests. 0.2.0-rc.10 (2026-12-08) has the dialog fixes after it below (headings clear of the close X, every screen at least 760 × 560 points, tall dialogs and their lists scrolling and opening at their top), reviewed over seven rounds until both reviewers approved with no findings, seen on Linux, with the test suite run on Linux, Windows and macOS. Two dialogs open at once wasn't seen (the server can't be made to send a message while one is open) and rests on its test.
+Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (2026-12-05). 0.2.0-rc.2 added the Auto-pass buttons below, the one feature taken in after the freeze at the owner's request. Its narrow-window layout was broken; 0.2.0-rc.3 (2026-12-05) has that fix and the ones after it below, each seen working first. 0.2.0-rc.4 (2026-12-06) has the fixes for the owner's reports after it, below, seen on Linux and Windows; the owner chose to release it before the one case not yet seen (a choice naming a card). 0.2.0-rc.5 (2026-12-06) has the fixes after it below, from the owner's reports and a review of the whole code that both reviewers approved, seen on Linux and Windows. 0.2.0-rc.6 (2026-12-07) has the folder fix after it below, reviewed and approved by both reviewers and seen on Linux, Windows and macOS. 0.2.0-rc.7 (2026-12-07) has the fixes from thorough testing on macOS after it below, reviewed and approved by both reviewers, seen on macOS, with the test suite run on Linux, Windows and macOS; macOS is no longer a beta. The owner chose to release it before three cases not yet seen in play (a spell the computer casts in your turn, a stolen creature, the dock's scroll reset for a new question), which rest on their tests. 0.2.0-rc.8 (2026-12-07) has the layout fixes for the owner's reports after it below (every wall of cards wraps into rows, at least four to a row), reviewed over two rounds and approved by both reviewers, seen on Linux, with the test suite run on Linux, Windows and macOS. The owner chose to release it before three places not yet seen (a draft's pack, sideboarding between games, the server's request buttons), which use the same grid or wrapping and rest on its tests. 0.2.0-rc.9 (2026-12-07) has the owner's floor for Fit to window after it below and the keyboard size fix its review found, reviewed over two rounds and approved by both reviewers, seen on Linux, with the test suite run on Linux, Windows and macOS. The owner chose to release it before two last small changes were seen (Ctrl and 0 drawing at once where the zoom already is 100 %, and a held Ctrl and 0 saving only a change), which rest on review and tests. 0.2.0-rc.10 (2026-12-08) has the dialog fixes after it below (headings clear of the close X, every screen at least 760 × 560 points, tall dialogs and their lists scrolling and opening at their top), reviewed over seven rounds until both reviewers approved with no findings, seen on Linux, with the test suite run on Linux, Windows and macOS. Two dialogs open at once wasn't seen (the server can't be made to send a message while one is open) and rests on its test. 0.2.0-rc.11 (2026-12-08) has the owner's deck delete and the import into a new named deck after it below, reviewed over six rounds until both reviewers approved, seen on Linux, Windows and macOS, with the test suite run on Linux, Windows and macOS.
 
-Test machines: archvillain (Linux, KDE) and wintest (Windows 11) for live checks. The Mac test machine, mactest, is out of service since 2026-12-07 by the owner's word: the macOS-specific code (folders, invite links, Cmd for keys, reduced motion, sounds, window and start-up handling) was tested on it through 0.2.0-rc.6 and rc.7, and the rest is the same code on every system. Each release's GitHub macOS job still builds the universal app, runs the test suite and starts the packaged program. A change to that macOS-specific code, an upgrade of the window, graphics or file-dialog libraries, or a report of a Mac-only problem would need a Mac again.
+Test machines: archvillain (Linux, KDE), wintest (Windows 11) and, back in service by the owner's word on 2026-12-08, mactest (macOS Tahoe 26, Intel) for live checks. mactest was out of service from 2026-12-07: the macOS-specific code (folders, invite links, Cmd for keys, reduced motion, sounds, window and start-up handling) was tested on it through 0.2.0-rc.6 and rc.7, and the rest is the same code on every system. Each release's GitHub macOS job still builds the universal app, runs the test suite and starts the packaged program. A change to that macOS-specific code, an upgrade of the window, graphics or file-dialog libraries, or a report of a Mac-only problem would need a Mac again.
 
 Double-faced cards, Close game in a best of three and the land choices with two-colour lands and hybrid costs were
 seen on archvillain on 2026-12-05, and the land choices on Windows the same day. Seen on archvillain on 2026-12-05
@@ -558,7 +558,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
 ## Decks
 
 - [x] Importing a deck from the clipboard. Seen by the owner.
-- [ ] Found by the owner, 2026-12-08: no deck could be deleted. Pointed at, a box on My decks now shows Edit
+- [x] Found by the owner, 2026-12-08: no deck could be deleted. Pointed at, a box on My decks now shows Edit
       deck, which opens it, and Delete deck; the editor's buttons have Delete deck for the open deck, which
       returns to My decks. Each asks first, naming the deck's file; deleting removes the file with its format and
       deck box, a new deck opens in place of a deleted open one, and the lobby no longer chooses it anywhere.
@@ -613,9 +613,24 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       Windows folders opened asking to read their attributes (a decks folder in a folder you may only pass
       through refused) and the decks folder resolved to a drive letter (a volume without one refused); now the
       folders are opened asking for no access, as std does, and the decks folder is taken as given, made a
-      `\\?\` path as std makes one (tested on the path itself). Still to see: the Windows delete on Windows (built
-      and checked by clippy here, not run), the macOS delete through an unlisted folder, and the narrowest
-      boxes on screen (seen at about 97 points on archvillain).
+      `\\?\` path as std makes one (tested on the path itself). Round 6 (9135107): both approved, no findings.
+      CI then found two test faults, fixed in a255828: run as root (Forgejo's container), a deck in a read-only
+      folder is deleted anyway and the test now takes that deletion; on machines asking for reduced motion
+      (GitHub's Windows and macOS), the deck editor tests' default look turned the glides off for the motion
+      tests beside them, so tests now draw with Full animations and read the system as not reducing motion.
+      A Windows test (e429198) runs on Windows: a junction to a folder outside refused, a deck in a folder, a
+      read-only one and one past 260 characters deleted, a decks folder that is a junction working. The suite
+      passed natively on wintest (291), mactest (293), GitHub's three systems and Forgejo as root (294).
+      Seen 2026-12-08 with a255828: on wintest (Windows 11, the owner's RDP session), a read-only deck in a
+      subfolder opened from Saved decks and deleted with the editor's Delete deck, its file gone, the other decks
+      as before and the open-deck setting forgotten, and the owner saw a pointed box show Edit deck and Delete
+      deck; on mactest (macOS Tahoe 26, Intel), a deck opened from a subfolder then made unlistable (0300) deleted
+      with the editor's Delete deck ("Mac throwaway deleted."), and a pointed box showed Edit deck and Delete
+      deck; on archvillain, at 200 % without Fit to window (shown at 136 %) and the catalogue at its widest
+      (boxes about 69 points, the narrowest that window allows) Edit and Delete read uncut and apart and Delete
+      asked, Cancel keeping the deck, and a deck copied into a subfolder showed in Saved decks once opened and
+      was deleted by the editor's Delete deck, the other files as before. The smallest labels (boxes near 52
+      points, a smaller window than the standard one) rest on their test.
       Seen on archvillain with 7b156df: no box shows buttons unpointed; Tron check pointed at showed Edit deck and
       Delete deck; at 150 % without Fit to window (four boxes about 97 points wide) Counter check showed Edit and
       Delete, apart on its picture; Delete asked, naming Counter check.dck, and Cancel kept it; the decks folder
@@ -624,7 +639,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       and Delete deck, and Edit deck opened it; Delete deck on Delete test's box asked, naming Delete test.dck, and
       deleted it, its file gone; in the editor, Delete deck on Editor delete asked, Cancel kept the file, and
       Delete deck removed it and returned to My decks. The other decks' files were as before.
-- [ ] Found by the owner, 2026-12-08: a new deck named and then imported into asked to save or discard, and saving
+- [x] Found by the owner, 2026-12-08: a new deck named and then imported into asked to save or discard, and saving
       left an empty deck beside the imported one (two Elfballs, one with 0 cards). A new deck not yet saved and
       without cards now takes the import itself, under the name given it unless the list names its deck, keeping
       a format chosen for it; Generate… fills it the same way. Tests: Elfball and a list without a name stays
@@ -634,7 +649,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       generated and popular decks fill it, and Saved decks lists a deck file copied in once opened. Seen on
       archvillain before the review: New deck named Delete test, Paste or type a list with 4 Lightning Bolt and
       20 Mountain, imported without a question as Delete test with 24 cards, and saved once: one Delete test on
-      My decks.
+      My decks. The review's further cases (a file naming itself, Imported Deck, Generate) rest on their tests.
 
 ## Restarting during a game
 
