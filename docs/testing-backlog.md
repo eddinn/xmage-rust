@@ -600,8 +600,18 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       deck list read the folder whenever their list was closed before the pass (closed with Escape and opened in
       the next pass included; the Play deck list now tested too); the narrowest boxes (310-point panel with the
       viewer's 22-point margins and a scrolling wall: about 52 points) put the small labels in buttons almost
-      the picture's width, uncut. Still to see: the Windows delete on Windows (built and checked by clippy
-      here, not run), and the narrowest boxes on screen (seen at about 97 points on archvillain).
+      the picture's width, uncut.
+      Round 4 (6820efa): Fable and Codex each found the Windows delete losing paths past 260 characters, and
+      Codex four more; all fixed: on Windows each folder on the way and then the file are opened without
+      following a link or junction, each checked to be right inside the folder opened before it, that folder's
+      place compared exactly as Windows gives it (`\Device\…`, so a volume without a drive letter works, and
+      a folder differing only in case, as in a case-sensitive folder, is not taken for it; tested on the check
+      itself), and the file deleted as std deletes, a read-only one too; a failure to tell where a file is
+      can't count as deleted (only a file really gone does); on macOS the folders are opened for search only
+      (O_SEARCH, reading if refused), so a folder you may not list still lets its deck go (checked by clippy
+      for aarch64-apple-darwin, the test not run: no Mac). Still to see: the Windows delete on Windows (built
+      and checked by clippy here, not run), the macOS delete through an unlisted folder, and the narrowest
+      boxes on screen (seen at about 97 points on archvillain).
       Seen on archvillain with 7b156df: no box shows buttons unpointed; Tron check pointed at showed Edit deck and
       Delete deck; at 150 % without Fit to window (four boxes about 97 points wide) Counter check showed Edit and
       Delete, apart on its picture; Delete asked, naming Counter check.dck, and Cancel kept it; the decks folder
