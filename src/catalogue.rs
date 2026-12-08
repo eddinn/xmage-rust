@@ -766,6 +766,65 @@ mod tests {
         Ok(())
     }
 
+    /// A junction (a folder link anyone may make on Windows) at `link`, leading to `target`.
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) -> Result<()> {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()?;
+        ensure!(made.status.success(), "mklink /J: {made:?}");
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deleting_a_deck_on_windows_never_follows_a_junction_out_of_the_decks_folder() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let (kept, _) = store.save_deck(&Deck::parse("4 [QAC:1] Main\n", "Kept")?, None)?;
+        let decks = directory.path().join("decks");
+        let outside = tempfile::tempdir()?;
+        let sentinel = outside.path().join("Sentinel.dck");
+        fs::write(&sentinel, "NAME:Sentinel\n1 [QAC:1] Main\n")?;
+        // A junction to a folder outside, in the store's own delete and in the removal itself.
+        junction(&decks.join("linked"), outside.path())?;
+        assert!(store.delete_deck("linked/Sentinel.dck").is_err());
+        assert!(remove_deck_file(&decks, Path::new("linked/Sentinel.dck")).is_err());
+        assert!(sentinel.is_file(), "the file outside is kept");
+        // A deck in a folder, a read-only deck and one whose path passes 260 characters go.
+        fs::create_dir(decks.join("sub"))?;
+        fs::write(decks.join("sub").join("Nested.dck"), "NAME:Nested\n")?;
+        remove_deck_file(&decks, Path::new("sub/Nested.dck"))?;
+        assert!(!decks.join("sub").join("Nested.dck").exists());
+        let read_only = decks.join("Burn.dck");
+        fs::write(&read_only, "NAME:Burn\n")?;
+        let mut permissions = fs::metadata(&read_only)?.permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&read_only, permissions)?;
+        remove_deck_file(&decks, Path::new("Burn.dck"))?;
+        assert!(fs::symlink_metadata(&read_only).is_err());
+        let deep = ["a"; 5].map(|letter| letter.repeat(60)).join("/");
+        let long = decks.join(&deep).join("Long.dck");
+        fs::create_dir_all(decks.join(&deep))?;
+        fs::write(&long, "NAME:Long\n")?;
+        assert!(long.as_os_str().len() > 260);
+        remove_deck_file(&decks, &Path::new(&deep).join("Long.dck"))?;
+        assert!(fs::symlink_metadata(&long).is_err());
+        // A file not there is "not found"; a decks folder that is itself a junction works.
+        let missing = remove_deck_file(&decks, Path::new("Gone.dck")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        let chosen = directory.path().join("chosen");
+        junction(&chosen, &decks)?;
+        fs::write(decks.join("Via.dck"), "NAME:Via\n")?;
+        remove_deck_file(&chosen, Path::new("Via.dck"))?;
+        assert!(!decks.join("Via.dck").exists());
+        store.delete_deck(&kept)?;
+        assert!(!decks.join(&kept).exists());
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn deleting_a_deck_never_follows_a_link_out_of_the_decks_folder() -> Result<()> {
