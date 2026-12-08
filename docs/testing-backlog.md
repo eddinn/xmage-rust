@@ -593,6 +593,15 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       Escape, Cancel and a click on the backdrop over another deck's box keep the file, the open deck's
       unsaved changes, its format and the Play deck. Not tested: the lobby's Play deck list rereading (the same
       code as Saved decks'), and the viewer telling the lobby the open deck (one line, read each frame).
+      Round 3 (35a74d4): Fable approved; Codex found four more, fixed with tests that fail without them: on Linux
+      the folders on the way are opened only as places (O_PATH), so a folder you may write in but not list still
+      lets its deck go; on Windows the file is opened itself (not a link in its place), its real path checked to
+      be that file in the decks folder, and that very file deleted through the handle; Saved decks and the Play
+      deck list read the folder whenever their list was closed before the pass (closed with Escape and opened in
+      the next pass included; the Play deck list now tested too); the narrowest boxes (310-point panel with the
+      viewer's 22-point margins and a scrolling wall: about 52 points) put the small labels in buttons almost
+      the picture's width, uncut. Still to see: the Windows delete on Windows (built and checked by clippy
+      here, not run), and the narrowest boxes on screen (seen at about 97 points on archvillain).
       Seen on archvillain with 7b156df: no box shows buttons unpointed; Tron check pointed at showed Edit deck and
       Delete deck; at 150 % without Fit to window (four boxes about 97 points wide) Counter check showed Edit and
       Delete, apart on its picture; Delete asked, naming Counter check.dck, and Cancel kept it; the decks folder

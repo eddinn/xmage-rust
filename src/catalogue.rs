@@ -735,6 +735,19 @@ mod tests {
         fs::write(decks.join("sub").join("Nested.dck"), "NAME:Nested\n")?;
         remove_deck_file(&decks, Path::new("sub/Nested.dck"))?;
         assert!(!decks.join("sub").join("Nested.dck").exists());
+        // A folder you may write in and pass through but not list: removing a file by its
+        // name works there, as it did by its path (Codex, review of 35a74d4).
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::create_dir(decks.join("unlisted"))?;
+            fs::write(decks.join("unlisted").join("Hidden.dck"), "NAME:Hidden\n")?;
+            fs::set_permissions(decks.join("unlisted"), fs::Permissions::from_mode(0o300))?;
+            let removed = remove_deck_file(&decks, Path::new("unlisted/Hidden.dck"));
+            fs::set_permissions(decks.join("unlisted"), fs::Permissions::from_mode(0o755))?;
+            removed?;
+            assert!(!decks.join("unlisted").join("Hidden.dck").exists());
+        }
         // A decks folder that is itself a link, chosen so, works.
         let chosen = directory.path().join("chosen");
         std::os::unix::fs::symlink(&decks, &chosen)?;
@@ -4560,6 +4573,11 @@ fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
     let Some((file, parents)) = parts.split_last() else {
         return Err(std::io::ErrorKind::InvalidInput.into());
     };
+    // On Linux a folder opened only as a place (O_PATH) needs no leave to read it, as removing
+    // a file by its path never did; elsewhere it is opened for reading.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let open = OFlags::DIRECTORY | OFlags::PATH | OFlags::CLOEXEC;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let open = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
     // The decks folder itself may be a link you chose; below it, nothing is followed.
     let mut directory = rustix::fs::openat(CWD, folder, open, Mode::empty())?;
@@ -4574,10 +4592,101 @@ fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes the deck file `relative` from the decks `folder`, just checked for links on the way.
-#[cfg(not(unix))]
+/// Removes the deck file `relative` (checked to lead only down, file by file) from the decks
+/// `folder` through a handle on the file itself: opened without following a link in its place,
+/// its real place (through whatever folders) checked to be that file in the decks folder, and
+/// then that very file deleted, so a folder swapped for a link or junction meanwhile can't
+/// lead outside.
+#[cfg(windows)]
 fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
-    fs::remove_file(folder.join(relative))
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FileDispositionInfo, GetFileInformationByHandle,
+        GetFinalPathNameByHandleW, OPEN_EXISTING, SetFileInformationByHandle, VOLUME_NAME_DOS,
+    };
+    struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened below and is closed once, here.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    let refused = || std::io::Error::other("not a deck file in the decks folder");
+    let path = folder.join(relative);
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated path that outlives the call; no template or security
+    // attributes are passed.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    let file = Handle(raw);
+    // SAFETY: `info` is a plain struct the call fills; the handle is open.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.0, &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(refused());
+    }
+    let mut name = vec![0u16; 512];
+    let real = loop {
+        // SAFETY: the buffer holds `name.len()` characters; the handle is open.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.0,
+                name.as_mut_ptr(),
+                name.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if length < name.len() {
+            break PathBuf::from(std::ffi::OsString::from_wide(&name[..length]));
+        }
+        name.resize(length + 1, 0);
+    };
+    // Where the file must be: the decks folder's own real place (it may be a link you chose),
+    // then the id's folders and name, compared as Windows compares names.
+    let expected = fs::canonicalize(folder)?.join(relative);
+    let parts = |path: &Path| -> Vec<String> {
+        path.components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    if parts(&real) != parts(&expected) {
+        return Err(refused());
+    }
+    let delete = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `delete` is the struct FileDispositionInfo takes, of the size given.
+    let deleted = unsafe {
+        SetFileInformationByHandle(
+            file.0,
+            FileDispositionInfo,
+            (&raw const delete).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if deleted == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Whether a deck id names a `.dck` file, as file decks' ids do (others are a new deck's).

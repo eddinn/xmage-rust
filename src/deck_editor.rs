@@ -173,9 +173,6 @@ pub struct Editor {
     deck: Deck,
     revision: Option<i64>,
     saved_decks: Vec<DeckSummary>,
-    /// The last pass **Saved decks** showed its list in, so it reads the decks folder each time
-    /// it opens.
-    saved_decks_shown: Option<u64>,
     missing_printings: HashSet<(String, String, String)>,
     copies: u16,
     dirty: bool,
@@ -419,7 +416,6 @@ impl Editor {
             deck,
             revision,
             saved_decks: store.decks()?,
-            saved_decks_shown: None,
             missing_printings,
             copies: 1,
             dirty: false,
@@ -892,15 +888,17 @@ impl Editor {
     fn toolbar(&mut self, ui: &mut egui::Ui, store: &Store) {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
+            // Whether its list was open before this pass, so it reads the decks folder as it
+            // opens, however it was closed.
+            // (ComboBox keeps its salt as an Id, and makes its own from that.)
+            let combo = ui.make_persistent_id(egui::Id::new("saved-decks"));
+            let was_open = egui::ComboBox::is_open(ui.ctx(), combo);
             egui::ComboBox::from_id_salt("saved-decks")
                 .selected_text("Saved decks")
                 .show_ui(ui, |ui| {
                     // The decks folder is read each time the list opens (not on every frame it
                     // shows), so a deck file copied in meanwhile is listed.
-                    let pass = ui.ctx().cumulative_pass_nr();
-                    if self.saved_decks_shown.is_none_or(|shown| shown + 1 < pass)
-                        && let Ok(decks) = store.decks()
-                    {
+                    if !was_open && let Ok(decks) = store.decks() {
                         let same = decks.len() == self.saved_decks.len()
                             && decks.iter().zip(&self.saved_decks).all(|(read, known)| {
                                 read.id == known.id && read.name == known.name
@@ -910,7 +908,6 @@ impl Editor {
                             self.wall_tiles = None;
                         }
                     }
-                    self.saved_decks_shown = Some(pass);
                     if self.saved_decks.is_empty() {
                         ui.weak("No saved decks");
                     }
@@ -3064,7 +3061,6 @@ fn deck_box_actions(
     let focus = ui.id().with(("deck-box-focus", index));
     let shown = pointed || ui.data(|data| data.get_temp::<bool>(focus).unwrap_or(false));
     let padding = ui.spacing().button_padding;
-    let room = rect.width() - 16.0;
     let measure = |ui: &egui::Ui, text: &str, style: &egui::TextStyle| {
         egui::WidgetText::from(RichText::new(text).strong())
             .into_galley(
@@ -3075,24 +3071,28 @@ fn deck_box_actions(
             )
             .size()
     };
-    // The narrowest box (four to a row beside the widest catalogue, in the smallest window)
-    // takes the last: the small labels with little room either side.
+    // Labels, their size, the room either side of them in the button, and the picture's edge
+    // beside the button. The narrowest box (four to a row beside the widest catalogue, in the
+    // smallest window: about 52 points) takes the last: the small labels, buttons almost the
+    // picture's width.
     let choices = [
         (
             "Edit deck",
             "Delete deck",
             egui::TextStyle::Button,
             padding.x,
+            8.0,
         ),
-        ("Edit", "Delete", egui::TextStyle::Button, padding.x),
-        ("Edit", "Delete", egui::TextStyle::Small, padding.x),
-        ("Edit", "Delete", egui::TextStyle::Small, 3.0),
+        ("Edit", "Delete", egui::TextStyle::Button, padding.x, 8.0),
+        ("Edit", "Delete", egui::TextStyle::Small, padding.x, 8.0),
+        ("Edit", "Delete", egui::TextStyle::Small, 2.0, 2.0),
     ];
-    let (edit, delete, style, across) = choices
-        .iter()
-        .find(|(_, delete, style, across)| measure(ui, delete, style).x + 2.0 * across <= room)
-        .unwrap_or(&choices[3])
-        .clone();
+    let fits = |(_, delete, style, across, edge): &&(&str, &str, egui::TextStyle, f32, f32)| {
+        measure(ui, delete, style).x + 2.0 * across <= rect.width() - 2.0 * edge
+    };
+    let (edit, delete, style, across, edge) =
+        choices.iter().find(fits).unwrap_or(&choices[3]).clone();
+    let room = rect.width() - 2.0 * edge;
     let text = measure(ui, delete, &style);
     let size = egui::vec2(
         room.min(120.0).max(text.x + 2.0 * across).min(room),
@@ -4087,9 +4087,26 @@ mod tests {
         )?;
         pass(Vec::new(), &mut editor);
         assert_eq!(listed(&editor), ["Copied"], "not read while closed");
-        pass(click, &mut editor);
+        pass(click.clone(), &mut editor);
         pass(Vec::new(), &mut editor);
         assert_eq!(listed(&editor), ["Copied", "Second"]);
+        // Closed with Escape and opened again in the very next pass (Codex, review of 35a74d4).
+        std::fs::write(
+            directory.path().join("decks").join("Third.dck"),
+            "NAME:Third\n4 [M10:146] Lightning Bolt\n",
+        )?;
+        pass(Vec::new(), &mut editor);
+        assert_eq!(listed(&editor), ["Copied", "Second"], "not read while open");
+        let escape = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pass(vec![escape(true), escape(false)], &mut editor);
+        pass(click, &mut editor);
+        assert_eq!(listed(&editor), ["Copied", "Second", "Third"]);
         Ok(())
     }
 
@@ -4381,15 +4398,22 @@ mod tests {
     fn a_pointed_deck_box_offers_edit_and_delete() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
-        for name in ["Burn", "Elves"] {
+        // Enough decks after Burn and Elves that the narrowest wall scrolls, its scroll bar
+        // taking room from the boxes.
+        let names = ["Burn".to_owned(), "Elves".to_owned()]
+            .into_iter()
+            .chain((1..=30).map(|number| format!("Zoo {number:02}")));
+        for name in names {
             let mut deck = Deck::parse("4 [M10:146] Lightning Bolt\n", "")?;
-            deck.name = name.into();
+            deck.name = name;
             store.save_deck(&deck, None)?;
         }
         let mut images = CardImages::new(directory.path().to_owned());
-        // A window wide enough for big boxes, and one so narrow its four boxes are 85 points
-        // wide (Codex, review of da4703f), both with the client's own theme.
-        for wide in [900.0, 400.0, 306.0] {
+        // Decks' panel wide enough for big boxes, one so narrow its four boxes are under 90
+        // points wide (Codex, review of da4703f), and the narrowest there is: 310 points, a
+        // window 760 wide beside the catalogue at its widest, 450 (Codex, review of 35a74d4);
+        // with the viewer's margins and the client's own theme.
+        for wide in [900.0, 400.0, 310.0] {
             let mut editor = Editor::new(&store)?;
             editor.deck = new_deck();
             editor.revision = None;
@@ -4405,9 +4429,11 @@ mod tests {
                         ..Default::default()
                     },
                     |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            editor.deck_wall(ui, &store, &mut images);
-                        });
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::new().inner_margin(egui::Margin::same(22)))
+                            .show(ctx, |ui| {
+                                editor.deck_wall(ui, &store, &mut images);
+                            });
                     },
                 );
                 let widgets = context.viewport(|viewport| {
@@ -4415,6 +4441,8 @@ mod tests {
                         .prev_pass
                         .widgets
                         .layers()
+                        // Tooltips come and go on top, over the layout.
+                        .filter(|(layer, _)| layer.order != egui::Order::Tooltip)
                         .flat_map(|(_, widgets)| {
                             widgets.iter().map(|widget| (widget.id, widget.rect))
                         })
@@ -4443,28 +4471,41 @@ mod tests {
                     .collect();
                 (widgets, shown)
             };
+            let boxes = |widgets: &[(egui::Id, egui::Rect)]| -> Vec<egui::Rect> {
+                widgets
+                    .iter()
+                    .map(|(_, rect)| *rect)
+                    .filter(|rect| {
+                        rect.width() > 40.0
+                            && (rect.height() - rect.width() * crate::board::CARD_ASPECT).abs()
+                                < 0.5
+                    })
+                    .collect()
+            };
             for _ in 0..2 {
+                pass(Vec::new(), &mut editor);
+            }
+            // The pointer on the wall between Elves and the next box first: the scroll bar
+            // widens with the pointer on the wall, narrowing the boxes a little, whatever the
+            // buttons do.
+            let (first, _) = pass(Vec::new(), &mut editor);
+            let gap = boxes(&first)[2].right_center() + egui::vec2(7.0, 0.0);
+            pass(vec![egui::Event::PointerMoved(gap)], &mut editor);
+            for _ in 0..60 {
                 pass(Vec::new(), &mut editor);
             }
             let (before, none) = pass(Vec::new(), &mut editor);
             assert!(none.is_empty(), "no box pointed at shows its actions");
             let rects: Vec<egui::Rect> = before.iter().map(|(_, rect)| *rect).collect();
-            let boxes: Vec<egui::Rect> = rects
-                .iter()
-                .copied()
-                .filter(|rect| {
-                    rect.width() > 40.0
-                        && (rect.height() - rect.width() * crate::board::CARD_ASPECT).abs() < 0.5
-                })
-                .collect();
-            assert_eq!(boxes.len(), 3, "the new deck's box and two decks'");
+            let boxes = boxes(&before);
+            assert!(boxes.len() >= 3, "the new deck's box, Burn's and Elves'");
             let elves = boxes[2];
+            assert!(!elves.contains(gap), "the pointer beside it");
             if wide < 500.0 {
                 assert!(elves.width() < 90.0, "a narrow box: {elves:?}");
             }
             if wide < 350.0 {
-                // As beside the catalogue at its widest, 450 points, in a window 760 wide.
-                assert!(elves.width() < 65.0, "the narrowest box: {elves:?}");
+                assert!(elves.width() < 55.0, "the narrowest box: {elves:?}");
             }
             let mut buttons: Vec<egui::Rect> = rects
                 .iter()
@@ -4488,7 +4529,7 @@ mod tests {
                 "on the picture: {lowest:?}"
             );
             assert!(
-                elves.contains_rect(highest) && highest.left() >= elves.left() + 4.0,
+                elves.contains_rect(highest) && highest.left() >= elves.left() + 1.0,
                 "inside it: {highest:?} in {elves:?}"
             );
             let pointed = vec![egui::Event::PointerMoved(elves.center())];
@@ -4504,7 +4545,14 @@ mod tests {
                 shown.iter().all(|(at, _)| elves.contains(*at)),
                 "on its box: {shown:?}"
             );
-            assert_eq!(after, before, "nothing moved for them");
+            // Every widget stays where it was (the scroll bar, thin and tall, still widening as it
+            // animates, left out).
+            let moved: Vec<_> = before
+                .iter()
+                .filter(|(_, rect)| !(rect.width() < 10.0 && rect.height() > 100.0))
+                .filter(|widget| !after.contains(widget))
+                .collect();
+            assert!(moved.is_empty(), "nothing moved for them: {moved:?}");
             let gone = vec![egui::Event::PointerGone];
             pass(gone.clone(), &mut editor);
             assert!(pass(Vec::new(), &mut editor).1.is_empty(), "hidden again");

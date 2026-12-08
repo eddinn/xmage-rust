@@ -125,9 +125,6 @@ pub struct Lobby {
     play_deck: Option<String>,
     /// The saved decks for that choice, read again while the choice is open.
     play_decks: Vec<DeckSummary>,
-    /// The last pass the play deck list showed in, so it reads the decks folder each time it
-    /// opens.
-    play_decks_shown: Option<u64>,
     /// The deck open in Decks while it is saved (`Editor::saved_deck_id`), which Play vs
     /// computer plays when no deck is chosen beside it.
     open_deck: Option<String>,
@@ -916,7 +913,6 @@ impl Lobby {
             },
             play_deck: store.setting(PLAY_DECK)?.unwrap_or(None),
             play_decks: store.decks()?,
-            play_decks_shown: None,
             open_deck: None,
             sideboard: None,
             leave_match: None,
@@ -1026,8 +1022,6 @@ impl Lobby {
         Ok(())
     }
 
-    /// A deck deleted in Decks: no longer the deck to play (the store forgets it too) nor in
-    /// the list, which is read again when it opens.
     /// The deck Play vs computer plays: the one chosen beside it, else the one open in Decks
     /// while it is saved.
     fn quick_deck(&self) -> Option<&str> {
@@ -1041,12 +1035,14 @@ impl Lobby {
         }
     }
 
+    /// A deck deleted in Decks, by its id and name: no longer the deck to play (the store
+    /// forgets it too), in its list (read again as it opens), in an open or sent form, nor an
+    /// emblem deck.
     pub fn forget_deck(&mut self, store: &Store, id: &str, name: &str) {
         if self.play_deck.as_deref() == Some(id) {
             self.play_deck = None;
         }
         self.play_decks.retain(|deck| deck.id != id);
-        self.play_decks_shown = None;
         // A form open, or sent and kept to show again if the server says no, lists it too.
         for dialog in [&mut self.dialog, &mut self.submitted]
             .into_iter()
@@ -3026,52 +3022,13 @@ impl Lobby {
                      started at once.",
                 )
                 .clicked();
-                    // The deck to play, as MTG Arena's Play screen chooses one; read when opened.
-                    let chosen = self
-                        .play_deck
-                        .as_ref()
-                        .and_then(|id| self.play_decks.iter().find(|deck| &deck.id == id))
-                        .map_or("Select deck", |deck| deck.name.as_str())
-                        .to_owned();
-                    let mut picked = None;
-                    egui::ComboBox::from_id_salt("play-deck")
-                        .selected_text(chosen)
-                        .width(170.0)
-                        .show_ui(ui, |ui| {
-                            // The decks folder is read each time the list opens, not on every frame
-                            // it shows.
-                            let pass = ui.ctx().cumulative_pass_nr();
-                            if self.play_decks_shown.is_none_or(|shown| shown + 1 < pass)
-                                && let Ok(decks) = store.decks()
-                            {
-                                self.play_decks = decks;
-                            }
-                            self.play_decks_shown = Some(pass);
-                            if ui
-                                .selectable_label(self.play_deck.is_none(), "Deck open in Decks")
-                                .clicked()
-                            {
-                                picked = Some(None);
-                            }
-                            for deck in &self.play_decks {
-                                let selected = self.play_deck.as_deref() == Some(deck.id.as_str());
-                                if ui.selectable_label(selected, &deck.name).clicked() {
-                                    picked = Some(Some(deck.id.clone()));
-                                }
-                            }
-                        })
-                        .response
-                        .on_hover_text(
-                            "The deck Play vs computer plays; with none selected, the deck open \
-                             in Decks. Create match and Create tournament choose theirs in their \
-                             own forms.",
-                        );
-                    if let Some(deck) = picked {
-                        self.play_deck = deck;
-                        if let Err(error) = store.save_setting(PLAY_DECK, &self.play_deck) {
-                            self.notice = Some((format!("{error:#}"), true));
-                        }
-                    }
+                    play_deck_choice(
+                        ui,
+                        store,
+                        &mut self.play_deck,
+                        &mut self.play_decks,
+                        &mut self.notice,
+                    );
                 });
             });
             create = ui
@@ -4119,6 +4076,61 @@ fn forget_emblem(saved: &mut serde_json::Value, name: &str) -> bool {
             .iter_mut()
             .fold(false, |changed, item| forget_emblem(item, name) | changed),
         _ => false,
+    }
+}
+
+/// The deck Play vs computer plays, as MTG Arena's Play screen chooses one: its list reads
+/// the decks folder each time it opens.
+fn play_deck_choice(
+    ui: &mut egui::Ui,
+    store: &Store,
+    play_deck: &mut Option<String>,
+    play_decks: &mut Vec<DeckSummary>,
+    notice: &mut Option<(String, bool)>,
+) {
+    let chosen = play_deck
+        .as_ref()
+        .and_then(|id| play_decks.iter().find(|deck| &deck.id == id))
+        .map_or("Select deck", |deck| deck.name.as_str())
+        .to_owned();
+    let mut picked = None;
+    // Whether its list was open before this pass, so it reads the decks folder
+    // as it opens, however it was closed. (ComboBox keeps its salt as an Id.)
+    let combo = ui.make_persistent_id(egui::Id::new("play-deck"));
+    let was_open = egui::ComboBox::is_open(ui.ctx(), combo);
+    egui::ComboBox::from_id_salt("play-deck")
+        .selected_text(chosen)
+        .width(170.0)
+        .show_ui(ui, |ui| {
+            // The decks folder is read each time the list opens, not on every frame
+            // it shows.
+            if !was_open && let Ok(decks) = store.decks() {
+                *play_decks = decks;
+            }
+            if ui
+                .selectable_label(play_deck.is_none(), "Deck open in Decks")
+                .clicked()
+            {
+                picked = Some(None);
+            }
+            for deck in play_decks.iter() {
+                let selected = play_deck.as_deref() == Some(deck.id.as_str());
+                if ui.selectable_label(selected, &deck.name).clicked() {
+                    picked = Some(Some(deck.id.clone()));
+                }
+            }
+        })
+        .response
+        .on_hover_text(
+            "The deck Play vs computer plays; with none selected, the deck open \
+             in Decks. Create match and Create tournament choose theirs in their \
+             own forms.",
+        );
+    if let Some(deck) = picked {
+        *play_deck = deck;
+        if let Err(error) = store.save_setting(PLAY_DECK, &play_deck) {
+            *notice = Some((format!("{error:#}"), true));
+        }
     }
 }
 
@@ -5350,6 +5362,85 @@ mod session_tests {
         };
         assert_eq!(names(decks), ["Burn", "Tron"]);
         assert_eq!(decks.selected, 0);
+    }
+
+    #[test]
+    fn the_play_deck_list_reads_the_decks_folder_each_time_it_opens() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let decks = directory.path().join("decks");
+        std::fs::create_dir_all(&decks).unwrap();
+        let copy = |name: &str| {
+            std::fs::write(
+                decks.join(format!("{name}.dck")),
+                format!("NAME:{name}\n4 [M10:146] Lightning Bolt\n"),
+            )
+            .unwrap();
+        };
+        let (mut play_deck, mut play_decks, mut notice) = (None, Vec::new(), None);
+        let context = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0));
+        let mut pass = |events: Vec<egui::Event>, play_decks: &mut Vec<DeckSummary>| {
+            let _ = context.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        play_deck_choice(ui, &store, &mut play_deck, play_decks, &mut notice);
+                    });
+                },
+            );
+            context.viewport(|viewport| {
+                viewport
+                    .prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, widgets)| widgets.iter())
+                    .filter(|widget| widget.sense.senses_click())
+                    .map(|widget| widget.rect)
+                    .min_by(|a, b| a.top().total_cmp(&b.top()))
+            })
+        };
+        pass(Vec::new(), &mut play_decks);
+        let at = pass(Vec::new(), &mut play_decks).unwrap().center();
+        let click = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let escape = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let names = |decks: &[DeckSummary]| -> Vec<String> {
+            decks.iter().map(|deck| deck.name.clone()).collect()
+        };
+        copy("Burn");
+        pass(click.clone(), &mut play_decks);
+        assert_eq!(names(&play_decks), ["Burn"], "read as it opens");
+        copy("Elves");
+        pass(Vec::new(), &mut play_decks);
+        assert_eq!(names(&play_decks), ["Burn"], "not read while open");
+        // Closed with Escape and opened again in the very next pass (Codex, review of 35a74d4).
+        pass(vec![escape(true), escape(false)], &mut play_decks);
+        pass(click, &mut play_decks);
+        assert_eq!(names(&play_decks), ["Burn", "Elves"]);
     }
 
     #[test]
