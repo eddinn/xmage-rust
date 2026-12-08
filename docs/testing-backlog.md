@@ -609,7 +609,11 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       itself), and the file deleted as std deletes, a read-only one too; a failure to tell where a file is
       can't count as deleted (only a file really gone does); on macOS the folders are opened for search only
       (O_SEARCH, reading if refused), so a folder you may not list still lets its deck go (checked by clippy
-      for aarch64-apple-darwin, the test not run: no Mac). Still to see: the Windows delete on Windows (built
+      for aarch64-apple-darwin, the test not run: no Mac). Round 5 (1cca79c): Fable approved; Codex found the
+      Windows folders opened asking to read their attributes (a decks folder in a folder you may only pass
+      through refused) and the decks folder resolved to a drive letter (a volume without one refused); now the
+      folders are opened asking for no access, as std does, and the decks folder is taken as given, made a
+      `\\?\` path as std makes one (tested on the path itself). Still to see: the Windows delete on Windows (built
       and checked by clippy here, not run), the macOS delete through an unlisted folder, and the narrowest
       boxes on screen (seen at about 97 points on archvillain).
       Seen on archvillain with 7b156df: no box shows buttons unpointed; Tron check pointed at showed Edit deck and

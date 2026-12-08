@@ -728,6 +728,19 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_path_is_made_long_as_std_makes_it() {
+        let made = |path: &str| {
+            String::from_utf16_lossy(&verbatim(&path.encode_utf16().collect::<Vec<u16>>()))
+        };
+        assert_eq!(made(r"C:\Library\decks"), r"\\?\C:\Library\decks");
+        assert_eq!(made(r"\\server\share\decks"), r"\\?\UNC\server\share\decks");
+        assert_eq!(made(r"\\.\C:\decks"), r"\\?\C:\decks");
+        // A volume without a drive letter, by its name, stays as it is.
+        assert_eq!(made(r"\\?\Volume{1b3c}\decks"), r"\\?\Volume{1b3c}\decks");
+        assert_eq!(made(r"\??\C:\decks"), r"\??\C:\decks");
+    }
+
+    #[test]
     fn a_transaction_whose_commit_fails_is_rolled_back() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
@@ -4667,7 +4680,7 @@ fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
 /// file found is the one deleted, through its handle, as std deletes (a read-only file too).
 #[cfg(windows)]
 fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
         INVALID_HANDLE_VALUE,
@@ -4750,10 +4763,19 @@ fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
     let Some((file_name, folders)) = parts.split_last() else {
         return Err(std::io::ErrorKind::InvalidInput.into());
     };
-    // The decks folder itself may be a link you chose: its real place, as a `\\?\` path that
-    // reaches past 260 characters as std's own calls do (it takes no `/` between parts).
-    let mut path = fs::canonicalize(folder)?;
-    let decks = open(&path, FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS)?;
+    // The decks folder as given (it may be a link you chose), as a `\\?\` path that reaches past
+    // 260 characters as std's own calls do (it takes no `/` between parts); not resolved to a
+    // drive letter, which a volume may not have.
+    let absolute: Vec<u16> = std::path::absolute(folder)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let mut path = PathBuf::from(std::ffi::OsString::from_wide(&verbatim(&absolute)));
+    // Folders are opened asking for no access, as std does to read a file's kind and place:
+    // that needs no leave to read the folder's attributes (as the decks folder's own, in a
+    // folder you may only pass through). The deck file is opened to be deleted and to read its
+    // attributes, which Windows grants anyone who may list its folder, as the deck list did.
+    let decks = open(&path, 0, FILE_FLAG_BACKUP_SEMANTICS)?;
     if attributes(&decks)? & FILE_ATTRIBUTE_DIRECTORY == 0 {
         return Err(refused());
     }
@@ -4764,7 +4786,7 @@ fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
         path.push(part);
         let next = open(
             &path,
-            FILE_READ_ATTRIBUTES,
+            0,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )?;
         let found = attributes(&next)?;
@@ -4834,6 +4856,25 @@ fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
     }
     drop(opened);
     Ok(())
+}
+
+/// An absolute Windows path (UTF-16, as `std::path::absolute` gives it) as a `\\?\` path, as std
+/// makes one for a long path: `C:\…` and `\\.\…` take `\\?\`, `\\server\share\…` takes
+/// `\\?\UNC\`, and a `\\?\` or `\??\` path is left as it is.
+#[cfg(any(windows, test))]
+fn verbatim(absolute: &[u16]) -> Vec<u16> {
+    const SEP: u16 = b'\\' as u16;
+    const QUERY: u16 = b'?' as u16;
+    const COLON: u16 = b':' as u16;
+    const DOT: u16 = b'.' as u16;
+    let (prefix, rest): (&str, &[u16]) = match absolute {
+        [SEP, SEP, QUERY, SEP, ..] | [SEP, QUERY, QUERY, SEP, ..] => ("", absolute),
+        [_, COLON, SEP, ..] => (r"\\?\", absolute),
+        [SEP, SEP, DOT, SEP, rest @ ..] => (r"\\?\", rest),
+        [SEP, SEP, rest @ ..] => (r"\\?\UNC\", rest),
+        _ => ("", absolute),
+    };
+    prefix.encode_utf16().chain(rest.iter().copied()).collect()
 }
 
 /// Whether `place` (as Windows gives a file's place, in UTF-16) is the entry `name` right inside
