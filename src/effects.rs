@@ -104,8 +104,13 @@ pub fn level() -> Effects {
 
 /// Whether the operating system is set to reduce motion: on Windows "Show animations in
 /// Windows" turned off; on macOS Reduce motion under Accessibility → Display; on Linux GNOME's
-/// animations turned off or KDE's animation speed set to instant. False when it can't be read.
+/// animations turned off or KDE's animation speed set to instant. False when it can't be read,
+/// and in tests, which then animate alike on every machine (the level is global: CI's Windows
+/// and macOS machines ask for reduced motion, which stopped the glides other tests check).
 fn system_reduces_motion() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{

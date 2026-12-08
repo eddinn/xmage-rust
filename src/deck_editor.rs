@@ -3758,6 +3758,16 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
 mod tests {
     use super::*;
 
+    /// The look the tests draw with: the default, but animations Full rather than following
+    /// the system. The level is global, and a system asking for reduced motion (as CI's
+    /// Windows and macOS machines do) would stop the glides other tests check meanwhile.
+    fn full_motion() -> theme::Appearance {
+        theme::Appearance {
+            effects: crate::effects::Effects::Full,
+            ..theme::Appearance::default()
+        }
+    }
+
     /// The widgets drawn in a `window` of the given size, after a few frames of `draw`: what
     /// egui laid out, as the screen shows it.
     fn widgets_in(
@@ -4226,7 +4236,7 @@ mod tests {
             Ok(())
         };
         let context = egui::Context::default();
-        theme::apply(&context, &theme::Appearance::default());
+        theme::apply(&context, &full_motion());
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
         // My decks under the dialog, as on screen.
         let mut pass = |events: Vec<egui::Event>, editor: &mut Editor| {
@@ -4367,8 +4377,9 @@ mod tests {
             assert_eq!(editor.take_deleted(), None);
             assert_eq!(editor.saved_decks.len(), 1);
         } else {
-            // Run as root, which removes it anyway.
+            // Run as root (as in a CI container), which removes it anyway.
             deleted?;
+            assert_eq!(editor.take_deleted(), Some((burn.clone(), "Burn".into())));
         }
         // A deck open from a folder since replaced by a link: refused, and not counted as
         // deleted though the list leaves it out (Fable, review of 7b156df).
@@ -4419,7 +4430,7 @@ mod tests {
             editor.revision = None;
             editor.wall = true;
             let context = egui::Context::default();
-            theme::apply(&context, &theme::Appearance::default());
+            theme::apply(&context, &full_motion());
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, 700.0));
             let mut pass = |events: Vec<egui::Event>, editor: &mut Editor| {
                 let output = context.run(
