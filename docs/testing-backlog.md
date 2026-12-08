@@ -558,6 +558,25 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
 ## Decks
 
 - [x] Importing a deck from the clipboard. Seen by the owner.
+- [ ] Found by the owner, 2026-12-08: no deck could be deleted. Pointed at, a box on My decks now shows Edit
+      deck, which opens it, and Delete deck; the editor's buttons have Delete deck for the open deck, which
+      returns to My decks. Each asks first, naming the deck's file; deleting removes the file with its format and
+      deck box, a new deck opens in place of a deleted open one, and Play vs computer drops a deleted deck chosen
+      for it. Tests: the deck's file and settings go, the other deck's stay, nothing outside the decks folder
+      (fails without forgetting the settings); the open deck deleted returns to My decks with a new deck, another
+      deck deleted leaves the open one and its changes (fails without the return); a box pointed at shows the two
+      buttons without moving anything else, Delete deck asks and Edit deck opens (fails without the buttons).
+      Seen on archvillain, maximized: Big hand check's box pointed at showed Edit deck and Delete deck, and Edit
+      deck opened it; Delete deck on Delete test's box asked, naming Delete test.dck, and deleted it, its file
+      gone; in the editor, Delete deck on Editor delete asked, Cancel kept the file, and Delete deck removed it
+      and returned to My decks. The other decks' files were as before.
+- [ ] Found by the owner, 2026-12-08: a new deck named and then imported into asked to save or discard, and saving
+      left an empty deck beside the imported one (two Elfballs, one with 0 cards). A new deck not yet saved and
+      without cards now takes the import itself, under the name given it unless the list names its deck, keeping
+      a format chosen for it. Test: Elfball and a list without a name stays Elfball with its format and nothing
+      saved, a list named Elves renames it, and a deck with cards still asks (fails without the change). Seen
+      on archvillain: New deck named Delete test, Paste or type a list with 4 Lightning Bolt and 20 Mountain,
+      imported without a question as Delete test with 24 cards, and saved once: one Delete test on My decks.
 
 ## Restarting during a game
 

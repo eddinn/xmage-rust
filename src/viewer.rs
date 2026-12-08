@@ -2258,6 +2258,9 @@ impl eframe::App for Viewer {
         self.show_card_details(context);
         self.deck_editor
             .show_dialog(context, &self.store, &mut self.images);
+        if let Some(deleted) = self.deck_editor.take_deleted() {
+            self.lobby.forget_deck(&deleted);
+        }
         self.lobby.show_dialog(context, &self.store);
         native_file::show(context, frame);
         crate::frame_probe::end(context.has_requested_repaint(), frame.info().cpu_usage);

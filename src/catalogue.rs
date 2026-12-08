@@ -601,6 +601,51 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_deck_leaves_its_file_and_settings_behind() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let deck = |name: &str| Deck::parse(&format!("NAME:{name}\n4 [QAC:1] Main\n"), name);
+        let (tron, _) = store.save_deck(&deck("Tron")?, None)?;
+        let (elves, _) = store.save_deck(&deck("Elves")?, None)?;
+        let mut formats = HashMap::new();
+        formats.insert(tron.clone(), "Modern".to_owned());
+        formats.insert(elves.clone(), "Pauper".to_owned());
+        store.save_setting("deck-formats", &formats)?;
+        let mut covers = serde_json::Map::new();
+        covers.insert(tron.clone(), serde_json::json!(["QAC", "1", "Main"]));
+        store.save_setting("deck-covers", &covers)?;
+        store.save_setting(PLAY_DECK_SETTING, &Some(&tron))?;
+        store.delete_deck(&tron)?;
+        assert!(!directory.path().join("decks").join(&tron).exists());
+        let left: Vec<String> = store.decks()?.into_iter().map(|deck| deck.id).collect();
+        assert_eq!(left, vec![elves.clone()]);
+        let formats: HashMap<String, String> = store.setting("deck-formats")?.unwrap();
+        assert_eq!(formats.get(&tron), None);
+        assert_eq!(formats.get(&elves).map(String::as_str), Some("Pauper"));
+        let covers: serde_json::Map<String, serde_json::Value> =
+            store.setting("deck-covers")?.unwrap();
+        assert!(covers.is_empty());
+        assert_eq!(
+            store.setting::<Option<String>>(PLAY_DECK_SETTING)?,
+            Some(None),
+            "Play vs computer goes back to the deck open in Decks"
+        );
+        // The other deck chosen to play stays chosen; a file gone already counts as deleted.
+        store.save_setting(PLAY_DECK_SETTING, &Some(&elves))?;
+        store.delete_deck(&tron)?;
+        assert_eq!(
+            store
+                .setting::<Option<String>>(PLAY_DECK_SETTING)?
+                .flatten()
+                .as_deref(),
+            Some(elves.as_str())
+        );
+        // Nothing outside the decks folder is touched.
+        assert!(store.delete_deck("../catalogue.sqlite3.dck").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn finished_games_make_a_record() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
@@ -2508,6 +2553,33 @@ impl Store {
         crate::deck::write_text(&path, &deck.dck_text(), !new)?;
         self.save_setting(ACTIVE_DECK, &id)?;
         Ok((id.clone(), deck_revision(&path)?))
+    }
+
+    /// Deletes a saved deck: its file in the decks folder and what is kept by its id (its format
+    /// and cover card, and the deck to play when it was this one). A file already gone counts as
+    /// deleted, as by another program meanwhile.
+    pub fn delete_deck(&self, id: &str) -> Result<()> {
+        let path = self.deck_path(id)?;
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("deleting {}", path.display()));
+            }
+        }
+        for key in DECK_KEYED_SETTINGS {
+            if let Some(mut map) =
+                self.setting::<serde_json::Map<String, serde_json::Value>>(key)?
+                && map.remove(id).is_some()
+            {
+                self.save_setting(key, &map)?;
+            }
+        }
+        let play_deck = self.setting::<Option<String>>(PLAY_DECK_SETTING)?.flatten();
+        if play_deck.as_deref() == Some(id) {
+            self.save_setting(PLAY_DECK_SETTING, &None::<String>)?;
+        }
+        Ok(())
     }
 
     /// A deck file's place, refused when the id would lead out of the decks folder.

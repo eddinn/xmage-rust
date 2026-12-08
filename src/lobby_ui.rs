@@ -999,6 +999,16 @@ impl Lobby {
         Ok(())
     }
 
+    /// A deck deleted in Decks: no longer the deck to play (the store forgets it too) nor in
+    /// the list, which is read again when it opens.
+    pub fn forget_deck(&mut self, id: &str) {
+        if self.play_deck.as_deref() == Some(id) {
+            self.play_deck = None;
+        }
+        self.play_decks.retain(|deck| deck.id != id);
+        self.play_decks_read = f64::NEG_INFINITY;
+    }
+
     pub fn profanity(&self) -> crate::profanity::Level {
         self.profanity
     }
