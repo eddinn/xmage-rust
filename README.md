@@ -15,7 +15,7 @@ XMage Rust is a front end: XMage's server runs the games and all of Magic's rule
 Download the package for your system from the [releases page](https://github.com/eddinn/xmage-rust/releases). The current release, **0.2.0-rc.10**, is a release candidate: the last test before the first main release.
 
 - **Windows**: unzip and open `xmage-rust.exe`.
-- **macOS**: unzip, move **XMage Rust** to Applications, and open it the first time with Control-click and **Open**.
+- **macOS**: unzip and move **XMage Rust** to Applications. The app isn't notarized, so macOS blocks it the first time: try to open it, then go to **System Settings** → **Privacy & Security**, click **Open Anyway**, and confirm with **Open**. Apple's steps: [Safely open apps on your Mac](https://support.apple.com/en-us/102445). Control-click and **Open** no longer works from macOS 15 Sequoia on ([Apple's note](https://developer.apple.com/news/?id=saqachfa)); it still does on macOS 14 and earlier. Games were played on an Intel Mac (macOS Tahoe 26); on Apple silicon, each release's build runs the test suite and starts the app.
 - **Linux**: unpack and run `xmage-rust`; the [guide](docs/guide.md#install) shows how to add it to the menu.
 
 The builds aren't signed yet, so Windows and macOS may warn about an unknown publisher. On the first start, the client asks where to keep its files: beside the program, in your user folder, or anywhere you choose.
