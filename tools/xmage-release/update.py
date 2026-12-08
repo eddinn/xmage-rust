@@ -120,7 +120,10 @@ def notes(version, xmage, summary):
         ("Windows (x86-64)", f"xmage-rust-{version}-windows-x86_64.zip",
          "Unzip, open `xmage-rust.exe`. Windows may warn about an unknown publisher: the build isn't signed."),
         ("macOS (Apple silicon and Intel)", f"xmage-rust-{version}-macos-universal.zip",
-         "Unzip, move **XMage Rust** to Applications, open it the first time with Control-click and **Open** (not signed)."),
+         "Unzip and move **XMage Rust** to Applications. It isn't signed or notarized, so macOS blocks it the first time: "
+         "try to open it, then go to **System Settings** → **Privacy & Security**, click **Open Anyway** and confirm with "
+         "**Open** ([Apple's steps](https://support.apple.com/en-us/102445)). Control-click and **Open** works only on "
+         "macOS 14 and earlier."),
         ("Linux (x86-64)", f"xmage-rust-{version}-linux-x86_64.tar.gz",
          "Unpack and run `xmage-rust`; the [guide](https://github.com/eddinn/xmage-rust/blob/main/docs/guide.md#install) shows how to add it to the menu."),
     ]
