@@ -125,8 +125,12 @@ pub struct Lobby {
     play_deck: Option<String>,
     /// The saved decks for that choice, read again while the choice is open.
     play_decks: Vec<DeckSummary>,
-    /// When the play deck list last read the decks folder.
-    play_decks_read: f64,
+    /// The last pass the play deck list showed in, so it reads the decks folder each time it
+    /// opens.
+    play_decks_shown: Option<u64>,
+    /// The deck open in Decks while it is saved (`Editor::saved_deck_id`), which Play vs
+    /// computer plays when no deck is chosen beside it.
+    open_deck: Option<String>,
     sideboard: Option<Sideboard>,
     leave_match: Option<LeaveMatch>,
     /// What the match form's settings menu last said.
@@ -912,7 +916,8 @@ impl Lobby {
             },
             play_deck: store.setting(PLAY_DECK)?.unwrap_or(None),
             play_decks: store.decks()?,
-            play_decks_read: f64::NEG_INFINITY,
+            play_decks_shown: None,
+            open_deck: None,
             sideboard: None,
             leave_match: None,
             form_notice: None,
@@ -1023,12 +1028,25 @@ impl Lobby {
 
     /// A deck deleted in Decks: no longer the deck to play (the store forgets it too) nor in
     /// the list, which is read again when it opens.
-    pub fn forget_deck(&mut self, id: &str) {
+    /// The deck Play vs computer plays: the one chosen beside it, else the one open in Decks
+    /// while it is saved.
+    fn quick_deck(&self) -> Option<&str> {
+        self.play_deck.as_deref().or(self.open_deck.as_deref())
+    }
+
+    /// Told each frame which deck is open in Decks, while it is saved.
+    pub fn set_open_deck(&mut self, id: Option<&str>) {
+        if self.open_deck.as_deref() != id {
+            self.open_deck = id.map(str::to_owned);
+        }
+    }
+
+    pub fn forget_deck(&mut self, store: &Store, id: &str, name: &str) {
         if self.play_deck.as_deref() == Some(id) {
             self.play_deck = None;
         }
         self.play_decks.retain(|deck| deck.id != id);
-        self.play_decks_read = f64::NEG_INFINITY;
+        self.play_decks_shown = None;
         // A form open, or sent and kept to show again if the server says no, lists it too.
         for dialog in [&mut self.dialog, &mut self.submitted]
             .into_iter()
@@ -1041,6 +1059,47 @@ impl Lobby {
                 Dialog::CreateTournament { decks, .. } | Dialog::Join { decks, .. } => {
                     decks.forget(id, &mut [])
                 }
+            }
+        }
+        // Emblem decks are kept by name: one no saved deck has any more is no longer chosen,
+        // in these forms nor in the matches and tournaments remembered for next time.
+        let still_saved = store
+            .decks()
+            .map_or(true, |decks| decks.iter().any(|deck| deck.name == name));
+        if still_saved {
+            return;
+        }
+        for dialog in [&mut self.dialog, &mut self.submitted]
+            .into_iter()
+            .flatten()
+        {
+            let emblems = match dialog {
+                Dialog::Create { options, .. } => &mut options.rules.emblem_decks,
+                Dialog::CreateTournament { options, .. } => {
+                    &mut options.match_rules.rules.emblem_decks
+                }
+                Dialog::Join { .. } => continue,
+            };
+            for emblem in emblems.iter_mut().filter(|emblem| *emblem == name) {
+                emblem.clear();
+            }
+        }
+        let keys = [MATCH_DRAFT, TOURNAMENT_DRAFT]
+            .into_iter()
+            .chain(MATCH_CONFIGS)
+            .chain(TOURNAMENT_CONFIGS);
+        for key in keys {
+            let forgotten = store.setting::<serde_json::Value>(key).and_then(|saved| {
+                let Some(mut saved) = saved else {
+                    return Ok(());
+                };
+                if forget_emblem(&mut saved, name) {
+                    store.save_setting(key, &saved)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = forgotten {
+                self.report(error);
             }
         }
     }
@@ -2979,14 +3038,15 @@ impl Lobby {
                         .selected_text(chosen)
                         .width(170.0)
                         .show_ui(ui, |ui| {
-                            // The decks folder is read as the list opens, not on every frame it shows.
-                            let now = ui.input(|input| input.time);
-                            if now - self.play_decks_read > 2.0
+                            // The decks folder is read each time the list opens, not on every frame
+                            // it shows.
+                            let pass = ui.ctx().cumulative_pass_nr();
+                            if self.play_decks_shown.is_none_or(|shown| shown + 1 < pass)
                                 && let Ok(decks) = store.decks()
                             {
                                 self.play_decks = decks;
                             }
-                            self.play_decks_read = now;
+                            self.play_decks_shown = Some(pass);
                             if ui
                                 .selectable_label(self.play_deck.is_none(), "Deck open in Decks")
                                 .clicked()
@@ -3274,7 +3334,7 @@ impl Lobby {
             return;
         }
         if quick {
-            match quick_match(snapshot, store, self.play_deck.as_deref(), self.banned()) {
+            match quick_match(snapshot, store, self.quick_deck(), self.banned()) {
                 Ok(request) => {
                     if self.run_action(request) {
                         self.quick_start = true;
@@ -3940,15 +4000,11 @@ fn quick_match(
 ) -> Result<Request> {
     let mut decks = DeckPicker::new(store)?;
     anyhow::ensure!(!decks.decks.is_empty(), "save a deck first, in Decks");
-    // The deck chosen beside the button; with none chosen, the deck open in Decks (not the last
-    // table's, which `DeckPicker::new` starts at). Never another deck than the one meant.
-    let wanted = match deck {
-        Some(id) => id.to_owned(),
-        None => store.active_deck()?.map(|(open, _)| open.id).context(
-            "the deck open in Decks isn't saved: save it, or choose a deck beside Play vs \
-             computer",
-        )?,
-    };
+    // The deck chosen beside the button, else the deck open in Decks while it's saved (not
+    // the last table's, which `DeckPicker::new` starts at). Never another deck than the one meant.
+    let wanted = deck.context(
+        "the deck open in Decks isn't saved: save it, or choose a deck beside Play vs computer",
+    )?;
     decks.selected = decks
         .decks
         .iter()
@@ -4035,6 +4091,35 @@ fn create_request(
         })
         .collect::<Result<_>>()?;
     Ok(Request::Create(options, decks.load(store)?))
+}
+
+/// Clears the emblem decks named `name` anywhere in a remembered form; whether any was.
+fn forget_emblem(saved: &mut serde_json::Value, name: &str) -> bool {
+    match saved {
+        serde_json::Value::Object(fields) => {
+            let mut changed = false;
+            for (key, value) in fields.iter_mut() {
+                if key == "emblem_decks"
+                    && let serde_json::Value::Array(emblems) = value
+                {
+                    for emblem in emblems
+                        .iter_mut()
+                        .filter(|emblem| emblem.as_str() == Some(name))
+                    {
+                        *emblem = serde_json::Value::String(String::new());
+                        changed = true;
+                    }
+                } else {
+                    changed |= forget_emblem(value, name);
+                }
+            }
+            changed
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |changed, item| forget_emblem(item, name) | changed),
+        _ => false,
+    }
 }
 
 /// The stock match dialog's two saved configurations.
@@ -5209,20 +5294,32 @@ mod session_tests {
         let names = |decks: &DeckPicker| -> Vec<String> {
             decks.decks.iter().map(|deck| deck.name.clone()).collect()
         };
+        let mut options = default_match(&mode, "Constructed - Vintage".into());
+        options.rules.emblem_decks = ["Elves".into(), "Burn".into()];
         lobby.dialog = Some(Dialog::Create {
-            options: default_match(&mode, "Constructed - Vintage".into()),
+            options,
             decks: picker(2),
             computers: vec![computer(1), computer(2), computer(0)],
         });
+        // Remembered for next time, with Elves as an emblem deck.
+        let remembered = crate::lobby::MatchDraft {
+            emblem_decks: ["Burn".into(), "Elves".into()],
+            ..Default::default()
+        };
+        store.save_setting(MATCH_DRAFT, &remembered).unwrap();
+        store.save_setting(MATCH_CONFIGS[1], &remembered).unwrap();
         lobby.submitted = Some(Dialog::Join {
             table: ready(Uuid::from_u128(1)).table,
             password: String::new(),
             decks: picker(1),
         });
         let elves = DeckPicker::new(&store).unwrap().decks[1].id.clone();
-        lobby.forget_deck(&elves);
+        store.delete_deck(&elves).unwrap();
+        lobby.forget_deck(&store, &elves, "Elves");
         let Some(Dialog::Create {
-            decks, computers, ..
+            decks,
+            computers,
+            options,
         }) = &lobby.dialog
         else {
             panic!("the form stays open");
@@ -5235,6 +5332,19 @@ mod session_tests {
             [0, 1, 0],
             "Elves goes to the first; Tron stays Tron"
         );
+        assert_eq!(
+            options.rules.emblem_decks,
+            [String::new(), "Burn".into()],
+            "no longer an emblem deck (Codex, review of 7b156df)"
+        );
+        for key in [MATCH_DRAFT, MATCH_CONFIGS[1]] {
+            let remembered: crate::lobby::MatchDraft = store.setting(key).unwrap().unwrap();
+            assert_eq!(
+                remembered.emblem_decks,
+                ["Burn".to_owned(), String::new()],
+                "{key}"
+            );
+        }
         let Some(Dialog::Join { decks, .. }) = &lobby.submitted else {
             panic!("the sent form is kept");
         };
@@ -5269,18 +5379,26 @@ mod session_tests {
             computer_kinds: vec![crate::lobby::ComputerKind::Mad],
             draft_bot_available: false,
         };
-        let Request::Create(_, deck) = quick_match(&snapshot, &store, None, Vec::new()).unwrap()
+        // The lobby is told which deck Decks has open, saved.
+        let (_, mut lobby) = lobby();
+        lobby.set_open_deck(Some(&open));
+        let Request::Create(_, deck) =
+            quick_match(&snapshot, &store, lobby.quick_deck(), Vec::new()).unwrap()
         else {
             panic!("not a new match");
         };
         assert_eq!(deck.name, "Open in Decks");
-        // With the deck open in Decks not saved (deleted, say), Play asks rather than playing
-        // the last table's deck (Codex, review of da4703f); so does a chosen deck gone since.
-        store.delete_deck(&open).unwrap();
-        let Err(error) = quick_match(&snapshot, &store, None, Vec::new()) else {
+        // With a new deck open in Decks, not saved, Play asks rather than playing the deck
+        // opened last (Fable, review of 7b156df) or the last table's (Codex, review of da4703f).
+        lobby.set_open_deck(None);
+        let Err(error) = quick_match(&snapshot, &store, lobby.quick_deck(), Vec::new()) else {
             panic!("played another deck");
         };
         assert!(format!("{error:#}").contains("isn't saved"), "{error:#}");
+        // A deck chosen beside the button plays, and one gone since asks.
+        lobby.play_deck = Some(last_table.clone());
+        assert_eq!(lobby.quick_deck(), Some(last_table.as_str()));
+        store.delete_deck(&open).unwrap();
         let Err(error) = quick_match(&snapshot, &store, Some(&open), Vec::new()) else {
             panic!("played another deck");
         };

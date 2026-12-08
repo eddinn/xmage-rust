@@ -684,6 +684,32 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_transaction_whose_commit_fails_is_rolled_back() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        // A deferred foreign key fails only at COMMIT, which leaves the transaction open.
+        store.0.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE child (parent INTEGER REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED);",
+        )?;
+        let done = store.immediate(|| {
+            store.save_setting("kept", &1)?;
+            store.0.execute("INSERT INTO child VALUES (1)", [])?;
+            Ok(())
+        });
+        assert!(done.is_err(), "the commit fails");
+        assert!(
+            store.0.is_autocommit(),
+            "no transaction left open (Fable, review of 7b156df)"
+        );
+        assert_eq!(store.setting::<i32>("kept")?, None, "rolled back");
+        store.save_setting("after", &2)?;
+        assert_eq!(store.setting::<i32>("after")?, Some(2));
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn deleting_a_deck_never_follows_a_link_out_of_the_decks_folder() -> Result<()> {
@@ -700,6 +726,21 @@ mod tests {
         assert!(store.delete_deck("Linked.dck").is_err());
         assert!(sentinel.is_file(), "the file outside is kept");
         assert!(fs::symlink_metadata(decks.join("Linked.dck")).is_ok());
+        // A folder swapped for a link after the check is still not followed (Codex, review of
+        // 7b156df): the removal itself refuses it.
+        assert!(remove_deck_file(&decks, Path::new("linked/Sentinel.dck")).is_err());
+        assert!(remove_deck_file(&decks, Path::new("Linked.dck")).is_err());
+        assert!(sentinel.is_file(), "the file outside is kept");
+        fs::create_dir(decks.join("sub"))?;
+        fs::write(decks.join("sub").join("Nested.dck"), "NAME:Nested\n")?;
+        remove_deck_file(&decks, Path::new("sub/Nested.dck"))?;
+        assert!(!decks.join("sub").join("Nested.dck").exists());
+        // A decks folder that is itself a link, chosen so, works.
+        let chosen = directory.path().join("chosen");
+        std::os::unix::fs::symlink(&decks, &chosen)?;
+        fs::write(decks.join("Via.dck"), "NAME:Via\n")?;
+        remove_deck_file(&chosen, Path::new("Via.dck"))?;
+        assert!(!decks.join("Via.dck").exists());
         store.delete_deck(&kept)?;
         assert!(!decks.join(&kept).exists());
         Ok(())
@@ -2623,39 +2664,53 @@ impl Store {
     pub fn delete_deck(&self, id: &str) -> Result<()> {
         let path = self.deck_path(id)?;
         let folder = self.folder(crate::locations::Place::Decks)?;
-        // The deck list leaves out links, so a link (to a folder or a file) on the way to this
-        // file is not a deck of the list, and removing through it could reach outside.
-        let mut place = folder.clone();
-        for part in Path::new(id).components() {
-            place.push(part);
-            match fs::symlink_metadata(&place) {
-                Ok(metadata) => ensure!(
-                    !metadata.file_type().is_symlink(),
-                    "{id} is not a deck file in the decks folder"
-                ),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(error) => {
-                    return Err(error).with_context(|| format!("reading {}", place.display()));
+        self.immediate(|| {
+            self.forget_deck_settings(id)?;
+            // The deck list leaves out links, so a link (to a folder or a file) on the way to
+            // this file is not a deck of the list, and removing through it could reach outside.
+            // Checked once the transaction holds the lock, right before the file goes.
+            let mut place = folder.clone();
+            for part in Path::new(id).components() {
+                place.push(part);
+                match fs::symlink_metadata(&place) {
+                    Ok(metadata) => ensure!(
+                        !metadata.file_type().is_symlink(),
+                        "{id} is not a deck file in the decks folder"
+                    ),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("reading {}", place.display()));
+                    }
                 }
             }
-        }
-        self.0.execute_batch("BEGIN IMMEDIATE")?;
-        let done = (|| -> Result<()> {
-            self.forget_deck_settings(id)?;
-            match fs::remove_file(&path) {
+            match remove_deck_file(&folder, Path::new(id)) {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error).with_context(|| format!("deleting {}", path.display())),
             }
-        })();
-        match done {
-            Ok(()) => self.0.execute_batch("COMMIT")?,
-            Err(error) => {
-                let _ = self.0.execute_batch("ROLLBACK");
-                return Err(error);
-            }
+        })
+    }
+
+    /// Whether a deck's file is gone from the decks folder (not only left out of the list, as a
+    /// link is).
+    pub fn deck_file_gone(&self, id: &str) -> bool {
+        self.deck_path(id).is_ok_and(|path| {
+            matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        })
+    }
+
+    /// Runs `work` in a transaction that takes the write lock at once, so one connection at a
+    /// time does it; rolled back when `work` or the commit fails, never left open.
+    fn immediate<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.0.execute_batch("BEGIN IMMEDIATE")?;
+        let done = work().and_then(|value| {
+            self.0.execute_batch("COMMIT")?;
+            Ok(value)
+        });
+        if done.is_err() && !self.0.is_autocommit() {
+            let _ = self.0.execute_batch("ROLLBACK");
         }
-        Ok(())
+        done
     }
 
     fn forget_deck_settings(&self, id: &str) -> Result<()> {
@@ -2741,21 +2796,12 @@ impl Store {
             return Ok(());
         }
         // One connection at a time writes them, the others then finding it done.
-        self.0.execute_batch("BEGIN IMMEDIATE")?;
-        let done = (|| -> Result<()> {
+        self.immediate(|| {
             if self.setting::<bool>(DECKS_WRITTEN_OUT)?.unwrap_or(false) {
                 return Ok(());
             }
             self.write_out_deck_rows()
-        })();
-        match done {
-            Ok(()) => self.0.execute_batch("COMMIT")?,
-            Err(error) => {
-                let _ = self.0.execute_batch("ROLLBACK");
-                return Err(error);
-            }
-        }
-        Ok(())
+        })
     }
 
     fn write_out_deck_rows(&self) -> Result<()> {
@@ -4503,6 +4549,36 @@ const DECK_KEYED_SETTINGS: [&str; 2] = ["deck-formats", "deck-covers"];
 const PLAY_DECK_SETTING: &str = "play-deck";
 /// The deck of the last table made or joined, the lobby's first choice for the next one.
 pub const TABLE_DECK_SETTING: &str = "table-deck";
+
+/// Removes the deck file `relative` (checked to lead only down, file by file) from the decks
+/// `folder`, opening each folder on the way without following a link, so one swapped for a
+/// link after the check still can't lead outside; a link in the file's place is refused.
+#[cfg(unix)]
+fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags};
+    let parts: Vec<_> = relative.components().map(|part| part.as_os_str()).collect();
+    let Some((file, parents)) = parts.split_last() else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let open = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
+    // The decks folder itself may be a link you chose; below it, nothing is followed.
+    let mut directory = rustix::fs::openat(CWD, folder, open, Mode::empty())?;
+    for part in parents {
+        directory = rustix::fs::openat(&directory, *part, open | OFlags::NOFOLLOW, Mode::empty())?;
+    }
+    let found = rustix::fs::statat(&directory, *file, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(found.st_mode) == FileType::Symlink {
+        return Err(std::io::Error::other("a link, not a deck file"));
+    }
+    rustix::fs::unlinkat(&directory, *file, AtFlags::empty())?;
+    Ok(())
+}
+
+/// Removes the deck file `relative` from the decks `folder`, just checked for links on the way.
+#[cfg(not(unix))]
+fn remove_deck_file(folder: &Path, relative: &Path) -> std::io::Result<()> {
+    fs::remove_file(folder.join(relative))
+}
 
 /// Whether a deck id names a `.dck` file, as file decks' ids do (others are a new deck's).
 fn is_deck_file(id: &str) -> bool {

@@ -579,6 +579,24 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       - a deck deleted leaves open and sent Create match, Create tournament and Join forms, each choice (yours
         and the computers') staying on its deck; Play vs computer with the open deck unsaved, or its chosen
         deck gone, asks instead of playing another deck.
+      Round 2 (7b156df): Fable found three more, fixed with tests that fail without them: Play vs computer took the
+      deck opened last rather than the editor's (a new deck open, it played the old one); a commit that fails is
+      now rolled back, not left open; a deck behind a link the store refuses is no longer counted as deleted.
+      Codex's round 2 found those too, and more, fixed with tests that fail without them: on Linux and macOS
+      the file is removed through folders opened without following links, so one swapped for a link between
+      the check and the removal still can't lead outside (tested by removing through such a folder directly);
+      a deleted emblem deck becomes No emblems in open forms and the remembered match, tournament and configs;
+      a new deck you named Imported Deck keeps that name; Saved decks and the Play deck list read the folder
+      each time they open (left open, closed, a file copied in and opened again lists it); in the narrowest
+      boxes (62 points, beside the catalogue at its widest) the small labels fit, uncut and inside the box.
+      Tests now drive Generate's own code, reach Delete deck with Tab presses, and run the dialog over My decks:
+      Escape, Cancel and a click on the backdrop over another deck's box keep the file, the open deck's
+      unsaved changes, its format and the Play deck. Not tested: the lobby's Play deck list rereading (the same
+      code as Saved decks'), and the viewer telling the lobby the open deck (one line, read each frame).
+      Seen on archvillain with 7b156df: no box shows buttons unpointed; Tron check pointed at showed Edit deck and
+      Delete deck; at 150 % without Fit to window (four boxes about 97 points wide) Counter check showed Edit and
+      Delete, apart on its picture; Delete asked, naming Counter check.dck, and Cancel kept it; the decks folder
+      was as before.
       Seen on archvillain before the review (da4703f), maximized: Big hand check's box pointed at showed Edit deck
       and Delete deck, and Edit deck opened it; Delete deck on Delete test's box asked, naming Delete test.dck, and
       deleted it, its file gone; in the editor, Delete deck on Editor delete asked, Cancel kept the file, and

@@ -173,8 +173,9 @@ pub struct Editor {
     deck: Deck,
     revision: Option<i64>,
     saved_decks: Vec<DeckSummary>,
-    /// When **Saved decks** last read the decks folder, as its list opened.
-    saved_decks_read: f64,
+    /// The last pass **Saved decks** showed its list in, so it reads the decks folder each time
+    /// it opens.
+    saved_decks_shown: Option<u64>,
     missing_printings: HashSet<(String, String, String)>,
     copies: u16,
     dirty: bool,
@@ -203,8 +204,9 @@ pub struct Editor {
     wall: bool,
     /// Where the sideboard showed last frame, so a printing dropped there goes to it.
     sideboard_zone: Option<egui::Rect>,
-    /// A deck deleted since the lobby last asked, so its deck to play can follow.
-    deleted: Option<String>,
+    /// A deck deleted since the lobby last asked (its id and name), so the lobby's choices can
+    /// follow.
+    deleted: Option<(String, String)>,
     /// The deck wall's tiles, read again when the saved decks or their boxes change.
     wall_tiles: Option<Vec<WallTile>>,
 }
@@ -417,7 +419,7 @@ impl Editor {
             deck,
             revision,
             saved_decks: store.decks()?,
-            saved_decks_read: f64::NEG_INFINITY,
+            saved_decks_shown: None,
             missing_printings,
             copies: 1,
             dirty: false,
@@ -441,8 +443,13 @@ impl Editor {
         })
     }
 
-    /// The deck deleted since the last call, once.
-    pub fn take_deleted(&mut self) -> Option<String> {
+    /// The open deck's id while it is saved, for the lobby's Play vs computer.
+    pub fn saved_deck_id(&self) -> Option<&str> {
+        self.revision.map(|_| self.deck.id.as_str())
+    }
+
+    /// The deck deleted since the last call, by its id and name, once.
+    pub fn take_deleted(&mut self) -> Option<(String, String)> {
         self.deleted.take()
     }
 
@@ -888,10 +895,10 @@ impl Editor {
             egui::ComboBox::from_id_salt("saved-decks")
                 .selected_text("Saved decks")
                 .show_ui(ui, |ui| {
-                    // The decks folder is read as the list opens (not on every frame it shows),
-                    // so a deck file copied in meanwhile is listed.
-                    let now = ui.input(|input| input.time);
-                    if now - self.saved_decks_read > 2.0
+                    // The decks folder is read each time the list opens (not on every frame it
+                    // shows), so a deck file copied in meanwhile is listed.
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    if self.saved_decks_shown.is_none_or(|shown| shown + 1 < pass)
                         && let Ok(decks) = store.decks()
                     {
                         let same = decks.len() == self.saved_decks.len()
@@ -903,7 +910,7 @@ impl Editor {
                             self.wall_tiles = None;
                         }
                     }
-                    self.saved_decks_read = now;
+                    self.saved_decks_shown = Some(pass);
                     if self.saved_decks.is_empty() {
                         ui.weak("No saved decks");
                     }
@@ -1161,8 +1168,8 @@ impl Editor {
         // couldn't be saved after it was removed) is gone all the same.
         self.saved_decks = store.decks()?;
         self.wall_tiles = None;
-        let gone = !self.saved_decks.iter().any(|deck| deck.id == id);
-        if deleted.is_err() && !gone {
+        // Gone means the file itself: a deck behind a link the store refuses isn't listed either.
+        if deleted.is_err() && !store.deck_file_gone(id) {
             return deleted;
         }
         if id == self.deck.id {
@@ -1172,7 +1179,7 @@ impl Editor {
         self.saved_decks = store.decks()?;
         self.wall_tiles = None;
         self.wall = true;
-        self.deleted = Some(id.to_owned());
+        self.deleted = Some((id.to_owned(), name.to_owned()));
         self.notice = Some(match deleted {
             Ok(()) => (format!("{name} deleted."), false),
             Err(error) => (
@@ -2360,17 +2367,8 @@ impl Editor {
         }
         if generate {
             match self.generated_deck(store, &dialog) {
-                Ok(mut deck) => {
-                    // A generated deck's name only describes it: a name given stays.
-                    self.fill_blank(&mut deck, false);
-                    let notice = (
-                        format!(
-                            "Generated a {}-card deck; save it to keep it.",
-                            deck.section(Zone::Main).total()
-                        ),
-                        false,
-                    );
-                    self.switch(Switch::Imported(deck, notice, Vec::new()), store, context);
+                Ok(deck) => {
+                    self.open_generated(deck, store, context);
                     return;
                 }
                 Err(error) => dialog.error = Some(format!("{error:#}")),
@@ -2399,7 +2397,7 @@ impl Editor {
         )?;
         let mut deck = resolved.deck;
         deck.name = self.unused_name(&popular.name);
-        self.fill_blank(&mut deck, true);
+        let _ = self.fill_blank(&mut deck, true);
         let mut message = format!(
             "{}: {}, {} Save it to keep it.",
             deck.name,
@@ -2425,6 +2423,20 @@ impl Editor {
             context,
         );
         Ok(())
+    }
+
+    /// Opens a generated deck, filling a blank deck you named under that name: a generated
+    /// deck's name only describes it.
+    fn open_generated(&mut self, mut deck: Deck, store: &Store, context: &egui::Context) {
+        let _ = self.fill_blank(&mut deck, false);
+        let notice = (
+            format!(
+                "Generated a {}-card deck; save it to keep it.",
+                deck.section(Zone::Main).total()
+            ),
+            false,
+        );
+        self.switch(Switch::Imported(deck, notice, Vec::new()), store, context);
     }
 
     fn generated_deck(&self, store: &Store, dialog: &GenerateDialog) -> Result<Deck> {
@@ -2794,9 +2806,10 @@ impl Editor {
             self.problems = problems;
             return Ok(());
         }
-        self.fill_blank(&mut deck, named);
-        // A list that names itself "Imported Deck" keeps that name, as any other name.
-        if (!named && deck.name == IMPORTED) || deck.name.trim().is_empty() {
+        let given = self.fill_blank(&mut deck, named);
+        // Only the name an import falls back on is numbered: a list naming itself "Imported
+        // Deck", or a new deck you named so, keeps it, as any other name.
+        if (!named && !given && deck.name == IMPORTED) || deck.name.trim().is_empty() {
             deck.name = self.unused_name(IMPORTED);
         }
         let notice = report("Imported");
@@ -2815,19 +2828,21 @@ impl Editor {
     /// Makes a deck about to open the blank deck's own (the owner, 2026-12-08: asking to save
     /// the blank deck first left an empty deck beside the imported one): its id, so what is kept
     /// by it, as a format chosen, stays; its name unless `named`, the coming deck naming itself;
-    /// and its author when the coming deck has none.
-    fn fill_blank(&self, deck: &mut Deck, named: bool) {
+    /// and its author when the coming deck has none. Returns whether it kept a name you gave.
+    fn fill_blank(&self, deck: &mut Deck, named: bool) -> bool {
         if !self.is_blank() {
-            return;
+            return false;
         }
         let given = self.deck.name.trim();
-        if !named && !given.is_empty() && given != new_deck().name {
+        let keep = !named && !given.is_empty() && given != new_deck().name;
+        if keep {
             deck.name = given.to_owned();
         }
         if deck.author.trim().is_empty() {
             deck.author = self.deck.author.clone();
         }
         deck.id = self.deck.id.clone();
+        keep
     }
 
     /// Groups the Cards view as a deck's stock layout sorts it, as the stock editor opens a deck
@@ -3060,19 +3075,27 @@ fn deck_box_actions(
             )
             .size()
     };
+    // The narrowest box (four to a row beside the widest catalogue, in the smallest window)
+    // takes the last: the small labels with little room either side.
     let choices = [
-        ("Edit deck", "Delete deck", egui::TextStyle::Button),
-        ("Edit", "Delete", egui::TextStyle::Button),
-        ("Edit", "Delete", egui::TextStyle::Small),
+        (
+            "Edit deck",
+            "Delete deck",
+            egui::TextStyle::Button,
+            padding.x,
+        ),
+        ("Edit", "Delete", egui::TextStyle::Button, padding.x),
+        ("Edit", "Delete", egui::TextStyle::Small, padding.x),
+        ("Edit", "Delete", egui::TextStyle::Small, 3.0),
     ];
-    let (edit, delete, style) = choices
+    let (edit, delete, style, across) = choices
         .iter()
-        .find(|(_, delete, style)| measure(ui, delete, style).x + 2.0 * padding.x <= room)
-        .unwrap_or(&choices[2])
+        .find(|(_, delete, style, across)| measure(ui, delete, style).x + 2.0 * across <= room)
+        .unwrap_or(&choices[3])
         .clone();
     let text = measure(ui, delete, &style);
     let size = egui::vec2(
-        room.min(120.0).max(text.x + 2.0 * padding.x).min(room),
+        room.min(120.0).max(text.x + 2.0 * across).min(room),
         (text.y + 2.0 * padding.y).max(ui.spacing().interact_size.y),
     );
     let lower = egui::Rect::from_center_size(
@@ -3093,6 +3116,7 @@ fn deck_box_actions(
         if !shown {
             child.set_opacity(0.0);
         }
+        child.spacing_mut().button_padding.x = across;
         child.add(button.truncate())
     };
     let edit = place(
@@ -3939,15 +3963,11 @@ mod tests {
         editor.dirty = true;
         let mut generated = Deck::parse("4 [M10:146] Lightning Bolt\n", "")?;
         generated.name = "Generated deck R".into();
-        editor.fill_blank(&mut generated, false);
-        let notice = ("Generated.".to_owned(), false);
-        editor.switch(
-            Switch::Imported(generated, notice, Vec::new()),
-            &store,
-            &context,
-        );
+        let id = editor.deck.id.clone();
+        editor.open_generated(generated, &store, &context);
         assert!(editor.dialog.is_none());
         assert_eq!(editor.deck.name, "Elfball");
+        assert_eq!(editor.deck.id, id, "the same deck");
         // With a deck named Imported Deck saved, a list naming itself so keeps that name; one
         // naming nothing is numbered (Codex, review of da4703f).
         let mut saved = Deck::parse("4 [M10:146] Lightning Bolt\n", "")?;
@@ -3963,6 +3983,19 @@ mod tests {
             editor.import_text(list, IMPORTED, false, &store, &context)?;
             assert_eq!(editor.deck.name, name, "{list:?}");
         }
+        // Nor is a new deck you named Imported Deck yourself (Codex, review of 7b156df).
+        let mut editor = Editor::new(&store)?;
+        editor.deck = new_deck();
+        editor.deck.name = IMPORTED.into();
+        editor.revision = None;
+        editor.import_text(
+            "4 [M10:146] Lightning Bolt\n",
+            IMPORTED,
+            false,
+            &store,
+            &context,
+        )?;
+        assert_eq!(editor.deck.name, IMPORTED);
         Ok(())
     }
 
@@ -4016,31 +4049,47 @@ mod tests {
             })
             .unwrap();
         let at = combo.center();
-        pass(
-            vec![
-                egui::Event::PointerMoved(at),
-                egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            &mut editor,
-        );
+        let click = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let listed = |editor: &Editor| -> Vec<String> {
+            editor
+                .saved_decks
+                .iter()
+                .map(|deck| deck.name.clone())
+                .collect()
+        };
+        pass(click.clone(), &mut editor);
         pass(Vec::new(), &mut editor);
-        let listed: Vec<&str> = editor
-            .saved_decks
-            .iter()
-            .map(|deck| deck.name.as_str())
-            .collect();
-        assert_eq!(listed, ["Copied"]);
+        assert_eq!(listed(&editor), ["Copied"]);
+        // Left open a while, closed, a file copied in and opened again at once: read again
+        // (Codex, review of 7b156df: the time it was last open kept it from reading).
+        for _ in 0..30 {
+            pass(Vec::new(), &mut editor);
+        }
+        pass(click.clone(), &mut editor);
+        pass(Vec::new(), &mut editor);
+        std::fs::write(
+            directory.path().join("decks").join("Second.dck"),
+            "NAME:Second\n4 [M10:146] Lightning Bolt\n",
+        )?;
+        pass(Vec::new(), &mut editor);
+        assert_eq!(listed(&editor), ["Copied"], "not read while closed");
+        pass(click, &mut editor);
+        pass(Vec::new(), &mut editor);
+        assert_eq!(listed(&editor), ["Copied", "Second"]);
         Ok(())
     }
 
@@ -4085,7 +4134,10 @@ mod tests {
             .map(|deck| deck.id.as_str())
             .collect();
         assert_eq!(left, vec![other.as_str()]);
-        assert_eq!(editor.take_deleted().as_deref(), Some(open.as_str()));
+        assert_eq!(
+            editor.take_deleted(),
+            Some((open.clone(), "Elfball".to_owned()))
+        );
         assert_eq!(editor.take_deleted(), None, "told once");
         // Another deck deleted from My decks leaves the open one as it is, changes and all.
         editor.deck = deck("Fresh")?;
@@ -4105,7 +4157,10 @@ mod tests {
             &editor.notice,
             Some((message, true)) if message.starts_with("Tron deleted, but")
         ));
-        assert_eq!(editor.take_deleted().as_deref(), Some(tron.as_str()));
+        assert_eq!(
+            editor.take_deleted(),
+            Some((tron.clone(), "Tron".to_owned()))
+        );
         Ok(())
     }
 
@@ -4117,13 +4172,46 @@ mod tests {
             &Deck::parse("NAME:Burn\n4 [M10:146] Lightning Bolt\n", "")?,
             None,
         )?;
+        store.save_deck(
+            &Deck::parse("NAME:Elves\n4 [M10:146] Lightning Bolt\n", "")?,
+            None,
+        )?;
         let file = directory.path().join("decks").join(&burn);
         let mut images = CardImages::new(directory.path().to_owned());
         let mut editor = Editor::new(&store)?;
-        editor.wall = false;
+        editor.apply_switch(
+            Switch::Open(burn.clone()),
+            &store,
+            &egui::Context::default(),
+        )?;
+        editor.format = Some("Modern".into());
+        editor.save_format(&store)?;
+        // The deck to play (`lobby_ui`'s setting).
+        store.save_setting("play-deck", &Some(&burn))?;
+        // The open deck with changes not saved, and My decks showing.
+        editor.deck.name = "Burn, changed".into();
+        editor.dirty = true;
+        editor.wall = true;
+        let kept = |editor: &Editor| -> Result<()> {
+            assert!(file.is_file(), "the file stays");
+            assert_eq!(editor.deck.id, burn, "the deck stays open");
+            assert_eq!(editor.deck.name, "Burn, changed", "with its changes");
+            assert!(editor.dirty && editor.wall, "on My decks still");
+            assert_eq!(deck_format(&store, &editor.deck).as_deref(), Some("Modern"));
+            assert_eq!(
+                store
+                    .setting::<Option<String>>("play-deck")?
+                    .flatten()
+                    .as_deref(),
+                Some(burn.as_str())
+            );
+            assert_eq!(editor.deleted, None, "nothing for the lobby to forget");
+            Ok(())
+        };
         let context = egui::Context::default();
         theme::apply(&context, &theme::Appearance::default());
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        // My decks under the dialog, as on screen.
         let mut pass = |events: Vec<egui::Event>, editor: &mut Editor| {
             let _ = context.run(
                 egui::RawInput {
@@ -4131,21 +4219,34 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| editor.show_dialog(ctx, &store, &mut images),
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor.deck_wall(ui, &store, &mut images);
+                    });
+                    editor.show_dialog(ctx, &store, &mut images);
+                },
             );
-            // The dialog's buttons, left to right.
-            let mut buttons: Vec<egui::Rect> = context.viewport(|viewport| {
+            context.viewport(|viewport| {
                 viewport
                     .prev_pass
                     .widgets
                     .layers()
-                    .filter(|(layer, _)| layer.order == egui::Order::Foreground)
-                    .flat_map(|(_, widgets)| widgets.iter())
-                    .filter(|widget| widget.sense.senses_click() && widget.rect.height() < 60.0)
-                    .map(|widget| widget.rect)
-                    .collect()
-            });
-            // Its last row; its text above senses clicks too, to be selected.
+                    .flat_map(|(layer, widgets)| {
+                        widgets
+                            .iter()
+                            .filter(|widget| widget.sense.senses_click())
+                            .map(move |widget| (layer.order, widget.rect))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        // The dialog's buttons, left to right: its last row.
+        let buttons = |widgets: &[(egui::Order, egui::Rect)]| {
+            let mut buttons: Vec<egui::Rect> = widgets
+                .iter()
+                .filter(|(order, rect)| *order == egui::Order::Foreground && rect.height() < 60.0)
+                .map(|(_, rect)| *rect)
+                .collect();
             let last = buttons.iter().map(|rect| rect.top()).fold(0.0, f32::max);
             buttons.retain(|rect| rect.top() == last);
             buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
@@ -4176,31 +4277,53 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        // Escape, then Cancel, close it with the deck kept.
+        pass(Vec::new(), &mut editor);
+        let wall = pass(Vec::new(), &mut editor);
+        // The Elves box, the last of the three, under where the backdrop is clicked.
+        let elves = wall
+            .iter()
+            .map(|(_, rect)| *rect)
+            .filter(|rect| {
+                rect.width() > 40.0
+                    && (rect.height() - rect.width() * crate::board::CARD_ASPECT).abs() < 0.5
+            })
+            .max_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap();
+        // Escape, Cancel, and a click on the backdrop over another deck's box each close it,
+        // with everything kept and nothing under it clicked (Codex, review of 7b156df).
         editor.ask_delete(burn.clone());
         pass(Vec::new(), &mut editor);
         pass(vec![escape(true), escape(false)], &mut editor);
         assert!(editor.dialog.is_none(), "Escape closes it");
-        assert!(file.is_file() && !editor.wall);
+        kept(&editor)?;
         editor.ask_delete(burn.clone());
         pass(Vec::new(), &mut editor);
-        let buttons = pass(Vec::new(), &mut editor);
-        assert_eq!(buttons.len(), 2, "Delete deck and Cancel: {buttons:?}");
-        pass(click(buttons[1].center()), &mut editor);
+        let shown = buttons(&pass(Vec::new(), &mut editor));
+        assert_eq!(shown.len(), 2, "Delete deck and Cancel: {shown:?}");
+        pass(click(shown[1].center()), &mut editor);
         assert!(editor.dialog.is_none(), "Cancel closes it");
-        assert!(file.is_file() && !editor.wall);
+        kept(&editor)?;
+        editor.ask_delete(burn.clone());
+        pass(Vec::new(), &mut editor);
+        let shown = buttons(&pass(Vec::new(), &mut editor));
+        assert!(!shown.iter().any(|rect| rect.contains(elves.center())));
+        pass(click(elves.center()), &mut editor);
+        pass(Vec::new(), &mut editor);
+        assert!(editor.dialog.is_none(), "the backdrop closes it");
+        kept(&editor)?;
         // Waiting, it stays open; Delete deck deletes.
         editor.ask_delete(burn.clone());
         pass(Vec::new(), &mut editor);
-        let buttons = pass(Vec::new(), &mut editor);
+        let shown = buttons(&pass(Vec::new(), &mut editor));
         assert!(
             matches!(editor.dialog, Some(Dialog::Delete { .. })),
             "still asking"
         );
-        pass(click(buttons[0].center()), &mut editor);
+        pass(click(shown[0].center()), &mut editor);
         assert!(editor.dialog.is_none());
         assert!(!file.exists(), "deleted");
         assert!(editor.wall, "back on My decks");
+        assert_ne!(editor.deck.id, burn, "a new deck open");
         Ok(())
     }
 
@@ -4230,6 +4353,27 @@ mod tests {
             // Run as root, which removes it anyway.
             deleted?;
         }
+        // A deck open from a folder since replaced by a link: refused, and not counted as
+        // deleted though the list leaves it out (Fable, review of 7b156df).
+        let outside = tempfile::tempdir()?;
+        let sentinel = outside.path().join("Sentinel.dck");
+        std::fs::write(&sentinel, "NAME:Sentinel\n4 [M10:146] Lightning Bolt\n")?;
+        std::os::unix::fs::symlink(outside.path(), decks.join("linked"))?;
+        editor.wall = false;
+        editor.deck = Deck::parse("NAME:Sentinel\n4 [M10:146] Lightning Bolt\n", "")?;
+        editor.deck.id = "linked/Sentinel.dck".into();
+        editor.revision = Some(1);
+        assert!(
+            editor
+                .delete(&store, &context, "linked/Sentinel.dck", "Sentinel")
+                .is_err()
+        );
+        assert!(sentinel.is_file());
+        assert!(
+            !editor.wall && editor.revision.is_some(),
+            "the deck stays open"
+        );
+        assert_eq!(editor.take_deleted(), None);
         Ok(())
     }
 
@@ -4245,7 +4389,7 @@ mod tests {
         let mut images = CardImages::new(directory.path().to_owned());
         // A window wide enough for big boxes, and one so narrow its four boxes are 85 points
         // wide (Codex, review of da4703f), both with the client's own theme.
-        for wide in [900.0, 400.0] {
+        for wide in [900.0, 400.0, 306.0] {
             let mut editor = Editor::new(&store)?;
             editor.deck = new_deck();
             editor.revision = None;
@@ -4318,6 +4462,10 @@ mod tests {
             if wide < 500.0 {
                 assert!(elves.width() < 90.0, "a narrow box: {elves:?}");
             }
+            if wide < 350.0 {
+                // As beside the catalogue at its widest, 450 points, in a window 760 wide.
+                assert!(elves.width() < 65.0, "the narrowest box: {elves:?}");
+            }
             let mut buttons: Vec<egui::Rect> = rects
                 .iter()
                 .copied()
@@ -4338,6 +4486,10 @@ mod tests {
             assert!(
                 lowest.bottom() <= elves.bottom() - 9.0,
                 "on the picture: {lowest:?}"
+            );
+            assert!(
+                elves.contains_rect(highest) && highest.left() >= elves.left() + 4.0,
+                "inside it: {highest:?} in {elves:?}"
             );
             let pointed = vec![egui::Event::PointerMoved(elves.center())];
             pass(pointed, &mut editor);
@@ -4362,18 +4514,31 @@ mod tests {
                 .rev()
                 .find(|(_, rect)| *rect == lowest)
                 .unwrap();
-            context.memory_mut(|memory| memory.request_focus(delete_id));
-            pass(Vec::new(), &mut editor);
-            let (_, shown) = pass(Vec::new(), &mut editor);
-            assert_eq!(shown.len(), 2, "shown while focused: {shown:?}");
-            let key = |pressed| egui::Event::Key {
-                key: egui::Key::Enter,
+            let key = |key, pressed| egui::Event::Key {
+                key,
                 physical_key: None,
                 pressed,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             };
-            pass(vec![key(true), key(false)], &mut editor);
+            // Tab, as you would, until Delete deck has the focus (Codex, review of 7b156df:
+            // not by asking egui for it).
+            let mut tabs = 0;
+            while context.memory(|memory| memory.focused()) != Some(delete_id) {
+                tabs += 1;
+                assert!(tabs < 30, "Tab never reaches Delete deck");
+                pass(
+                    vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)],
+                    &mut editor,
+                );
+            }
+            pass(Vec::new(), &mut editor);
+            let (_, shown) = pass(Vec::new(), &mut editor);
+            assert_eq!(shown.len(), 2, "shown while focused: {shown:?}");
+            pass(
+                vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)],
+                &mut editor,
+            );
             assert!(matches!(editor.dialog.take(), Some(Dialog::Delete { .. })));
             context.memory_mut(|memory| memory.surrender_focus(delete_id));
             pass(Vec::new(), &mut editor);

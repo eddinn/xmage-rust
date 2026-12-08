@@ -2061,6 +2061,8 @@ impl eframe::App for Viewer {
         crate::frame_probe::start();
         theme::follow(context);
         theme::note_pass(context);
+        // Play vs computer plays the deck open in Decks, while it is saved.
+        self.lobby.set_open_deck(self.deck_editor.saved_deck_id());
         // Ctrl and + or − change the size anywhere; the new size is kept for next time.
         if let Some(scale) = theme::keyboard_scale(context, &self.appearance)
             && scale != self.appearance.scale
@@ -2258,8 +2260,8 @@ impl eframe::App for Viewer {
         self.show_card_details(context);
         self.deck_editor
             .show_dialog(context, &self.store, &mut self.images);
-        if let Some(deleted) = self.deck_editor.take_deleted() {
-            self.lobby.forget_deck(&deleted);
+        if let Some((id, name)) = self.deck_editor.take_deleted() {
+            self.lobby.forget_deck(&self.store, &id, &name);
         }
         self.lobby.show_dialog(context, &self.store);
         native_file::show(context, frame);
