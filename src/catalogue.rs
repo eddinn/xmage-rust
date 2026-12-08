@@ -613,9 +613,16 @@ mod tests {
         store.save_setting("deck-formats", &formats)?;
         let mut covers = serde_json::Map::new();
         covers.insert(tron.clone(), serde_json::json!(["QAC", "1", "Main"]));
+        covers.insert(elves.clone(), serde_json::json!(["QAC", "1", "Main"]));
         store.save_setting("deck-covers", &covers)?;
         store.save_setting(PLAY_DECK_SETTING, &Some(&tron))?;
+        store.save_setting(TABLE_DECK_SETTING, &Some(&tron))?;
+        store.open_deck(&tron)?;
         store.delete_deck(&tron)?;
+        assert!(
+            store.setting::<String>(ACTIVE_DECK)?.is_none(),
+            "no longer the deck open last"
+        );
         assert!(!directory.path().join("decks").join(&tron).exists());
         let left: Vec<String> = store.decks()?.into_iter().map(|deck| deck.id).collect();
         assert_eq!(left, vec![elves.clone()]);
@@ -624,12 +631,27 @@ mod tests {
         assert_eq!(formats.get(&elves).map(String::as_str), Some("Pauper"));
         let covers: serde_json::Map<String, serde_json::Value> =
             store.setting("deck-covers")?.unwrap();
-        assert!(covers.is_empty());
+        assert_eq!(covers.keys().collect::<Vec<_>>(), vec![&elves]);
         assert_eq!(
             store.setting::<Option<String>>(PLAY_DECK_SETTING)?,
             Some(None),
             "Play vs computer goes back to the deck open in Decks"
         );
+        assert_eq!(
+            store.setting::<Option<String>>(TABLE_DECK_SETTING)?,
+            Some(None),
+            "the next table doesn't start at the deleted deck"
+        );
+        // A new deck saved as the same file starts with nothing of the old one's.
+        let (again, _) = store.save_deck(&deck("Tron")?, None)?;
+        assert_eq!(again, tron);
+        let formats: HashMap<String, String> = store.setting("deck-formats")?.unwrap();
+        assert_eq!(formats.get(&again), None);
+        assert_eq!(
+            store.setting::<Option<String>>(TABLE_DECK_SETTING)?,
+            Some(None)
+        );
+        store.delete_deck(&again)?;
         // The other deck chosen to play stays chosen; a file gone already counts as deleted.
         store.save_setting(PLAY_DECK_SETTING, &Some(&elves))?;
         store.delete_deck(&tron)?;
@@ -642,6 +664,44 @@ mod tests {
         );
         // Nothing outside the decks folder is touched.
         assert!(store.delete_deck("../catalogue.sqlite3.dck").is_err());
+        // A file that can't be removed (here a folder named like a deck) keeps its settings.
+        fs::create_dir(directory.path().join("decks").join("Stuck.dck"))?;
+        store.save_setting(
+            "deck-formats",
+            &HashMap::from([("Stuck.dck".to_owned(), "Legacy".to_owned())]),
+        )?;
+        store.save_setting(PLAY_DECK_SETTING, &Some("Stuck.dck"))?;
+        assert!(store.delete_deck("Stuck.dck").is_err());
+        let formats: HashMap<String, String> = store.setting("deck-formats")?.unwrap();
+        assert_eq!(formats.get("Stuck.dck").map(String::as_str), Some("Legacy"));
+        assert_eq!(
+            store
+                .setting::<Option<String>>(PLAY_DECK_SETTING)?
+                .flatten()
+                .as_deref(),
+            Some("Stuck.dck")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_deck_never_follows_a_link_out_of_the_decks_folder() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let (kept, _) = store.save_deck(&Deck::parse("4 [QAC:1] Main\n", "Kept")?, None)?;
+        let outside = tempfile::tempdir()?;
+        let sentinel = outside.path().join("Sentinel.dck");
+        fs::write(&sentinel, "NAME:Sentinel\n1 [QAC:1] Main\n")?;
+        let decks = directory.path().join("decks");
+        std::os::unix::fs::symlink(outside.path(), decks.join("linked"))?;
+        std::os::unix::fs::symlink(&sentinel, decks.join("Linked.dck"))?;
+        assert!(store.delete_deck("linked/Sentinel.dck").is_err());
+        assert!(store.delete_deck("Linked.dck").is_err());
+        assert!(sentinel.is_file(), "the file outside is kept");
+        assert!(fs::symlink_metadata(decks.join("Linked.dck")).is_ok());
+        store.delete_deck(&kept)?;
+        assert!(!decks.join(&kept).exists());
         Ok(())
     }
 
@@ -2556,17 +2616,49 @@ impl Store {
     }
 
     /// Deletes a saved deck: its file in the decks folder and what is kept by its id (its format
-    /// and cover card, and the deck to play when it was this one). A file already gone counts as
-    /// deleted, as by another program meanwhile.
+    /// and cover card, the deck to play, the last table's deck and the deck open last when it
+    /// was this one). A file already gone counts as deleted, as by another program meanwhile.
+    /// The settings change in one transaction that commits only once the file is removed, so a
+    /// file that can't be removed keeps them all.
     pub fn delete_deck(&self, id: &str) -> Result<()> {
         let path = self.deck_path(id)?;
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("deleting {}", path.display()));
+        let folder = self.folder(crate::locations::Place::Decks)?;
+        // The deck list leaves out links, so a link (to a folder or a file) on the way to this
+        // file is not a deck of the list, and removing through it could reach outside.
+        let mut place = folder.clone();
+        for part in Path::new(id).components() {
+            place.push(part);
+            match fs::symlink_metadata(&place) {
+                Ok(metadata) => ensure!(
+                    !metadata.file_type().is_symlink(),
+                    "{id} is not a deck file in the decks folder"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", place.display()));
+                }
             }
         }
+        self.0.execute_batch("BEGIN IMMEDIATE")?;
+        let done = (|| -> Result<()> {
+            self.forget_deck_settings(id)?;
+            match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error).with_context(|| format!("deleting {}", path.display())),
+            }
+        })();
+        match done {
+            Ok(()) => self.0.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = self.0.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn forget_deck_settings(&self, id: &str) -> Result<()> {
         for key in DECK_KEYED_SETTINGS {
             if let Some(mut map) =
                 self.setting::<serde_json::Map<String, serde_json::Value>>(key)?
@@ -2575,9 +2667,15 @@ impl Store {
                 self.save_setting(key, &map)?;
             }
         }
-        let play_deck = self.setting::<Option<String>>(PLAY_DECK_SETTING)?.flatten();
-        if play_deck.as_deref() == Some(id) {
-            self.save_setting(PLAY_DECK_SETTING, &None::<String>)?;
+        for key in [PLAY_DECK_SETTING, TABLE_DECK_SETTING] {
+            if self.setting::<Option<String>>(key)?.flatten().as_deref() == Some(id) {
+                self.save_setting(key, &None::<String>)?;
+            }
+        }
+        // No longer the deck open last, which a deck of the same file saved later would be.
+        if self.setting::<String>(ACTIVE_DECK)?.as_deref() == Some(id) {
+            self.0
+                .execute("DELETE FROM settings WHERE key = ?", [ACTIVE_DECK])?;
         }
         Ok(())
     }
@@ -4403,6 +4501,8 @@ const DECKS_WRITTEN_OUT: &str = "decks-written-out";
 const DECK_KEYED_SETTINGS: [&str; 2] = ["deck-formats", "deck-covers"];
 /// The deck the lobby's Play uses (`lobby_ui`).
 const PLAY_DECK_SETTING: &str = "play-deck";
+/// The deck of the last table made or joined, the lobby's first choice for the next one.
+pub const TABLE_DECK_SETTING: &str = "table-deck";
 
 /// Whether a deck id names a `.dck` file, as file decks' ids do (others are a new deck's).
 fn is_deck_file(id: &str) -> bool {

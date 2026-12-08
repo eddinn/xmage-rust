@@ -646,8 +646,8 @@ struct DeckPicker {
     xmage: Option<(usize, Option<Vec<crate::catalogue::MissingPrinting>>)>,
 }
 
-/// The setting key of the deck last chosen for a table, by its saved deck's ID.
-const TABLE_DECK: &str = "table-deck";
+// The setting key of the deck last chosen for a table, by its saved deck's ID.
+use crate::catalogue::TABLE_DECK_SETTING as TABLE_DECK;
 
 impl DeckPicker {
     /// Starts at the deck chosen for a table last time, else the deck open in Decks, else the
@@ -669,6 +669,28 @@ impl DeckPicker {
             checked: None,
             xmage: None,
         })
+    }
+
+    /// Leaves out a deck deleted in Decks, each choice (yours and the computers') staying on
+    /// its deck, or going to the first deck when it was the deleted one.
+    fn forget(&mut self, id: &str, computers: &mut [ComputerDraft]) {
+        let Some(gone) = self.decks.iter().position(|deck| deck.id == id) else {
+            return;
+        };
+        self.decks.remove(gone);
+        let follow = |index: &mut usize| {
+            if *index > gone {
+                *index -= 1;
+            } else if *index == gone {
+                *index = 0;
+            }
+        };
+        follow(&mut self.selected);
+        for computer in computers {
+            follow(&mut computer.deck_index);
+        }
+        self.checked = None;
+        self.xmage = None;
     }
 
     fn show(&mut self, ui: &mut egui::Ui, store: &Store) {
@@ -1007,6 +1029,20 @@ impl Lobby {
         }
         self.play_decks.retain(|deck| deck.id != id);
         self.play_decks_read = f64::NEG_INFINITY;
+        // A form open, or sent and kept to show again if the server says no, lists it too.
+        for dialog in [&mut self.dialog, &mut self.submitted]
+            .into_iter()
+            .flatten()
+        {
+            match dialog {
+                Dialog::Create {
+                    decks, computers, ..
+                } => decks.forget(id, computers),
+                Dialog::CreateTournament { decks, .. } | Dialog::Join { decks, .. } => {
+                    decks.forget(id, &mut [])
+                }
+            }
+        }
     }
 
     pub fn profanity(&self) -> crate::profanity::Level {
@@ -3904,16 +3940,22 @@ fn quick_match(
 ) -> Result<Request> {
     let mut decks = DeckPicker::new(store)?;
     anyhow::ensure!(!decks.decks.is_empty(), "save a deck first, in Decks");
-    // The deck chosen beside the button, while it is still saved; with none chosen, the deck
-    // open in Decks (not the last table's, which `DeckPicker::new` starts at).
-    let open = store.active_deck()?.map(|(open, _)| open.id);
-    if let Some(index) = deck
-        .map(str::to_owned)
-        .or(open)
-        .and_then(|id| decks.decks.iter().position(|saved| saved.id == id))
-    {
-        decks.selected = index;
-    }
+    // The deck chosen beside the button; with none chosen, the deck open in Decks (not the last
+    // table's, which `DeckPicker::new` starts at). Never another deck than the one meant.
+    let wanted = match deck {
+        Some(id) => id.to_owned(),
+        None => store.active_deck()?.map(|(open, _)| open.id).context(
+            "the deck open in Decks isn't saved: save it, or choose a deck beside Play vs \
+             computer",
+        )?,
+    };
+    decks.selected = decks
+        .decks
+        .iter()
+        .position(|saved| saved.id == wanted)
+        .context(
+            "the deck chosen to play is no longer saved: choose another beside Play vs computer",
+        )?;
     let first = snapshot
         .game_modes
         .first()
@@ -5139,6 +5181,68 @@ mod session_tests {
     }
 
     #[test]
+    fn a_deck_deleted_in_decks_leaves_the_forms() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        for name in ["Burn", "Elves", "Tron"] {
+            let deck =
+                Deck::parse(&format!("NAME:{name}\n4 [M10:146] Lightning Bolt\n"), "x").unwrap();
+            store.save_deck(&deck, None).unwrap();
+        }
+        let picker = |selected: usize| {
+            let mut decks = DeckPicker::new(&store).unwrap();
+            decks.selected = selected;
+            decks
+        };
+        let mode = crate::lobby::Mode {
+            name: "Two Player Duel".into(),
+            min_seats: 2,
+            max_seats: 3,
+            use_attack: false,
+            use_range: false,
+        };
+        let computer = |deck_index| ComputerDraft {
+            kind: crate::lobby::ComputerKind::Mad,
+            skill: 1,
+            deck_index,
+        };
+        let names = |decks: &DeckPicker| -> Vec<String> {
+            decks.decks.iter().map(|deck| deck.name.clone()).collect()
+        };
+        lobby.dialog = Some(Dialog::Create {
+            options: default_match(&mode, "Constructed - Vintage".into()),
+            decks: picker(2),
+            computers: vec![computer(1), computer(2), computer(0)],
+        });
+        lobby.submitted = Some(Dialog::Join {
+            table: ready(Uuid::from_u128(1)).table,
+            password: String::new(),
+            decks: picker(1),
+        });
+        let elves = DeckPicker::new(&store).unwrap().decks[1].id.clone();
+        lobby.forget_deck(&elves);
+        let Some(Dialog::Create {
+            decks, computers, ..
+        }) = &lobby.dialog
+        else {
+            panic!("the form stays open");
+        };
+        assert_eq!(names(decks), ["Burn", "Tron"]);
+        assert_eq!(decks.decks[decks.selected].name, "Tron", "still your deck");
+        let theirs: Vec<usize> = computers.iter().map(|seat| seat.deck_index).collect();
+        assert_eq!(
+            theirs,
+            [0, 1, 0],
+            "Elves goes to the first; Tron stays Tron"
+        );
+        let Some(Dialog::Join { decks, .. }) = &lobby.submitted else {
+            panic!("the sent form is kept");
+        };
+        assert_eq!(names(decks), ["Burn", "Tron"]);
+        assert_eq!(decks.selected, 0);
+    }
+
+    #[test]
     fn play_vs_computer_with_no_deck_chosen_plays_the_deck_open_in_decks() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
@@ -5148,7 +5252,7 @@ mod session_tests {
             store.save_deck(&deck, None).unwrap().0
         };
         let (last_table, open) = (save("Last table"), save("Open in Decks"));
-        store.save_setting(TABLE_DECK, &Some(last_table)).unwrap();
+        store.save_setting(TABLE_DECK, &Some(&last_table)).unwrap();
         store.open_deck(&open).unwrap();
         let snapshot = LobbySnapshot {
             tables: Vec::new(),
@@ -5170,6 +5274,26 @@ mod session_tests {
             panic!("not a new match");
         };
         assert_eq!(deck.name, "Open in Decks");
+        // With the deck open in Decks not saved (deleted, say), Play asks rather than playing
+        // the last table's deck (Codex, review of da4703f); so does a chosen deck gone since.
+        store.delete_deck(&open).unwrap();
+        let Err(error) = quick_match(&snapshot, &store, None, Vec::new()) else {
+            panic!("played another deck");
+        };
+        assert!(format!("{error:#}").contains("isn't saved"), "{error:#}");
+        let Err(error) = quick_match(&snapshot, &store, Some(&open), Vec::new()) else {
+            panic!("played another deck");
+        };
+        assert!(
+            format!("{error:#}").contains("no longer saved"),
+            "{error:#}"
+        );
+        let Request::Create(_, deck) =
+            quick_match(&snapshot, &store, Some(&last_table), Vec::new()).unwrap()
+        else {
+            panic!("not a new match");
+        };
+        assert_eq!(deck.name, "Last table");
     }
 
     #[test]
