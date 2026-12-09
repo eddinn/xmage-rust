@@ -20,6 +20,9 @@ pub struct LobbySnapshot {
     pub deck_formats: Vec<String>,
     pub computer_kinds: Vec<ComputerKind>,
     pub draft_bot_available: bool,
+    /// Whether the server runs in test mode (`-Dxmage.testMode=true`), where the stock client
+    /// shows its cheat button.
+    pub test_mode: bool,
 }
 
 #[derive(Clone)]
@@ -495,6 +498,10 @@ impl LobbySnapshot {
             deck_formats,
             computer_kinds,
             draft_bot_available,
+            test_mode: state
+                .field("testMode")
+                .and_then(Value::integer)
+                .is_ok_and(|on| on != 0),
         })
     }
 
@@ -1200,6 +1207,7 @@ mod tests {
             deck_formats: vec!["Constructed - Vintage".into()],
             computer_kinds: Vec::new(),
             draft_bot_available: false,
+            test_mode: false,
         };
         let draft = MatchDraft {
             name: "kt".into(),

@@ -175,6 +175,8 @@ pub fn can_register() -> bool {
 /// Sets this system to open `xmage:` links with this client, for this user only. Returns what
 /// was done, to show.
 pub fn register() -> Result<String> {
+    // Tests never change which program opens links on the system running them.
+    anyhow::ensure!(!cfg!(test), "tests don't register link handlers");
     let program = std::env::current_exe()?;
     register_program(&program)
 }

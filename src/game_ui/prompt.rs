@@ -14,6 +14,14 @@ pub(super) const NAME_STRIP: f32 = 0.12;
 pub(super) const COLUMN_GAP: f32 = 10.0;
 
 /// Whether cards to choose from stack in columns.
+/// Cards to choose from in the order the stock `CardArea` shows them: by name, the server's
+/// order kept between equal names.
+pub(super) fn by_name(cards: &[GameCard]) -> Vec<&GameCard> {
+    let mut sorted: Vec<&GameCard> = cards.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    sorted
+}
+
 pub(super) fn stacked(cards: &[GameCard]) -> bool {
     cards.len() >= STACK_FROM && !cards.iter().any(|card| card.ability)
 }
@@ -89,6 +97,7 @@ impl Prompt {
             order: None,
             auto_pay_clicked: false,
             since: std::time::Instant::now(),
+            links: Vec::new(),
         }
     }
 
@@ -225,8 +234,8 @@ impl Prompt {
                         .into_iter()
                         .zip(columns.iter_mut())
                     {
-                        let row: Vec<&GameCard> = cards
-                            .iter()
+                        let row: Vec<&GameCard> = by_name(cards)
+                            .into_iter()
                             .filter(|card| chosen.contains(&card.id) == picked)
                             .collect();
                         ui.label(
@@ -259,8 +268,7 @@ impl Prompt {
             // Ten cards or more, as a library search: by name, stacked in columns showing each
             // card's title, as the stock CardArea lays them out.
             GamePrompt::Target { targets, cards, .. } if stacked(cards) => {
-                let mut sorted: Vec<&GameCard> = cards.iter().collect();
-                sorted.sort_by(|a, b| a.name.cmp(&b.name));
+                let sorted = by_name(cards);
                 let height = width * board::CARD_ASPECT;
                 let step = (height * NAME_STRIP).round();
                 let columns = sorted.len().div_ceil(COLUMN_CARDS);
@@ -288,9 +296,11 @@ impl Prompt {
                     }
                 }
             }
+            // Fewer cards: one row, by name, as the stock CardArea's.
             GamePrompt::Target { targets, cards, .. } => {
+                let sorted = by_name(cards);
                 ui.horizontal_wrapped(|ui| {
-                    for card in cards {
+                    for card in sorted {
                         let selectable = targets.contains(&card.id);
                         // A cell of known size, so the row wraps: egui wraps a row only for
                         // space asked for up front, never for a nested column.
@@ -332,8 +342,9 @@ impl Prompt {
                             Answer::Boolean(index == 0),
                             answer,
                         );
+                        // By name, as the stock piles' CardArea shows them.
                         ui.horizontal_wrapped(|ui| {
-                            for card in cards {
+                            for card in by_name(cards) {
                                 draw.card(ui, card, width, Look::default());
                             }
                         });
@@ -370,7 +381,12 @@ impl Prompt {
             choose(
                 ui,
                 PlayerAction::TriggerLast(card.id).label(),
-                MatchAction::Player(PlayerAction::TriggerLast(card.id)),
+                // Then no answer, as the stock client sends, so XMage asks again without it.
+                MatchAction::ActionThenAnswer {
+                    action: PlayerAction::TriggerLast(card.id),
+                    message_id: self.id,
+                    answer: Answer::Refresh,
+                },
             );
             if !card.first_rule.is_empty() {
                 choose(
@@ -388,7 +404,7 @@ impl Prompt {
                     MatchAction::Text {
                         action: TextAction::TriggerName { first: false },
                         text: card.first_rule.clone(),
-                        answer: None,
+                        answer: Some((self.id, Answer::Refresh)),
                     },
                 );
             }
@@ -444,6 +460,7 @@ impl Prompt {
                 yes,
                 no,
                 auto_answer,
+                original_id,
                 ..
             } => {
                 ui.horizontal_wrapped(|ui| {
@@ -455,9 +472,40 @@ impl Prompt {
                     respond(ui, no, Answer::Boolean(false), answer);
                     // XMage can answer the same question by itself for the rest of the game.
                     if let Some(text) = auto_answer {
+                        // Two ways, as the stock client's: this question from this ability only,
+                        // or this question from any source.
                         ui.menu_button("Always", |ui| {
                             for (label, value) in [(yes, true), (no, false)] {
-                                if ui.button(format!("Always {label}")).clicked() {
+                                let ability = ui
+                                    .add_enabled(
+                                        original_id.is_some(),
+                                        egui::Button::new(format!(
+                                            "Always {label} for this question from this ability"
+                                        )),
+                                    )
+                                    .on_hover_text(format!(
+                                        "When this ability asks the same again, it is answered \
+                                         {label} by itself. Forget it with the table's menu."
+                                    ));
+                                if let Some(original) = original_id
+                                    && ability.clicked()
+                                {
+                                    *orders = Some(MatchAction::Text {
+                                        action: TextAction::AutoAnswerAbility { yes: value },
+                                        text: format!("{original}#{text}"),
+                                        answer: Some((id, Answer::Boolean(value))),
+                                    });
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(format!("Always {label} for this question"))
+                                    .on_hover_text(format!(
+                                        "When the same is asked again, from any source, it is \
+                                         answered {label} by itself. Forget it with the table's \
+                                         menu."
+                                    ))
+                                    .clicked()
+                                {
                                     *orders = Some(MatchAction::Text {
                                         action: TextAction::AutoAnswer { yes: value },
                                         text: text.clone(),
@@ -559,6 +607,13 @@ impl Prompt {
                         Answer::Boolean(false),
                         answer,
                     );
+                    // Ctrl+click (Cmd+click on a Mac) sends the number 0, as the stock
+                    // client's Done does; XMage takes either as Done.
+                    if matches!(answer, Some(Answer::Boolean(false)))
+                        && ui.input(|input| input.modifiers.command)
+                    {
+                        *answer = Some(Answer::Integer(0));
+                    }
                     if let Some(label) = special {
                         respond(ui, label, Answer::Text(Some("special".into())), answer);
                     }
@@ -627,6 +682,11 @@ impl Prompt {
                 if amount_field(ui, &shown, &mut self.amounts[0]) {
                     *answer = Some(Answer::Integer(self.amounts[0]));
                 }
+                ui.label(
+                    RichText::new(amount_limits(range))
+                        .small()
+                        .color(theme::MUTED),
+                );
                 // No Cancel: XMage 1.4.63 asks a number again until it gets one
                 // (`HumanPlayer.getAmount`, `announceX`), and the stock dialog hides its button.
                 // A spell with X is taken back at its targets or its payment.
@@ -649,11 +709,18 @@ impl Prompt {
                     .all(|amount| amount.label.chars().count() <= 8);
                 let mut entered = false;
                 if short {
-                    // Three to a row fit the panel's narrowest width.
+                    // As many to a row as the panel's width takes: three of the shortest, two
+                    // of the colours with their names.
+                    let widest = amounts
+                        .iter()
+                        .map(|amount| amount_row_width(ui, amount))
+                        .fold(0.0_f32, f32::max);
+                    let per_row =
+                        (((ui.available_width() + 6.0) / (widest + 6.0)).floor() as usize).max(1);
                     let mut fields = amounts.iter().zip(&mut self.amounts).peekable();
                     while fields.peek().is_some() {
                         ui.horizontal(|ui| {
-                            for (amount, value) in fields.by_ref().take(3) {
+                            for (amount, value) in fields.by_ref().take(per_row) {
                                 entered |= amount_field(ui, amount, value);
                                 ui.add_space(6.0);
                             }

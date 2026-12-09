@@ -105,13 +105,36 @@ impl SetIcons {
                 .or_insert_with(|| store.rarity_of(&set, number).ok().flatten())
                 .clone()
         });
+        self.paint_rarity(ui, rect, &set, rarity.as_deref());
+    }
+
+    /// Draws the set's symbol in a square of `size`, coloured by a rarity XMage names ("Rare"),
+    /// as the game sends a card's rarity with it.
+    pub fn show_rarity(&mut self, ui: &mut egui::Ui, set: &str, rarity: &str, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        let set = set.to_ascii_lowercase();
+        if set.is_empty() || !ui.is_rect_visible(rect) {
+            return;
+        }
+        let rarity = rarity.to_ascii_lowercase();
+        self.paint_rarity(
+            ui,
+            rect,
+            &set,
+            Some(rarity.as_str()).filter(|r| !r.is_empty()),
+        );
+    }
+
+    /// Paints the set's symbol (`set` in lower case) into `rect` in the rarity's colour.
+    fn paint_rarity(&mut self, ui: &egui::Ui, rect: egui::Rect, set: &str, rarity: Option<&str>) {
+        let set = set.to_owned();
         match self.slots.get(&set) {
             Some(Slot::Ready(texture)) => {
                 ui.painter().image(
                     texture.id(),
                     rect,
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    rarity_colour(rarity.as_deref()),
+                    rarity_colour(rarity),
                 );
             }
             Some(Slot::Pending | Slot::Missing) => {}

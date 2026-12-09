@@ -39,6 +39,9 @@ fn mute_hides_only_other_players_talk() {
         kind: kind.into(),
         sender: sender.into(),
         message: "Good game!".into(),
+        time: None,
+        turn: None,
+        colour: None,
         sound: None,
     };
     assert!(muted_line(&line("TALK", "Computer 1"), Some("Me")));
@@ -306,6 +309,13 @@ fn permanents_that_entered_this_turn_are_marked() {
     mark_entered(&view(4, &[10, 20], &[]), &mut seen, &mut entered);
     let again = mark_entered(&view(4, &[10, 11, 20], &[]), &mut seen, &mut entered);
     assert_eq!(marks(&again), [(10, false), (11, true), (20, false)]);
+    // Phased out in turn 5 and in again in turn 6: off the battlefield meanwhile, and not new
+    // when it is back.
+    let mut out = (*view(5, &[10, 11], &[])).clone();
+    out.players[0].phased_out.push(card(20));
+    mark_entered(&Arc::new(out), &mut seen, &mut entered);
+    let back = mark_entered(&view(6, &[10, 11, 20], &[]), &mut seen, &mut entered);
+    assert_eq!(marks(&back), [(10, false), (11, false), (20, false)]);
 }
 
 #[test]

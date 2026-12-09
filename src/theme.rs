@@ -210,6 +210,9 @@ pub struct Appearance {
     /// Whether card pictures are downloaded from the picture source; off, only pictures
     /// already cached or saved show, and the rest keep their text tiles.
     pub download_pictures: bool,
+    /// Whether a card's text says when its picture is missing, and which printing it is, as
+    /// the stock client's "Display image path for missing images" (off by default there).
+    pub show_missing_pictures: bool,
     /// How much the table moves, and how fast.
     pub effects: crate::effects::Effects,
     /// Animation speed in percent, 50 to 150.
@@ -386,6 +389,7 @@ impl Default for Appearance {
             tooltip_delay: 0.7,
             table: TableColour::Emerald,
             download_pictures: true,
+            show_missing_pictures: false,
             effects: crate::effects::Effects::System,
             effects_speed: 100,
             compact_cards: false,
@@ -802,6 +806,62 @@ pub fn wrap_before_button(ui: &mut egui::Ui, text: &str) {
     }
 }
 
+/// In a row that wraps, keeps what `add` draws (a label and its field, say) on one row: the
+/// whole moves to the next row when it doesn't fit, as one button would. egui wraps a row only
+/// for one widget it can measure first, so a label and the field after it otherwise part, the
+/// label ending one row and its field starting the next. The width is measured with the whole
+/// row's room the first time (that frame is drawn again before it shows), then given with a
+/// point to spare: a whole that fills it may have been squeezed (a text field takes only the
+/// room there is), so it is measured again. A whole wider than a row gets the row. For rows
+/// of a finite width: in a sideways-scrolling area the first measure would ask for all of it.
+pub fn together<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.next_auto_id().with("together-width");
+    let row = ui.max_rect().width();
+    let known: Option<f32> = ui.ctx().data(|data| data.get_temp(id));
+    let width = known.map_or(row, |width| width + 1.0).min(row);
+    let height = ui.spacing().interact_size.y;
+    let shown = ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        add,
+    );
+    let measured = shown.response.rect.width();
+    let squeezed = width < row && measured >= width - 0.5;
+    if known.is_none() || squeezed {
+        ui.ctx().request_discard("a row's parts are measured");
+        // egui refuses a discard on a frame already drawn again; the next frame then shows the
+        // measured row rather than waiting for input.
+        ui.ctx().request_repaint();
+    }
+    ui.ctx().data_mut(|data| {
+        if squeezed {
+            data.remove::<f32>(id);
+        } else {
+            data.insert_temp(id, measured);
+        }
+    });
+    shown.inner
+}
+
+/// Text in several styles as one label, wrapping to the room as any label does. Labels side
+/// by side in a wrapping row can't: one starting part way along a row reaches back past the
+/// row's start as it wraps.
+pub fn joined_label(
+    ui: &mut egui::Ui,
+    parts: impl IntoIterator<Item = RichText>,
+) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    for part in parts {
+        part.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    }
+    ui.add(egui::Label::new(job).wrap())
+}
+
 /// A small rounded label, such as a status or a count.
 pub fn pill(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui::Response {
     // One widget of its own size, so a wrapping row moves the whole pill to the next line
@@ -827,6 +887,39 @@ pub fn pill(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui:
         painter.galley(rect.min + margin, galley, color);
     }
     response
+}
+
+/// The width [`pill`] takes for `text`.
+pub fn pill_width(ui: &egui::Ui, text: &str) -> f32 {
+    let galley = egui::WidgetText::from(RichText::new(text).small()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Small,
+    );
+    galley.size().x + 18.0
+}
+
+/// `text` cut with "…" to the longest start whose [`pill`] fits `width`; the whole text when
+/// it fits.
+pub fn pill_fitting(ui: &egui::Ui, text: &str, width: f32) -> String {
+    if pill_width(ui, text) <= width {
+        return text.to_owned();
+    }
+    let characters: Vec<char> = text.chars().collect();
+    // The longest start that fits, found by halving.
+    let (mut low, mut high) = (0, characters.len());
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        let cut: String = characters[..middle].iter().collect();
+        if pill_width(ui, &format!("{}…", cut.trim_end())) <= width {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    let cut: String = characters[..low].iter().collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// The emphasised button for the main action on a row or form.
@@ -1200,6 +1293,83 @@ mod tests {
             }
         }
         found
+    }
+
+    /// The rectangles of the label "Author" and its 130-point field after a button `button`
+    /// points wide, as the deck editor's name row has them, on rows of each width in turn
+    /// (three frames each); `keep` draws the two through [`together`].
+    fn author_after_a_button(button: f32, widths: &[f32], keep: bool) -> (egui::Rect, egui::Rect) {
+        let context = egui::Context::default();
+        let mut author = String::new();
+        let mut found = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        for &width in widths {
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width + 16.0, 300.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = context.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_sized([button, 20.0], egui::Button::new("Saved decks"));
+                            let mut pair = |ui: &mut egui::Ui| {
+                                let label = ui.label("Author").rect;
+                                let field = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut author)
+                                            .desired_width(130.0),
+                                    )
+                                    .rect;
+                                (label, field)
+                            };
+                            found = if keep { together(ui, pair) } else { pair(ui) };
+                        });
+                    });
+                });
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_label_and_its_field_wrap_as_one() {
+        // Seen on 2026-12-08 on a Mac at the smallest window: "Author" ended the deck name's
+        // row and its field began the next.
+        let (label, field) = author_after_a_button(200.0, &[300.0], false);
+        assert!(
+            field.top() > label.bottom(),
+            "the fault it guards against: {label:?} {field:?}"
+        );
+        // Alone on its row the field has its own width: 130 points and its margins.
+        let whole = field.width();
+        let same_row = |(label, field): (egui::Rect, egui::Rect)| {
+            (label.center().y - field.center().y).abs() < 4.0 && field.left() > label.right()
+        };
+        let (label, field) = author_after_a_button(200.0, &[300.0], true);
+        assert!(same_row((label, field)), "{label:?} {field:?}");
+        assert!(label.left() < 40.0, "on the next row: {label:?}");
+        assert!((field.width() - whole).abs() < 0.5, "whole: {field:?}");
+        // Room enough again: back beside the button, the field whole.
+        let (label, field) = author_after_a_button(200.0, &[300.0, 600.0], true);
+        assert!(same_row((label, field)), "{label:?} {field:?}");
+        assert!(label.left() > 200.0, "beside the button: {label:?}");
+        assert!((field.width() - whole).abs() < 0.5, "whole: {field:?}");
+        // A row narrower than the two (a 50-point button, then 150 points) squeezes the field;
+        // a wider window gives it back.
+        let (_, field) = author_after_a_button(50.0, &[150.0], true);
+        assert!(
+            field.width() < whole - 5.0,
+            "squeezed in the narrow row: {field:?}"
+        );
+        let (label, field) = author_after_a_button(50.0, &[150.0, 600.0], true);
+        assert!(same_row((label, field)), "{label:?} {field:?}");
+        assert!(
+            (field.width() - whole).abs() < 0.5,
+            "whole again: {field:?}"
+        );
     }
 
     #[test]

@@ -740,6 +740,7 @@ mod tests {
             deck_formats: Vec::new(),
             computer_kinds: vec![ComputerKind::Mad],
             draft_bot_available: false,
+            test_mode: false,
         };
         let defaults = || TournamentOptions {
             name: String::new(),

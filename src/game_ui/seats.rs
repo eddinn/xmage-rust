@@ -57,7 +57,7 @@ pub(super) fn library_cards(
     for card in view
         .hand
         .iter()
-        .chain(&mine.battlefield)
+        .chain(mine.permanents())
         .chain(&mine.graveyard)
         .chain(&mine.exile)
         .chain(&mine.command)
@@ -418,9 +418,34 @@ impl BoardInteraction<'_> {
         }
     }
 
+    /// What a click on a card the prompt accepts does: in XMage's priority prompt or a payment,
+    /// play it (a spell, an ability, a mana source);
+    /// while attackers or blockers are chosen, attack or block with it; else choose it.
+    pub(super) fn mark(&self) -> board::Mark {
+        match self.prompt.map(|prompt| &prompt.kind) {
+            Some(GamePrompt::Select {
+                combat: Some(_),
+                message,
+                ..
+            }) => {
+                if message.starts_with("Select attackers") {
+                    board::Mark::Attack
+                } else {
+                    board::Mark::Block
+                }
+            }
+            // Paying mana, the sources to tap are what XMage lets you play, as in stock.
+            Some(GamePrompt::Select { combat: None, .. } | GamePrompt::Mana { .. }) => {
+                board::Mark::Play
+            }
+            _ => board::Mark::Choose,
+        }
+    }
+
     pub(super) fn look(&self, card: &GameCard, battlefield: bool) -> Look {
         Look {
             selectable: self.legal(card.id),
+            mark: self.mark(),
             chosen: self.chosen(card.id),
             attacking: self.attackers.contains(&card.id),
             blocking: self.blockers.contains(&card.id),
@@ -796,7 +821,7 @@ impl BoardInteraction<'_> {
                 self.life_total(ui, seat, egui::vec2(74.0, 34.0), 30.0);
                 // XMage sends only the count of another player's hand.
                 if !local {
-                    hand_backs(ui, seat.hand_count);
+                    hand_backs(ui, self.draw.images, seat.hand_count);
                 }
             })
             .response
@@ -1254,6 +1279,11 @@ impl BoardInteraction<'_> {
         if !seat.command.is_empty() {
             zones.push(("Command", &seat.command));
         }
+        // Off the battlefield while phased out, as the stock client shows the battlefield, but
+        // kept in view here: they come back when they phase in.
+        if !seat.phased_out.is_empty() {
+            zones.push(("Phased out", &seat.phased_out));
+        }
         zones
     }
 
@@ -1361,6 +1391,9 @@ pub(super) fn hand_places(count: usize, moving: Option<(usize, usize)>) -> Vec<u
     places
 }
 
+/// The least card width a hand shrinks to before it scrolls sideways instead.
+const HAND_LEAST: f32 = 72.0;
+
 /// The room left at each side of the hand: as far as a card's outer glow reaches (a legal
 /// choice's soft ring, 9 points past the card).
 const HAND_INSET: f32 = board::RING_REACH;
@@ -1396,6 +1429,21 @@ pub(super) fn hand_layout(room: egui::Vec2, count: usize) -> HandLayout {
             width,
             step,
             content: width + step * count.saturating_sub(1) as f32,
+        };
+    }
+    // Smaller cards before a row that scrolls, down to a size still read at a glance: a tall
+    // window had sized a big hand from its height and cut most of it off at the side.
+    let fits = |width: f32| width + readable(width) * (count - 1) as f32 <= room.x;
+    let mut smaller = width;
+    while smaller > HAND_LEAST && !fits(smaller) {
+        smaller -= 2.0;
+    }
+    if fits(smaller) && smaller >= HAND_LEAST {
+        let step = spread(smaller);
+        return HandLayout {
+            width: smaller,
+            step,
+            content: smaller + step * (count - 1) as f32,
         };
     }
     // Too many to show readably: the row scrolls, with room for its bar.

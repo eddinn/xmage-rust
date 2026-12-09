@@ -172,37 +172,39 @@ fn screen_at(entry: &ChatEvent, level: Level) -> Shown {
 const HELP: &str = "The chat filter is on. Preferences → Game → Chat filter turns it off, or \
                     whisper yourself \"profanity 0\", as in the stock client.";
 
-/// Draws a player's chat line under the filter: "speaker · message" as `plain` draws it when
-/// it passes, small and marked "Profanity detected." at level 1, or only "speaker: Profanity
-/// detected." at level 2, as the stock chat shows them.
+/// Draws a player's chat line under the filter, after its `lead` (time and speaker): the
+/// message as `plain` draws it when it passes, small and marked "Profanity detected." at level
+/// 1, or only "Profanity detected." at level 2, as the stock chat shows them.
 pub fn show_line(
     ui: &mut eframe::egui::Ui,
     entry: &ChatEvent,
-    plain: impl FnOnce(&mut eframe::egui::Ui, String),
+    lead: &[(String, eframe::egui::Color32)],
+    plain: impl FnOnce(&mut eframe::egui::Ui, &str),
 ) {
     use eframe::egui::RichText;
     let muted = ui.visuals().weak_text_color();
     let warning = ui.visuals().warn_fg_color;
+    let lead_labels = |ui: &mut eframe::egui::Ui| {
+        for (words, colour) in lead {
+            ui.label(RichText::new(words).small().color(*colour));
+        }
+    };
     match screen(entry) {
-        Shown::Plain => plain(ui, format!("{} · {}", entry.speaker(), entry.message)),
+        Shown::Plain => plain(ui, &entry.message),
         Shown::Marked => {
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!("{} · {}", entry.speaker(), entry.message))
-                        .small()
-                        .color(muted),
-                );
+                lead_labels(ui);
+                ui.label(RichText::new(&entry.message).small().color(muted));
                 ui.label(RichText::new("Profanity detected.").small().color(warning))
                     .on_hover_text(HELP);
             });
         }
         Shown::Hidden => {
-            ui.label(
-                RichText::new(format!("{}: Profanity detected.", entry.speaker()))
-                    .small()
-                    .color(muted),
-            )
-            .on_hover_text(HELP);
+            ui.horizontal_wrapped(|ui| {
+                lead_labels(ui);
+                ui.label(RichText::new("Profanity detected.").small().color(muted))
+                    .on_hover_text(HELP);
+            });
         }
     }
 }
@@ -353,6 +355,9 @@ mod tests {
             kind: kind.to_owned(),
             sender: "bob".to_owned(),
             message: message.to_owned(),
+            time: None,
+            turn: None,
+            colour: None,
             sound: None,
         }
     }

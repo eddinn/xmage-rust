@@ -147,7 +147,8 @@ impl<'a> Permanents<'a> {
             .players
             .iter()
             .flat_map(|player| {
-                player.battlefield.iter().map(|card| {
+                // Phased out permanents too, so phasing out or in isn't told as lost or played.
+                player.permanents().map(|card| {
                     // A view without controllers (an old save) keeps the list's owner.
                     let controller = if card.controller.is_empty() {
                         player.name.as_str()

@@ -2,6 +2,9 @@
 //! dialogs.
 use super::*;
 
+/// The inspector's pictures shown at most: the card and three that go with it.
+const INSPECTOR_PICTURES: usize = 4;
+
 impl MatchPanel {
     /// A choice from a list opens in a window over the table, as the stock choice dialog does.
     /// A click selects an item and a double-click or **Choose** confirms it; Up and Down move
@@ -116,7 +119,13 @@ impl MatchPanel {
             .show(context, |ui| {
                 ui.set_max_width(width);
                 ui.add_enabled_ui(enabled, |ui| {
-                    mana::label(ui, &choice.message, |text| RichText::new(text).strong());
+                    linked_text(
+                        ui,
+                        (&choice.message, &choice.message_links),
+                        (view, None, &self.hands, &self.seen),
+                        (store, images),
+                        |text| RichText::new(text).strong(),
+                    );
                     if !choice.sub_message.is_empty() {
                         mana::label(ui, &choice.sub_message, |text| {
                             RichText::new(text).color(theme::MUTED)
@@ -247,7 +256,9 @@ impl MatchPanel {
 
     /// A card with several spells or abilities offers them in a menu at the pointer, which is
     /// on the card that was clicked, as the stock client's ability picker does. One click
-    /// chooses; so do the number keys, and Escape cancels.
+    /// chooses; so do the number keys; Escape or Backspace cancels; the mouse wheel and the
+    /// arrow keys move the lit entry, and Enter takes it (with none lit, Enter and Space are
+    /// the server's Done).
     pub(super) fn ability_menu(
         &mut self,
         context: &egui::Context,
@@ -257,7 +268,12 @@ impl MatchPanel {
         let Some(prompt) = &self.prompt else {
             return;
         };
-        let GamePrompt::Ability { message, choices } = &prompt.kind else {
+        let GamePrompt::Ability {
+            message,
+            choices,
+            object,
+        } = &prompt.kind
+        else {
             return;
         };
         let anchor = match self.ability_anchor {
@@ -271,7 +287,40 @@ impl MatchPanel {
                 at
             }
         };
+        // The card the menu is for, to tell its entries apart and show what was chosen for it.
+        let card = object.and_then(|id| {
+            self.view
+                .as_ref()
+                .and_then(|view| find_card(view, None, &self.hands, id))
+                .or_else(|| self.seen.object(id))
+        });
+        let labels = ability_labels(card, choices);
+        let notes = card.map(|card| card.notes.clone()).unwrap_or_default();
         let done = choices.iter().find(|(id, _)| *id == ABILITY_DONE);
+        // The entries in the order shown: the card's own, then under a line the server's Done
+        // and Cancel, or a Cancel of the client's own.
+        let (own, closing): (Vec<_>, Vec<_>) = choices
+            .iter()
+            .zip(&labels)
+            .map(|((id, _), label)| (Answer::Choose(*id), label.as_str()))
+            .partition(|(answer, _)| {
+                !matches!(answer, Answer::Choose(id) if *id == ABILITY_DONE || *id == ABILITY_CANCEL)
+            });
+        let own_count = own.len();
+        let mut entries = own;
+        let own_cancel = closing
+            .iter()
+            .all(|(answer, _)| !matches!(answer, Answer::Choose(id) if *id == ABILITY_CANCEL));
+        entries.extend(closing);
+        if own_cancel {
+            entries.push((Answer::Boolean(false), "Cancel"));
+        }
+        let area_id = egui::Id::new(("ability-menu", prompt.id));
+        let last_rect = context.memory(|memory| memory.area_rect(area_id));
+        let mut lit = self
+            .ability_highlight
+            .filter(|(shown, _)| *shown == prompt.id)
+            .map(|(_, index)| index.min(entries.len().saturating_sub(1)));
         // Keys go to a text field that has focus, such as the chat.
         if !context.wants_keyboard_input() {
             const NUMBERS: [Key; 9] = [
@@ -299,19 +348,56 @@ impl MatchPanel {
             }) {
                 *answer = Some(Answer::Choose(*id));
             }
-            if let Some((id, _)) = done
-                && context
-                    .input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::Space))
+            let (up, down, enter, space, cancel) = context.input(|input| {
+                (
+                    input.key_pressed(Key::ArrowUp),
+                    input.key_pressed(Key::ArrowDown),
+                    input.key_pressed(Key::Enter),
+                    input.key_pressed(Key::Space),
+                    input.key_pressed(Key::Escape) || input.key_pressed(Key::Backspace),
+                )
+            });
+            if up || down {
+                lit = Some(step_lit(lit, if up { -1 } else { 1 }, entries.len()));
+            }
+            if enter && let Some(index) = lit {
+                *answer = entries.get(index).map(|(answer, _)| answer.clone());
+            } else if let Some((id, _)) = done
+                && (enter || space)
             {
                 *answer = Some(Answer::Choose(*id));
             }
-            if context.input(|input| input.key_pressed(Key::Escape)) {
+            if cancel {
                 *answer = Some(ability_cancel(choices));
             }
         }
-        egui::Area::new(egui::Id::new(("ability-menu", prompt.id)))
+        // The mouse wheel over the menu moves the lit entry, as the stock picker's.
+        let wheel = context.input(|input| {
+            input
+                .pointer
+                .hover_pos()
+                .filter(|at| last_rect.is_some_and(|rect| rect.contains(*at)))
+                .map_or(0.0, |_| input.raw_scroll_delta.y)
+        });
+        if wheel != 0.0 {
+            lit = Some(step_lit(
+                lit,
+                if wheel > 0.0 { -1 } else { 1 },
+                entries.len(),
+            ));
+        }
+        self.ability_highlight = lit.map(|index| (prompt.id, index));
+        // Beside the pointer, moved back inside the table by the size the menu took last
+        // frame: egui doesn't move an area placed at a fixed spot (one ran off the table's
+        // right edge at the table's centre).
+        let mut at = anchor + egui::vec2(6.0, 6.0);
+        if let Some(last) = last_rect {
+            at.x = at.x.min(table.right() - last.width()).max(table.left());
+            at.y = at.y.min(table.bottom() - last.height()).max(table.top());
+        }
+        egui::Area::new(area_id)
             .order(egui::Order::Foreground)
-            .fixed_pos(anchor + egui::vec2(6.0, 6.0))
+            .fixed_pos(at)
             .constrain_to(table)
             .show(context, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -320,27 +406,22 @@ impl MatchPanel {
                     mana::label(ui, &crate::announce::without_object_tags(message), |text| {
                         RichText::new(text).small().color(theme::MUTED)
                     });
+                    // What was chosen for the card, as its text shows it.
+                    for note in &notes {
+                        mana::label(ui, note, |text| {
+                            RichText::new(text).small().color(theme::INFO)
+                        });
+                    }
                     ui.add_space(4.0);
                     // The server's own Done and Cancel, for the modes of a modal spell, come
                     // last under a line.
-                    let (own, closing): (Vec<_>, Vec<_>) = choices
-                        .iter()
-                        .partition(|(id, _)| *id != ABILITY_DONE && *id != ABILITY_CANCEL);
-                    for (id, label) in own {
-                        if mana::menu_item(ui, label).clicked() {
-                            *answer = Some(Answer::Choose(*id));
+                    for (index, (entry, label)) in entries.iter().enumerate() {
+                        if index == own_count {
+                            ui.separator();
                         }
-                    }
-                    ui.separator();
-                    for (id, label) in &closing {
-                        if mana::menu_item(ui, label).clicked() {
-                            *answer = Some(Answer::Choose(*id));
+                        if mana::list_item(ui, label, lit == Some(index)).clicked() {
+                            *answer = Some(entry.clone());
                         }
-                    }
-                    if closing.iter().all(|(id, _)| *id != ABILITY_CANCEL)
-                        && mana::menu_item(ui, "Cancel").clicked()
-                    {
-                        *answer = Some(Answer::Boolean(false));
                     }
                 });
             });
@@ -363,16 +444,27 @@ impl MatchPanel {
                 .clamp(150.0, 320.0)
         };
         let pixels = context.pixels_per_point();
-        // A double-faced card shows both faces side by side, the one in play first.
-        let other = card.other_face.as_deref();
-        let other_texture = other.and_then(|face| images.texture_fixed(face, size(2.0) * pixels));
-        let pictures = 1.0 + f32::from(u8::from(other_texture.is_some()));
-        let picture = size(pictures);
-        let texture = images.texture_fixed(card, picture * pixels);
+        // The card with what goes with it side by side, the one in play first: a double-faced
+        // card's other face, a face-down card's real card, the card a copy is, the cards a
+        // mutated creature is merged with. Up to four pictures; the text names them all.
+        let related = card.related();
+        let pictures = (1 + related.len()).min(INSPECTOR_PICTURES);
+        let picture = size(pictures as f32);
+        let textures: Vec<_> = std::iter::once(card)
+            .chain(related.iter().map(|(_, other)| *other))
+            .take(pictures)
+            .filter_map(|shown| images.texture_fixed(shown, picture * pixels))
+            .collect();
+        // Which of the cards shown has no picture to be had, as the stock tooltip's "Missing
+        // image" line.
+        let missing: Vec<bool> = std::iter::once(card)
+            .chain(related.iter().map(|(_, other)| *other))
+            .map(|shown| images.missing(shown, picture * pixels))
+            .collect();
         let shown = crate::theme::modal(context, egui::Id::new("card-inspector"), |ui| {
             crate::theme::dialog_heading(ui, &card.name);
             ui.horizontal_top(|ui| {
-                for texture in [&texture, &other_texture].into_iter().flatten() {
+                for texture in &textures {
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(picture, (picture * board::CARD_ASPECT).round()),
                         egui::Sense::hover(),
@@ -381,19 +473,17 @@ impl MatchPanel {
                 }
                 ui.vertical(|ui| {
                     ui.set_width(300.0);
-                    board::card_text_with(ui, card, false);
-                    if let Some(face) = other {
+                    board::card_text_with(ui, card, false, &mut images.icons);
+                    board::missing_image(ui, card, missing[0]);
+                    for (index, (what, other)) in related.iter().enumerate() {
                         ui.separator();
-                        ui.label(
-                            RichText::new(if card.transformed {
-                                "Front face"
-                            } else {
-                                "Other face"
-                            })
-                            .small()
-                            .color(theme::MUTED),
+                        ui.label(RichText::new(*what).small().color(theme::MUTED));
+                        board::card_text_with(ui, other, false, &mut images.icons);
+                        board::missing_image(
+                            ui,
+                            other,
+                            missing.get(index + 1).copied().unwrap_or(false),
                         );
-                        board::card_text_with(ui, face, false);
                     }
                 });
             });
@@ -513,6 +603,11 @@ impl MatchPanel {
                     send
                 })
                 .inner;
+            ui.label(
+                RichText::new(crate::chat_text::HINT)
+                    .small()
+                    .color(theme::MUTED),
+            );
             let enter = input.lost_focus() && ui.input(|state| state.key_pressed(Key::Enter));
             if (send || enter) && !self.chat_input.trim().is_empty() {
                 // Sent at the end of this frame, or once the server has answered a request
@@ -552,24 +647,47 @@ impl MatchPanel {
                     {
                         continue;
                     }
-                    if self.log_selected
-                        && let Some(pieces) = self.log_links.get(&entry.message_id)
-                        && let Some(view) = &self.view
-                    {
-                        log_line(
-                            ui,
-                            pieces,
-                            (view, self.prompt.as_ref(), &self.hands, &self.seen),
-                            store,
-                            images,
-                        );
+                    if self.log_selected {
+                        // Stamped with its time and turn ("14:05, T3: ") as the stock log, and
+                        // orange where XMage asks for it.
+                        let lead = crate::chat_text::lead(ui, entry, false);
+                        let colour = crate::chat_text::words_colour(ui, entry);
+                        match (self.log_links.get(&entry.message_id), &self.view) {
+                            (Some(pieces), Some(view)) => log_line(
+                                ui,
+                                &lead,
+                                pieces,
+                                colour,
+                                (view, self.prompt.as_ref(), &self.hands, &self.seen),
+                                store,
+                                images,
+                            ),
+                            _ => {
+                                crate::chat_text::plain_log_line(ui, &lead, &entry.message, colour)
+                            }
+                        }
                         continue;
                     }
-                    if entry.sender.is_empty() || self.log_selected {
-                        mana::label(ui, &entry.message, |text| RichText::new(text));
+                    // A player's line may name cards in double brackets and hold links; it
+                    // starts with its time, turn and speaker in the stock chat's colours.
+                    let lead = crate::chat_text::lead(
+                        ui,
+                        entry,
+                        me.as_deref().is_some_and(|me| me == entry.sender),
+                    );
+                    let colour = crate::chat_text::words_colour(ui, entry);
+                    let style = |text: &str| {
+                        let text = RichText::new(text);
+                        match colour {
+                            Some(colour) => text.color(colour),
+                            None => text,
+                        }
+                    };
+                    if entry.sender.is_empty() {
+                        crate::chat_text::line(ui, &lead, &entry.message, style, store, images);
                     } else {
-                        crate::profanity::show_line(ui, entry, |ui, text| {
-                            mana::label(ui, &text, |text| RichText::new(text));
+                        crate::profanity::show_line(ui, entry, &lead, |ui, text| {
+                            crate::chat_text::line(ui, &lead, text, style, store, images);
                         });
                     }
                 }
@@ -603,29 +721,7 @@ impl MatchPanel {
                     .spacing([24.0, 6.0])
                     .striped(true)
                     .show(ui, |ui| {
-                        for command in Command::ALL {
-                            ui.label(command.label());
-                            let keys = self.keymap.hint(command);
-                            ui.label(
-                                RichText::new(if keys.is_empty() { "—".into() } else { keys })
-                                    .strong(),
-                            );
-                            ui.end_row();
-                        }
-                        for (what, keys) in [
-                            (
-                                "Keep priority after casting",
-                                "Ctrl+click (Cmd+click on a Mac)",
-                            ),
-                            (
-                                "Pay a cost yourself while lands are tapped for you",
-                                "Shift+click",
-                            ),
-                            ("Inspect a card, or the table's menu", "Right-click"),
-                            ("Write in the chat", "F12"),
-                            ("Interface size", "Ctrl and + or −, Ctrl+0"),
-                            ("This list", "F1"),
-                        ] {
+                        for (what, keys) in shortcut_rows(&self.keymap) {
                             ui.label(what);
                             ui.label(RichText::new(keys).strong());
                             ui.end_row();
@@ -880,4 +976,69 @@ impl MatchPanel {
             self.card_list = None;
         }
     }
+}
+
+/// The game's keys and mouse moves, as the shortcuts list (F1) and the chat's start message
+/// show them: the commands with their keys from your keymap ("—" for none), then the fixed ones.
+pub(super) fn shortcut_rows(keymap: &Keymap) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Command::ALL
+        .into_iter()
+        .map(|command| {
+            let keys = keymap.hint(command);
+            let keys = if keys.is_empty() { "—".into() } else { keys };
+            (command.label().to_owned(), keys)
+        })
+        .collect();
+    rows.extend(
+        [
+            (
+                "Keep priority after casting",
+                "Ctrl+click, Ctrl+Enter or Ctrl+Space (Cmd on a Mac)",
+            ),
+            (
+                "Pay a cost yourself while lands are tapped for you",
+                "Shift+click",
+            ),
+            (
+                "Use the first mana ability of what you tap, while held",
+                "Alt+1 (Option+1 on a Mac)",
+            ),
+            ("See a card enlarged", "Rest the pointer on it"),
+            (
+                "See the card under the pointer enlarged at once",
+                "Hold Alt+E (Option+E on a Mac)",
+            ),
+            (
+                "See its other face, or the card it really is (face down or a copy), at once",
+                "Hold Alt+S (Option+S on a Mac)",
+            ),
+            (
+                "A permanent's other face, or the cards with it",
+                "Mouse wheel down over it (up goes back)",
+            ),
+            ("Inspect a card, or the table's menu", "Right-click"),
+            ("Write in the chat", "F12"),
+            ("Interface size", "Ctrl and + or −, Ctrl+0"),
+            ("This list", "F1"),
+        ]
+        .map(|(what, keys)| (what.to_owned(), keys.to_owned())),
+    );
+    rows
+}
+
+/// The game chat's first line, as the stock client's: the keys, then the chat commands.
+pub(super) fn chat_start_message(keymap: &Keymap) -> String {
+    let mut text = String::from("Keys:");
+    for (what, keys) in shortcut_rows(keymap) {
+        text.push_str(&format!("\n{keys} - {what}"));
+    }
+    text.push_str(
+        "\n\nChat commands:\
+         \n/h name - a player's history\
+         \n/w name message - a private message to a player\
+         \n/pings - the players' and watchers' pings\
+         \n/fix - unfreeze a frozen game\
+         \nA card name in double square brackets - the card, shown on hover, as [[Lightning Bolt]]",
+    );
+    text
 }

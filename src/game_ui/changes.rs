@@ -51,7 +51,7 @@ pub(super) fn drops(before: &GameView, after: &GameView) -> Vec<(Uuid, Uuid)> {
     let on_before: HashSet<Uuid> = before
         .players
         .iter()
-        .flat_map(|seat| seat.battlefield.iter().map(|card| card.id))
+        .flat_map(|seat| seat.permanents().map(|card| card.id))
         .collect();
     let mut new: Vec<&GameCard> = after
         .players
@@ -304,7 +304,7 @@ pub(super) fn mark_commanders(
     for seat in &mut marked.players {
         let id = seat.id;
         for card in &mut seat.battlefield {
-            card.commander = commander(id, card);
+            card.commander = card.commander || commander(id, card);
         }
     }
     Arc::new(marked)
@@ -320,10 +320,11 @@ pub(super) fn mark_entered(
     seen: &mut Option<HashSet<Uuid>>,
     entered: &mut HashMap<Uuid, i64>,
 ) -> Arc<GameView> {
+    // A permanent phasing in was there all along: phased out ones count as present.
     let now: HashSet<Uuid> = view
         .players
         .iter()
-        .flat_map(|player| player.battlefield.iter().map(|card| card.id))
+        .flat_map(|player| player.permanents().map(|card| card.id))
         .collect();
     if let Some(before) = seen.as_ref() {
         for id in now.difference(before) {
@@ -378,8 +379,7 @@ pub(super) fn drawn_cards(before: &GameView, after: &GameView) -> Vec<GameCard> 
         .chain(&before.stack)
         .chain(before.players.iter().flat_map(|player| {
             player
-                .battlefield
-                .iter()
+                .permanents()
                 .chain(&player.graveyard)
                 .chain(&player.exile)
                 .chain(&player.command)
@@ -433,8 +433,7 @@ pub(super) fn commander_damage(view: &GameView) -> Vec<(Uuid, Uuid, String, i64)
         .players
         .iter()
         .flat_map(|seat| {
-            seat.battlefield
-                .iter()
+            seat.permanents()
                 .chain(&seat.command)
                 .chain(&seat.graveyard)
                 .chain(&seat.exile)

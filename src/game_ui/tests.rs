@@ -211,6 +211,9 @@ fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
         kind: "GAME".into(),
         sender: String::new(),
         message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000030'>Sign in Blood</font> targeting You".into(),
+        time: None,
+        turn: None,
+        colour: None,
         sound: None,
     });
     assert_eq!(panel.spells_cast, 0, "the computer's spell isn't yours");
@@ -223,6 +226,9 @@ fn the_dock_names_who_you_wait_for_and_turns_bring_a_recap() {
             kind: "GAME".into(),
             sender: String::new(),
             message: format!("You casts <font color='#FF9933' object_id='00000000-0000-0000-0000-00000000004{id}'>{spell}</font>"),
+            time: None,
+            turn: None,
+            colour: None,
             sound: None,
         });
     }
@@ -289,6 +295,9 @@ fn a_spell_seen_while_you_were_asked_is_not_told_again() {
         kind: "GAME".into(),
         sender: String::new(),
         message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000030'>Lightning Bolt</font> targeting You".into(),
+        time: None,
+        turn: None,
+        colour: None,
         sound: None,
     });
     // Asked again in the same step, with the Bolt's damage taken.
@@ -315,6 +324,9 @@ fn a_spell_seen_while_you_were_asked_is_not_told_again() {
         kind: "GAME".into(),
         sender: String::new(),
         message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000031'>Lightning Bolt</font> targeting You".into(),
+        time: None,
+        turn: None,
+        colour: None,
         sound: None,
     });
     let mut on_stack = (*view(3, 1, 17)).clone();
@@ -382,6 +394,9 @@ fn the_recap_waits_for_your_turns_first_question() {
         kind: "GAME".into(),
         sender: String::new(),
         message: "Computer 1 casts <font color='#FF9933' object_id='00000000-0000-0000-0000-000000000030'>Lightning Bolt</font> targeting You".into(),
+        time: None,
+        turn: None,
+        colour: None,
         sound: None,
     });
     let hit = view(3, 1, "UPKEEP", 17);
@@ -456,6 +471,7 @@ fn a_creature_killed_in_the_main_phase_it_was_cast_in_counts_as_died() {
             message_id,
             view,
             kind: GameUpdate::View,
+            links: Vec::new(),
         });
     }
     assert_eq!(panel.creatures_died, (1, 0));
@@ -487,6 +503,7 @@ fn done_on_a_choice_of_targets_asked_again_is_answered_again() {
             message_id,
             view: Arc::new(GameView::default()),
             kind: GameUpdate::Prompt(kind),
+            links: Vec::new(),
         });
     };
     let done = |message_id| MatchAction::Answer {
@@ -717,6 +734,13 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
     assert!(!panel.match_over(), "1-0 of best of three: a game follows");
     panel.result = Some(result(0, 2));
     assert!(panel.match_over());
+    // 1-1, the other player quit: XMage names the winner, as seen live on 2026-12-08.
+    panel.result = Some(crate::game::GameResult {
+        match_info: "You won the match!".into(),
+        additional_info: "Rude has quit the match. ".into(),
+        ..result(1, 1)
+    });
+    assert!(panel.match_over(), "won because the other player quit");
 }
 
 #[test]
@@ -1168,4 +1192,383 @@ fn more_below_scrolls_a_long_question_to_its_answers() {
         0.0,
         "all of it shows"
     );
+}
+
+#[test]
+fn ability_entries_say_what_each_face_and_choice_gives() {
+    let land = |name: &str, rules: &str| GameCard {
+        name: name.into(),
+        types: "LAND".into(),
+        rules: rules.into(),
+        ..GameCard::default()
+    };
+    let entries = |labels: &[&str]| -> Vec<(Uuid, String)> {
+        labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| (Uuid::from_u128(index as u128 + 1), (*label).to_owned()))
+            .collect()
+    };
+    // A Pathway in hand: XMage names each face to play, not the colour it gives.
+    let pathway = GameCard {
+        other_face: Some(Box::new(land("Boulderloft Pathway", "{T}: Add {W}."))),
+        ..land("Branchloft Pathway", "{T}: Add {G}.")
+    };
+    assert_eq!(
+        ability_labels(
+            Some(&pathway),
+            &entries(&["1. Play Boulderloft Pathway", "2. Play Branchloft Pathway"])
+        ),
+        [
+            "1. Play Boulderloft Pathway — {T}: Add {W}.",
+            "2. Play Branchloft Pathway — {T}: Add {G}.",
+        ]
+    );
+    // A modal double-faced spell and land, as XMage 1.4.63 named them (seen on archvillain on
+    // 2026-12-08): the spell's cost after its name, the land's rules.
+    let awakening = GameCard {
+        mana: "{2} {R}".into(),
+        rules: "Put any number of cards from your hand on the bottom of your library, then \
+                draw that many cards plus one."
+            .into(),
+        other_face: Some(Box::new(land(
+            "Valakut Stoneforge",
+            "Valakut Stoneforge enters tapped.\n{T}: Add {R}.",
+        ))),
+        ..land("Valakut Awakening", "")
+    };
+    assert_eq!(
+        ability_labels(
+            Some(&awakening),
+            &entries(&[
+                "1. Cast Valakut Awakening: Put any number of cards from your hand on the \
+                 bottom of your library, then draw that many cards plus one.",
+                "2. Play Valakut Stoneforge",
+            ])
+        ),
+        [
+            "1. Cast Valakut Awakening {2}{R}: Put any number of cards from your hand on the \
+             bottom of your library, then draw that many cards plus one.",
+            "2. Play Valakut Stoneforge — Valakut Stoneforge enters tapped. {T}: Add {R}.",
+        ]
+    );
+    // A spell named alone gets its cost too; one with a cost already keeps its words.
+    assert_eq!(
+        ability_labels(Some(&awakening), &entries(&["Cast Valakut Awakening"])),
+        ["Cast Valakut Awakening {2}{R}"]
+    );
+    assert_eq!(
+        ability_labels(
+            Some(&awakening),
+            &entries(&["Cast Valakut Awakening {2}{R}"])
+        ),
+        ["Cast Valakut Awakening {2}{R}"]
+    );
+    // Cavern of Souls with Elf chosen, and a Thriving land with red.
+    let cavern = GameCard {
+        notes: vec!["Chosen type: Elf".into()],
+        ..land("Cavern of Souls", "")
+    };
+    assert_eq!(
+        ability_labels(
+            Some(&cavern),
+            &entries(&[
+                "1. {T}: Add {C}.",
+                "2. {T}: Add one mana of any color. Spend this mana only to cast a creature \
+                 spell of the chosen type, and that spell can't be countered."
+            ])
+        ),
+        [
+            "1. {T}: Add {C}.",
+            "2. {T}: Add one mana of any color. Spend this mana only to cast a creature spell \
+             of the chosen type (Elf), and that spell can't be countered.",
+        ]
+    );
+    let thriving = GameCard {
+        notes: vec!["Chosen color: Red".into()],
+        ..land("Thriving Grove", "")
+    };
+    assert_eq!(
+        ability_labels(
+            Some(&thriving),
+            &entries(&[
+                "1. {T}: Add {G}.",
+                "2. {T}: Add one mana of the chosen color."
+            ])
+        ),
+        [
+            "1. {T}: Add {G}.",
+            "2. {T}: Add one mana of the chosen color (Red).",
+        ]
+    );
+    // No card known: the entries as XMage wrote them.
+    assert_eq!(
+        ability_labels(None, &entries(&["1. Play Boulderloft Pathway"])),
+        ["1. Play Boulderloft Pathway"]
+    );
+}
+
+#[test]
+fn alt_one_held_uses_first_mana_abilities_until_let_go() {
+    use super::table::first_ability_hold;
+    // Pressed with the mode off: on, and off again when let go.
+    assert_eq!(
+        first_ability_hold(None, (true, true, true), false),
+        Some((Some(false), Some(PlayerAction::FirstManaAbility(true))))
+    );
+    assert_eq!(
+        first_ability_hold(Some(false), (false, true, true), true),
+        Some((Some(false), None)),
+        "held: nothing more, and no other key is read"
+    );
+    assert_eq!(
+        first_ability_hold(Some(false), (false, false, true), true),
+        Some((None, Some(PlayerAction::FirstManaAbility(false))))
+    );
+    // Already on from the menu: it stays on through the hold and after.
+    assert_eq!(
+        first_ability_hold(None, (true, true, true), true),
+        Some((Some(true), None))
+    );
+    assert_eq!(
+        first_ability_hold(Some(true), (false, false, true), true),
+        Some((None, None))
+    );
+    // Let go in a frame that already sends something: it waits for the next.
+    assert_eq!(
+        first_ability_hold(Some(false), (false, false, false), true),
+        Some((Some(false), None))
+    );
+    // Not pressed: the other keys are read.
+    assert_eq!(first_ability_hold(None, (false, false, true), false), None);
+}
+
+#[test]
+fn the_ability_menus_wheel_and_arrows_move_its_lit_entry_and_stop_at_the_ends() {
+    use super::widgets::step_lit;
+    assert_eq!(step_lit(None, 1, 3), 0, "down lights the first");
+    assert_eq!(step_lit(None, -1, 3), 2, "up lights the last");
+    assert_eq!(step_lit(Some(1), 1, 3), 2);
+    assert_eq!(step_lit(Some(2), 1, 3), 2, "stops at the end");
+    assert_eq!(step_lit(Some(0), -1, 3), 0, "stops at the top");
+}
+
+#[test]
+fn amount_prompts_name_the_colours_and_say_their_limits() {
+    use super::widgets::{amount_limits, colour_amount_label};
+    assert_eq!(colour_amount_label("W"), "{W} White");
+    assert_eq!(colour_amount_label("G"), "{G} Green");
+    assert_eq!(colour_amount_label("Damage to Bob"), "Damage to Bob");
+    let amount = |min, max| crate::game::Amount {
+        label: String::new(),
+        min,
+        max,
+        initial: 0,
+    };
+    assert_eq!(amount_limits(&amount(0, 5)), "from 0 to 5");
+    assert_eq!(amount_limits(&amount(1, i32::MAX)), "from 1 to any");
+}
+
+#[test]
+fn ctrl_click_on_done_sends_zero_which_a_select_prompt_takes() {
+    let select = GamePrompt::Select {
+        message: "Play spells and abilities".into(),
+        special: None,
+        combat: None,
+    };
+    let view = GameView::default();
+    assert!(select.accepts(&Answer::Integer(0), &view, Uuid::nil()));
+    assert!(!select.accepts(&Answer::Integer(1), &view, Uuid::nil()));
+}
+
+#[test]
+fn a_trigger_picker_takes_no_object_after_always_last_and_no_other_prompt_does() {
+    let trigger = |ability| GameCard {
+        id: Uuid::from_u128(7),
+        name: "Soul Warden".into(),
+        ability,
+        ..GameCard::default()
+    };
+    let picker = |ability| GamePrompt::Target {
+        message: "Pick triggered ability (goes to the stack first)".into(),
+        targets: vec![Uuid::from_u128(7)],
+        chosen: vec![],
+        cards: vec![trigger(ability)],
+        required: true,
+    };
+    let view = GameView::default();
+    // Stock `GamePanel` sends `sendPlayerUUID(null)` after "always last"; seen refused live
+    // on 2026-12-08 before this was allowed.
+    assert!(picker(true).accepts(&Answer::Refresh, &view, Uuid::nil()));
+    assert!(!picker(false).accepts(&Answer::Refresh, &view, Uuid::nil()));
+    let select = GamePrompt::Select {
+        message: "Play spells and abilities".into(),
+        special: None,
+        combat: None,
+    };
+    assert!(!select.accepts(&Answer::Refresh, &view, Uuid::nil()));
+}
+
+#[test]
+fn ctrl_click_holds_priority_once_whatever_it_answers() {
+    use super::table::click_holds_priority;
+    // As the stock GamePanel: every Ctrl+press holds, a card, Yes while casting or Pass.
+    assert!(click_holds_priority(false, true));
+    assert!(!click_holds_priority(true, true), "already holding");
+    assert!(!click_holds_priority(false, false), "no Ctrl");
+}
+
+#[test]
+fn taking_and_losing_control_of_another_players_turn_is_told_once_each() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let view = |controls: bool| {
+        Arc::new(GameView {
+            controls_other_turn: controls,
+            ..GameView::default()
+        })
+    };
+    for (message_id, controls) in [(1, false), (2, true), (3, true), (4, false)] {
+        panel.update(GameEvent {
+            game: Uuid::from_u128(9),
+            message_id,
+            view: view(controls),
+            kind: GameUpdate::View,
+            links: Vec::new(),
+        });
+    }
+    let told: Vec<&str> = panel.messages.iter().map(String::as_str).collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].starts_with("You control another player's turn"));
+    assert!(told[1].starts_with("You no longer control"));
+}
+
+#[test]
+fn the_chat_starts_with_the_keys_and_chat_commands_once_before_the_first_line() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    panel.start_chat();
+    assert!(
+        panel.chat.is_empty(),
+        "nothing before the server says something"
+    );
+    panel.receive_chat(ChatEvent {
+        room: Uuid::nil(),
+        message_id: 1,
+        kind: "GAME".into(),
+        sender: String::new(),
+        message: "Turn 1 You".into(),
+        time: None,
+        turn: None,
+        colour: None,
+        sound: None,
+    });
+    panel.start_chat();
+    panel.start_chat();
+    assert_eq!(panel.chat.len(), 1, "written once");
+    let start = &panel.chat[0];
+    assert_eq!(start.kind, "USER_INFO");
+    let keys = Keymap::default();
+    for wanted in [
+        format!(
+            "{} - {}",
+            keys.hint(Command::Confirm),
+            Command::Confirm.label()
+        ),
+        format!(
+            "{} - {}",
+            keys.hint(Command::OwnTurn),
+            Command::OwnTurn.label()
+        ),
+        "/w name message".to_owned(),
+        "/pings".to_owned(),
+        "/fix".to_owned(),
+        "double square brackets - the card, shown on hover, as [[Lightning Bolt]]".to_owned(),
+    ] {
+        assert!(
+            start.message.contains(&wanted),
+            "{wanted} in {}",
+            start.message
+        );
+    }
+    // A replay has no start message, as in the stock client.
+    let mut replay = MatchPanel::from_replay(crate::replay::Recording::new("Duel"));
+    replay.log.push_back(panel.log[0].clone());
+    replay.start_chat();
+    assert!(replay.chat.is_empty());
+}
+
+#[test]
+fn cards_to_choose_from_show_by_name_whatever_their_number() {
+    use super::prompt::by_name;
+    let card = |id: u128, name: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        ..GameCard::default()
+    };
+    let cards = vec![
+        card(1, "Shock"),
+        card(2, "Counterspell"),
+        card(3, "Shock"),
+        card(4, "Brainstorm"),
+    ];
+    let order: Vec<(u128, &str)> = by_name(&cards)
+        .into_iter()
+        .map(|card| (card.id.as_u128(), card.name.as_str()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (4, "Brainstorm"),
+            (2, "Counterspell"),
+            (1, "Shock"),
+            (3, "Shock")
+        ]
+    );
+}
+
+#[test]
+fn ctrl_enter_and_ctrl_space_are_the_keys_to_hold_priority() {
+    use super::table::hold_priority_key;
+    let key = |key, modifiers, repeat| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat,
+        modifiers,
+    };
+    let command = egui::Modifiers::COMMAND;
+    assert!(hold_priority_key(&[key(egui::Key::Enter, command, false)]));
+    assert!(hold_priority_key(&[key(egui::Key::Space, command, false)]));
+    assert!(hold_priority_key(&[key(
+        egui::Key::Space,
+        command | egui::Modifiers::SHIFT,
+        false
+    )]));
+    assert!(!hold_priority_key(&[key(
+        egui::Key::Enter,
+        egui::Modifiers::NONE,
+        false
+    )]));
+    assert!(
+        !hold_priority_key(&[key(egui::Key::Space, command, true)]),
+        "not on repeat"
+    );
+    assert!(!hold_priority_key(&[key(egui::Key::F2, command, false)]));
 }

@@ -251,6 +251,9 @@ mod tests {
             kind: "GAME".into(),
             sender: String::new(),
             message: message.into(),
+            time: None,
+            turn: None,
+            colour: None,
             sound: None,
         }
     }

@@ -262,6 +262,57 @@ pub(super) fn respond(
 ///
 /// Whether Enter was pressed in the field: typing a number and pressing Enter answers the
 /// question, as Enter does once the field is left.
+/// A row of a question of several numbers labelled with a colour's letter, as "Add mana" asks
+/// W, U, B, R and G, shows the mana symbol and the colour's name, as the stock dialog does.
+pub(super) fn colour_amount_label(label: &str) -> String {
+    let name = match label.trim() {
+        "W" => "White",
+        "U" => "Blue",
+        "B" => "Black",
+        "R" => "Red",
+        "G" => "Green",
+        _ => return label.to_owned(),
+    };
+    format!("{{{}}} {name}", label.trim())
+}
+
+/// The limits of a number asked, as the stock number dialog says them: "from 0 to 5", or "to
+/// any" with no most.
+pub(super) fn amount_limits(amount: &Amount) -> String {
+    let mut limits = Vec::new();
+    if amount.min != i32::MIN {
+        limits.push(format!("from {}", amount.min));
+    }
+    limits.push(if amount.max == i32::MAX {
+        "to any".to_owned()
+    } else {
+        format!("to {}", amount.max)
+    });
+    limits.join(" ")
+}
+
+/// About how wide [`amount_field`] lays a short row out: its label, symbols as wide as a line
+/// is high, and the number field with its arrows.
+pub(super) fn amount_row_width(ui: &egui::Ui, amount: &Amount) -> f32 {
+    const FIELD: f32 = 64.0;
+    let label = colour_amount_label(&crate::announce::without_object_tags(&amount.label));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let symbol = ui.text_style_height(&egui::TextStyle::Body) + 2.0;
+    let mut width = FIELD + ui.spacing().item_spacing.x;
+    for piece in mana::pieces(&label) {
+        width += match piece {
+            mana::Piece::Text(text) => ui.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            }),
+            mana::Piece::Symbol(_) => symbol,
+        };
+    }
+    width
+}
+
 pub(super) fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) -> bool {
     let field = |ui: &mut egui::Ui, value: &mut i32| {
         let response = crate::stepper::number(ui, value, amount.min..=amount.max, |value| {
@@ -271,7 +322,7 @@ pub(super) fn amount_field(ui: &mut egui::Ui, amount: &Amount, value: &mut i32) 
         });
         response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
     };
-    let label = crate::announce::without_object_tags(&amount.label);
+    let label = colour_amount_label(&crate::announce::without_object_tags(&amount.label));
     if label.chars().count() <= 24 {
         ui.horizontal(|ui| {
             mana::label(ui, &label, |text| RichText::new(text));
@@ -577,8 +628,9 @@ pub(super) fn column_card(painter: &egui::Painter, rect: egui::Rect) {
     );
 }
 
-/// A small fan of face-down card backs, one per card in a player's hand (up to seven).
-pub(super) fn hand_backs(ui: &mut egui::Ui, count: i64) {
+/// A small fan of face-down card backs, one per card in a player's hand (up to seven): the
+/// Magic card back once it is at hand, else drawn.
+pub(super) fn hand_backs(ui: &mut egui::Ui, images: &mut CardImages, count: i64) {
     let shown = usize::try_from(count.clamp(0, 7)).unwrap_or(0);
     if shown == 0 {
         return;
@@ -590,6 +642,7 @@ pub(super) fn hand_backs(ui: &mut egui::Ui, count: i64) {
         egui::Sense::hover(),
     );
     let painter = ui.painter();
+    let picture = images.card_back(back.x * ui.ctx().pixels_per_point());
     for index in 0..shown {
         let card = egui::Rect::from_min_size(
             egui::pos2(
@@ -600,6 +653,15 @@ pub(super) fn hand_backs(ui: &mut egui::Ui, count: i64) {
         );
         // A dark edge separates each back from the one beneath it.
         painter.rect_filled(card.expand(1.0), 3.0_f32, Color32::from_black_alpha(160));
+        if let Some(picture) = &picture {
+            painter.image(
+                picture.id(),
+                card,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            continue;
+        }
         painter.rect_filled(card, 2.5_f32, Color32::from_rgb(86, 58, 36));
         painter.rect_stroke(
             card.shrink(2.0),
@@ -759,7 +821,7 @@ pub(super) fn choice_order(
 }
 
 /// A card the catalogue knows by name, drawn with its printing's picture.
-pub(super) fn catalogue_card(printing: &Printing, faces: &[Face]) -> GameCard {
+pub(crate) fn catalogue_card(printing: &Printing, faces: &[Face]) -> GameCard {
     let face = faces.first();
     GameCard {
         art_name: printing.name.clone(),
@@ -777,24 +839,103 @@ pub(super) fn catalogue_card(printing: &Printing, faces: &[Face]) -> GameCard {
     }
 }
 
+/// A question's words, `plain`, with the objects it names live as in the stock dialogs (hover
+/// one to see the card), when `links` holds any; otherwise as plain text with its symbols.
+/// Styled by `style`; the objects' short tags ("[26d]") are left out, as in the plain words.
+pub(super) fn linked_text(
+    ui: &mut egui::Ui,
+    (plain, links): (&str, &[LogPiece]),
+    game: InGame<'_>,
+    (store, images): (&Store, &mut CardImages),
+    style: impl Fn(&str) -> RichText,
+) {
+    // Only links that say what the plain words say: a question the client words itself, such
+    // as who plays first, keeps its own words.
+    let linked: String = links
+        .iter()
+        .map(|piece| match piece {
+            LogPiece::Text(text) => text.as_str(),
+            LogPiece::Object { name, .. } => name.as_str(),
+        })
+        .collect();
+    let same = crate::announce::without_object_tags(&linked).trim()
+        == crate::announce::without_object_tags(plain).trim();
+    if !same
+        || !links
+            .iter()
+            .any(|piece| matches!(piece, LogPiece::Object { .. }))
+    {
+        mana::label(ui, plain, style);
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+        for piece in links {
+            match piece {
+                LogPiece::Text(text) => {
+                    let text = crate::announce::without_object_tags(text);
+                    for (index, line) in text.split('\n').enumerate() {
+                        if index > 0 {
+                            ui.end_row();
+                        }
+                        mana::inline(ui, line, &style);
+                    }
+                }
+                LogPiece::Object {
+                    name,
+                    id,
+                    alternative,
+                } => {
+                    let shown = crate::announce::without_object_tags(name);
+                    let response = ui.add(
+                        egui::Label::new(style(&shown).color(theme::palette().accent))
+                            .sense(egui::Sense::hover()),
+                    );
+                    response.on_hover_ui(|ui| {
+                        match named_card(game, *id, alternative.as_deref().unwrap_or(&shown), store)
+                        {
+                            Some((card, _)) => card_preview(ui, &card, images),
+                            None => {
+                                ui.label(shown.as_str());
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    });
+}
+
 /// A game log line with the objects it names highlighted, as the stock log links them: hover
-/// one to see the card (see [`named_card`]).
+/// one to see the card (see [`named_card`]). It starts with `lead`, the stock log's time and
+/// turn ("14:05, T3: "), and its words take `colour` where XMage asks for one (orange).
 pub(super) fn log_line(
     ui: &mut egui::Ui,
+    lead: &[(String, egui::Color32)],
     pieces: &[LogPiece],
+    colour: Option<egui::Color32>,
     game: InGame<'_>,
     store: &Store,
     images: &mut CardImages,
 ) {
+    let style = |text: &str| {
+        let text = RichText::new(text);
+        match colour {
+            Some(colour) => text.color(colour),
+            None => text,
+        }
+    };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
+        for (text, colour) in lead {
+            ui.label(RichText::new(text).color(*colour));
+        }
         for piece in pieces {
             match piece {
-                LogPiece::Text(text) if mana::has_symbols(text) => {
-                    mana::label(ui, text, |text| RichText::new(text));
-                }
                 LogPiece::Text(text) => {
-                    ui.label(text.as_str());
+                    // A word at a time, symbols drawn: a long label starting part way along a
+                    // row would reach back past the row's start as it wraps.
+                    mana::inline(ui, text, &style);
                 }
                 LogPiece::Object {
                     name,
@@ -821,22 +962,27 @@ pub(super) fn log_line(
     });
 }
 
+/// The most a card preview takes across: its picture, or its text where it has none.
+pub(crate) const PREVIEW_WIDTH: f32 = 260.0;
+
 /// A card's picture with its text beside the pointer, for hints.
-pub(super) fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut CardImages) {
-    ui.set_max_width(260.0);
+pub(crate) fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut CardImages) {
+    ui.set_max_width(PREVIEW_WIDTH);
     let width = 240.0;
-    if let Some(texture) = images.texture_fixed(card, width * ui.ctx().pixels_per_point()) {
+    let pixels = width * ui.ctx().pixels_per_point();
+    let texture = images.texture_fixed(card, pixels);
+    let missing = texture.is_none() && images.missing(card, pixels);
+    if let Some(texture) = texture {
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(width, width * board::CARD_ASPECT),
             egui::Sense::hover(),
         );
         board::paint_picture(ui.painter(), rect, &texture);
-    } else {
-        // The picture is still loading; ask for another frame while the tooltip is open.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(100));
     }
-    board::card_text(ui, card);
+    // A picture still loading asks for its own frame when it comes: the image workers repaint
+    // on every picture they finish, so a card with none (downloads off) costs no frames.
+    board::card_text(ui, card, &mut images.icons);
+    board::missing_image(ui, card, missing);
 }
 
 /// The ability menu's entries for finishing and cancelling the modes of a modal spell, which
@@ -846,12 +992,94 @@ pub(super) const ABILITY_CANCEL: Uuid = Uuid::from_u128(0x0125bd0c_5610_4eba_bc8
 
 /// Cancels an ability choice: by the server's own Cancel entry when it sent one, which also
 /// clears the modes chosen so far, otherwise as the stock picker closes.
+/// The ability menu's lit entry moved by `step` (−1 up, 1 down) among `count`: from none, down
+/// lights the first and up the last; it stops at either end, as the stock picker's wheel.
+pub(super) fn step_lit(lit: Option<usize>, step: i32, count: usize) -> usize {
+    let last = count.saturating_sub(1);
+    match (lit, step < 0) {
+        (None, false) => 0,
+        (None, true) => last,
+        (Some(index), true) => index.saturating_sub(1),
+        (Some(index), false) => (index + 1).min(last),
+    }
+}
+
 pub(super) fn ability_cancel(choices: &[(Uuid, String)]) -> Answer {
     if choices.iter().any(|(id, _)| *id == ABILITY_CANCEL) {
         Answer::Choose(ABILITY_CANCEL)
     } else {
         Answer::Boolean(false)
     }
+}
+
+/// An ability menu's entries told apart where XMage's own words don't: the stock picker shows
+/// "1. Play Branchloft Pathway" and "2. Play Boulderloft Pathway" with nothing to say which
+/// gives green and which white, and Cavern of Souls's "of the chosen type" without the type.
+/// A face to play gets its rules after its name, as "Play Boulderloft Pathway — {T}: Add {W}.",
+/// a face to cast its mana cost when the entry has none, and "the chosen type" (or colour, or
+/// any other choice XMage notes on the card) the choice, as "the chosen type (Elf)".
+pub(super) fn ability_labels(card: Option<&GameCard>, choices: &[(Uuid, String)]) -> Vec<String> {
+    let faces: Vec<&GameCard> = card
+        .into_iter()
+        .flat_map(|card| std::iter::once(card).chain(card.other_face.as_deref()))
+        .collect();
+    // "Chosen type: Elf" as ("type", "Elf").
+    let chosen: Vec<(String, &str)> = card
+        .map(|card| card.notes.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|note| {
+            let (what, value) = note.strip_prefix("Chosen ")?.split_once(": ")?;
+            Some((what.to_lowercase(), value.trim()))
+        })
+        .collect();
+    choices
+        .iter()
+        .map(|(_, label)| {
+            // The number the server puts first stays first.
+            let (number, words) = match label.split_once(". ") {
+                Some((number, words)) if number.chars().all(|ch| ch.is_ascii_digit()) => {
+                    (format!("{number}. "), words)
+                }
+                _ => (String::new(), label.as_str()),
+            };
+            let face = |name: &str| faces.iter().find(|face| face.name == name.trim()).copied();
+            let mut words = if let Some(face) = words.strip_prefix("Play ").and_then(face)
+                && !face.rules.trim().is_empty()
+            {
+                let rules: Vec<&str> = face.rules.lines().map(str::trim).collect();
+                format!("{words} — {}", rules.join(" "))
+            } else if let Some((face, rest)) = words.strip_prefix("Cast ").and_then(|spell| {
+                // "Cast Valakut Awakening", or with the spell's text after a colon, as XMage
+                // writes a modal double-faced card's spell: the cost goes after the name.
+                let (name, rest) = spell
+                    .split_once(": ")
+                    .map_or((spell, ""), |(name, rest)| (name, rest));
+                face(name)
+                    .filter(|_| !name.contains('{'))
+                    .map(|face| (face, rest))
+            }) && !face.mana.trim().is_empty()
+            {
+                let cost: String = face.mana.split_whitespace().collect();
+                if rest.is_empty() {
+                    format!("Cast {} {cost}", face.name)
+                } else {
+                    format!("Cast {} {cost}: {rest}", face.name)
+                }
+            } else {
+                words.to_owned()
+            };
+            for (what, value) in &chosen {
+                let found = [format!("the chosen {what}"), format!("The chosen {what}")]
+                    .into_iter()
+                    .find_map(|phrase| words.find(&phrase).map(|at| at + phrase.len()));
+                if let Some(end) = found {
+                    words.insert_str(end, &format!(" ({value})"));
+                }
+            }
+            format!("{number}{words}")
+        })
+        .collect()
 }
 
 pub(super) fn find_card<'a>(
@@ -866,12 +1094,13 @@ pub(super) fn find_card<'a>(
         .find(|card| card.id == id)
 }
 
-/// Every card a view shows: your hand, the stack, each seat's zones and the zones open to look
-/// at.
+/// Every card a view shows: your hand, the stack, each seat's zones (phased-out permanents
+/// too), the zones open to look at, and XMage's helper emblems the card hints window names.
 fn view_cards(view: &GameView) -> impl Iterator<Item = &GameCard> {
     let seats = view.players.iter().flat_map(|seat| {
         seat.battlefield
             .iter()
+            .chain(&seat.phased_out)
             .chain(&seat.graveyard)
             .chain(&seat.exile)
             .chain(&seat.command)
@@ -882,6 +1111,7 @@ fn view_cards(view: &GameView) -> impl Iterator<Item = &GameCard> {
         .chain(&view.stack)
         .chain(seats)
         .chain(view.zones.iter().flat_map(|zone| &zone.cards))
+        .chain(&view.helper_emblems)
 }
 
 /// Every card seen in this game, by object and by name. A card named where it isn't in view (a
@@ -1013,18 +1243,24 @@ pub(super) fn clock(seat: &GamePlayer, elapsed: f64) -> Option<(i64, bool)> {
 pub(super) fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, elapsed: f64) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
+        // The flag placed first at the right, so a long name is cut to the room left of it.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            ui.add(
-                egui::Label::new(
-                    RichText::new(if local { "You" } else { &seat.name })
-                        .strong()
-                        .size(14.5)
-                        .color(theme::TEXT),
-                )
-                .truncate(),
-            );
-            crate::flags::show(ui, &seat.flag);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::flags::show(ui, &seat.flag);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if local { "You" } else { &seat.name })
+                                .strong()
+                                .size(14.5)
+                                .color(theme::TEXT),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&seat.name);
+                });
+            });
         });
         let (state, tone) = if seat.left {
             ("Out of the game", theme::DANGER)

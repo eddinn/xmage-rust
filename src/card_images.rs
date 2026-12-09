@@ -56,6 +56,9 @@ struct ArtKey {
     variant: usize,
     /// The copy's width in pixels.
     width: u32,
+    /// The Magic card back, which face-down cards and hidden hands show, in place of a
+    /// printing's picture.
+    back: bool,
 }
 
 impl ArtKey {
@@ -68,7 +71,21 @@ impl ArtKey {
             token: card.token,
             variant: card.image_number,
             width,
+            back: false,
         })
+    }
+
+    /// The card back's copy `width` pixels wide.
+    fn card_back(width: u32) -> Self {
+        Self {
+            set: String::new(),
+            number: String::new(),
+            name: "card back".to_owned(),
+            token: false,
+            variant: 0,
+            width,
+            back: true,
+        }
     }
 
     /// Whether both are copies of the same picture, at any width.
@@ -78,6 +95,7 @@ impl ArtKey {
             && self.name == other.name
             && self.token == other.token
             && self.variant == other.variant
+            && self.back == other.back
     }
 }
 
@@ -145,6 +163,8 @@ impl Wanted {
 pub struct CardImages {
     /// Set symbols, loaded beside the pictures.
     pub icons: crate::set_icons::SetIcons,
+    /// Whether [`Self::missing`] tells of missing pictures (Preferences).
+    pub show_missing: bool,
     directory: PathBuf,
     worker: Option<(Sender<ArtKey>, Receiver<Finished>)>,
     slots: HashMap<ArtKey, Slot>,
@@ -168,6 +188,7 @@ impl CardImages {
     pub fn new(directory: PathBuf) -> Self {
         Self {
             icons: crate::set_icons::SetIcons::new(directory.clone()),
+            show_missing: false,
             directory,
             worker: None,
             slots: HashMap::new(),
@@ -377,8 +398,42 @@ impl CardImages {
         self.texture(card, pixels, false)
     }
 
+    /// Whether the card's picture for drawing `pixels` wide can't be had: none was found, the
+    /// fetch failed, downloads are off with none kept, or the card names no printing. False
+    /// while it loads, and always when the preference to say so is off.
+    pub fn missing(&self, card: &GameCard, pixels: f32) -> bool {
+        if !self.show_missing {
+            return false;
+        }
+        let width = width_for(pixels);
+        let key = if card.face_down {
+            Some(ArtKey::card_back(width))
+        } else {
+            ArtKey::of(card, width)
+        };
+        key.is_none_or(|key| matches!(self.slots.get(&key), Some(Slot::Missing(_))))
+    }
+
+    /// The Magic card back for drawing `pixels` screen pixels wide, as the stock client shows
+    /// face-down cards with its `cardback.jpg`: the copy kept in the pictures folder, else the
+    /// stock picture folder's, else Scryfall's, fetched once and kept. None until it is at
+    /// hand, or when it can't be had (downloads off and none kept): a drawn back shows then.
+    pub fn card_back(&mut self, pixels: f32) -> Option<TextureHandle> {
+        self.texture_by(ArtKey::card_back(width_for(pixels)), true)
+    }
+
+    /// A face-down card's picture is the card back.
     fn texture(&mut self, card: &GameCard, pixels: f32, wait: bool) -> Option<TextureHandle> {
-        let key = ArtKey::of(card, width_for(pixels))?;
+        let width = width_for(pixels);
+        let key = if card.face_down {
+            ArtKey::card_back(width)
+        } else {
+            ArtKey::of(card, width)?
+        };
+        self.texture_by(key, wait)
+    }
+
+    fn texture_by(&mut self, key: ArtKey, wait: bool) -> Option<TextureHandle> {
         self.retry_due(&key);
         match self.slots.get_mut(&key) {
             Some(Slot::Ready { texture, used }) => {
@@ -528,6 +583,11 @@ fn work(
     fetches: Option<&Sender<ArtKey>>,
 ) {
     let mut store = Store::open(directory).ok();
+    // The card back is kept as a file in the pictures folder, beside the pictures file.
+    let pictures = store
+        .as_ref()
+        .and_then(|store| store.folder(crate::locations::Place::Pictures).ok())
+        .unwrap_or_else(|| directory.to_owned());
     let mut last_fetch: Option<Instant> = None;
     // Pictures whose larger size couldn't be fetched, and until when it isn't tried again.
     let mut no_larger = NoLarger::default();
@@ -556,6 +616,13 @@ fn work(
             })
             .unwrap_or((false, PictureSource::default(), "en".to_owned()));
         let outcome = match &store {
+            _ if key.back => load_back(
+                &pictures,
+                key.width,
+                &mut last_fetch,
+                download,
+                fetches.is_none(),
+            ),
             Some(store) => {
                 let settings = Settings {
                     download,
@@ -584,6 +651,59 @@ fn work(
             return;
         }
         context.request_repaint();
+    }
+}
+
+/// The file the Magic card back is kept in, in the pictures folder.
+pub const CARD_BACK_FILE: &str = "card-back.jpg";
+/// Scryfall's picture of the Magic card back (its `card_back_id` for every ordinary card),
+/// 672 by 936 pixels.
+const CARD_BACK_ADDRESS: &str =
+    "https://backs.scryfall.io/large/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg";
+
+/// The card back's copy `width` pixels wide: from the kept file, else the stock picture
+/// folder's `default/cardback.jpg`, else fetched from Scryfall (by the worker that fetches,
+/// `may_fetch`, while downloads are on) and kept.
+fn load_back(
+    directory: &std::path::Path,
+    width: u32,
+    last_fetch: &mut Option<Instant>,
+    download: bool,
+    may_fetch: bool,
+) -> Outcome {
+    let kept = directory.join(CARD_BACK_FILE);
+    if let Some(image) = std::fs::read(&kept)
+        .ok()
+        .and_then(|bytes| texture_image(&bytes, width))
+    {
+        return Outcome::Image(Some(image));
+    }
+    if let Some(image) =
+        crate::stock_pictures::card_back().and_then(|bytes| texture_image(&bytes, width))
+    {
+        return Outcome::Image(Some(image));
+    }
+    if !download {
+        return Outcome::Image(None);
+    }
+    if !may_fetch {
+        return Outcome::Fetch;
+    }
+    match fetch(CARD_BACK_ADDRESS, false, last_fetch, &NEVER_STOPPED) {
+        Fetched::Bytes(bytes) => match texture_image(&bytes, width) {
+            Some(image) => {
+                // Written whole under another name first, so a half-written file is never
+                // read as the back; failing only means it is fetched again next session.
+                let partial = directory.join(format!("{CARD_BACK_FILE}.part"));
+                if std::fs::write(&partial, &bytes).is_ok() {
+                    let _ = std::fs::rename(&partial, &kept);
+                }
+                Outcome::Image(Some(image))
+            }
+            None => Outcome::Image(None),
+        },
+        Fetched::NotFound => Outcome::Image(None),
+        Fetched::Failed => Outcome::Failed,
     }
 }
 
@@ -1009,6 +1129,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_face_down_card_is_drawn_with_the_card_back_kept_in_the_pictures_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut last_fetch = None;
+        // None kept and downloads off: no picture, and the drawn back shows.
+        assert!(matches!(
+            load_back(directory.path(), 100, &mut last_fetch, false, true),
+            Outcome::Image(None)
+        ));
+        // Downloads on, the worker that copies kept pictures hands the fetch on.
+        assert!(matches!(
+            load_back(directory.path(), 100, &mut last_fetch, true, false),
+            Outcome::Fetch
+        ));
+        // A kept back is copied at the width asked for, as a card is drawn, network or not.
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(67, 93, image::Rgba([86, 58, 36, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        std::fs::write(directory.path().join(CARD_BACK_FILE), bytes).unwrap();
+        match load_back(directory.path(), 100, &mut last_fetch, false, false) {
+            Outcome::Image(Some(image)) => assert_eq!(image.size, [100, height_for(100) as usize]),
+            _ => panic!("the kept card back wasn't loaded"),
+        }
+        assert!(last_fetch.is_none(), "nothing was fetched");
+        // Every face-down card asks for the same back, whatever its printing.
+        let mut card = GameCard {
+            set: "XMAGE".into(),
+            number: "0".into(),
+            face_down: true,
+            ..GameCard::default()
+        };
+        assert!(ArtKey::of(&card, 100).is_none());
+        card.face_down = false;
+        assert!(ArtKey::of(&card, 100).is_some_and(|key| !key.back));
+        assert!(ArtKey::card_back(100).same_picture(&ArtKey::card_back(240)));
+        assert!(!ArtKey::card_back(100).same_picture(&ArtKey::of(&card, 100).unwrap()));
+    }
+
+    #[test]
     fn cards_off_the_screen_are_not_wanted() {
         let key = |name: &str| ArtKey {
             set: "M19".into(),
@@ -1017,6 +1179,7 @@ mod tests {
             token: false,
             variant: 0,
             width: TABLE_WIDTH,
+            back: false,
         };
         let mut wanted = Wanted {
             frame: 10,
@@ -1041,6 +1204,7 @@ mod tests {
             token: false,
             variant: 0,
             width,
+            back: false,
         };
         images.frame = 1;
         assert!(!images.held(&key(90)));
@@ -1110,6 +1274,7 @@ mod tests {
             token: false,
             variant: 0,
             width: 240,
+            back: false,
         };
         let source = PictureSource::default();
         let settings = Settings {
@@ -1198,6 +1363,7 @@ mod tests {
             token: false,
             variant: 0,
             width: TABLE_WIDTH + 100,
+            back: false,
         };
         // A catalogue page at 250%: 20 copies wider than the table's drawn in the frame before
         // `poll` (the frame counted up to 7) evicts, and 20 drawn earlier.
@@ -1339,6 +1505,7 @@ mod tests {
             token: false,
             variant: 0,
             width: 200,
+            back: false,
         };
         // Past the frames a new context asks for itself.
         for _ in 0..5 {

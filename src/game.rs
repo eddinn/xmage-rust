@@ -23,6 +23,9 @@ pub struct GameEvent {
     pub message_id: i64,
     pub view: Arc<GameView>,
     pub kind: GameUpdate,
+    /// The message's words with the objects it names, as the stock dialogs link them to show
+    /// the card on hover; empty for a view alone.
+    pub links: Vec<LogPiece>,
 }
 
 #[derive(Debug)]
@@ -45,6 +48,9 @@ pub enum GamePrompt {
         no: String,
         /// The question as XMage remembers it for "always yes" or "always no".
         auto_answer: Option<String>,
+        /// The ability asking (`originalId`), for an answer kept for this question from this
+        /// ability only.
+        original_id: Option<Uuid>,
     },
     Target {
         message: String,
@@ -66,6 +72,9 @@ pub enum GamePrompt {
     Ability {
         message: String,
         choices: Vec<(Uuid, String)>,
+        /// The card the abilities are of, as XMage names it in its message ("Choose spell or
+        /// ability to play<br>" and the card's log name); the message itself is plain text.
+        object: Option<Uuid>,
     },
     Choice(Choice),
     Pile {
@@ -92,6 +101,8 @@ pub enum GamePrompt {
 #[derive(Debug, Clone, Default)]
 pub struct Choice {
     pub message: String,
+    /// The message with the objects it names, for the card on hover.
+    pub message_links: Vec<LogPiece>,
     pub sub_message: String,
     /// In the server's order, or sorted as it asks.
     pub items: Vec<ChoiceItem>,
@@ -132,6 +143,9 @@ pub struct ChoiceSpecial {
 #[derive(Debug, Clone)]
 pub enum Answer {
     Choose(Uuid),
+    /// No object: the stock client's answer after "always last" for a trigger, which has
+    /// XMage ask again with the list as it is now (`sendPlayerUUID(null)`).
+    Refresh,
     Boolean(bool),
     Integer(i32),
     Text(Option<String>),
@@ -325,14 +339,24 @@ impl PlayerAction {
 /// order for every ability with the same rules text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAction {
-    AutoAnswer { yes: bool },
-    TriggerName { first: bool },
+    AutoAnswer {
+        yes: bool,
+    },
+    /// The same question from the same ability only; its text is `originalId#message`.
+    AutoAnswerAbility {
+        yes: bool,
+    },
+    TriggerName {
+        first: bool,
+    },
 }
 
 impl TextAction {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::AutoAnswer { yes: true },
         Self::AutoAnswer { yes: false },
+        Self::AutoAnswerAbility { yes: true },
+        Self::AutoAnswerAbility { yes: false },
         Self::TriggerName { first: true },
         Self::TriggerName { first: false },
     ];
@@ -341,6 +365,8 @@ impl TextAction {
         match self {
             Self::AutoAnswer { yes: true } => "REQUEST_AUTO_ANSWER_TEXT_YES",
             Self::AutoAnswer { yes: false } => "REQUEST_AUTO_ANSWER_TEXT_NO",
+            Self::AutoAnswerAbility { yes: true } => "REQUEST_AUTO_ANSWER_ID_YES",
+            Self::AutoAnswerAbility { yes: false } => "REQUEST_AUTO_ANSWER_ID_NO",
             Self::TriggerName { first: true } => "TRIGGER_AUTO_ORDER_NAME_FIRST",
             Self::TriggerName { first: false } => "TRIGGER_AUTO_ORDER_NAME_LAST",
         }
@@ -501,7 +527,14 @@ impl GamePrompt {
                 };
                 choice.items.iter().any(|item| item.key == key)
             }
+            // After "always last" for a trigger, no object, so XMage asks again without it
+            // (stock `GamePanel`, `CMD_AUTO_ORDER_LAST` and `CMD_AUTO_ORDER_NAME_LAST`).
+            (Self::Target { targets, cards, .. }, Answer::Refresh) => cards
+                .iter()
+                .any(|card| card.ability && targets.contains(&card.id)),
             (Self::Amount { range, .. }, Answer::Integer(amount)) => range.contains(*amount),
+            // Ctrl+click on Done, as the stock client sends it (XMage takes it as Done).
+            (Self::Select { .. }, Answer::Integer(0)) => true,
             (Self::MultiAmount { range, amounts, .. }, Answer::Text(Some(values))) => {
                 let values: Vec<_> = values.split_whitespace().collect();
                 values.len() == amounts.len()
@@ -549,6 +582,12 @@ pub struct GameView {
     /// Other players' hands you may see, by player name. XMage sends only each card's
     /// printing; the match screen looks the rest up in the catalogue.
     pub shown_hands: Vec<CardZone>,
+    /// Whether you control another player's turn, as XMage sends that player's hand to you
+    /// then (`opponentHands`, as from Mindslaver).
+    pub controls_other_turn: bool,
+    /// The helper emblems XMage keeps for you (`myHelperEmblems`), cards that only carry
+    /// hints, such as the ring's or the initiative's.
+    pub helper_emblems: Vec<GameCard>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -561,6 +600,11 @@ pub struct GamePlayer {
     pub library_count: i64,
     pub hand_count: i64,
     pub battlefield: Vec<GameCard>,
+    /// The player's phased-out permanents. The stock client leaves them off the battlefield
+    /// (`BattlefieldPanel` skips a permanent that isn't phased in), and so does this one; the
+    /// seat counts them, and they still count as on the battlefield where the client notes
+    /// what arrived, so a permanent phasing in isn't new.
+    pub phased_out: Vec<GameCard>,
     pub graveyard: Vec<GameCard>,
     pub exile: Vec<GameCard>,
     pub command: Vec<GameCard>,
@@ -605,11 +649,22 @@ pub struct GameCard {
     /// XMage's 1-based art variant, used for tokens sent without a collector number.
     pub image_number: usize,
     pub face_down: bool,
+    /// A permanent phased out: treated as though it doesn't exist until it phases in. XMage
+    /// still sends it; the seat keeps it apart from the battlefield (see
+    /// [`GamePlayer::phased_out`]).
+    pub phased_out: bool,
     pub mana: String,
     pub types: String,
     /// Supertypes, card types and subtypes, such as "Legendary Creature — Human Soldier".
     pub type_line: String,
     pub rules: String,
+    /// What XMage notes on a permanent beside its rules, marked blue as the stock client shows
+    /// them (`CardUtil.addToolTipMarkTags`), such as "Chosen type: Elf" on Cavern of Souls or
+    /// "Chosen color: Red" on a Thriving land; not part of [`GameCard::rules`].
+    pub notes: Vec<String>,
+    /// The card's hints, XMage's lines after its hint mark (`HintUtils.HINT_START_MARK`), with
+    /// their icons as symbols: what the card hints helper lists.
+    pub hints: Vec<String>,
     /// A permanent's rules as printed, to tell which abilities it gained.
     pub original_rules: Option<String>,
     /// A permanent's power and toughness as printed ("2/2"), when XMage sends the printed card
@@ -646,9 +701,97 @@ pub struct GameCard {
     pub other_face: Option<Box<GameCard>>,
     /// Whether a transforming permanent shows its back face.
     pub transformed: bool,
+    /// Power and toughness before boosts: the printed values after effects that set them (a
+    /// creature turned into a 1/1 Frog), as XMage sends them (`originalPower` and
+    /// `originalToughness`, their `modifiedBaseValue`). The stock client colours power and
+    /// toughness above these green and below them red.
+    pub base_stats: Option<(i64, i64)>,
+    /// A flip card flipped (Kamigawa's flip cards): drawn turned 180°, as the card is.
+    pub flipped: bool,
+    /// A permanent copying another (a Clone): XMage's `copy`.
+    pub copy: bool,
+    /// The card a copy really is, as XMage sends it to the permanent's controller
+    /// (`PermanentView.original`); none to other players.
+    pub copy_of: Option<Box<GameCard>>,
+    /// A mutated creature's mutate stack, top card first and this card included, as XMage
+    /// sends it (`PermanentView.mutateView`, from `PermanentImpl.mutationsForView`).
+    pub mutated_with: Vec<GameCard>,
+    /// A split card's halves (Fire // Ice), or a card with a spell option's main card and its
+    /// adventure or omen (Bonecrusher Giant // Stomp), as XMage sends them (`isSplitCard`,
+    /// `leftSplit*` and `rightSplit*`); empty for any other card.
+    pub halves: Vec<CardHalf>,
+    /// Its owner, when another player controls it (`PermanentView.nameOwner`), or "only
+    /// controlled" for a card off the battlefield controlled by another, as the stock tooltip
+    /// tags it.
+    pub owner: String,
+    /// Attached to a permanent another player controls: its own controller's name, as the
+    /// stock tooltip tags it (`attachedControllerDiffers`).
+    pub attached_controller: String,
+    /// Its colours by name ("White Blue"); empty when colourless.
+    pub colour: String,
+    /// The printing's rarity as XMage names it ("Rare").
+    pub rarity: String,
+    /// What the object is, as XMage's `MageObjectType` names it ("Token", "Ability on the
+    /// Stack"); empty when it doesn't say.
+    pub object_kind: String,
+    /// An ability's kind as XMage's `AbilityType` names it ("Triggered", "Activated").
+    pub ability_kind: String,
+    /// The zone XMage says the card is in, when it says ("Graveyard"), as the stock tooltip's
+    /// "Card Zone" line.
+    pub zone: String,
+    /// The icons XMage marks the card with (`CardView.cardIcons`): its type, as
+    /// `OTHER_COST_X`, the text drawn over it ("x=3") and its hint ("Announced X = 3").
+    pub icons: Vec<CardIcon>,
+}
+
+/// One of XMage's card icons (`CardIconImpl`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardIcon {
+    /// XMage's `CardIconType`, as `COMMANDER`.
+    pub kind: String,
+    pub text: String,
+    pub hint: String,
+}
+
+/// One half of a split card, or the main card or spell option of a card with an adventure or
+/// omen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardHalf {
+    pub name: String,
+    /// Its mana cost, as `{1}{R}`.
+    pub cost: String,
+    pub type_line: String,
+    pub rules: String,
 }
 
 impl GameCard {
+    /// The other cards to show with this one, each with what it is: a double-faced card's
+    /// other face, a face-down card's real card, the card a copy really is, the cards a mutated
+    /// creature is merged with. The inspector shows them beside it, and the mouse wheel turns
+    /// to them where the pointer rests, as the stock client's buttons and wheel on a card do.
+    pub fn related(&self) -> Vec<(&'static str, &GameCard)> {
+        let mut related: Vec<(&'static str, &GameCard)> = Vec::new();
+        if let Some(face) = self.other_face.as_deref() {
+            let what = if self.face_down {
+                "The card face up"
+            } else if self.transformed {
+                "Front face"
+            } else {
+                "Other face"
+            };
+            related.push((what, face));
+        }
+        if let Some(copied) = self.copy_of.as_deref() {
+            related.push(("The card itself, copying another", copied));
+        }
+        for card in &self.mutated_with {
+            related.push(("In its mutate stack", card));
+        }
+        related
+    }
+
     pub fn is_land(&self) -> bool {
         self.types.split_whitespace().any(|kind| kind == "LAND")
     }
@@ -684,12 +827,14 @@ pub struct CombatGroup {
 
 impl GameEvent {
     pub fn decode(method: &str, game: Uuid, message_id: i64, payload: &Value) -> Result<Self> {
+        let mut links = Vec::new();
         let (view, kind) = match method {
             "GAME_INIT" => (payload, GameUpdate::Init),
             "GAME_UPDATE" => (payload, GameUpdate::View),
             _ => {
                 let view = payload.field("gameView")?;
                 let mut message = plain_text(field_text(payload, "message"));
+                links = log_pieces(field_text(payload, "message"));
                 if let Ok(detail) = payload
                     .field("options")
                     .and_then(|options| options.map_value("secondMessage"))
@@ -698,6 +843,8 @@ impl GameEvent {
                 {
                     message.push('\n');
                     message.push_str(&plain_text(detail));
+                    links.push(LogPiece::Text("\n".into()));
+                    links.extend(log_pieces(detail));
                 }
                 let kind = match method {
                     "GAME_UPDATE_AND_INFORM" => GameUpdate::Status(message),
@@ -713,6 +860,7 @@ impl GameEvent {
             message_id,
             view: Arc::new(GameView::decode(view)?),
             kind,
+            links,
         })
     }
 }
@@ -794,11 +942,28 @@ impl GameView {
             special: field_bool(value, "special"),
             rollback_allowed: field_bool(value, "rollbackTurnsAllowed"),
             shown_hands: shown_hands(value)?,
+            controls_other_turn: value
+                .field("opponentHands")
+                .ok()
+                .filter(|hands| !matches!(hands, Value::Null))
+                .and_then(|hands| hands.map_entries().ok())
+                .is_some_and(|mut hands| hands.next().is_some()),
+            helper_emblems: value
+                .field("myHelperEmblems")
+                .ok()
+                .map(decode_cards)
+                .transpose()?
+                .unwrap_or_default(),
         })
     }
 }
 
 impl GamePlayer {
+    /// The player's permanents, phased out ones too: what is still on the battlefield.
+    pub fn permanents(&self) -> impl Iterator<Item = &GameCard> {
+        self.battlefield.iter().chain(&self.phased_out)
+    }
+
     pub(crate) fn decode(value: &Value) -> Result<Self> {
         ensure!(
             value.class_name() == "mage.view.PlayerView",
@@ -812,6 +977,10 @@ impl GamePlayer {
             .list_items()?
             .filter_map(|card| field_uuid(card, "id").map(|id| decode_card(id, card)))
             .collect();
+        let (phased_out, battlefield): (Vec<GameCard>, Vec<GameCard>) =
+            decode_cards(value.field("battlefield")?)?
+                .into_iter()
+                .partition(|card| card.phased_out);
         Ok(Self {
             id: read_uuid(value.field("playerId")?)?,
             name: value.field("name")?.text()?.to_owned(),
@@ -830,7 +999,8 @@ impl GamePlayer {
             life: value.field("life")?.integer()?,
             library_count: value.field("libraryCount")?.integer()?,
             hand_count: value.field("handCount")?.integer()?,
-            battlefield: decode_cards(value.field("battlefield")?)?,
+            battlefield,
+            phased_out,
             graveyard: decode_cards(value.field("graveyard")?)?,
             exile: decode_cards(value.field("exile")?)?,
             command,
@@ -1049,19 +1219,18 @@ fn decode_cards(value: &Value) -> Result<Vec<GameCard>> {
 }
 
 fn decode_card(id: Uuid, card: &Value) -> GameCard {
+    // A face-down card shows the Magic card back. Its text is what XMage sends: the face-down
+    // characteristics (a 2/2 creature on the battlefield and the stack), named as the stock
+    // client names it (`CardUtil.getCardNameForGUI`, "Morph" to an opponent and "Morph: Exalted
+    // Angel" to its controller), and only the controller, or anyone once the game has ended,
+    // gets the real card as its other face (`CardView`, `secondCardFace`).
     let hidden = field_bool(card, "faceDown");
-    let visible = |key| if hidden { "" } else { field_text(card, key) };
-    let listed = |key, separator| {
-        if hidden {
-            String::new()
-        } else {
-            text_list(card, key, separator)
-        }
-    };
+    let visible = |key| field_text(card, key);
+    let listed = |key, separator| text_list(card, key, separator);
     let name = match (hidden, visible("displayName"), visible("name")) {
-        (true, _, _) => "Face-down card",
+        (true, "", "") => "Face-down card",
         (false, "", "") => "Game object",
-        (false, "", name) => name,
+        (_, "", name) => name,
         (_, display, _) => display,
     };
     // An ability on the stack, or one waiting to be put there such as a trigger to order,
@@ -1129,7 +1298,35 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
     } else {
         &art_name
     };
-    let rules = rules_text(&listed("rules", "\n"), this);
+    // XMage's notes come as rules lines of their own, marked blue.
+    let (notes, rule_lines): (Vec<String>, Vec<String>) = card
+        .field("rules")
+        .and_then(Value::list_items)
+        .map(|items| {
+            items
+                .filter_map(|item| item.text().ok().map(str::to_owned))
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|line: &String| note_text(line).is_some());
+    let notes = notes
+        .iter()
+        .filter_map(|line| note_text(line))
+        .map(|note| rules_text(note, this))
+        .collect();
+    let rules = rules_text(&rule_lines.join("\n"), this);
+    let hints = rule_lines
+        .iter()
+        .position(|line| line == HINT_START_MARK)
+        .map(|mark| {
+            rule_lines[mark + 1..]
+                .iter()
+                .map(|line| rules_text(line, this).trim().to_owned())
+                .filter(|hint| !hint.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     // A permanent carries the card as printed, before effects changed it; it is missing for
     // cards the viewer may not see.
     let original_rules = card
@@ -1138,7 +1335,15 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         .filter(|original| !hidden && !matches!(original, Value::Null))
         // Only the same card compares; a transformed face or a copy has its own rules.
         .filter(|original| field_text(original, "name") == field_text(card, "name"))
-        .map(|original| rules_text(&text_list(original, "rules", "\n"), this));
+        // Without XMage's notes, which aren't rules the permanent could lose.
+        .map(|original| {
+            let lines = text_list(original, "rules", "\n");
+            let printed: Vec<&str> = lines
+                .lines()
+                .filter(|line| note_text(line).is_none())
+                .collect();
+            rules_text(&printed.join("\n"), this)
+        });
     // Only the same card's printed values compare: a transformed face or a copy has its own.
     let original_stats = card
         .field("original")
@@ -1152,6 +1357,40 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
             );
             (!power.is_empty() && !toughness.is_empty()).then(|| format!("{power}/{toughness}"))
         });
+    let icons: Vec<CardIcon> = card
+        .field("cardIcons")
+        .and_then(Value::list_items)
+        .map(|items| {
+            items
+                .filter_map(|icon| {
+                    let kind = field_text(icon, "cardIconType");
+                    (!kind.is_empty()).then(|| CardIcon {
+                        kind: kind.to_owned(),
+                        text: plain_text(field_text(icon, "text")),
+                        hint: plain_text(field_text(icon, "hint")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let copy_of = card
+        .field("original")
+        .ok()
+        .filter(|original| field_bool(card, "copy") && !matches!(original, Value::Null))
+        .map(|original| {
+            let mut copied = decode_card(field_uuid(original, "id").unwrap_or(id), original);
+            copied.other_face = None;
+            copied
+        })
+        // A token copy's original is the token itself (`PermanentView`), the same card
+        // again: nothing hidden to show, though it is still marked a copy. Only a token's:
+        // a card copying while it keeps its name (Lazav, Dimir Mastermind) has its own card
+        // to show.
+        .filter(|copied| {
+            !(copied.name == name
+                && (field_bool(card, "isToken") || field_text(card, "mageObjectType") == "TOKEN"))
+        })
+        .map(Box::new);
     GameCard {
         id,
         name,
@@ -1166,20 +1405,20 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
                 )),
         image_number: usize::try_from(field_number(art, "imageNumber")).unwrap_or(0),
         face_down: hidden,
+        phased_out: card.class_name() == "mage.view.PermanentView" && !field_bool(card, "phasedIn"),
         mana: listed("manaCostLeftStr", " "),
-        type_line: if hidden {
-            String::new()
-        } else {
-            type_line(card)
-        },
+        type_line: type_line(card),
         types,
         rules,
+        notes,
+        hints,
         original_rules,
         original_stats,
         tapped: field_bool(card, "tapped"),
         summoning_sickness: field_bool(card, "summoningSickness"),
         entered: false,
-        commander: false,
+        // XMage marks a commander on the battlefield; the client also knows one by its name.
+        commander: icons.iter().any(|icon| icon.kind == "COMMANDER"),
         stats,
         controller: field_text(card, "nameController").to_owned(),
         attached_to: field_uuid(card, "attachedTo"),
@@ -1210,7 +1449,7 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
         other_face: card
             .field("secondCardFace")
             .ok()
-            .filter(|face| !hidden && !ability && !matches!(face, Value::Null))
+            .filter(|face| !ability && !matches!(face, Value::Null))
             .map(|face| {
                 let mut face = decode_card(field_uuid(face, "id").unwrap_or(id), face);
                 face.other_face = None;
@@ -1218,8 +1457,131 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
                 Box::new(face)
             }),
         transformed: !hidden && field_bool(card, "transformed"),
+        owner: if !field_text(card, "nameOwner").is_empty() {
+            field_text(card, "nameOwner").to_owned()
+        } else if card.field("controlledByOwner").is_ok() && !field_bool(card, "controlledByOwner")
+        {
+            "only controlled".to_owned()
+        } else {
+            String::new()
+        },
+        attached_controller: if field_bool(card, "attachedControllerDiffers") {
+            field_text(card, "nameController").to_owned()
+        } else {
+            String::new()
+        },
+        colour: card
+            .field("color")
+            .ok()
+            .map(|colour| {
+                [
+                    ("white", "White"),
+                    ("blue", "Blue"),
+                    ("black", "Black"),
+                    ("red", "Red"),
+                    ("green", "Green"),
+                ]
+                .into_iter()
+                .filter(|(field, _)| field_bool(colour, field))
+                .map(|(_, name)| name)
+                .collect::<Vec<_>>()
+                .join(" ")
+            })
+            .unwrap_or_default(),
+        rarity: match field_text(card, "rarity") {
+            "LAND" => "Land",
+            "COMMON" => "Common",
+            "UNCOMMON" => "Uncommon",
+            "RARE" => "Rare",
+            "MYTHIC" => "Mythic",
+            "SPECIAL" => "Special",
+            "BONUS" => "Bonus",
+            _ => "",
+        }
+        .to_owned(),
+        object_kind: match field_text(card, "mageObjectType") {
+            "ABILITY_STACK_FROM_CARD" | "ABILITY_STACK_FROM_TOKEN" => "Ability on the Stack",
+            "CARD" => "Card",
+            "COPY_CARD" => "Copy of a Card",
+            "TOKEN" => "Token",
+            "SPELL" => "Spell",
+            "PERMANENT" => "Permanent",
+            "DUNGEON" => "Dungeon",
+            "EMBLEM" => "Emblem",
+            "COMMANDER" => "Commander",
+            "DESIGNATION" => "Designation",
+            "PLANE" => "Plane",
+            _ => "",
+        }
+        .to_owned(),
+        zone: match field_text(card, "zone") {
+            "" => String::new(),
+            zone => {
+                let lower = zone.to_ascii_lowercase().replace('_', " ");
+                let mut letters = lower.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first.to_ascii_uppercase().to_string() + letters.as_str()
+                })
+            }
+        },
+        ability_kind: match field_text(card, "abilityType") {
+            "PLAY_LAND" => "Play land",
+            "SPELL" => "Spell",
+            "STATIC" => "Static",
+            "EVASION" => "Evasion",
+            "ACTIVATED_NONMANA" => "Activated",
+            "ACTIVATED_MANA" => "Mana",
+            "TRIGGERED_NONMANA" => "Triggered",
+            "TRIGGERED_MANA" => "Triggered Mana",
+            "SPECIAL_ACTION" => "Special Action",
+            "SPECIAL_MANA_PAYMENT" => "Special Mana Payment",
+            _ => "",
+        }
+        .to_owned(),
+        base_stats: ["originalPower", "originalToughness"]
+            .map(|field| {
+                card.field(field)
+                    .ok()
+                    .and_then(|value| value.field("modifiedBaseValue").ok()?.integer().ok())
+            })
+            .into_iter()
+            .collect::<Option<Vec<i64>>>()
+            .map(|both| (both[0], both[1])),
+        flipped: field_bool(card, "flipped"),
+        copy: field_bool(card, "copy"),
+        copy_of,
+        mutated_with: card
+            .field("mutateView")
+            .ok()
+            .filter(|_| field_bool(card, "mutated"))
+            .and_then(|under| decode_cards(under).ok())
+            .unwrap_or_default(),
+        icons,
+        halves: if field_bool(card, "isSplitCard") {
+            ["left", "right"]
+                .into_iter()
+                .map(|side| {
+                    let name = plain_text(field_text(card, &format!("{side}SplitName")));
+                    CardHalf {
+                        cost: plain_text(field_text(card, &format!("{side}SplitCostsStr"))),
+                        type_line: plain_text(field_text(card, &format!("{side}SplitTypeLine"))),
+                        rules: rules_text(
+                            &text_list(card, &format!("{side}SplitRules"), "\n"),
+                            &name,
+                        ),
+                        name,
+                    }
+                })
+                .filter(|half| !half.name.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
+
+/// The rules line before a card's hints (`HintUtils.HINT_START_MARK`).
+const HINT_START_MARK: &str = "<br/><hintstart/>";
 
 /// XMage's card hint icons (`HintUtils.HINT_ICON_*`), longest first, with the symbol shown.
 const HINT_ICONS: [(&str, &str); 6] = [
@@ -1240,6 +1602,18 @@ fn rules_text(html: &str, name: &str) -> String {
         text = text.replace(token, symbol);
     }
     text
+}
+
+/// The note in a rules line XMage marks blue (`<font color = 'blue'>Chosen type: Elf</font>`),
+/// or none for a rule.
+fn note_text(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let inner = line
+        .strip_prefix("<font color = 'blue'>")
+        .or_else(|| line.strip_prefix("<font color='blue'>"))?
+        .strip_suffix("</font>")?;
+    // One font only: a line with its own font in it isn't a whole note.
+    (!inner.contains("<font")).then_some(inner)
 }
 
 /// Formats XMage's type enums as a printed type line, such as "Legendary Creature — Elf Druid".
@@ -1303,6 +1677,7 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
                     auto_answer: option_text("autoAnswerMessage")
                         .filter(|text| !text.is_empty())
                         .map(str::to_owned),
+                    original_id: option("originalId").ok().and_then(|id| read_uuid(id).ok()),
                 }
             }
         }
@@ -1372,6 +1747,12 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
         },
         "GAME_CHOOSE_ABILITY" => GamePrompt::Ability {
             message,
+            object: log_pieces(field_text(value, "message"))
+                .into_iter()
+                .find_map(|piece| match piece {
+                    LogPiece::Object { id, .. } => id,
+                    LogPiece::Text(_) => None,
+                }),
             choices: value
                 .field("choices")?
                 .map_entries()?
@@ -1536,6 +1917,7 @@ fn decode_choice(choice: &Value) -> Result<Choice> {
     });
     Ok(Choice {
         message: plain_text(field_text(choice, "message")),
+        message_links: log_pieces(field_text(choice, "message")),
         sub_message: plain_text(field_text(choice, "subMessage")),
         items,
         required: field_bool(choice, "required"),
@@ -2018,6 +2400,722 @@ mod tests {
             decode_card(Uuid::from_u128(2), &face("Grizzly Bears", None))
                 .other_face
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_face_down_card_shows_its_face_down_text_and_its_controller_the_real_card() {
+        // As XMage 1.4.63 sends a morph on the battlefield (`CardView`, face-down branch): the
+        // face-down characteristics, the name from `CardUtil.getCardNameForGUI`, the XMage
+        // token set's picture, and for the controller the real card as `secondCardFace`.
+        let list = |class: &str, items: Vec<Value>| {
+            Value::test_object(
+                class,
+                None,
+                vec![("size", Value::Integer(items.len() as i64))],
+                items,
+            )
+        };
+        let face_down = |name: &str, real: Option<Value>| {
+            let mut fields = vec![
+                ("name", Value::Text(name.into())),
+                ("displayName", Value::Text(name.into())),
+                ("faceDown", Value::Integer(1)),
+                ("expansionSetCode", Value::Text("XMAGE".into())),
+                ("cardNumber", Value::Text("0".into())),
+                ("power", Value::Text("2".into())),
+                ("toughness", Value::Text("2".into())),
+                (
+                    "cardTypes",
+                    list("java.util.ArrayList", vec![Value::Enum("CREATURE".into())]),
+                ),
+                (
+                    "rules",
+                    list(
+                        "java.util.ArrayList",
+                        vec![Value::Text("{2}{W}{W}: Turn this face up.".into())],
+                    ),
+                ),
+            ];
+            if let Some(real) = real {
+                fields.push(("transformable", Value::Integer(1)));
+                fields.push(("secondCardFace", real));
+            }
+            Value::test_object("mage.view.PermanentView", None, fields, vec![])
+        };
+        let angel = Value::test_object(
+            "mage.view.CardView",
+            None,
+            vec![
+                ("name", Value::Text("Exalted Angel".into())),
+                ("expansionSetCode", Value::Text("ONS".into())),
+                ("cardNumber", Value::Text("28".into())),
+                ("power", Value::Text("4".into())),
+                ("toughness", Value::Text("5".into())),
+            ],
+            vec![],
+        );
+        let mine = decode_card(
+            Uuid::from_u128(1),
+            &face_down("Morph: Exalted Angel", Some(angel)),
+        );
+        assert!(mine.face_down);
+        assert_eq!(mine.name, "Morph: Exalted Angel");
+        assert_eq!(mine.stats, "2/2");
+        assert!(mine.is_creature());
+        assert_eq!(mine.rules, "{2}{W}{W}: Turn this face up.");
+        // The card back is drawn, not the token set's picture.
+        assert_eq!((mine.set.as_str(), mine.number.as_str()), ("", ""));
+        let real = mine.other_face.as_deref().unwrap();
+        assert_eq!(
+            (real.name.as_str(), real.set.as_str(), real.stats.as_str()),
+            ("Exalted Angel", "ONS", "4/5")
+        );
+        assert!(!real.face_down);
+        // An opponent gets the face-down name alone, and no real card.
+        let theirs = decode_card(Uuid::from_u128(2), &face_down("Morph", None));
+        assert_eq!(theirs.name, "Morph");
+        assert_eq!(theirs.stats, "2/2");
+        assert!(theirs.other_face.is_none());
+        // With no name at all, as in a hidden zone, it is a face-down card.
+        assert_eq!(
+            decode_card(Uuid::from_u128(3), &face_down("", None)).name,
+            "Face-down card"
+        );
+    }
+
+    #[test]
+    fn a_phased_out_permanent_is_kept_apart_from_the_battlefield() {
+        // XMage sends every permanent with `phasedIn`; the stock client draws only those phased
+        // in (`BattlefieldPanel.update`).
+        let permanent = |class: &str, phased_in: Option<bool>| {
+            let mut fields = vec![("name", Value::Text("Shimmering Glasskite".into()))];
+            if let Some(phased_in) = phased_in {
+                fields.push(("phasedIn", Value::Integer(i64::from(phased_in))));
+            }
+            decode_card(
+                Uuid::from_u128(1),
+                &Value::test_object(class, None, fields, vec![]),
+            )
+        };
+        assert!(permanent("mage.view.PermanentView", Some(false)).phased_out);
+        assert!(!permanent("mage.view.PermanentView", Some(true)).phased_out);
+        // A card elsewhere has no phasing.
+        assert!(!permanent("mage.view.CardView", None).phased_out);
+        let seat = GamePlayer {
+            battlefield: vec![permanent("mage.view.PermanentView", Some(true))],
+            phased_out: vec![permanent("mage.view.PermanentView", Some(false))],
+            ..GamePlayer::default()
+        };
+        assert_eq!(seat.permanents().count(), 2);
+    }
+
+    #[test]
+    fn a_split_card_or_an_adventure_carries_both_halves() {
+        let list = |lines: &[&str]| {
+            Value::test_object(
+                "java.util.ArrayList",
+                None,
+                vec![("size", Value::Integer(lines.len() as i64))],
+                lines
+                    .iter()
+                    .map(|line| Value::Text((*line).into()))
+                    .collect(),
+            )
+        };
+        // As `CardView` fills a `CardWithSpellOption` (Bonecrusher Giant and its adventure).
+        let giant = Value::test_object(
+            "mage.view.CardView",
+            None,
+            vec![
+                ("name", Value::Text("Bonecrusher Giant".into())),
+                ("isSplitCard", Value::Integer(1)),
+                ("leftSplitName", Value::Text("Bonecrusher Giant".into())),
+                ("leftSplitCostsStr", Value::Text("{2}{R}".into())),
+                ("leftSplitTypeLine", Value::Text("Creature — Giant".into())),
+                (
+                    "leftSplitRules",
+                    list(&[
+                        "Whenever {this} becomes the target of a spell, {this} deals 2 damage to that spell's controller.",
+                    ]),
+                ),
+                ("rightSplitName", Value::Text("Stomp".into())),
+                ("rightSplitCostsStr", Value::Text("{1}{R}".into())),
+                (
+                    "rightSplitTypeLine",
+                    Value::Text("Instant — Adventure".into()),
+                ),
+                (
+                    "rightSplitRules",
+                    list(&[
+                        "Damage can't be prevented this turn.",
+                        "{this} deals 2 damage to any target.",
+                    ]),
+                ),
+            ],
+            vec![],
+        );
+        let card = decode_card(Uuid::from_u128(1), &giant);
+        assert_eq!(
+            card.halves,
+            [
+                CardHalf {
+                    name: "Bonecrusher Giant".into(),
+                    cost: "{2}{R}".into(),
+                    type_line: "Creature — Giant".into(),
+                    rules: "Whenever Bonecrusher Giant becomes the target of a spell, Bonecrusher \
+                            Giant deals 2 damage to that spell's controller."
+                        .into(),
+                },
+                CardHalf {
+                    name: "Stomp".into(),
+                    cost: "{1}{R}".into(),
+                    type_line: "Instant — Adventure".into(),
+                    rules: "Damage can't be prevented this turn.\nStomp deals 2 damage to any \
+                            target."
+                        .into(),
+                },
+            ]
+        );
+        // Any other card has none.
+        let bear = Value::test_object(
+            "mage.view.CardView",
+            None,
+            vec![("name", Value::Text("Grizzly Bears".into()))],
+            vec![],
+        );
+        assert!(decode_card(Uuid::from_u128(2), &bear).halves.is_empty());
+    }
+
+    #[test]
+    fn xmage_card_icons_are_read_and_mark_a_commander() {
+        let icon = |kind: &str, hint: &str, text: &str| {
+            Value::test_object(
+                "mage.abilities.icon.CardIconImpl",
+                None,
+                vec![
+                    ("cardIconType", Value::Enum(kind.into())),
+                    ("hint", Value::Text(hint.into())),
+                    ("text", Value::Text(text.into())),
+                ],
+                vec![],
+            )
+        };
+        let icons = Value::test_object(
+            "java.util.ArrayList",
+            None,
+            vec![("size", Value::Integer(2))],
+            vec![
+                icon("COMMANDER", "Card is commander", ""),
+                icon(
+                    "OTHER_HAS_TARGETS",
+                    "Has 1 target(s). Move mouse over card to see target arrows:<br><br>Bob",
+                    "T-1",
+                ),
+            ],
+        );
+        let card = decode_card(
+            Uuid::from_u128(1),
+            &Value::test_object(
+                "mage.view.PermanentView",
+                None,
+                vec![
+                    ("name", Value::Text("Atraxa, Praetors' Voice".into())),
+                    ("cardIcons", icons),
+                ],
+                vec![],
+            ),
+        );
+        assert!(card.commander);
+        assert_eq!(card.icons.len(), 2);
+        assert_eq!(
+            card.icons[1],
+            CardIcon {
+                kind: "OTHER_HAS_TARGETS".into(),
+                text: "T-1".into(),
+                hint: "Has 1 target(s). Move mouse over card to see target arrows:\n\nBob".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_stock_tooltip_details_are_read_owner_controller_colour_rarity_kind_and_zone() {
+        let colour = Value::test_object(
+            "mage.ObjectColor",
+            None,
+            vec![
+                ("white", Value::Integer(1)),
+                ("blue", Value::Integer(0)),
+                ("black", Value::Integer(1)),
+                ("red", Value::Integer(0)),
+                ("green", Value::Integer(0)),
+            ],
+            vec![],
+        );
+        let aura = decode_card(
+            Uuid::from_u128(1),
+            &Value::test_object(
+                "mage.view.PermanentView",
+                None,
+                vec![
+                    ("name", Value::Text("Pacifism".into())),
+                    ("color", colour),
+                    ("rarity", Value::Enum("UNCOMMON".into())),
+                    ("mageObjectType", Value::Enum("PERMANENT".into())),
+                    ("nameOwner", Value::Text("Bob".into())),
+                    ("nameController", Value::Text("Alice".into())),
+                    ("controlledByOwner", Value::Integer(0)),
+                    ("attachedControllerDiffers", Value::Integer(1)),
+                    ("zone", Value::Enum("BATTLEFIELD".into())),
+                ],
+                vec![],
+            ),
+        );
+        assert_eq!(aura.colour, "White Black");
+        assert_eq!(aura.rarity, "Uncommon");
+        assert_eq!(aura.object_kind, "Permanent");
+        assert_eq!(aura.owner, "Bob");
+        assert_eq!(aura.attached_controller, "Alice");
+        assert_eq!(aura.zone, "Battlefield");
+        assert_eq!(aura.ability_kind, "");
+
+        // A spell another player controls but doesn't own; a triggered ability on the stack.
+        let spell = decode_card(
+            Uuid::from_u128(2),
+            &Value::test_object(
+                "mage.view.CardView",
+                None,
+                vec![
+                    ("name", Value::Text("Lightning Bolt".into())),
+                    ("controlledByOwner", Value::Integer(0)),
+                    ("zone", Value::Enum("STACK".into())),
+                ],
+                vec![],
+            ),
+        );
+        assert_eq!(spell.owner, "only controlled");
+        assert_eq!(spell.attached_controller, "");
+        assert_eq!(spell.colour, "");
+        let trigger = decode_card(
+            Uuid::from_u128(3),
+            &Value::test_object(
+                "mage.view.StackAbilityView",
+                None,
+                vec![
+                    ("name", Value::Text("Ability".into())),
+                    ("controlledByOwner", Value::Integer(1)),
+                    (
+                        "mageObjectType",
+                        Value::Enum("ABILITY_STACK_FROM_CARD".into()),
+                    ),
+                    ("abilityType", Value::Enum("TRIGGERED_NONMANA".into())),
+                ],
+                vec![],
+            ),
+        );
+        assert_eq!(trigger.owner, "");
+        assert_eq!(trigger.object_kind, "Ability on the Stack");
+        assert_eq!(trigger.ability_kind, "Triggered");
+    }
+
+    #[test]
+    fn a_copy_a_mutated_creature_and_a_flipped_card_carry_what_goes_with_them() {
+        let card = |name: &str, fields: Vec<(&str, Value)>| {
+            let mut all = vec![("name", Value::Text(name.into()))];
+            all.extend(fields);
+            Value::test_object("mage.view.PermanentView", None, all, vec![])
+        };
+        let clone = || {
+            Value::test_object(
+                "mage.view.CardView",
+                None,
+                vec![("name", Value::Text("Clone".into()))],
+                vec![],
+            )
+        };
+        // A Clone copying Grizzly Bears, as its controller sees it.
+        let copy = decode_card(
+            Uuid::from_u128(1),
+            &card(
+                "Grizzly Bears",
+                vec![("copy", Value::Integer(1)), ("original", clone())],
+            ),
+        );
+        assert!(copy.copy);
+        assert_eq!(
+            copy.copy_of.as_deref().map(|card| card.name.as_str()),
+            Some("Clone")
+        );
+        assert_eq!(copy.related()[0].0, "The card itself, copying another");
+        // A permanent's printed card isn't a copy's real card.
+        let bears = decode_card(
+            Uuid::from_u128(2),
+            &card("Grizzly Bears", vec![("original", clone())]),
+        );
+        assert!(!bears.copy && bears.copy_of.is_none() && bears.related().is_empty());
+        // A token copy of Grizzly Bears: its original is the token, the same card again, so
+        // there is nothing to show, though it is still a copy.
+        let token_bears = || {
+            Value::test_object(
+                "mage.view.CardView",
+                None,
+                vec![("name", Value::Text("Grizzly Bears".into()))],
+                vec![],
+            )
+        };
+        let token = decode_card(
+            Uuid::from_u128(3),
+            &card(
+                "Grizzly Bears",
+                vec![
+                    ("copy", Value::Integer(1)),
+                    ("isToken", Value::Integer(1)),
+                    ("original", token_bears()),
+                ],
+            ),
+        );
+        assert!(token.copy && token.copy_of.is_none() && token.related().is_empty());
+        // Lazav copying Grizzly Bears keeps its name, and its own card is still shown.
+        let lazav = || {
+            Value::test_object(
+                "mage.view.CardView",
+                None,
+                vec![("name", Value::Text("Lazav, Dimir Mastermind".into()))],
+                vec![],
+            )
+        };
+        let lazav_copy = decode_card(
+            Uuid::from_u128(6),
+            &card(
+                "Lazav, Dimir Mastermind",
+                vec![("copy", Value::Integer(1)), ("original", lazav())],
+            ),
+        );
+        assert_eq!(
+            lazav_copy.copy_of.as_deref().map(|card| card.name.as_str()),
+            Some("Lazav, Dimir Mastermind")
+        );
+        // A creature mutated over another: the cards it is merged with.
+        let (most, least) = Uuid::from_u128(4).as_u64_pair();
+        let id = Value::test_object(
+            "java.util.UUID",
+            None,
+            vec![
+                ("mostSigBits", Value::Integer(most as i64)),
+                ("leastSigBits", Value::Integer(least as i64)),
+            ],
+            vec![],
+        );
+        // XMage's `MutateView` is a `CardsView`, a map of the cards by their IDs.
+        let under = Value::test_object(
+            "mage.view.MutateView",
+            Some("java.util.HashMap"),
+            vec![],
+            vec![
+                id,
+                Value::test_object(
+                    "mage.view.CardView",
+                    None,
+                    vec![("name", Value::Text("Gemrazer".into()))],
+                    vec![],
+                ),
+            ],
+        );
+        let mutated = decode_card(
+            Uuid::from_u128(3),
+            &card(
+                "Pouncing Shoreshark",
+                vec![("mutated", Value::Integer(1)), ("mutateView", under)],
+            ),
+        );
+        let names: Vec<&str> = mutated
+            .mutated_with
+            .iter()
+            .map(|card| card.name.as_str())
+            .collect();
+        assert_eq!(names, ["Gemrazer"]);
+        assert_eq!(mutated.related()[0].0, "In its mutate stack");
+        // Power and toughness before boosts, as XMage sends them (`MageInt`).
+        let stat = |base: i64| {
+            Value::test_object(
+                "mage.MageInt",
+                None,
+                vec![
+                    ("baseValue", Value::Integer(4)),
+                    ("modifiedBaseValue", Value::Integer(base)),
+                    ("boostedValue", Value::Integer(base + 1)),
+                ],
+                vec![],
+            )
+        };
+        let frog = decode_card(
+            Uuid::from_u128(6),
+            &card(
+                "Craw Wurm",
+                vec![("originalPower", stat(1)), ("originalToughness", stat(1))],
+            ),
+        );
+        assert_eq!(frog.base_stats, Some((1, 1)));
+        // A flip card flipped.
+        assert!(
+            decode_card(
+                Uuid::from_u128(5),
+                &card("Bushi Tenderfoot", vec![("flipped", Value::Integer(1))])
+            )
+            .flipped
+        );
+    }
+
+    #[test]
+    fn an_ability_prompt_names_its_card() -> Result<()> {
+        // As XMage 1.4.63 asks on a click on Branchloft Pathway in hand (seen on archvillain on
+        // 2026-12-08): the message names the card with its object ID, the client shows it plain.
+        let card = Uuid::from_u128(0x30);
+        let raw = "Choose spell or ability to play<br><font color='#B0C4DE' \
+                   object_id='00000000-0000-0000-0000-000000000030'>Branchloft Pathway</font> \
+                   [000]";
+        let uuid = |id: u128| {
+            let (most, least) = Uuid::from_u128(id).as_u64_pair();
+            Value::test_object(
+                "java.util.UUID",
+                None,
+                vec![
+                    ("mostSigBits", Value::Integer(most as i64)),
+                    ("leastSigBits", Value::Integer(least as i64)),
+                ],
+                vec![],
+            )
+        };
+        let choices = Value::test_object(
+            "java.util.LinkedHashMap",
+            Some("java.util.HashMap"),
+            vec![],
+            vec![
+                uuid(1),
+                Value::Text("1. Play Branchloft Pathway".into()),
+                uuid(2),
+                Value::Text("2. Play Boulderloft Pathway".into()),
+            ],
+        );
+        let payload = Value::test_object(
+            "mage.view.AbilityPickerView",
+            None,
+            vec![("message", Value::Text(raw.into())), ("choices", choices)],
+            vec![],
+        );
+        let GamePrompt::Ability {
+            message,
+            choices,
+            object,
+        } = decode_prompt(
+            "GAME_CHOOSE_ABILITY",
+            &payload,
+            plain_text(raw),
+            &Value::Null,
+        )?
+        else {
+            panic!("an ability prompt");
+        };
+        assert_eq!(object, Some(card));
+        assert!(!message.contains("object_id"));
+        assert_eq!(choices.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_question_carries_the_ability_asking_for_an_answer_kept_for_it() -> Result<()> {
+        let id = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        let (most, least) = id.as_u64_pair();
+        let options = Value::test_object(
+            "java.util.HashMap",
+            Some("java.util.HashMap"),
+            vec![],
+            vec![
+                Value::Text("autoAnswerMessage".into()),
+                Value::Text("Use Soul Warden's ability?".into()),
+                Value::Text("originalId".into()),
+                Value::test_object(
+                    "java.util.UUID",
+                    None,
+                    vec![
+                        ("mostSigBits", Value::Integer(most as i64)),
+                        ("leastSigBits", Value::Integer(least as i64)),
+                    ],
+                    vec![],
+                ),
+            ],
+        );
+        let payload = Value::test_object(
+            "mage.view.GameClientMessage",
+            None,
+            vec![("options", options)],
+            vec![],
+        );
+        let GamePrompt::Question {
+            auto_answer,
+            original_id,
+            ..
+        } = decode_prompt("GAME_ASK", &payload, "Gain 1 life?".into(), &Value::Null)?
+        else {
+            panic!("a question");
+        };
+        assert_eq!(auto_answer.as_deref(), Some("Use Soul Warden's ability?"));
+        assert_eq!(original_id, Some(id));
+        // As XMage names them: the text alone, or the ability's id and the text.
+        assert_eq!(
+            TextAction::AutoAnswerAbility { yes: true }.name(),
+            "REQUEST_AUTO_ANSWER_ID_YES"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_choices_message_keeps_the_objects_it_names_for_the_card_on_hover() -> Result<()> {
+        let choice = Value::test_object(
+            "mage.choices.ChoiceImpl",
+            None,
+            vec![
+                (
+                    "message",
+                    Value::Text(
+                        "Choose a creature type for <font color='#FFFF00' \
+                         object_id='0b8f2a8e-1f4c-4f57-9a3a-2a6f0a2b9c11'>Cavern of Souls \
+                         [0b8]</font>"
+                            .into(),
+                    ),
+                ),
+                (
+                    "keyChoices",
+                    Value::test_object(
+                        "java.util.LinkedHashMap",
+                        Some("java.util.HashMap"),
+                        vec![],
+                        vec![Value::Text("Elf".into()), Value::Text("Elf".into())],
+                    ),
+                ),
+            ],
+            vec![],
+        );
+        let choice = decode_choice(&choice)?;
+        assert_eq!(
+            choice.message,
+            "Choose a creature type for Cavern of Souls [0b8]"
+        );
+        assert_eq!(
+            choice.message_links,
+            vec![
+                LogPiece::Text("Choose a creature type for ".into()),
+                LogPiece::Object {
+                    name: "Cavern of Souls [0b8]".into(),
+                    id: Uuid::parse_str("0b8f2a8e-1f4c-4f57-9a3a-2a6f0a2b9c11").ok(),
+                    alternative: None,
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cards_hints_are_the_lines_after_the_hint_mark() {
+        let lines = [
+            "Flying",
+            "<br/><hintstart/>",
+            "ICON_GOOD<font color='#77EE77'>Monarch: you</font>",
+            "Cards in graveyard: 4",
+            "",
+        ];
+        let rules = Value::test_object(
+            "java.util.LinkedList",
+            None,
+            Vec::new(),
+            lines
+                .iter()
+                .map(|line| Value::Text((*line).into()))
+                .collect(),
+        );
+        let card = decode_card(
+            Uuid::from_u128(1),
+            &Value::test_object(
+                "mage.view.CardView",
+                None,
+                vec![
+                    ("name", Value::Text("Palace Jailer".into())),
+                    ("rules", rules),
+                ],
+                vec![],
+            ),
+        );
+        assert_eq!(card.hints, ["✔ Monarch: you", "Cards in graveyard: 4"]);
+        // A card without the mark has none, whatever its rules say.
+        let plain = decode_card(
+            Uuid::from_u128(2),
+            &Value::test_object(
+                "mage.view.CardView",
+                None,
+                vec![("name", Value::Text("Shock".into()))],
+                vec![],
+            ),
+        );
+        assert!(plain.hints.is_empty());
+    }
+
+    #[test]
+    fn blue_rules_lines_are_notes() {
+        // Cavern of Souls as XMage 1.4.63 sends it (XMage Nexus's recorded cavern.json).
+        let lines = [
+            "As {this} enters, choose a creature type.",
+            "{T}: Add {C}.",
+            "{T}: Add one mana of any color. Spend this mana only to cast a creature spell of \
+             the chosen type, and that spell can't be countered.",
+            "<font color = 'blue'>Chosen type: Elf</font>",
+        ];
+        let rules = || {
+            Value::test_object(
+                "java.util.LinkedList",
+                None,
+                Vec::new(),
+                lines
+                    .iter()
+                    .map(|line| Value::Text((*line).into()))
+                    .collect(),
+            )
+        };
+        // The printed card too, should XMage ever note something on it.
+        let original = Value::test_object(
+            "mage.view.CardView",
+            None,
+            vec![
+                ("name", Value::Text("Cavern of Souls".into())),
+                ("rules", rules()),
+            ],
+            vec![],
+        );
+        let cavern = decode_card(
+            Uuid::from_u128(1),
+            &Value::test_object(
+                "mage.view.PermanentView",
+                None,
+                vec![
+                    ("name", Value::Text("Cavern of Souls".into())),
+                    ("rules", rules()),
+                    ("original", original),
+                ],
+                vec![],
+            ),
+        );
+        assert_eq!(cavern.notes, ["Chosen type: Elf"]);
+        assert_eq!(
+            cavern.original_rules.as_deref(),
+            Some(cavern.rules.as_str())
+        );
+        assert_eq!(cavern.rules.lines().count(), 3);
+        assert!(cavern.rules.starts_with("As Cavern of Souls enters"));
+        assert!(!cavern.rules.contains("Chosen"));
+        // A rule that only uses a font isn't a note.
+        assert_eq!(note_text("<font color='#FF0000'>Red</font>"), None);
+        assert_eq!(
+            note_text("<font color='blue'>Chosen color: Red</font>"),
+            Some("Chosen color: Red")
         );
     }
 

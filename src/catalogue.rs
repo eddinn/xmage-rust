@@ -5637,7 +5637,8 @@ impl PictureSource {
 
 /// Hosts the picture sources fetch from, besides Scryfall's: Gatherer and where it redirects
 /// to, and imgur for the GrabBag pictures.
-const PICTURE_HOSTS: [&str; 3] = [
+const PICTURE_HOSTS: [&str; 4] = [
+    "backs.scryfall.io",
     "gatherer.wizards.com",
     "gatherer-static.wizards.com",
     "i.imgur.com",

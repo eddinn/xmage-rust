@@ -113,7 +113,7 @@ impl SetupScreen {
             )
             .show(context, |ui| {
                 egui::ScrollArea::vertical().scroll_source(crate::theme::SCROLL).show(ui, |ui| {
-                    ui.set_max_width(760.0);
+                    ui.set_max_width(ui.available_width().min(760.0));
                     ui.heading("Welcome to XMage Rust");
                     ui.add_space(6.0);
                     if let Some(missing) = &self.missing {
@@ -234,9 +234,6 @@ impl SetupScreen {
                 let picked = ui
                     .add_enabled(enabled, egui::RadioButton::new(self.home == home, label))
                     .clicked();
-                if let Some(detail) = detail {
-                    ui.label(RichText::new(detail).monospace().weak());
-                }
                 if picked {
                     if home == Home::Other {
                         self.picking = Some((
@@ -251,38 +248,46 @@ impl SetupScreen {
                     }
                 }
             });
+            // The folder on a line of its own under its choice, wrapping as a long path needs.
+            if let Some(detail) = detail {
+                ui.indent(("setup-home-detail", home as u8), |ui| {
+                    ui.add(egui::Label::new(RichText::new(detail).monospace().weak()).wrap());
+                });
+            }
         }
     }
 
+    /// Each folder as a block, as Preferences shows them: its name, its path wrapping as a
+    /// long one needs, and Choose… under it.
     fn folder_rows(&mut self, ui: &mut egui::Ui) {
-        egui::Grid::new("setup-folders")
-            .num_columns(3)
-            .spacing([14.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Catalogue and settings");
-                ui.label(RichText::new(self.layout.catalogue.display().to_string()).monospace());
-                ui.label("");
-                ui.end_row();
-                for place in Place::ALL {
-                    ui.label(place.label());
-                    ui.label(
-                        RichText::new(self.layout.folder(place).display().to_string()).monospace(),
-                    );
-                    if ui
-                        .add_enabled(self.picking.is_none(), egui::Button::new("Choose…"))
-                        .clicked()
-                    {
-                        self.picking = Some((
-                            Some(place),
-                            native_file::folder(
-                                ui.ctx(),
-                                &format!("Choose a folder for {}", place.label().to_lowercase()),
-                            ),
-                        ));
-                    }
-                    ui.end_row();
+        let path = |ui: &mut egui::Ui, folder: &std::path::Path| {
+            ui.add(
+                egui::Label::new(RichText::new(folder.display().to_string()).monospace()).wrap(),
+            );
+        };
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new("Catalogue and settings").strong());
+            path(ui, &self.layout.catalogue);
+            ui.add_space(8.0);
+            for place in Place::ALL {
+                ui.label(RichText::new(place.label()).strong());
+                path(ui, self.layout.folder(place));
+                if ui
+                    .add_enabled(self.picking.is_none(), egui::Button::new("Choose…"))
+                    .clicked()
+                {
+                    self.picking = Some((
+                        Some(place),
+                        native_file::folder(
+                            ui.ctx(),
+                            &format!("Choose a folder for {}", place.label().to_lowercase()),
+                        ),
+                    ));
                 }
-            });
+                ui.add_space(8.0);
+            }
+        });
     }
 
     fn poll_picker(&mut self) {

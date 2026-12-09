@@ -96,6 +96,17 @@ pub fn find(set: &str, number: &str, name: &str, token: bool, variant: usize) ->
     }
 }
 
+/// The stock client's card back, `default/cardback.jpg` in its picture folder, which it
+/// downloads for face-down cards (`DirectLinksForDownload`), when a stock folder is in use and
+/// has one.
+pub fn card_back() -> Option<Vec<u8>> {
+    let folder = FOLDER
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()?;
+    std::fs::read(folder.join("default").join("cardback.jpg")).ok()
+}
+
 /// Whether the stock folder has a card's or token's picture, without reading it.
 pub fn has(set: &str, number: &str, name: &str, token: bool, variant: usize) -> bool {
     locate(set, number, name, token, variant).is_some()

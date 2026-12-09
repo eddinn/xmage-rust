@@ -620,6 +620,7 @@ impl Client {
         }
         let (method, reply) = match &answer {
             Answer::Choose(id) => ("sendPlayerUUID", (UUID, jwrite::uuid(*id))),
+            Answer::Refresh => ("sendPlayerUUID", (UUID, Out::Null)),
             Answer::Boolean(value) => (
                 "sendPlayerBoolean",
                 ("java.lang.Boolean", jwrite::boolean(*value)),
@@ -636,6 +637,21 @@ impl Client {
         };
         self.rpc
             .call(method, vec![game, (STRING, Out::Text(&session)), reply])?;
+        Ok(())
+    }
+
+    /// The stock cheat button (`cheatShow`): a server in test mode then offers, at the player's
+    /// next priority, the groups of cards in its `config/init.txt`.
+    pub fn cheat_show(&mut self, game: Uuid, player: Uuid) -> Result<()> {
+        let session = self.rpc.session_id.clone();
+        self.rpc.call(
+            "cheatShow",
+            vec![
+                (UUID, jwrite::uuid(game)),
+                (STRING, Out::Text(&session)),
+                (UUID, jwrite::uuid(player)),
+            ],
+        )?;
         Ok(())
     }
 

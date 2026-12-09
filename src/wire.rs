@@ -97,6 +97,15 @@ pub struct ChatEvent {
     pub message: String,
     /// The sound the stock client plays for the message, such as `PlayerLeft`.
     pub sound: Option<String>,
+    /// When it was said, as the local time "14:05", as the stock chat stamps its lines.
+    #[serde(default)]
+    pub time: Option<String>,
+    /// The game's turn when it was said ("T3"), for a game's chat.
+    #[serde(default)]
+    pub turn: Option<String>,
+    /// The colour XMage asks for the words (`MessageColor`, such as "ORANGE"), if any.
+    #[serde(default)]
+    pub colour: Option<String>,
 }
 
 impl ChatEvent {
@@ -658,6 +667,22 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
             .ok()
             .and_then(|sound| sound.text().ok())
             .map(str::to_owned),
+        time: payload
+            .field("time")
+            .ok()
+            .and_then(|time| time.date_millis().ok())
+            .and_then(crate::clock::local_time),
+        turn: payload
+            .field("turnInfo")
+            .ok()
+            .and_then(|turn| turn.text().ok())
+            .filter(|turn| !turn.is_empty())
+            .map(str::to_owned),
+        colour: payload
+            .field("color")
+            .ok()
+            .and_then(|colour| colour.text().ok())
+            .map(str::to_owned),
     })))
 }
 
@@ -682,6 +707,9 @@ mod tests {
             kind: kind.into(),
             sender: "bob".into(),
             message: "hi".into(),
+            time: None,
+            turn: None,
+            colour: None,
             sound: None,
         };
         assert_eq!(event("WHISPER_FROM").speaker(), "Whisper from bob");

@@ -160,6 +160,19 @@ impl Download {
         self.stop.store(true, Ordering::Release);
     }
 
+    /// A download part way through that nothing runs, for tests of how it shows.
+    #[cfg(test)]
+    pub fn under_way(total: usize, done: usize) -> Self {
+        let progress = Arc::new(Progress::default());
+        progress.total.store(total, Ordering::Relaxed);
+        progress.done.store(done, Ordering::Relaxed);
+        Self {
+            progress,
+            stop: Arc::new(AtomicBool::new(false)),
+            started: Instant::now(),
+        }
+    }
+
     pub fn finished(&self) -> bool {
         self.progress.finished.load(Ordering::Acquire)
     }

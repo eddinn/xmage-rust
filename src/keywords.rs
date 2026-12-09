@@ -93,6 +93,14 @@ pub const KEYWORDS: &[Keyword] = &[
         (240, 96, 96),
         "Can't be blocked except by two or more creatures.",
     ),
+    keyword("defender", "🏰", (190, 190, 200), "Can't attack."),
+    keyword(
+        "crew",
+        "⚓",
+        (200, 170, 120),
+        "Tap creatures with this much total power: this Vehicle becomes an artifact creature \
+         until end of turn.",
+    ),
     keyword(
         "hexproof",
         "🛡",
@@ -292,16 +300,33 @@ pub fn in_rules(rules: &str, name: &str) -> Vec<(&'static Keyword, String)> {
     found
 }
 
-/// A card's keywords, marking those its permanent gained over the printed card.
+/// The keyword each of XMage's ability icons stands for (`CardIconType`, 1.4.63-V2): the
+/// server marks these on a card from its abilities, as the stock client draws them.
+const ICON_KEYWORDS: [(&str, &str); 13] = [
+    ("ABILITY_FLYING", "flying"),
+    ("ABILITY_DEFENDER", "defender"),
+    ("ABILITY_DEATHTOUCH", "deathtouch"),
+    ("ABILITY_LIFELINK", "lifelink"),
+    ("ABILITY_DOUBLE_STRIKE", "double strike"),
+    ("ABILITY_FIRST_STRIKE", "first strike"),
+    ("ABILITY_CREW", "crew"),
+    ("ABILITY_TRAMPLE", "trample"),
+    ("ABILITY_HEXPROOF", "hexproof"),
+    ("ABILITY_INFECT", "infect"),
+    ("ABILITY_INDESTRUCTIBLE", "indestructible"),
+    ("ABILITY_VIGILANCE", "vigilance"),
+    ("ABILITY_REACH", "reach"),
+];
+
+/// A card's keywords, marking those its permanent gained over the printed card. The keywords
+/// come from its rules text, and from XMage's ability icons for one the text doesn't show as a
+/// keyword line, so every icon the stock client draws is here too.
 pub fn of_card(card: &GameCard) -> Vec<Found> {
-    if card.face_down {
-        return Vec::new();
-    }
     let printed = card
         .original_rules
         .as_ref()
         .map(|rules| in_rules(rules, &card.name));
-    in_rules(&card.rules, &card.name)
+    let mut found: Vec<Found> = in_rules(&card.rules, &card.name)
         .into_iter()
         .map(|(keyword, text)| Found {
             keyword,
@@ -310,7 +335,27 @@ pub fn of_card(card: &GameCard) -> Vec<Found> {
                 !printed.iter().any(|(known, _)| known.name == keyword.name)
             }),
         })
-        .collect()
+        .collect();
+    for icon in &card.icons {
+        let Some(keyword) = ICON_KEYWORDS
+            .iter()
+            .find(|(kind, _)| *kind == icon.kind)
+            .and_then(|(_, name)| KEYWORDS.iter().find(|keyword| keyword.name == *name))
+        else {
+            continue;
+        };
+        if found.iter().any(|known| known.keyword.name == keyword.name) {
+            continue;
+        }
+        found.push(Found {
+            keyword,
+            text: capitalised(keyword.name),
+            gained: printed.as_ref().is_some_and(|printed| {
+                !printed.iter().any(|(known, _)| known.name == keyword.name)
+            }),
+        });
+    }
+    found
 }
 
 fn capitalised(text: &str) -> String {
@@ -382,8 +427,9 @@ mod tests {
                     keyword.glyph
                 );
             }
-            // The seat arrows, the overflow mark and XMage's arrow entity use them too.
-            assert!(fonts.has_glyphs(&font, "⏶⏷…➡👑"));
+            // The seat arrows, the overflow mark, XMage's arrow entity and the tags of XMage's
+            // card icons (crown, ring, targets, restrictions) use them too.
+            assert!(fonts.has_glyphs(&font, "⏶⏷…➡👑💍⛔"));
         });
     }
 
@@ -409,5 +455,37 @@ mod tests {
             ..card
         };
         assert!(of_card(&unknown).iter().all(|found| !found.gained));
+    }
+
+    #[test]
+    fn xmage_ability_icons_add_the_keywords_the_text_lacks() {
+        let icon = |kind: &str| crate::game::CardIcon {
+            kind: kind.into(),
+            ..crate::game::CardIcon::default()
+        };
+        let card = GameCard {
+            name: "Vehicle".into(),
+            rules: "Flying\nCrew 3 (Tap any number of creatures you control with total power 3 \
+                    or more: This Vehicle becomes an artifact creature until end of turn.)"
+                .into(),
+            icons: vec![
+                icon("ABILITY_FLYING"),
+                icon("ABILITY_CREW"),
+                icon("ABILITY_DEFENDER"),
+                icon("OTHER_COST_X"),
+            ],
+            ..GameCard::default()
+        };
+        assert_eq!(
+            of_card(&card)
+                .iter()
+                .map(|found| (found.keyword.name, found.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("flying", "Flying"),
+                ("crew", "Crew 3"),
+                ("defender", "Defender")
+            ]
+        );
     }
 }

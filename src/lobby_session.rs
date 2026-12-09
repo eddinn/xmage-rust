@@ -124,6 +124,10 @@ pub enum Request {
         game: Uuid,
         message: String,
     },
+    /// The stock cheat button, for a server in test mode.
+    Cheat {
+        game: Uuid,
+    },
     SubmitSideboard {
         game: Uuid,
         deck: Deck,
@@ -216,6 +220,12 @@ pub enum Event {
     Returned(Option<String>),
     Rejected(String),
     Notice(String),
+    /// A message the server sends you (`SERVER_MESSAGE`, `SHOW_USERMESSAGE`): its title and
+    /// words, shown until closed as the stock client's message dialog.
+    ServerMessage {
+        title: String,
+        message: String,
+    },
     Ended(Option<String>),
 }
 
@@ -238,6 +248,58 @@ struct Location {
     waiting: Vec<WaitingSeat>,
     tournament: Option<RunningTournament>,
     games: Vec<ActiveGame>,
+    /// Matches you left between their games, which XMage has no call for.
+    left_between_games: LeftBetweenGames,
+}
+
+/// Matches left between their games. Every game XMage starts at such a table afterwards is
+/// joined and quit as soon as it has begun, as Leave match does in a game, and never opens.
+/// Quitting it earlier, while XMage still waits to start it, would only leave that game
+/// (stock `GameSessionPlayer.quitGame` calls `Player.leave`, which leaves the match going);
+/// once it has begun, `Player.quit` ends the match for you. The tables stay listed for the
+/// session, so a match that goes on to another game is quit there too.
+#[derive(Default)]
+struct LeftBetweenGames {
+    tables: Vec<Uuid>,
+    /// Games joined to be quit at their first update, the first sign they began.
+    games: Vec<Uuid>,
+    /// Games whose quit failed once and was said so: it is tried again at each update, and
+    /// said only once.
+    failed: Vec<Uuid>,
+}
+
+impl LeftBetweenGames {
+    fn forget(&mut self, game: Uuid) {
+        self.games.retain(|kept| *kept != game);
+        self.failed.retain(|kept| *kept != game);
+    }
+}
+
+/// What a game joined only to be quit does with an update from it.
+#[derive(Debug, PartialEq)]
+enum LeavingStep {
+    /// Not begun yet: XMage sends the game's first state as you join, before it starts it.
+    Wait,
+    /// Begun: a quit now ends the match for you.
+    Quit,
+    /// Over before it could be quit.
+    Forget,
+}
+
+impl LeavingStep {
+    fn after(update: &GameUpdate) -> Self {
+        match update {
+            // Updates, questions and what XMage tells the players while one of them is asked
+            // (stock GameController.informOthers and informPersonal) come from a game that
+            // has begun.
+            GameUpdate::View
+            | GameUpdate::Prompt(_)
+            | GameUpdate::Status(_)
+            | GameUpdate::Personal(_) => Self::Quit,
+            GameUpdate::End(_) => Self::Forget,
+            GameUpdate::Init => Self::Wait,
+        }
+    }
 }
 
 /// A table you wait at.
@@ -628,6 +690,15 @@ impl Session {
         Ok(Self { commands, events })
     }
 
+    /// A session with no server behind it, for tests that drive the lobby by its events: the
+    /// sender passes events in as the connection would, the receiver takes what it asks.
+    #[cfg(test)]
+    pub fn detached() -> (Self, Sender<Event>, Receiver<Request>) {
+        let (commands, requests) = mpsc::channel();
+        let (sender, events) = mpsc::channel();
+        (Self { commands, events }, sender, requests)
+    }
+
     pub fn send(&self, request: Request) -> Result<()> {
         self.commands
             .send(request)
@@ -659,6 +730,7 @@ fn run(
         waiting: Vec::new(),
         tournament: None,
         games: Vec::new(),
+        left_between_games: LeftBetweenGames::default(),
     };
     let mut restoring = false;
     while let Err(mut error) = run_connected(
@@ -746,6 +818,7 @@ impl Location {
             waiting: &mut self.waiting,
             tournament: &mut self.tournament,
             games: &mut self.games,
+            left_between_games: &mut self.left_between_games,
         }
     }
 }
@@ -867,6 +940,7 @@ fn begin_restore(
         waiting,
         tournament,
         games,
+        ..
     } = here;
     if let Some(event) = tournament.as_mut() {
         event.restoring = true;
@@ -929,6 +1003,7 @@ fn end_restore(
         waiting,
         tournament,
         games,
+        ..
     } = here;
     let lost: Vec<Uuid> = games
         .iter()
@@ -1074,9 +1149,10 @@ fn on_callback(
         waiting,
         tournament,
         games,
+        left_between_games,
     } = here;
     match event {
-        Callback::Notice { title, message } => emit(Event::Notice(format!("{title}: {message}"))),
+        Callback::Notice { title, message } => emit(Event::ServerMessage { title, message }),
         Callback::Joined(seat)
             if (state.restore_deadline.is_some() && seat_at(waiting, seat.table).is_some())
                 || (matches!(place, Place::Lobby) && tournament.is_none()) =>
@@ -1119,6 +1195,7 @@ fn on_callback(
                     waiting,
                     tournament,
                     games,
+                    left_between_games,
                 },
                 state,
                 start,
@@ -1186,6 +1263,38 @@ fn on_callback(
             }
         }
         Callback::Started(start)
+            if start.player.is_some() && left_between_games.tables.contains(&start.table) =>
+        {
+            // A game of a match you left between its games: joined, so XMage starts it, and
+            // quit once it has begun.
+            if left_between_games.games.contains(&start.game) {
+                return Ok(());
+            }
+            match client.join_game(start.game) {
+                Ok(()) => left_between_games.games.push(start.game),
+                Err(error) => emit(Event::Notice(format!(
+                    "Could not leave the match's next game: {error:#}"
+                ))),
+            }
+        }
+        Callback::Game(event) if left_between_games.games.contains(&event.game) => {
+            match LeavingStep::after(&event.kind) {
+                LeavingStep::Wait => {}
+                // Kept until the quit is sent, so the next update tries again if it fails.
+                LeavingStep::Quit => match client.quit_match(event.game) {
+                    Ok(()) => left_between_games.forget(event.game),
+                    Err(error) if !left_between_games.failed.contains(&event.game) => {
+                        left_between_games.failed.push(event.game);
+                        emit(Event::Notice(format!(
+                            "Could not leave the match's next game: {error:#}"
+                        )));
+                    }
+                    Err(_) => {}
+                },
+                LeavingStep::Forget => left_between_games.forget(event.game),
+            }
+        }
+        Callback::Started(start)
             if accepts_start(place, waiting, tournament.as_ref(), games, &start) =>
         {
             game_started(
@@ -1197,6 +1306,7 @@ fn on_callback(
                     waiting,
                     tournament,
                     games,
+                    left_between_games,
                 },
                 state,
                 start,
@@ -1287,6 +1397,21 @@ fn on_callback(
                 emit(Event::Request(request));
             }
         }
+        Callback::Sideboard(offer)
+            if left_between_games.tables.contains(&offer.table)
+                && !games.iter().any(|game| game.start.table == offer.table) =>
+        {
+            // Left before XMage offered the sideboard: the offered deck goes in at once, so
+            // the next game, quit once it begins, doesn't wait out the timer.
+            if let Err(error) = offer
+                .deck()
+                .and_then(|deck| client.submit_sideboard(offer.table, &deck))
+            {
+                emit(Event::Notice(format!(
+                    "Could not leave the match's next game: {error:#}"
+                )));
+            }
+        }
         Callback::Sideboard(offer) => sideboard_offer(
             emit,
             Where {
@@ -1294,6 +1419,7 @@ fn on_callback(
                 waiting,
                 tournament,
                 games,
+                left_between_games,
             },
             state,
             offer,
@@ -1318,6 +1444,7 @@ fn tournament_started(
         waiting,
         tournament,
         games,
+        ..
     } = here;
     let mut deck = drop_seat(client, waiting, start.table).and_then(|seat| seat.deck);
     if let Some(previous) = tournament
@@ -1378,6 +1505,7 @@ fn game_started(
         waiting,
         tournament,
         games,
+        ..
     } = here;
     // A match's next game replaces its finished one at the same table.
     let previous = games.iter().position(|game| {
@@ -1630,6 +1758,7 @@ fn handle_request(
         waiting,
         tournament,
         games,
+        left_between_games,
     } = here;
     match request {
         Request::Refresh => {}
@@ -1939,6 +2068,14 @@ fn handle_request(
             client.set_game_preferences(preferences)?;
             emit(Event::PreferencesSent);
         }
+        Request::Cheat { game } => {
+            let player = open_game(games, game)?
+                .start
+                .player
+                .context("only a player can use the cheat button")?;
+            client.cheat_show(game, player)?;
+            emit(Event::TextActionSent);
+        }
         Request::GameChat { game, message } => {
             let chat = open_game(games, game)?
                 .chat
@@ -1970,7 +2107,19 @@ fn handle_request(
                 .position(|active| active.start.game == game)
                 .context("there is no match to leave")?;
             let active = games.remove(index);
-            if active.start.player.is_some() {
+            if active.start.player.is_some() && active.ended {
+                // Between games XMage holds no game to quit. The deck goes in now, as XMage
+                // itself submits it for a player who leaves while sideboarding, so the next
+                // game starts without waiting for the timer; that game is quit once it begins.
+                if let (Some(deck), Some(deadline)) = (&active.deck, active.sideboard_deadline)
+                    && Instant::now() < deadline
+                {
+                    let _ = client.submit_sideboard(active.start.table, deck);
+                }
+                if !left_between_games.tables.contains(&active.start.table) {
+                    left_between_games.tables.push(active.start.table);
+                }
+            } else if active.start.player.is_some() {
                 client.quit_match(game)?;
             } else {
                 client.stop_watching(game)?;
@@ -2014,6 +2163,7 @@ struct Where<'a> {
     waiting: &'a mut Vec<WaitingSeat>,
     tournament: &'a mut Option<RunningTournament>,
     games: &'a mut Vec<ActiveGame>,
+    left_between_games: &'a mut LeftBetweenGames,
 }
 
 /// An open game by ID, unless it is waiting to be restored.
@@ -2153,6 +2303,27 @@ fn join(
 
 #[cfg(test)]
 mod tests {
+    /// A game joined only to be quit is quit once it has begun, never before: XMage would
+    /// only leave a game it hasn't started, and the match would go on without you.
+    #[test]
+    fn a_left_match_is_quit_once_its_game_has_begun() {
+        use super::{GameUpdate, LeavingStep};
+        assert_eq!(LeavingStep::after(&GameUpdate::Init), LeavingStep::Wait);
+        assert_eq!(
+            LeavingStep::after(&GameUpdate::Status("x".into())),
+            LeavingStep::Quit
+        );
+        assert_eq!(
+            LeavingStep::after(&GameUpdate::Personal("x".into())),
+            LeavingStep::Quit
+        );
+        assert_eq!(LeavingStep::after(&GameUpdate::View), LeavingStep::Quit);
+        assert_eq!(
+            LeavingStep::after(&GameUpdate::End("x".into())),
+            LeavingStep::Forget
+        );
+    }
+
     use super::*;
 
     fn start(table: u64, game: u64, player: bool) -> StartedGame {
@@ -2271,6 +2442,7 @@ mod tests {
                 deck_formats: Vec::new(),
                 computer_kinds: Vec::new(),
                 draft_bot_available: false,
+                test_mode: false,
             },
             lobby_chat: None,
             refresh_at: Instant::now(),
@@ -2303,6 +2475,7 @@ mod tests {
             waiting: &mut waiting,
             tournament: &mut tournament,
             games: &mut games,
+            left_between_games: &mut LeftBetweenGames::default(),
         };
         sideboard_offer(&emit, here, &mut state, offer).expect("the offer is taken");
         let events = events.into_inner();

@@ -23,6 +23,29 @@ pub const DESKTOP_USAGE: &str =
     "xmage-rust desktop [--data-dir DIRECTORY] [xmage://join/SERVER/TABLE]";
 /// How long a screen takes to fade in when it changes.
 const SCREEN_FADE_SECONDS: f64 = 0.22;
+const DOWNLOAD_PICTURES: &str = "Download pictures…";
+
+/// The jobs the catalogue runs in the background, by the label the header shows while one runs.
+const COPYING_PICTURES: &str = "Copying pictures";
+const COPYING_CATALOGUE: &str = "Copying the catalogue";
+const REMOVING_PICTURES: &str = "Removing downloaded pictures";
+const DOWNLOADING_CATALOGUE: &str = "Downloading catalogue";
+const SAVING_IMAGE: &str = "Saving image";
+const JOB_LABELS: [&str; 5] = [
+    COPYING_PICTURES,
+    COPYING_CATALOGUE,
+    REMOVING_PICTURES,
+    DOWNLOADING_CATALOGUE,
+    SAVING_IMAGE,
+];
+
+/// What the header shows beside the catalogue button, room permitting there.
+#[derive(Clone, Copy)]
+enum HeaderExtra {
+    Download,
+    Job,
+    Count,
+}
 /// The setting keys of where card pictures and the catalogue come from.
 const PICTURE_SOURCE: &str = "picture-source";
 const CATALOGUE_ADDRESS: &str = "catalogue-address";
@@ -349,7 +372,8 @@ struct Viewer {
     card_search: CardSearch,
     selected: Option<Selected>,
     image_url: String,
-    notice: Option<(String, Color32)>,
+    /// The catalogue's notice: its words, their colour, and whether it stays until closed.
+    notice: crate::notice::Held<(String, Color32, bool)>,
     job: Option<Job>,
     /// The page on screen and when it appeared, so a new page fades in.
     shown: Option<(Screen, bool, bool, bool)>,
@@ -384,6 +408,13 @@ struct Viewer {
     picture_cache_size: Option<u64>,
     /// Every folder as it is now, measured with the pictures' size.
     folders_now: Option<crate::folders_ui::FoldersNow>,
+    /// The pictures' size and the folders being measured on a thread of their own: summing
+    /// thousands of pictures in the catalogue took long enough to hold up Preferences as it
+    /// opened (the owner, 2026-12-08: "often, not always, the client lags").
+    measuring: Option<Receiver<Measured>>,
+    /// Whether this visit to Preferences has its measures, so a failed one isn't tried again
+    /// every frame.
+    measured: bool,
     download_dialog: Option<DownloadDialog>,
     download: Option<Download>,
 }
@@ -462,6 +493,7 @@ impl Viewer {
             images: {
                 let mut images = CardImages::new(directory.clone());
                 images.set_download(appearance.download_pictures);
+                images.show_missing = appearance.show_missing_pictures;
                 images.set_source(picture_source.clone());
                 images.set_language(&picture_language);
                 images.set_cache_limit(u64::from(picture_cache_limit) * 1_000_000);
@@ -483,7 +515,7 @@ impl Viewer {
             card_search,
             selected: None,
             image_url: String::new(),
-            notice: None,
+            notice: Default::default(),
             job: None,
             appearance,
             sounds,
@@ -496,6 +528,8 @@ impl Viewer {
             picture_cache_limit,
             focused: true,
             folders_now: None,
+            measuring: None,
+            measured: false,
             invites: None,
             update_check,
             update_answer: None,
@@ -518,6 +552,7 @@ impl Viewer {
                 self.appearance = appearance;
                 theme::apply(context, &appearance);
                 self.images.set_download(appearance.download_pictures);
+                self.images.show_missing = appearance.show_missing_pictures;
                 self.store
                     .save_setting(theme::APPEARANCE_SETTING, &appearance)
             }
@@ -551,7 +586,7 @@ impl Viewer {
                 self.picture_cache_limit = megabytes;
                 self.images
                     .set_cache_limit(u64::from(megabytes) * 1_000_000);
-                self.picture_cache_size = None;
+                self.remeasure();
                 self.store.save_setting(PICTURE_CACHE_LIMIT, &megabytes)
             }
             Change::PictureFolder(folder) => {
@@ -564,7 +599,7 @@ impl Viewer {
                         "wait for the catalogue to finish what it is doing first"
                     ))
                 } else {
-                    self.start_job(context, "Copying pictures", move |store| {
+                    self.start_job(context, COPYING_PICTURES, move |store| {
                         store.move_pictures(&folder).map(Completed::PicturesMoved)
                     })
                 }
@@ -575,7 +610,7 @@ impl Viewer {
                         "wait for the catalogue and any picture download to finish first"
                     ))
                 } else {
-                    self.start_job(context, "Copying the catalogue", move |store| {
+                    self.start_job(context, COPYING_CATALOGUE, move |store| {
                         store.move_catalogue(&folder).map(Completed::CatalogueMoved)
                     })
                 }
@@ -598,12 +633,16 @@ impl Viewer {
                         "wait for the catalogue to finish what it is doing first"
                     ))
                 } else {
-                    self.start_job(context, "Removing downloaded pictures", |store| {
+                    self.start_job(context, REMOVING_PICTURES, |store| {
                         store
                             .clear_picture_cache()
                             .map(|(bytes, shrank)| Completed::PicturesCleared(bytes, shrank))
                     })
                 }
+            }
+            Change::NoticeOver => {
+                self.notice.clear();
+                Ok(())
             }
             Change::UpdateCheck(on) => {
                 self.update_check = on;
@@ -613,7 +652,7 @@ impl Viewer {
                 self.store.save_setting(crate::update::SETTING, &on)
             }
             Change::RegisterInvites => crate::invite::register().map(|done| {
-                self.notice = Some((done, theme::palette().accent));
+                self.notice.set((done, theme::palette().accent, false));
             }),
             Change::CatalogueAddress(address) => {
                 self.catalogue_address = address;
@@ -636,34 +675,61 @@ impl Viewer {
         }
     }
 
-    /// Every folder as it is now, for Preferences → Cards and folders.
-    fn measure_folders(&self) -> Result<crate::folders_ui::FoldersNow> {
-        use crate::locations::Place;
-        let catalogue = self.store.catalogue_file()?;
-        let catalogue_folder = catalogue
-            .parent()
-            .map_or(catalogue.clone(), std::path::Path::to_path_buf);
-        let next_catalogue = crate::locations::home()
-            .and_then(crate::locations::pointer_in)
-            .filter(|pointed| pointed != &catalogue_folder);
-        Ok(crate::folders_ui::FoldersNow {
-            catalogue: catalogue_folder,
-            places: Place::ALL
-                .into_iter()
-                .filter_map(|place| Some((place, self.store.folder(place).ok()?)))
-                .collect(),
-            next_pictures: self.store.next_picture_folder().ok().flatten(),
-            next_catalogue,
-            busy: false,
-            notice: None,
-            stock: self
-                .store
-                .setting::<String>(crate::stock_pictures::SETTING)?
-                .filter(|folder| !folder.is_empty())
-                .map(PathBuf::from),
-        })
+    /// Measures the pictures and folders again, as Preferences next shows.
+    fn remeasure(&mut self) {
+        self.picture_cache_size = None;
+        self.measuring = None;
+        self.measured = false;
     }
 
+    /// Takes the measures for Preferences once they are in, or starts them on a thread of
+    /// their own with a connection of its own; never while a job has the catalogue.
+    fn poll_measures(&mut self, context: &egui::Context) {
+        if let Some(receiver) = &self.measuring {
+            match receiver.try_recv() {
+                Ok(measured) => {
+                    self.picture_cache_size = measured.cache;
+                    if measured.folders.is_some() {
+                        self.folders_now = measured.folders;
+                    }
+                    self.measuring = None;
+                    self.measured = true;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.measuring = None;
+                    self.measured = true;
+                }
+            }
+            return;
+        }
+        if self.measured || self.job.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let directory = self.directory.clone();
+        let repaint = context.clone();
+        let started = thread::Builder::new()
+            .name("preferences-measures".into())
+            .spawn(move || {
+                let measured = match Store::open(&directory) {
+                    Ok(store) => Measured {
+                        cache: store.picture_cache_bytes().ok(),
+                        folders: measure_folders(&store).ok(),
+                    },
+                    Err(_) => Measured {
+                        cache: None,
+                        folders: None,
+                    },
+                };
+                let _ = sender.send(measured);
+                repaint.request_repaint();
+            });
+        match started {
+            Ok(_) => self.measuring = Some(receiver),
+            Err(_) => self.measured = true,
+        }
+    }
     /// Reads pictures from a stock XMage client's picture folder from now on, or from none.
     fn use_stock_pictures(&mut self, chosen: Option<PathBuf>) -> Result<()> {
         let folder = match &chosen {
@@ -687,13 +753,14 @@ impl Viewer {
         crate::stock_pictures::set_folder(folder.clone());
         self.images.retry_missing();
         // Preferences measures its folders again.
-        self.picture_cache_size = None;
-        self.notice = Some((
+        self.remeasure();
+        self.notice.set((
             match &folder {
                 Some(folder) => format!("Showing the stock pictures in {}.", folder.display()),
                 None => "No longer reading the stock pictures.".to_owned(),
             },
             theme::palette().accent,
+            false,
         ));
         Ok(())
     }
@@ -712,15 +779,27 @@ impl Viewer {
             self.report(error);
             return;
         }
-        self.picture_cache_size = None;
-        self.notice = Some((
+        self.remeasure();
+        self.notice.set((
             format!("{done} {}.", folder.display()),
             theme::palette().accent,
+            false,
         ));
     }
 
     fn report(&mut self, error: anyhow::Error) {
-        self.notice = Some((format!("{error:#}"), theme::palette().danger));
+        self.notice
+            .set((format!("{error:#}"), theme::palette().danger, true));
+    }
+
+    /// The catalogue's notice for a notice strip. A failure, whole or in part, stays until it
+    /// is closed, as does one that asks for a restart; the rest goes by itself.
+    fn notice_shown(
+        notice: &crate::notice::Held<(String, Color32, bool)>,
+    ) -> Option<crate::notice::Shown<'_>> {
+        notice.get().map(|(text, colour, stays)| {
+            crate::notice::Shown::new(text, *colour, *stays).given(notice.given())
+        })
     }
 
     fn refresh_search(&mut self) -> Result<()> {
@@ -768,7 +847,7 @@ impl Viewer {
             saved_number: 0,
             face_picture: false,
         });
-        self.notice = None;
+        self.notice.clear();
         self.image_url.clear();
         if let Some(image) = image? {
             self.set_saved(image);
@@ -784,7 +863,7 @@ impl Viewer {
         card.face_picture = face > 0 && self.store.has_face_picture(&card.printing.id, face)?;
         card.saved = None;
         self.image_url.clear();
-        self.notice = None;
+        self.notice.clear();
         if let Some(image) = self.store.image(&card.printing.id, face)? {
             self.set_saved(image);
         }
@@ -814,7 +893,7 @@ impl Viewer {
                 let _ = sender.send(result);
                 context.request_repaint();
             })?;
-        self.notice = None;
+        self.notice.clear();
         self.job = Some(Job { label, receiver });
         Ok(())
     }
@@ -896,7 +975,8 @@ impl Viewer {
             if let Some(dialog) = &mut self.download_dialog {
                 dialog.finished(summary.clone());
             }
-            self.notice = Some((summary, colour));
+            self.notice
+                .set((summary, colour, colour != theme::palette().accent));
         }
     }
 
@@ -921,13 +1001,14 @@ impl Viewer {
                 self.refresh_search()?;
                 self.deck_editor.refresh_catalogue_matches(&self.store)?;
                 self.images.retry_missing();
-                self.notice = Some(match hosted {
+                self.notice.set(match hosted {
                     Ok(pictures) => (
                         format!(
                             "Imported {imported} printings, and the picture index of \
                              {pictures} XMage cards and tokens from mtg.eddinn.net."
                         ),
                         theme::palette().accent,
+                        false,
                     ),
                     Err(error) => (
                         format!(
@@ -935,6 +1016,7 @@ impl Viewer {
                              mtg.eddinn.net couldn't be fetched: {error}"
                         ),
                         theme::palette().warning,
+                        true,
                     ),
                 });
             }
@@ -955,40 +1037,44 @@ impl Viewer {
                     self.set_saved(image);
                     self.image_url.clear();
                 }
-                self.notice = Some((
+                self.notice.set((
                     "Image saved on this device.".into(),
                     theme::palette().accent,
+                    false,
                 ));
             }
             Completed::CatalogueMoved(file) => {
-                self.picture_cache_size = None;
-                self.notice = Some((
+                self.remeasure();
+                self.notice.set((
                     format!(
                         "Catalogue copied to {}. Restart the client to use it there; the copy \
                          in use now is removed then.",
                         file.display()
                     ),
                     theme::palette().accent,
+                    true,
                 ));
             }
             Completed::PicturesMoved(file) => {
-                self.picture_cache_size = None;
-                self.notice = Some((
+                self.remeasure();
+                self.notice.set((
                     format!(
                         "Pictures copied to {}. Restart the client to use them there; the copy \
                          in use now is removed then.",
                         file.display()
                     ),
                     theme::palette().accent,
+                    true,
                 ));
             }
             Completed::PicturesCleared(bytes, shrank) => {
-                self.picture_cache_size = None;
+                self.remeasure();
                 let megabytes = bytes as f64 / 1_000_000.0;
-                self.notice = Some(if shrank {
+                self.notice.set(if shrank {
                     (
                         format!("Removed {megabytes:.0} MB of downloaded pictures."),
                         theme::palette().accent,
+                        false,
                     )
                 } else {
                     (
@@ -998,6 +1084,7 @@ impl Viewer {
                              pictures reuse it."
                         ),
                         theme::palette().warning,
+                        true,
                     )
                 });
             }
@@ -1006,6 +1093,22 @@ impl Viewer {
     }
 
     fn header(&mut self, context: &egui::Context) {
+        // Whether `text` as a button, with `padding` more, fits the room left in the row.
+        // Whether the widest of an extra's texts fits in what is left of the row.
+        let header_fits = |ui: &egui::Ui, texts: &[(String, f32)]| {
+            texts.iter().all(|(text, padding)| {
+                let width = ui
+                    .painter()
+                    .layout_no_wrap(
+                        text.clone(),
+                        egui::TextStyle::Button.resolve(ui.style()),
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x;
+                width + padding <= ui.available_width()
+            })
+        };
         egui::TopBottomPanel::top("catalogue-toolbar")
             .frame(
                 egui::Frame::new()
@@ -1014,6 +1117,8 @@ impl Viewer {
                     .inner_margin(egui::Margin::symmetric(20, 10)),
             )
             .show(context, |ui| {
+                // What the row beside the tabs has no room for, shown in a row of its own.
+                let mut left_out = Vec::new();
                 ui.horizontal(|ui| {
                     // The app icon as the brand mark.
                     let mark = self
@@ -1059,7 +1164,7 @@ impl Viewer {
                             // Preferences shows the notices of its own changes (Folders), not
                             // an older one from the catalogue.
                             if screen == Screen::Preferences && !selected {
-                                self.notice = None;
+                                self.notice.clear();
                             }
                             self.screen = screen;
                         }
@@ -1124,10 +1229,8 @@ impl Viewer {
                             .clicked()
                         {
                             let address = self.catalogue_address.clone();
-                            if let Err(error) = self.start_job(
-                                context,
-                                "Downloading catalogue",
-                                move |mut store| {
+                            if let Err(error) =
+                                self.start_job(context, DOWNLOADING_CATALOGUE, move |mut store| {
                                     let imported = store.sync_from(&address)?;
                                     // Set symbols are a nicety: a refresh stands without them.
                                     let _ = store.sync_set_icons();
@@ -1135,60 +1238,101 @@ impl Viewer {
                                         .sync_hosted_pictures()
                                         .map_err(|error| format!("{error:#}"));
                                     Ok(Completed::Synced(imported, hosted))
-                                },
-                            ) {
+                                })
+                            {
                                 self.report(error);
                             }
                         }
-                        // Laid out from the right edge: what doesn't fit beside the tabs is left
-                        // out rather than drawn over them. A download's progress shows in the
-                        // bar at the bottom, or in its own window.
-                        let fits = |ui: &egui::Ui, text: &str, padding: f32| {
-                            let width = ui
-                                .painter()
-                                .layout_no_wrap(
-                                    text.to_owned(),
-                                    egui::TextStyle::Button.resolve(ui.style()),
-                                    Color32::WHITE,
-                                )
-                                .size()
-                                .x;
-                            width + padding <= ui.available_width()
-                        };
-                        let download_label = "Download pictures…";
-                        if fits(ui, download_label, 32.0)
-                            && ui
-                                .add_enabled(self.count > 0, egui::Button::new(download_label))
-                                .on_hover_text(if self.download.is_some() {
-                                    "Shows the download under way."
-                                } else {
-                                    "Download the pictures of a list of cards ahead of time: \
-                                     your decks, a format, a set, tokens or every card."
-                                })
-                                .clicked()
-                        {
-                            self.download_dialog = Some(DownloadDialog::new(
-                                self.picture_source.clone(),
-                                &self.picture_language,
-                            ));
-                        }
-                        if let Some(job) = &self.job {
-                            if fits(ui, job.label, 44.0) {
-                                ui.label(RichText::new(job.label).color(theme::palette().muted));
-                                ui.spinner();
-                            }
-                        } else if self.count > 0 {
-                            let printings = format!(
-                                "{} local printings",
-                                picture_download::grouped(self.count)
-                            );
-                            if fits(ui, &printings, 16.0) {
-                                ui.label(RichText::new(printings).color(theme::palette().muted));
+                        // Laid out from the right edge: what doesn't fit beside the tabs goes
+                        // to a row below rather than over them, and what follows it too, so
+                        // the order holds.
+                        for extra in self.header_extras() {
+                            let texts = self.header_extra_texts(extra);
+                            if left_out.is_empty() && header_fits(ui, &texts) {
+                                self.header_extra(ui, extra);
+                            } else {
+                                left_out.push(extra);
                             }
                         }
                     });
                 });
+                if !left_out.is_empty() {
+                    ui.add_space(4.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        for extra in left_out {
+                            self.header_extra(ui, extra);
+                        }
+                    });
+                }
             });
+    }
+
+    /// Beside the catalogue button, right to left: Download pictures…, then the job under way
+    /// or the count of printings.
+    fn header_extras(&self) -> Vec<HeaderExtra> {
+        let mut extras = vec![HeaderExtra::Download];
+        if self.job.is_some() {
+            extras.push(HeaderExtra::Job);
+        } else if self.count > 0 {
+            extras.push(HeaderExtra::Count);
+        }
+        extras
+    }
+
+    /// The texts an extra may show, each with the room it takes besides the text; it goes to
+    /// the row below unless the widest fits. A job and the count of printings take turns in one
+    /// place, so both are measured there: a job starting or ending doesn't move the screen.
+    fn header_extra_texts(&self, extra: HeaderExtra) -> Vec<(String, f32)> {
+        match extra {
+            HeaderExtra::Download => vec![(DOWNLOAD_PICTURES.to_owned(), 32.0)],
+            HeaderExtra::Job | HeaderExtra::Count => {
+                let mut texts: Vec<(String, f32)> = JOB_LABELS
+                    .iter()
+                    .map(|label| ((*label).to_owned(), 44.0))
+                    .collect();
+                if self.count > 0 {
+                    texts.push((
+                        format!("{} local printings", picture_download::grouped(self.count)),
+                        16.0,
+                    ));
+                }
+                texts
+            }
+        }
+    }
+
+    fn header_extra(&mut self, ui: &mut egui::Ui, extra: HeaderExtra) {
+        match extra {
+            HeaderExtra::Download => {
+                if ui
+                    .add_enabled(self.count > 0, egui::Button::new(DOWNLOAD_PICTURES))
+                    .on_hover_text(if self.download.is_some() {
+                        "Shows the download under way."
+                    } else {
+                        "Download the pictures of a list of cards ahead of time: your decks, a \
+                         format, a set, tokens or every card."
+                    })
+                    .clicked()
+                {
+                    self.download_dialog = Some(DownloadDialog::new(
+                        self.picture_source.clone(),
+                        &self.picture_language,
+                    ));
+                }
+            }
+            HeaderExtra::Job => {
+                if let Some(job) = &self.job {
+                    ui.label(RichText::new(job.label).color(theme::palette().muted));
+                    ui.spinner();
+                }
+            }
+            HeaderExtra::Count => {
+                let text = format!("{} local printings", picture_download::grouped(self.count));
+                ui.label(RichText::new(text).color(theme::palette().muted));
+            }
+        }
     }
 
     /// A picture download's progress along the bottom of the window, with Stop, while its
@@ -1543,9 +1687,8 @@ impl Viewer {
     /// The catalogue's page of results as pictures, as MTG Arena's collection and the stock
     /// set viewer show them; a card's details open over it in a popup.
     fn card_panel(&mut self, ui: &mut egui::Ui) {
-        if let Some((notice, color)) = &self.notice {
-            ui.label(RichText::new(notice).color(*color));
-            ui.add_space(6.0);
+        if crate::notice::strip(ui, "viewer-notice", Self::notice_shown(&self.notice)).over {
+            self.notice.clear();
         }
         if !self.results.is_empty() {
             self.picture_grid(ui);
@@ -1723,7 +1866,7 @@ impl Viewer {
             let (set, number) = (card.printing.set_code.clone(), card.printing.number.clone());
             let face = card.face_index;
             let url = self.image_url.clone();
-            if let Err(error) = self.start_job(context, "Saving image", move |store| {
+            if let Err(error) = self.start_job(context, SAVING_IMAGE, move |store| {
                 let image = store.save_image(&printing, face, &url)?;
                 Ok(Completed::Saved {
                     printing,
@@ -2154,15 +2297,15 @@ impl eframe::App for Viewer {
         self.header(context);
         self.footer(context);
         self.download_bar(context);
+        self.lobby.show_server_message(context);
         if matches!(self.screen, Screen::Catalogue | Screen::Decks) {
             self.catalogue_panel(context);
         }
         // Downloaded pictures are measured as Preferences shows, so the size is fresh each time.
         if self.screen != Screen::Preferences {
-            self.picture_cache_size = None;
-        } else if self.picture_cache_size.is_none() && self.job.is_none() {
-            self.picture_cache_size = self.store.picture_cache_bytes().ok();
-            self.folders_now = self.measure_folders().ok();
+            self.remeasure();
+        } else {
+            self.poll_measures(context);
         }
         crate::frame_probe::mark("panels");
         // A game keeps the dark table and its controls in either theme.
@@ -2208,21 +2351,23 @@ impl eframe::App for Viewer {
                                     picture_cache_limit: self.picture_cache_limit,
                                     update_check: self.update_check,
                                     picture_cache_size: self.picture_cache_size,
+                                    notice: Self::notice_shown(&self.notice),
                                     folders: self.folders_now.clone().map(|mut now| {
-                                        now.notice.clone_from(&self.notice);
-                                        now.busy = self
-                                            .job
-                                            .as_ref()
-                                            .is_some_and(|job| job.label.starts_with("Copying"));
+                                        now.busy = self.job.as_ref().is_some_and(|job| {
+                                            [COPYING_PICTURES, COPYING_CATALOGUE]
+                                                .contains(&job.label)
+                                        });
                                         now
                                     }),
-                                    clearing_pictures: self.job.as_ref().is_some_and(|job| {
-                                        job.label == "Removing downloaded pictures"
-                                    }),
-                                    draft_logs: self
-                                        .store
-                                        .folder(crate::locations::Place::Logs)
-                                        .ok(),
+                                    clearing_pictures: self
+                                        .job
+                                        .as_ref()
+                                        .is_some_and(|job| job.label == REMOVING_PICTURES),
+                                    // Noted for the run from the start, so the row is
+                                    // there before Preferences has measured its folders.
+                                    draft_logs: crate::locations::remembered(
+                                        crate::locations::Place::Logs,
+                                    ),
                                 },
                             )
                         })
@@ -2264,10 +2409,48 @@ impl eframe::App for Viewer {
             self.lobby.forget_deck(&self.store, &id, &name);
         }
         self.lobby.show_dialog(context, &self.store);
+        // A card clicked in a chat, over whatever screen shows.
+        crate::chat_text::show_pinned(context, &self.store, &mut self.images);
         native_file::show(context, frame);
         crate::frame_probe::end(context.has_requested_repaint(), frame.info().cpu_usage);
     }
 }
+
+/// What Preferences shows of the pictures and folders, measured away from the screen.
+struct Measured {
+    cache: Option<u64>,
+    folders: Option<crate::folders_ui::FoldersNow>,
+}
+
+/// Every folder as it is now, for Preferences → Cards and folders.
+fn measure_folders(store: &Store) -> Result<crate::folders_ui::FoldersNow> {
+    use crate::locations::Place;
+    let catalogue = store.catalogue_file()?;
+    let catalogue_folder = catalogue
+        .parent()
+        .map_or(catalogue.clone(), std::path::Path::to_path_buf);
+    let next_catalogue = crate::locations::home()
+        .and_then(crate::locations::pointer_in)
+        .filter(|pointed| pointed != &catalogue_folder);
+    Ok(crate::folders_ui::FoldersNow {
+        catalogue: catalogue_folder,
+        places: Place::ALL
+            .into_iter()
+            .filter_map(|place| Some((place, store.folder(place).ok()?)))
+            .collect(),
+        next_pictures: store.next_picture_folder().ok().flatten(),
+        next_catalogue,
+        busy: false,
+        stock: store
+            .setting::<String>(crate::stock_pictures::SETTING)?
+            .filter(|folder| !folder.is_empty())
+            .map(PathBuf::from),
+    })
+}
+
+#[cfg(test)]
+#[path = "layout_sweep.rs"]
+mod layout_sweep;
 
 #[cfg(test)]
 mod tests {

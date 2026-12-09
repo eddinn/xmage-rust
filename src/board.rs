@@ -2,7 +2,7 @@
 //! turned a quarter clockwise, rows mirrored for opponents, attachments tucked under their
 //! host, piles of identical permanents, and arrows from acting cards to what they affect.
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use eframe::egui::emath::Rot2;
 use eframe::egui::text::LayoutJob;
@@ -17,6 +17,7 @@ use crate::game::{GameCard, GamePlayer, GameView};
 use crate::keywords;
 use crate::mana;
 use crate::motion::Motion;
+use crate::set_icons::SetIcons;
 use crate::theme;
 
 /// Scryfall's card images are 488 × 680, and cards keep that shape so pictures never stretch.
@@ -61,11 +62,33 @@ pub struct Positions {
     pub hovered: Option<Uuid>,
     /// The card the player asked to inspect this frame, with a right-click.
     pub inspected: Option<Uuid>,
+    /// A menu is open beside the pointer, as the ability menu by the card clicked: no card
+    /// shows enlarged under the pointer, as the picture would cover the menu and, being over it,
+    /// take its clicks (seen on archvillain on 2026-12-08, Cavern of Souls's menu).
+    pub no_preview: bool,
+}
+
+/// What clicking a card that may be clicked does, which its ring's colour tells, as the stock
+/// client's borders do: a legal choice or target, a card to play, a creature that may attack
+/// or block.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Mark {
+    /// A legal choice or target: the accent colour.
+    #[default]
+    Choose,
+    /// A card to play or an ability to use now: purple, the stock client's playable border.
+    Play,
+    /// A creature that may attack: red, as the stock client's can-attack border.
+    Attack,
+    /// A creature that may block: blue, the colour blockers glow.
+    Block,
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct Look {
     pub selectable: bool,
+    /// What a click on the card does when it is selectable.
+    pub mark: Mark,
     /// Already picked in a choice of several targets.
     pub chosen: bool,
     pub attacking: bool,
@@ -153,6 +176,19 @@ fn shaped_size(width: f32, aspect: f32, tapped: bool) -> Vec2 {
     }
 }
 
+/// The double-faced cards turned to their other face on the table (a set of card ids in the
+/// egui memory).
+const TURNED_FACES: &str = "turned-faces";
+
+/// A button at a card's top left (see `CardDraw::card_buttons`).
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum CardButton {
+    Day,
+    Night,
+    Copy,
+    Mutate,
+}
+
 /// Where a card is drawn: its upright rectangle, turned about a pivot. XMage turns a tapped card
 /// a quarter clockwise about the centre of the square the upright and tapped card share at the
 /// bottom left, so the footprint keeps its bottom-left corner, the top edge ends on the right
@@ -162,6 +198,11 @@ pub struct Pose {
     pub upright: Rect,
     pub pivot: Pos2,
     pub angle: f32,
+    /// How far a flip card is turned over, 0 to 1 (180°): its picture turns about its centre.
+    pub spin: f32,
+    /// The picture's width as a part of the card's, 0 to 1: it narrows to nothing and widens
+    /// again as a card transforms, as the stock client turns one over.
+    pub squash: f32,
 }
 
 impl Pose {
@@ -181,6 +222,8 @@ impl Pose {
             upright,
             pivot: pos2(upright.left() + width / 2.0, upright.bottom() - width / 2.0),
             angle: turn.clamp(0.0, 1.0) * FRAC_PI_2,
+            spin: 0.0,
+            squash: 1.0,
         }
     }
 
@@ -295,6 +338,123 @@ impl CardDraw<'_> {
         );
     }
 
+    /// The stock client's buttons at a card's top left: turn a double-faced card to its
+    /// other face, see the card a copy is, see the cards a mutated creature is merged with.
+    /// The last two open the inspector, which shows them.
+    fn card_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        card: &GameCard,
+        turned: bool,
+    ) {
+        let size = (rect.width().min(rect.height()) * 0.18).clamp(12.0, 22.0);
+        let mut at = rect.min + vec2(rect.width() / 20.0, rect.height() / 10.0);
+        let mut button = |ui: &mut egui::Ui, what: CardButton, hint: &str| {
+            let place = Rect::from_min_size(at, vec2(size, size));
+            at.y += size + 4.0;
+            let response = ui
+                .interact(
+                    place,
+                    ui.id().with(("card-button", card.id, what)),
+                    Sense::click(),
+                )
+                .on_hover_text(hint);
+            let centre = place.center();
+            let radius = size / 2.0;
+            let fill = if response.hovered() {
+                theme::HOVER
+            } else {
+                Color32::from_black_alpha(190)
+            };
+            painter.circle(centre, radius, fill, Stroke::new(1.0_f32, theme::MUTED));
+            let glyph = radius * 0.55;
+            match what {
+                CardButton::Day => {
+                    painter.circle_filled(centre, glyph * 0.6, theme::WARNING);
+                    for ray in 0..8 {
+                        let angle = ray as f32 * std::f32::consts::FRAC_PI_4;
+                        let along = vec2(angle.cos(), angle.sin());
+                        painter.line_segment(
+                            [centre + along * glyph * 0.8, centre + along * glyph * 1.1],
+                            Stroke::new(1.2_f32, theme::WARNING),
+                        );
+                    }
+                }
+                CardButton::Night => {
+                    painter.circle_filled(centre, glyph, theme::TEXT);
+                    painter.circle_filled(centre + vec2(glyph * 0.5, -glyph * 0.3), glyph, fill);
+                }
+                CardButton::Copy => {
+                    let leaf = vec2(glyph * 1.1, glyph * 1.4);
+                    for shift in [
+                        vec2(-glyph * 0.3, -glyph * 0.3),
+                        vec2(glyph * 0.3, glyph * 0.3),
+                    ] {
+                        painter.rect_stroke(
+                            Rect::from_center_size(centre + shift, leaf),
+                            1.0,
+                            Stroke::new(1.2_f32, theme::TEXT),
+                            StrokeKind::Middle,
+                        );
+                    }
+                }
+                CardButton::Mutate => {
+                    for row in [-1.0, 0.0, 1.0] {
+                        let y = centre.y + row * glyph * 0.6;
+                        painter.line_segment(
+                            [pos2(centre.x - glyph, y), pos2(centre.x + glyph, y)],
+                            Stroke::new(1.5_f32, theme::TEXT),
+                        );
+                    }
+                }
+            }
+            response.clicked()
+        };
+        if card.other_face.is_some() && !card.face_down {
+            let showing_back = card.transformed != turned;
+            let what = if showing_back {
+                CardButton::Night
+            } else {
+                CardButton::Day
+            };
+            if button(
+                ui,
+                what,
+                "A double-faced card: click to turn it to its other face here, or turn the \
+                 mouse wheel down over it to see that face.",
+            ) {
+                ui.ctx().data_mut(|data| {
+                    let turned_faces =
+                        data.get_temp_mut_or_default::<HashSet<Uuid>>(egui::Id::new(TURNED_FACES));
+                    if !turned_faces.remove(&card.id) {
+                        turned_faces.insert(card.id);
+                    }
+                });
+            }
+        }
+        if card.copy_of.is_some()
+            && button(
+                ui,
+                CardButton::Copy,
+                "A copy: click to see the card itself, or turn the mouse wheel down over it.",
+            )
+        {
+            self.positions.inspected = Some(card.id);
+        }
+        if !card.mutated_with.is_empty()
+            && button(
+                ui,
+                CardButton::Mutate,
+                "Mutated: click to see the cards of its mutate stack, or turn the mouse wheel \
+                 down over it.",
+            )
+        {
+            self.positions.inspected = Some(card.id);
+        }
+    }
+
     fn sensed_card_at(
         &mut self,
         ui: &mut egui::Ui,
@@ -304,6 +464,28 @@ impl CardDraw<'_> {
         sense: Sense,
     ) -> (bool, egui::Response) {
         let tapped = look.battlefield && card.tapped;
+        // A double-faced card turned to its other face by its face button shows that face on
+        // the table, a view of this client only, as the stock client's day and night button.
+        let turnable = card.other_face.is_some() && !card.face_down;
+        let turned = turnable
+            && ui.ctx().data_mut(|data| {
+                data.get_temp_mut_or_default::<HashSet<Uuid>>(egui::Id::new(TURNED_FACES))
+                    .contains(&card.id)
+            });
+        let turned_face = card
+            .other_face
+            .as_deref()
+            .filter(|_| turned)
+            .map(|face| GameCard {
+                id: card.id,
+                tapped: card.tapped,
+                damage: card.damage,
+                counters: card.counters.clone(),
+                attached_to: card.attached_to,
+                entered: card.entered,
+                ..face.clone()
+            });
+        let viewed = turned_face.as_ref().unwrap_or(card);
         let placed = self.motion.place(card.id, target, tapped);
         let rect = popped(placed.rect, look.pop);
         let gliding = (placed.rect.min - target.min).length() > 0.5
@@ -322,10 +504,10 @@ impl CardDraw<'_> {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, look.selectable, &card.name)
         });
         let visible = ui.is_visible() && clip.intersects(rect.expand(12.0));
+        let table_pixels = copy_width(rect, tapped, compact(look)) * ui.ctx().pixels_per_point();
         let texture = if visible {
             self.positions.cards.insert(card.id, rect);
-            let pixels = copy_width(rect, tapped, compact(look)) * ui.ctx().pixels_per_point();
-            self.images.texture_for(card, pixels)
+            self.images.texture_for(viewed, table_pixels)
         } else {
             None
         };
@@ -339,7 +521,7 @@ impl CardDraw<'_> {
             // Both follow the Animations setting: no movement leaves a card upright or turned
             // at once, and unlifted.
             let moves = crate::effects::moves();
-            let turn = if moves && texture.is_some() && !card.face_down {
+            let turn = if moves && texture.is_some() {
                 context.animate_bool_with_time(
                     id.with("tap"),
                     tapped,
@@ -357,12 +539,33 @@ impl CardDraw<'_> {
             } else {
                 0.0
             };
-            let pose = Pose::new(rect, tapped, turn).translate(vec2(0.0, -6.0 * lift));
+            let mut pose = Pose::new(rect, tapped, turn).translate(vec2(0.0, -6.0 * lift));
+            if look.battlefield && texture.is_some() {
+                let seconds = |base| {
+                    if moves {
+                        crate::effects::seconds_f32(base)
+                    } else {
+                        0.0
+                    }
+                };
+                pose.spin =
+                    context.animate_bool_with_time(id.with("flip"), card.flipped, seconds(0.3));
+                // The picture narrows to nothing and widens again with the face it turned to.
+                let over = context.animate_bool_with_time(
+                    id.with("transform"),
+                    card.transformed != turned,
+                    seconds(0.4),
+                );
+                pose.squash = (1.0 - 2.0 * over).abs();
+            }
             let mut painter = ui.painter().clone();
             painter.set_clip_rect(clip);
             painter.multiply_opacity(placed.opacity * if look.ghost { 0.3 } else { 1.0 });
             let time = context.input(|input| input.time);
-            paint_card(&painter, &pose, card, look, texture.as_ref(), lift, time);
+            paint_card(&painter, &pose, viewed, look, texture.as_ref(), lift, time);
+            if look.table && rect.width().min(rect.height()) >= 50.0 {
+                self.card_buttons(ui, &painter, rect, card, turned);
+            }
         }
         let chosen = look.selectable && response.clicked();
         // Only a right-click opens the inspector (the operator, 2026-11-28): a left click is
@@ -372,20 +575,111 @@ impl CardDraw<'_> {
         }
         // After the pointer rests on a card a moment, its picture shows enlarged beside its
         // text, as MTG Arena's hover does and the stock client's Alt+E and mouse wheel do.
-        if hovered {
+        // The wheel's page goes when the pointer leaves the card, so it opens on the card
+        // itself next time, as the stock client's wheel starts from the card on each hover.
+        let page_id = egui::Id::new("preview-page");
+        if !hovered {
+            ui.ctx().data_mut(|data| {
+                if data
+                    .get_temp::<(Uuid, usize)>(page_id)
+                    .is_some_and(|(shown, _)| shown == card.id)
+                {
+                    data.remove::<(Uuid, usize)>(page_id);
+                }
+            });
+        }
+        // Alt+E and Alt+S let go, the wait starts again, as the stock client hides the
+        // enlarged card on the keys' release: the time since then counts as the pointer's
+        // rest. Followed on every card, so a release off the cards counts too.
+        let (enlarge, alternate) = enlarge_keys(ui);
+        let held_id = egui::Id::new("enlarge-keys-held");
+        let now = ui.input(|input| input.time);
+        let (was_held, released_at) = ui
+            .ctx()
+            .data(|data| data.get_temp::<(bool, f64)>(held_id))
+            .unwrap_or((false, f64::NEG_INFINITY));
+        let held = enlarge || alternate;
+        let released_at = if was_held && !held { now } else { released_at };
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(held_id, (held, released_at)));
+        if hovered && !self.positions.no_preview {
             let delay = ui.style().interaction.tooltip_delay;
             let still = ui.input(|input| input.pointer.time_since_last_movement());
             // The enlarged picture has a copy of its own, made for its pixels and asked for
             // from the moment the pointer is on the card, so it is ready when it shows: the
             // card's own copy, stretched, was blurred (0.2.0-rc.4, seen by the owner).
-            let picture = if texture.is_some() && !card.face_down {
+            // The mouse wheel over a permanent turns to what goes with it, as the stock
+            // client's wheel does: down to a double-faced card's other face, a face-down
+            // card's real card, the card a copy is, the cards a mutated creature is merged
+            // with; up back to the card.
+            let related = card.related();
+            let mut page = ui
+                .ctx()
+                .data(|data| data.get_temp::<(Uuid, usize)>(page_id))
+                .filter(|(shown, _)| *shown == card.id)
+                .map_or(0, |(_, page)| page);
+            if look.battlefield && !related.is_empty() {
+                let wheel = ui.input(|input| input.raw_scroll_delta.y);
+                if wheel < 0.0 {
+                    page = (page + 1).min(related.len());
+                } else if wheel > 0.0 {
+                    page = page.saturating_sub(1);
+                }
+            }
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(page_id, (card.id, page)));
+            // Holding Alt+E shows the card enlarged at once, and Alt+S what goes with it (the
+            // other face, the real card, the copied card), as the stock client's keys do; let
+            // go, the preview is as before.
+            let still = still.min((now - released_at) as f32);
+            let page = if alternate && !related.is_empty() {
+                1
+            } else if enlarge {
+                0
+            } else {
+                page
+            };
+            let (what, shown) = match page.checked_sub(1).and_then(|index| related.get(index)) {
+                Some((what, other)) => (Some(*what), *other),
+                None => (None, card),
+            };
+            // Your own face-down card shows the card it really is; another's, the card back.
+            let picture = if texture.is_some() {
                 let pixels = ENLARGED_WIDTH * ui.ctx().pixels_per_point();
-                self.images.texture_fixed(card, pixels)
+                let pictured = shown
+                    .other_face
+                    .as_deref()
+                    .filter(|_| shown.face_down)
+                    .unwrap_or(shown);
+                self.images.texture_fixed(pictured, pixels)
             } else {
                 None
             };
-            if still >= delay {
-                show_preview(ui.ctx(), id, rect, card, picture.as_ref());
+            if still >= delay || enlarge || alternate {
+                // Missing at the enlarged size or, when the table's own copy couldn't be had
+                // (so no enlarged copy was asked for), at the table's.
+                let pictured = shown
+                    .other_face
+                    .as_deref()
+                    .filter(|_| shown.face_down)
+                    .unwrap_or(shown);
+                let missing = picture.is_none()
+                    && (self
+                        .images
+                        .missing(pictured, ENLARGED_WIDTH * ui.ctx().pixels_per_point())
+                        || self.images.missing(pictured, table_pixels));
+                show_preview(
+                    ui.ctx(),
+                    id,
+                    rect,
+                    Preview {
+                        card: shown,
+                        what,
+                        picture: picture.as_ref(),
+                        missing,
+                    },
+                    &mut self.images.icons,
+                );
             } else {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs_f32(delay - still));
@@ -474,14 +768,21 @@ pub fn seat_height(
     open_zones: &[usize],
     role: &impl Fn(Uuid) -> u8,
 ) -> f32 {
+    let mut too_wide = false;
     let permanents: f32 = rows(seat, top, role)
         .iter()
         .map(|row| {
             let sizes: Vec<_> = row.iter().map(|slot| slot_rects(slot, width).0).collect();
+            // A pile or a tapped card wider than the seat would run out of it at the side,
+            // as one did in a tall window whose height let the cards grow.
+            too_wide |= sizes.iter().any(|size| size.x > inner + 0.5);
             let sections: Vec<u8> = row.iter().map(|slot| slot.section).collect();
             section_flow_rects(inner, &sizes, &sections, ROW_GAP).1 + ROW_CHROME
         })
         .sum();
+    if too_wide || slot_size(width * ZONE_SCALE, false).x > inner + 0.5 {
+        return f32::INFINITY;
+    }
     let zones: f32 = open_zones
         .iter()
         .map(|count| {
@@ -653,7 +954,9 @@ fn paint_card(
         }
         .as_shape(bounds, 7),
     );
-    if card.face_down {
+    // A face-down card's picture is the Magic card back (see `CardImages::card_back`); the
+    // drawn back stands in until it is at hand.
+    if card.face_down && texture.is_none() {
         paint_back(painter, bounds);
     } else if let Some(texture) = texture {
         // Compact battlefield cards show the art, the name over it, as XMage Nexus offers.
@@ -671,9 +974,21 @@ fn paint_card(
         } else {
             picture_mesh(texture.id(), fitted(pose.upright, texture.size(), pixels))
         };
+        // A flip card flipped lies turned over, and a transforming card narrows and widens,
+        // each about the card's centre, before it turns with tapping.
+        let centre = pose.upright.center();
+        if pose.squash < 1.0 {
+            for vertex in &mut mesh.vertices {
+                vertex.pos.x = centre.x + (vertex.pos.x - centre.x) * pose.squash;
+            }
+        }
+        if pose.spin > 0.0 {
+            mesh.rotate(Rot2::from_angle(pose.spin * PI), centre);
+        }
         mesh.rotate(Rot2::from_angle(pose.angle), pose.pivot);
         // Upright or tapped, the copy lies on whole pixels; turning, it can't.
-        if pose.angle == 0.0 || pose.angle == FRAC_PI_2 {
+        let settled = (pose.spin == 0.0 || pose.spin == 1.0) && pose.squash == 1.0;
+        if settled && (pose.angle == 0.0 || pose.angle == FRAC_PI_2) {
             on_pixels(&mut mesh, pixels);
         }
         painter.add(Shape::mesh(mesh));
@@ -716,20 +1031,17 @@ fn paint_card(
             );
         }
     }
-    if look.battlefield && !card.face_down {
+    if look.battlefield {
         keyword_row(painter, pose, &keywords::of_card(card));
     }
-    // Came onto the battlefield this turn, as XMage Nexus marks it: a tag on the top edge.
+    // Tags on the top edge: came onto the battlefield this turn, as XMage Nexus marks it, and
+    // XMage's own icons for the card, as the stock client draws them over it.
+    let mut tags: Vec<(String, Color32)> = Vec::new();
     if look.battlefield && card.entered {
-        badge(
-            painter,
-            point(0.5, 0.0),
-            Align2::CENTER_CENTER,
-            "New",
-            theme::ACCENT.gamma_multiply(0.9),
-            font * 0.85,
-        );
+        tags.push(("New".into(), theme::ACCENT.gamma_multiply(0.9)));
     }
+    tags.extend(icon_tags(card));
+    tag_row(painter, point(0.5, 0.0), &tags, font * 0.85);
     let loyalty = card.stats.ends_with("loyalty");
     // A card without power and toughness, loyalty or defense shows its counter's number in
     // that corner, as Chalice of the Void's charge counters; the name is in its text.
@@ -856,15 +1168,12 @@ fn paint_card(
     } else if look.selectable {
         let breath = 0.55 + 0.45 * (0.5 + 0.5 * (time * 4.0).sin() as f32);
         let margin = if role.is_some() { 7.0 } else { 3.0 };
-        ring(
-            margin + 3.0,
-            6.0,
-            theme::ACCENT.gamma_multiply(0.22 * breath),
-        );
+        let colour = mark_colour(look.mark);
+        ring(margin + 3.0, 6.0, colour.gamma_multiply(0.22 * breath));
         ring(
             margin,
             2.0 + lift,
-            theme::mix(theme::ACCENT, Color32::WHITE, 0.35 * lift).gamma_multiply(breath),
+            theme::mix(colour, Color32::WHITE, 0.35 * lift).gamma_multiply(breath),
         );
     }
     // Landed on the battlefield just now, as MTG Arena marks a permanent resolving onto its
@@ -936,15 +1245,29 @@ fn keyword_row(painter: &egui::Painter, pose: &Pose, found: &[keywords::Found]) 
         };
         disc(index, found.keyword.glyph, found.keyword.color, ring);
     }
+    // The rest folded into one, counted, as the stock client combines icons past its room.
     if found.len() > shown {
         disc(
             shown,
-            "…",
+            &format!("+{}", found.len() - shown),
             theme::TEXT,
             Stroke::new(1.0_f32, Color32::from_white_alpha(70)),
         );
     }
 }
+
+/// The colour of a selectable card's ring.
+pub fn mark_colour(mark: Mark) -> Color32 {
+    match mark {
+        Mark::Choose => theme::ACCENT,
+        Mark::Play => PLAYABLE,
+        Mark::Attack => ATTACK,
+        Mark::Block => BLOCK,
+    }
+}
+
+/// The stock client's border for a card you can play (`CardRenderer`'s playable colour).
+pub const PLAYABLE: Color32 = Color32::from_rgb(153, 102, 204);
 
 /// A card's picture over `rect`, upright, as the table draws one: rounded, at its copy's own
 /// size and on whole pixels (see [`fitted`]).
@@ -1052,13 +1375,36 @@ fn stats_badge(stats: &str) -> Option<(String, Color32)> {
 /// A card enlarged beside its text while the pointer rests on it. It takes no clicks: egui's
 /// own hover pop-ups sense the pointer, and a click that arrives with the move onto a button
 /// (as from a quick hand) landed on the pop-up still drawn there and was lost.
+/// What the hover shows: the card, what it is to the hovered one when the wheel turned to it
+/// ("Other face"), its picture, and whether the picture can't be had.
+struct Preview<'a> {
+    card: &'a GameCard,
+    what: Option<&'a str>,
+    picture: Option<&'a TextureHandle>,
+    missing: bool,
+}
+
 fn show_preview(
     context: &egui::Context,
     id: egui::Id,
     card_rect: Rect,
-    card: &GameCard,
-    picture: Option<&TextureHandle>,
+    preview: Preview<'_>,
+    icons: &mut SetIcons,
 ) {
+    let Preview {
+        card,
+        what,
+        picture,
+        missing,
+    } = preview;
+    // Over the text of a card the wheel turned to: what it is ("Other face").
+    let mut text = |ui: &mut egui::Ui| {
+        if let Some(what) = what {
+            ui.label(egui::RichText::new(what).small().color(theme::MUTED));
+        }
+        card_text(ui, card, icons);
+        missing_image(ui, card, missing);
+    };
     let width = if picture.is_some() {
         ENLARGED_WIDTH + 300.0
     } else {
@@ -1085,16 +1431,37 @@ fn show_preview(
                         paint_picture(ui.painter(), rect, texture);
                         ui.vertical(|ui| {
                             ui.set_max_width(280.0);
-                            card_text(ui, card);
+                            text(ui);
                         });
                     });
                 }
                 None => {
                     ui.set_max_width(300.0);
-                    card_text(ui, card);
+                    text(ui);
                 }
             });
         });
+}
+
+/// "M20 #12", or "M20" alone for a card without a collector number, as a token can be.
+fn printing_text(card: &GameCard) -> String {
+    if card.number.is_empty() {
+        card.set.clone()
+    } else {
+        format!("{} #{}", card.set, card.number)
+    }
+}
+
+/// The stock tooltip's "Missing image" line, for a card whose picture can't be had.
+pub fn missing_image(ui: &mut egui::Ui, card: &GameCard, missing: bool) {
+    if missing {
+        let printing = if card.set.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", printing_text(card))
+        };
+        ui.weak(format!("Missing image{printing}"));
+    }
 }
 
 /// The printed card's rules lines a permanent no longer has, as after "loses all abilities" or
@@ -1118,8 +1485,9 @@ pub fn lost_rules(card: &GameCard) -> Vec<String> {
         .collect()
 }
 
-/// How a permanent's power and toughness compare with the printed card's, each Greater, Less
-/// or Equal; none when either isn't a plain number (such as */*) or nothing printed came.
+/// How a permanent's power and toughness compare with their values before boosts (see
+/// [`GameCard::base_stats`]), else with the printed card's, each Greater, Less or Equal; none
+/// when either isn't a plain number (such as */*) or nothing to compare came.
 pub fn stat_changes(card: &GameCard) -> Option<(std::cmp::Ordering, std::cmp::Ordering)> {
     let numbers = |stats: &str| {
         let (power, toughness) = stats.split_once('/')?;
@@ -1129,8 +1497,13 @@ pub fn stat_changes(card: &GameCard) -> Option<(std::cmp::Ordering, std::cmp::Or
         ))
     };
     let now = numbers(&card.stats)?;
-    let printed = numbers(card.original_stats.as_deref()?)?;
-    Some((now.0.cmp(&printed.0), now.1.cmp(&printed.1)))
+    // As the stock client compares: with the values before boosts, after effects that set
+    // them; else with the printed card.
+    let base = match card.base_stats {
+        Some(base) => base,
+        None => numbers(card.original_stats.as_deref()?)?,
+    };
+    Some((now.0.cmp(&base.0), now.1.cmp(&base.1)))
 }
 
 /// A damaged creature's power and toughness as the badge shows them: the toughness less its
@@ -1233,6 +1606,94 @@ fn marked_stats_badge(
     }
 }
 
+/// The tags XMage's icons for the card show (`CardView.cardIcons`), the commander's crown, and
+/// a copy's and a mutated creature's marks. Ability icons are left to the keyword row, and the
+/// face-down icon to the card back.
+pub fn icon_tags(card: &GameCard) -> Vec<(String, Color32)> {
+    let gold = Color32::from_rgb(150, 112, 30);
+    let dark = Color32::from_rgba_unmultiplied(20, 26, 36, 235);
+    let mut tags = Vec::new();
+    if card.commander {
+        tags.push(("👑".to_owned(), gold));
+    }
+    // The stock client's copy and mutate buttons on a permanent.
+    if card.copy {
+        tags.push(("Copy".to_owned(), dark));
+    }
+    if !card.mutated_with.is_empty() {
+        // XMage's list holds every card of the mutate stack, this one included.
+        tags.push((format!("Mutated {}", card.mutated_with.len()), dark));
+    }
+    for icon in &card.icons {
+        let tag = match icon.kind.as_str() {
+            "RINGBEARER" => ("💍".to_owned(), gold),
+            "OTHER_COST_X" => (icon.text.to_uppercase(), dark),
+            "OTHER_HAS_TARGETS" => (format!("➡{}", icon.text.trim_start_matches("T-")), dark),
+            "OTHER_HAS_RESTRICTIONS" => ("⛔".to_owned(), Color32::from_rgb(150, 40, 40)),
+            "ABILITY_CLASS_LEVEL" | "DRAFT_PICK_SUGGEST" | "PLAYABLE_COUNT"
+                if !icon.text.is_empty() =>
+            {
+                (icon.text.clone(), dark)
+            }
+            _ => continue,
+        };
+        tags.push(tag);
+    }
+    tags
+}
+
+/// The hints of XMage's icons that [`icon_tags`] draws, for the card's text: what its tags mean.
+fn icon_hints(card: &GameCard) -> Vec<String> {
+    card.icons
+        .iter()
+        .filter(|icon| !icon.hint.is_empty() && TAGGED_ICONS.contains(&icon.kind.as_str()))
+        .map(|icon| icon.hint.clone())
+        .collect()
+}
+
+/// XMage's icons drawn as tags; the commander's is the crown, from [`GameCard::commander`].
+const TAGGED_ICONS: [&str; 7] = [
+    "RINGBEARER",
+    "OTHER_COST_X",
+    "OTHER_HAS_TARGETS",
+    "OTHER_HAS_RESTRICTIONS",
+    "ABILITY_CLASS_LEVEL",
+    "DRAFT_PICK_SUGGEST",
+    "PLAYABLE_COUNT",
+];
+
+/// Tags side by side, centred on `anchor`.
+fn tag_row(painter: &egui::Painter, anchor: Pos2, tags: &[(String, Color32)], size: f32) {
+    if tags.is_empty() {
+        return;
+    }
+    let padding = Vec2::new(size * 0.35, size * 0.12);
+    let gap = size * 0.25;
+    let galleys: Vec<_> = tags
+        .iter()
+        .map(|(text, _)| {
+            painter.layout_no_wrap(text.clone(), FontId::proportional(size), Color32::WHITE)
+        })
+        .collect();
+    let total: f32 = galleys
+        .iter()
+        .map(|galley| galley.size().x + padding.x * 2.0)
+        .sum::<f32>()
+        + gap * (galleys.len() - 1) as f32;
+    let mut left = anchor.x - total / 2.0;
+    for (galley, (_, fill)) in galleys.into_iter().zip(tags) {
+        let size_with = galley.size() + padding * 2.0;
+        badge_job_galley(
+            painter,
+            pos2(left, anchor.y - size_with.y / 2.0),
+            galley,
+            *fill,
+            size,
+        );
+        left += size_with.x + gap;
+    }
+}
+
 fn badge(
     painter: &egui::Painter,
     anchor: Pos2,
@@ -1262,6 +1723,19 @@ fn badge_job(
     let galley = painter.layout_job(job);
     let padding = Vec2::new(size * 0.35, size * 0.12);
     let rect = align.anchor_size(anchor, galley.size() + padding * 2.0);
+    badge_job_galley(painter, rect.min, galley, fill, size);
+}
+
+/// A laid-out badge with its top-left corner at `min`.
+fn badge_job_galley(
+    painter: &egui::Painter,
+    min: Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    fill: Color32,
+    size: f32,
+) {
+    let padding = Vec2::new(size * 0.35, size * 0.12);
+    let rect = Rect::from_min_size(min, galley.size() + padding * 2.0);
     painter.rect_filled(rect, size * 0.3, fill);
     painter.rect_stroke(
         rect,
@@ -1551,97 +2025,189 @@ pub fn printing_picture(
                 Stroke::new(1.0_f32, palette.border),
                 egui::StrokeKind::Inside,
             );
-            painter.text(
-                rect.left_top() + vec2(8.0, 8.0),
-                egui::Align2::LEFT_TOP,
-                name,
+            // The name wrapped to the tile, and kept inside it however long.
+            let galley = painter.layout(
+                name.to_owned(),
                 egui::FontId::proportional(11.5),
                 palette.text,
+                (rect.width() - 16.0).max(1.0),
             );
+            painter
+                .with_clip_rect(rect.shrink(4.0).intersect(painter.clip_rect()))
+                .galley(rect.left_top() + vec2(8.0, 8.0), galley, palette.text);
         }
     }
 }
 
 /// A card's text: name, types, cost, rules, its keywords explained, and its state. The tooltip
 /// and the inspector both show it.
-pub fn card_text(ui: &mut egui::Ui, card: &GameCard) {
-    card_text_with(ui, card, true);
+pub fn card_text(ui: &mut egui::Ui, card: &GameCard, icons: &mut SetIcons) {
+    card_text_with(ui, card, true, icons);
 }
 
 /// The card's text; `face_hint` points to the right-click inspector for a double-faced card's
 /// other face, which the inspector itself shows beside it, so it passes false.
-pub fn card_text_with(ui: &mut egui::Ui, card: &GameCard, face_hint: bool) {
+pub fn card_text_with(ui: &mut egui::Ui, card: &GameCard, face_hint: bool, icons: &mut SetIcons) {
     ui.strong(&card.name);
     let types = if card.type_line.is_empty() {
         &card.types
     } else {
         &card.type_line
     };
-    if !types.is_empty() {
-        ui.label(types);
+    // The card's colours as dots before its types, as the stock tooltip's colour indicators.
+    let colours: Vec<(&str, Color32)> = card
+        .colour
+        .split_whitespace()
+        .filter_map(|name| {
+            let letter = match name {
+                "White" => "W",
+                "Blue" => "U",
+                "Black" => "B",
+                "Red" => "R",
+                "Green" => "G",
+                _ => return None,
+            };
+            Some((name, mana::colour(letter)?))
+        })
+        .collect();
+    if (card.halves.is_empty() && !types.is_empty()) || !colours.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (name, colour) in &colours {
+                let (rect, response) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                ui.painter().circle(
+                    rect.center(),
+                    4.5,
+                    *colour,
+                    Stroke::new(1.0_f32, Color32::BLACK),
+                );
+                response.on_hover_text(*name);
+            }
+            if !colours.is_empty() {
+                ui.add_space(3.0);
+            }
+            if card.halves.is_empty() && !types.is_empty() {
+                ui.label(types);
+            }
+        });
     }
-    // Costs and rules show their mana and tap symbols drawn.
-    let cost: String = card.mana.split_whitespace().collect();
-    for line in [&cost, &card.rules] {
-        if !line.is_empty() {
-            mana::label(ui, line, |text| egui::RichText::new(text));
+    if card.halves.is_empty() {
+        // Costs and rules show their mana and tap symbols drawn.
+        let cost: String = card.mana.split_whitespace().collect();
+        for line in [&cost, &card.rules] {
+            if !line.is_empty() {
+                mana::label(ui, line, |text| egui::RichText::new(text));
+            }
         }
+    } else {
+        // A split card's halves, or a creature and its adventure, each with its own cost,
+        // type and rules, as the stock client draws the two halves.
+        for half in &card.halves {
+            ui.add_space(3.0);
+            mana::label(ui, &format!("{}  {}", half.name, half.cost), |text| {
+                egui::RichText::new(text).strong()
+            });
+            if !half.type_line.is_empty() {
+                ui.label(&half.type_line);
+            }
+            if !half.rules.is_empty() {
+                mana::label(ui, &half.rules, |text| egui::RichText::new(text));
+            }
+        }
+    }
+    // XMage's notes, such as the type chosen for Cavern of Souls, in the info colour as the
+    // stock client's blue.
+    for note in &card.notes {
+        mana::label(ui, note, |text| {
+            egui::RichText::new(text).color(theme::INFO)
+        });
     }
     let found = keywords::of_card(card);
     if !found.is_empty() {
         ui.add_space(2.0);
         for found in &found {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(
-                    egui::RichText::new(found.keyword.glyph)
+            let title = egui::RichText::new(format!("{}  ", found.text)).strong();
+            let meaning = if found.gained {
+                format!("{} Gained.", found.keyword.meaning)
+            } else {
+                found.keyword.meaning.to_owned()
+            };
+            let weak = ui.visuals().weak_text_color();
+            theme::joined_label(
+                ui,
+                [
+                    egui::RichText::new(format!("{}  ", found.keyword.glyph))
                         .color(found.keyword.color)
                         .size(15.0),
-                );
-                let title = egui::RichText::new(&found.text).strong();
-                ui.label(if found.gained {
-                    title.color(theme::INFO)
-                } else {
-                    title
-                });
-                let meaning = if found.gained {
-                    format!("{} Gained.", found.keyword.meaning)
-                } else {
-                    found.keyword.meaning.to_owned()
-                };
-                ui.label(egui::RichText::new(meaning).weak());
-            });
+                    if found.gained {
+                        title.color(theme::INFO)
+                    } else {
+                        title
+                    },
+                    egui::RichText::new(meaning).color(weak),
+                ],
+            );
         }
     }
-    let mut facts = Vec::new();
+    // The printing, its set's symbol in the rarity's colour as the stock tooltip draws it.
     if !card.set.is_empty() {
-        facts.push(format!("{} #{}", card.set, card.number));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            icons.show_rarity(ui, &card.set, &card.rarity, 14.0);
+            let rarity = if card.rarity.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", card.rarity)
+            };
+            ui.weak(format!("{}{rarity}", printing_text(card)));
+        });
+    }
+    let mut facts = Vec::new();
+    // What the object is ("Token", "Triggered ability on the stack"), as the stock tooltip
+    // names it.
+    match (card.ability_kind.as_str(), card.object_kind.as_str()) {
+        ("", "") => {}
+        ("", kind) => facts.push(kind.to_owned()),
+        (ability, "Ability on the Stack") => {
+            facts.push(format!("{ability} ability on the stack"));
+        }
+        (ability, _) => facts.push(format!("{ability} ability")),
+    }
+    match card.owner.as_str() {
+        "" => {}
+        "only controlled" => facts.push("Controlled by a player who doesn't own it".into()),
+        owner => facts.push(format!("Owned by {owner}")),
+    }
+    if !card.attached_controller.is_empty() {
+        facts.push(format!("Controlled by {}", card.attached_controller));
     }
     let damaged = damaged_stats(card);
+    // The printed values, where they differ from the card's now.
+    let printed = card
+        .original_stats
+        .as_deref()
+        .filter(|printed| printed.replace(' ', "") != card.stats.replace(' ', ""));
     if let Some((power, toughness, _)) = &damaged {
-        let printed = match (stat_changes(card), &card.original_stats) {
-            (Some(changes), Some(printed))
-                if changes != (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) =>
-            {
-                format!("; printed {printed}")
-            }
-            _ => String::new(),
-        };
+        let printed = printed.map_or_else(String::new, |printed| format!("; printed {printed}"));
         facts.push(format!(
             "{power}/{toughness} ({} with {} damage marked{printed})",
             card.stats, card.damage
         ));
     } else if !card.stats.is_empty() {
-        match (stat_changes(card), &card.original_stats) {
-            (Some(changes), Some(printed))
-                if changes != (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) =>
-            {
-                facts.push(format!("{} (printed {printed})", card.stats));
-            }
-            _ => facts.push(card.stats.clone()),
+        match printed {
+            Some(printed) => facts.push(format!("{} (printed {printed})", card.stats)),
+            None => facts.push(card.stats.clone()),
         }
     }
-    if let Some(face) = card.other_face.as_ref().filter(|_| face_hint) {
+    if let Some(face) = card.other_face.as_ref().filter(|_| card.face_down) {
+        facts.push(if face_hint {
+            format!("Face down; it is {} (right-click to see it)", face.name)
+        } else {
+            format!("Face down; it is {}", face.name)
+        });
+    } else if card.face_down {
+        facts.push("Face down".into());
+    } else if let Some(face) = card.other_face.as_ref().filter(|_| face_hint) {
         facts.push(if card.transformed {
             format!(
                 "Transformed; front face {} (right-click to see it)",
@@ -1653,9 +2219,37 @@ pub fn card_text_with(ui: &mut egui::Ui, card: &GameCard, face_hint: bool) {
     } else if card.transformed {
         facts.push("Transformed".into());
     }
+    if card.flipped {
+        facts.push("Flipped".into());
+    }
+    let see = if face_hint {
+        " (right-click to see it, or turn the mouse wheel down)"
+    } else {
+        ""
+    };
+    match card.copy_of.as_deref() {
+        Some(copied) => facts.push(format!("A copy; the card is {}{see}", copied.name)),
+        None if card.copy => facts.push("A copy".into()),
+        None => {}
+    }
+    if !card.mutated_with.is_empty() {
+        let names: Vec<&str> = card
+            .mutated_with
+            .iter()
+            .map(|card| card.name.as_str())
+            .collect();
+        facts.push(format!(
+            "Mutated; its cards, top first: {}{see}",
+            names.join(", ")
+        ));
+    }
     if card.entered {
         facts.push("Entered this turn".into());
     }
+    if card.commander {
+        facts.push("Commander".into());
+    }
+    facts.extend(icon_hints(card));
     // What the permanent lost from its printed card, as XMage Nexus's inspector shows changes.
     for line in lost_rules(card) {
         facts.push(format!("Lost: {line}"));
@@ -1677,6 +2271,9 @@ pub fn card_text_with(ui: &mut egui::Ui, card: &GameCard, face_hint: bool) {
         0 => {}
         1 => facts.push("1 target".into()),
         count => facts.push(format!("{count} targets")),
+    }
+    if !card.zone.is_empty() {
+        facts.push(format!("Zone: {}", card.zone));
     }
     if !facts.is_empty() {
         ui.weak(facts.join("\n"));
@@ -2040,8 +2637,62 @@ pub fn paint_arrow(painter: &egui::Painter, arrow: &Arrow, time: f64, age: f64, 
     painter.circle_filled(arrow.from, 3.0, core);
 }
 
+/// Whether Alt+E (enlarge the card) and Alt+S (enlarge what goes with it) are held, the stock
+/// client's keys; Option on a Mac.
+fn enlarge_keys(ui: &egui::Ui) -> (bool, bool) {
+    ui.input(|input| {
+        let alt = input.modifiers.alt && !input.modifiers.command;
+        (
+            alt && input.key_down(egui::Key::E),
+            alt && input.key_down(egui::Key::S),
+        )
+    })
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_printing_without_a_number_shows_its_set_alone() {
+        let card = |number: &str| GameCard {
+            set: "M20".into(),
+            number: number.into(),
+            ..GameCard::default()
+        };
+        assert_eq!(printing_text(&card("12")), "M20 #12");
+        assert_eq!(printing_text(&card("")), "M20", "a token: no bare #");
+    }
+
+    #[test]
+    fn xmage_icons_become_tags_with_their_hints_in_the_text() {
+        let icon = |kind: &str, text: &str, hint: &str| crate::game::CardIcon {
+            kind: kind.into(),
+            text: text.into(),
+            hint: hint.into(),
+        };
+        let card = GameCard {
+            commander: true,
+            icons: vec![
+                icon("ABILITY_FLYING", "", "Flying"),
+                icon("OTHER_FACEDOWN", "", "Card is face down"),
+                icon("OTHER_COST_X", "x=3", "Announced X = 3"),
+                icon("OTHER_HAS_TARGETS", "T-2", "Has 2 target(s)."),
+                icon("RINGBEARER", "", "Ring-bearer"),
+                icon("OTHER_HAS_RESTRICTIONS", "", "Can't attack."),
+            ],
+            ..GameCard::default()
+        };
+        let tags: Vec<String> = icon_tags(&card).into_iter().map(|(text, _)| text).collect();
+        // Flying is the keyword row's, face down the card back's.
+        assert_eq!(tags, ["👑", "X=3", "➡2", "💍", "⛔"]);
+        assert_eq!(
+            icon_hints(&card),
+            [
+                "Announced X = 3",
+                "Has 2 target(s).",
+                "Ring-bearer",
+                "Can't attack."
+            ]
+        );
+    }
 
     #[test]
     fn a_picture_lies_on_whole_pixels_at_its_copys_size() {
@@ -2266,7 +2917,7 @@ mod tests {
     }
 
     #[test]
-    fn power_and_toughness_compare_with_the_printed_card() {
+    fn power_and_toughness_compare_with_their_base_or_the_printed_card() {
         use std::cmp::Ordering::{Equal, Greater, Less};
         let card = |stats: &str, printed: Option<&str>| GameCard {
             stats: stats.into(),
@@ -2296,6 +2947,13 @@ mod tests {
             "nothing printed came"
         );
         assert_eq!(stat_changes(&card("3 loyalty", Some("3/3"))), None);
+        // A 4/4 turned into a 1/1 Frog and given +1/+0: green power against the Frog's base, as
+        // the stock client colours it, though both are below the printed card's.
+        let frog = GameCard {
+            base_stats: Some((1, 1)),
+            ..card("2/1", Some("4/4"))
+        };
+        assert_eq!(stat_changes(&frog), Some((Greater, Equal)));
         assert_eq!(stat_colour(Greater), Color32::from_rgb(120, 230, 140));
         assert_eq!(stat_colour(Equal), Color32::WHITE);
     }

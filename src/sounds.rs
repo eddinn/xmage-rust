@@ -267,6 +267,10 @@ fn play_file(path: &Path) -> bool {
 
 #[cfg(not(windows))]
 fn play_file(path: &Path) -> bool {
+    // Tests never play sounds on the desktop running them.
+    if cfg!(test) {
+        return false;
+    }
     let Some(program) = system_player() else {
         return false;
     };

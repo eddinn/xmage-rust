@@ -28,6 +28,7 @@ The builds aren't signed yet, so Windows and macOS may warn about an unknown pub
 - **Helpers**: auto-pay for mana, phase stops, full control, keyboard shortcuts, a turn recap, a deck tracker and the odds of your next draw.
 - **Rewind and replays**: look back over a game step by step, and save it to watch again.
 - **Several games at once**, played or watched, each in its own tab.
+- **Chat with cards and links**: write `[[Scute Swarm]]` in any chat to show the card on hover, and click links to open them in your browser.
 - **Card catalogue** from Scryfall, with fast search and filters.
 - **Card pictures** from Scryfall and the stock client's other sources, in 11 languages. A stock XMage install's pictures can be read as they are, without downloading them again.
 - **Deck editor**: format checks for ten formats, a mana curve, a test hand, and land suggestions.

@@ -54,10 +54,14 @@ pub enum Change {
     RegisterInvites,
     /// Whether to ask GitHub for a newer version at start.
     UpdateCheck(bool),
+    /// The client's notice shown here has had its time, or was closed.
+    NoticeOver,
 }
 
 /// The settings as they are now.
 pub struct Current<'a> {
+    /// What the client's last change did, or why it couldn't.
+    pub notice: Option<crate::notice::Shown<'a>>,
     pub appearance: Appearance,
     pub game: GamePreferences,
     pub keymap: &'a Keymap,
@@ -109,7 +113,11 @@ struct Capture {
 pub struct PreferencesScreen {
     tab: Tab,
     capture: Option<Capture>,
-    notice: Option<String>,
+    /// What a change made on this screen did, and whether it is an error.
+    notice: crate::notice::Held<(String, bool)>,
+    /// Which giving of the client's notice has ended here and is still to be reported over:
+    /// a frame whose tab reports a change of its own reports it on the next one.
+    client_notice_ended: Option<u64>,
     folder: Option<Pending>,
     folders: crate::folders_ui::FoldersState,
 }
@@ -136,12 +144,33 @@ impl PreferencesScreen {
                 if ui.selectable_label(self.tab == tab, label).clicked() {
                     self.tab = tab;
                     self.capture = None;
-                    self.notice = None;
+                    self.notice.clear();
                 }
             }
         });
         ui.separator();
-        match self.tab {
+        // One notice strip for every tab: this screen's own notice, else the client's.
+        let palette = theme::palette();
+        let own = self.notice.shown(palette.danger, palette.warning);
+        let showing_own = own.is_some();
+        // The tab is drawn even on the frame a notice ends, so it never blinks out; the
+        // client's notice is reported over after it, or on a later frame when the tab has a
+        // change of its own to report, and isn't drawn again meanwhile. A notice the client
+        // gives since is its own.
+        let client = current.notice;
+        let given = client.map(|shown| shown.given);
+        if self.client_notice_ended.is_some() && self.client_notice_ended != given {
+            self.client_notice_ended = None;
+        }
+        let client = client.filter(|_| self.client_notice_ended.is_none());
+        if crate::notice::strip(ui, "preferences-notice", own.or(client)).over {
+            if showing_own {
+                self.notice.clear();
+            } else {
+                self.client_notice_ended = given;
+            }
+        }
+        let change = match self.tab {
             // Who you are to the other players (XMage shows your flag beside your name and your
             // avatar on your game seat; they go to the server with your game settings), then how
             // the client looks.
@@ -292,7 +321,11 @@ impl PreferencesScreen {
                     current.folders.as_ref(),
                 ))
             }
+        };
+        if change.is_none() && self.client_notice_ended.take().is_some() {
+            return Some(Change::NoticeOver);
         }
+        change
     }
 
     fn keys(
@@ -305,9 +338,6 @@ impl PreferencesScreen {
             "Keys for games. The defaults are the stock client's function keys and MTG Arena's \
              keys beside them. A key works while no text field or menu has the keyboard.",
         );
-        if let Some(notice) = &self.notice {
-            ui.colored_label(theme::palette().warning, notice);
-        }
         ui.add_space(4.0);
         // The auto-passes in the game's Auto-pass menu, or each on a button of its own over the
         // game's buttons.
@@ -345,9 +375,12 @@ impl PreferencesScreen {
                 self.capture = None;
                 if let Some(binding) = binding {
                     let (keymap, moved) = bind(keymap, command, binding);
-                    self.notice = moved.map(|from| {
-                        format!("{} no longer does “{}”.", binding.text(), from.label())
-                    });
+                    self.notice.put(moved.map(|from| {
+                        (
+                            format!("{} no longer does “{}”.", binding.text(), from.label()),
+                            false,
+                        )
+                    }));
                     change = Some(Change::Keymap(keymap));
                 }
             }
@@ -385,7 +418,7 @@ impl PreferencesScreen {
                             command,
                             held: Modifiers::NONE,
                         });
-                        self.notice = None;
+                        self.notice.clear();
                     }
                     ui.end_row();
                 }
@@ -393,7 +426,7 @@ impl PreferencesScreen {
         ui.add_space(6.0);
         if ui.button("Restore the default keys").clicked() {
             self.capture = None;
-            self.notice = None;
+            self.notice.clear();
             change = Some(Change::Keymap(Keymap::default()));
         }
         change
@@ -455,12 +488,10 @@ impl PreferencesScreen {
                 && let Some(folder) = &settings.folder
                 && !sounds::try_folder(folder)
             {
-                self.notice = Some("The sound couldn't be played.".into());
+                self.notice
+                    .set(("The sound couldn't be played.".into(), true));
             }
         });
-        if let Some(notice) = &self.notice {
-            ui.colored_label(theme::palette().warning, notice);
-        }
         if let Some(pending) = &self.folder {
             match pending.answer() {
                 Answer::Waiting => {}
@@ -612,6 +643,14 @@ fn picture_download(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             "Pictures come from the source above as cards show, and are kept. Off, only \
              pictures already kept or saved by you show, and other cards keep their text tiles.",
         );
+    ui.checkbox(
+        &mut appearance.show_missing_pictures,
+        "Say when a card's picture is missing",
+    )
+    .on_hover_text(
+        "A card whose picture can't be had says so in its text, with its set and number, as \
+         the stock client's \"Display image path for missing images\".",
+    );
     (appearance != current).then_some(Change::Appearance(appearance))
 }
 

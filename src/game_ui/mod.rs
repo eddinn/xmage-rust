@@ -45,6 +45,7 @@ const CAST_HOLD_SECONDS: f32 = 0.3;
 
 mod changes;
 mod dialogs;
+mod hints;
 #[cfg(test)]
 mod phase_strip_tests;
 mod prompt;
@@ -58,6 +59,7 @@ use changes::*;
 use seats::*;
 pub use widgets::game_preferences_form;
 use widgets::*;
+pub(crate) use widgets::{PREVIEW_WIDTH, card_preview, catalogue_card};
 
 /// Whether Arena's mute hides a chat line: talk from another player. Your own lines, server
 /// notices and whispers stay.
@@ -135,6 +137,9 @@ pub struct MatchPanel {
     /// Where the ability menu opens for the ability prompt with this ID: at the pointer when
     /// the prompt came, which is on the card that was clicked.
     ability_anchor: Option<(i64, egui::Pos2)>,
+    /// The ability menu's lit entry (the prompt's id and the entry's place), moved by the
+    /// mouse wheel and the arrow keys as in the stock picker.
+    ability_highlight: Option<(i64, usize)>,
     motion: Motion,
     life: HashMap<Uuid, LifeMark>,
     chat_enabled: bool,
@@ -149,6 +154,14 @@ pub struct MatchPanel {
     chat_in_flight: Option<String>,
     chat: VecDeque<ChatEvent>,
     log: VecDeque<ChatEvent>,
+    /// Whether the chat has its start message, the keys and chat commands, as the stock
+    /// client's: written before the first line the server sends, once the keymap is known.
+    chat_started: bool,
+    /// The open card hints helper windows, and how many were opened, to number the next.
+    hint_windows: Vec<hints::HintsWindow>,
+    /// Whether the server runs in test mode (see [`MatchAction::Cheat`]).
+    test_mode: bool,
+    hint_windows_made: u32,
     log_selected: bool,
     /// MTG Arena's mute: other players' talk in this match is hidden.
     muted: bool,
@@ -174,6 +187,9 @@ pub struct MatchPanel {
     log_links: HashMap<i64, Vec<LogPiece>>,
     keymap: Keymap,
     chord: Chord,
+    /// While Alt+1 is held, the "use the first mana ability" mode it turned on, and the mode
+    /// to go back to on release, as the stock client's Alt+1.
+    first_ability_held: Option<bool>,
     /// Your saved stops and whether full control overrides them, as the lobby last sent them.
     preferences: GamePreferences,
     full_control: bool,
@@ -204,7 +220,7 @@ pub struct MatchPanel {
     /// Where to save the replay, while the save dialog is open.
     replay_file: Option<crate::native_file::Pending>,
     /// What saving the replay did.
-    replay_notice: Option<(String, bool)>,
+    replay_notice: crate::notice::Held<(String, bool)>,
     /// The last view of your turn that asked you something, so your next turn can tell what
     /// happened since. Views of your turn that ask nothing (you auto-passed) don't move it: a
     /// spell the computer cast in your main phase while you passed on to your next turn went
@@ -413,6 +429,8 @@ pub struct MatchSession<'a> {
     pub auto_pass_buttons: bool,
     /// The players on your ignore list for this server.
     pub ignored: Vec<String>,
+    /// Whether the server runs in test mode, where the stock client has its cheat button.
+    pub test_mode: bool,
 }
 
 /// A player action that turns a mode on or off.
@@ -446,6 +464,8 @@ struct Prompt {
     order: Option<Vec<(Group, usize)>>,
     /// Set when Auto-pay answered this payment, so the next ones are paid the same way.
     auto_pay_clicked: bool,
+    /// The question's words with the objects it names, for the card on hover.
+    links: Vec<LogPiece>,
 }
 
 /// Where a choice item belongs in the list.
@@ -467,6 +487,9 @@ impl Group {
 }
 
 pub enum MatchAction {
+    /// The stock cheat button of a server in test mode (`cheatShow`): at your next priority
+    /// XMage offers the groups of cards in its `config/init.txt` to put into the game.
+    Cheat,
     Answer {
         message_id: i64,
         answer: Answer,
@@ -529,6 +552,7 @@ impl MatchPanel {
             card_list: None,
             inspected: None,
             ability_anchor: None,
+            ability_highlight: None,
             motion: Motion::default(),
             life: HashMap::new(),
             chat_open: true,
@@ -542,6 +566,10 @@ impl MatchPanel {
             muted_players: HashSet::new(),
             ignored: Vec::new(),
             shortcuts_open: false,
+            chat_started: false,
+            hint_windows: Vec::new(),
+            test_mode: false,
+            hint_windows_made: 0,
             auto_paying: false,
             auto_paid: None,
             auto_paid_message: None,
@@ -550,6 +578,7 @@ impl MatchPanel {
             log_links: HashMap::new(),
             keymap: Keymap::default(),
             chord: Chord::default(),
+            first_ability_held: None,
             preferences: GamePreferences::default(),
             full_control: false,
             typing: false,
@@ -564,7 +593,7 @@ impl MatchPanel {
             rewind: None,
             replay: false,
             replay_file: None,
-            replay_notice: None,
+            replay_notice: Default::default(),
             turn_base: None,
             since_base: Vec::new(),
             recap_due: false,
@@ -710,6 +739,23 @@ impl MatchPanel {
         }
         let newest = self.view_id.is_none_or(|latest| event.message_id >= latest);
         if newest {
+            // Taking or losing control of another player's turn, told as the stock client's
+            // message.
+            let controlled = self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.controls_other_turn);
+            if event.view.controls_other_turn != controlled && !self.watching() {
+                self.messages.push_back(
+                    if event.view.controls_other_turn {
+                        "You control another player's turn. Their hand shows in the column \
+                         beside the table."
+                    } else {
+                        "You no longer control another player's turn."
+                    }
+                    .to_owned(),
+                );
+            }
             let before = self.on_battlefield.clone();
             event.view = mark_entered(&event.view, &mut self.on_battlefield, &mut self.entered);
             event.view = mark_commanders(&event.view, &mut self.commander_names);
@@ -797,7 +843,8 @@ impl MatchPanel {
                 if matches!(kind, GamePrompt::Select { combat: None, .. }) {
                     self.holding = false;
                 }
-                let prompt = Prompt::new(event.message_id, kind, event.view);
+                let mut prompt = Prompt::new(event.message_id, kind, event.view);
+                prompt.links = event.links;
                 self.seen.record(prompt.cards());
                 self.prompt = Some(prompt);
                 self.status = None;
@@ -917,15 +964,18 @@ impl MatchPanel {
             .record(self.hands.iter().flat_map(|hand| &hand.cards));
     }
 
-    /// Whether the match is decided: a player has the wins it needs, as XMage's end-of-game
-    /// summary tells; without one, after an ended game, it is taken as over.
+    /// Whether the match is decided, as XMage's end-of-game summary tells: it names the
+    /// match's winner once there is one, by wins or because the others quit (stock
+    /// GameEndView: "You won the match!", "<name> won the match!"), and a player may have the
+    /// wins it needs. Without a summary, after an ended game, it is taken as over.
     fn match_over(&self) -> bool {
         self.result.as_ref().is_none_or(|result| {
-            result.wins_needed > 0
-                && result
-                    .players
-                    .iter()
-                    .any(|player| player.wins >= result.wins_needed)
+            result.match_info.ends_with(" won the match!")
+                || (result.wins_needed > 0
+                    && result
+                        .players
+                        .iter()
+                        .any(|player| player.wins >= result.wins_needed))
         })
     }
 
@@ -991,6 +1041,9 @@ impl MatchPanel {
             kind: "USER_INFO".into(),
             sender: String::new(),
             message: text,
+            time: None,
+            turn: None,
+            colour: None,
             sound: None,
         });
     }
@@ -1135,6 +1188,41 @@ impl MatchPanel {
         }
     }
 
+    /// Opens another card hints helper, as the stock player panel's hints button does: up to
+    /// five, then the last one comes to the front instead.
+    pub(super) fn open_hints(&mut self) {
+        if self.hint_windows.len() >= hints::MOST_WINDOWS {
+            if let Some(last) = self.hint_windows.last_mut() {
+                last.raise = true;
+            }
+            return;
+        }
+        self.hint_windows_made += 1;
+        self.hint_windows.push(hints::HintsWindow {
+            number: self.hint_windows_made,
+            ..hints::HintsWindow::default()
+        });
+    }
+
+    /// Writes the chat's start message, the keys and chat commands, before the first line the
+    /// server sent, once: as the stock client does, on a live game and not on a replay.
+    fn start_chat(&mut self) {
+        if !self.chat_started && !self.replay && !(self.chat.is_empty() && self.log.is_empty()) {
+            self.chat_started = true;
+            self.chat.push_front(ChatEvent {
+                room: Uuid::nil(),
+                message_id: i64::MIN,
+                kind: "USER_INFO".into(),
+                sender: String::new(),
+                message: dialogs::chat_start_message(&self.keymap),
+                time: None,
+                turn: None,
+                colour: None,
+                sound: None,
+            });
+        }
+    }
+
     pub fn receive_chat(&mut self, mut event: ChatEvent) {
         let game = event.kind == "GAME";
         let known = if game { &self.log } else { &self.chat };
@@ -1200,7 +1288,9 @@ impl MatchPanel {
             turn_recap,
             auto_pass_buttons,
             ignored,
+            test_mode,
         } = session;
+        self.test_mode = test_mode;
         self.auto_pass_buttons = auto_pass_buttons;
         self.ignored = ignored;
         self.auto_tap = auto_tap;
@@ -1215,6 +1305,7 @@ impl MatchPanel {
         if self.keymap != *keymap {
             self.keymap = keymap.clone();
         }
+        self.start_chat();
         self.typing = ui.ctx().wants_keyboard_input();
         let mut action = None;
         self.modes
@@ -1354,18 +1445,29 @@ impl MatchPanel {
             });
         }
         self.show_card_list(ui.ctx());
+        if let Some(view) = self.view.clone() {
+            let game = (&*view, self.prompt.as_ref(), &self.hands[..], &self.seen);
+            self.hint_windows
+                .retain_mut(|window| window.show(ui.ctx(), game, (store, images)));
+        }
         if let Some(request) = &self.request {
             egui::Modal::new(egui::Id::new("user-request")).show(ui.ctx(), |ui| {
-                ui.set_max_width(420.0);
-                ui.heading(if request.title.is_empty() {
-                    "Request"
-                } else {
-                    &request.title
-                });
-                if !request.requester.is_empty() {
-                    ui.strong(&request.requester);
-                }
-                ui.label(plain_text(&request.message));
+                ui.set_max_width(crate::theme::dialog_width(ui, 420.0));
+                // The words scroll in a small window, the buttons staying in sight under them.
+                let room = (ui.ctx().content_rect().height() - 150.0).max(80.0);
+                crate::theme::dialog_scroll_area(ui, "user-request-words")
+                    .max_height(room)
+                    .show(ui, |ui| {
+                        ui.heading(if request.title.is_empty() {
+                            "Request"
+                        } else {
+                            &request.title
+                        });
+                        if !request.requester.is_empty() {
+                            ui.strong(&request.requester);
+                        }
+                        ui.label(plain_text(&request.message));
+                    });
                 ui.horizontal_wrapped(|ui| {
                     for (button, (label, _)) in request.buttons.iter().enumerate() {
                         if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
@@ -1650,7 +1752,7 @@ impl MatchPanel {
                     if named {
                         path.set_extension(crate::replay::EXTENSION);
                     }
-                    self.replay_notice = Some(if named && path.exists() {
+                    self.replay_notice.set(if named && path.exists() {
                         (
                             format!(
                                 "{} exists already; save again and choose another name.",
@@ -1668,7 +1770,7 @@ impl MatchPanel {
             }
         }
         if self.rewind.is_none() {
-            self.replay_notice = None;
+            self.replay_notice.clear();
         }
     }
 
@@ -1741,10 +1843,12 @@ impl MatchPanel {
             {
                 back = true;
             }
-            if let Some((notice, error)) = &self.replay_notice {
-                ui.colored_label(if *error { theme::DANGER } else { theme::MUTED }, notice);
-            }
         });
+        // Saved, or why not, in a strip of its own under the controls.
+        let shown = self.replay_notice.shown(theme::DANGER, theme::MUTED);
+        if crate::notice::strip(ui, ("replay-notice", self.start.game), shown).over {
+            self.replay_notice.clear();
+        }
         self.rewind = if back { None } else { Some(chosen) };
     }
 }

@@ -24,8 +24,6 @@ pub struct FoldersNow {
     pub busy: bool,
     /// The stock XMage client's picture folder in use, read only.
     pub stock: Option<PathBuf>,
-    /// What the last change did, or why it couldn't.
-    pub notice: Option<(String, egui::Color32)>,
 }
 
 /// What a folder row's Choose folder… is for.
@@ -58,10 +56,6 @@ pub fn show(
         ui.spinner();
         return None;
     };
-    if let Some((notice, colour)) = &now.notice {
-        ui.colored_label(*colour, notice);
-        ui.add_space(6.0);
-    }
     let idle = state.picking.is_none() && state.asking.is_none() && !now.busy;
     let mut rows: Vec<(Target, &str, PathBuf)> = vec![(
         Target::Catalogue,
@@ -73,29 +67,33 @@ pub fn show(
             .iter()
             .map(|(place, folder)| (Target::Place(*place), place.label(), folder.clone())),
     );
-    egui::Grid::new("folders")
-        .num_columns(4)
-        .spacing([14.0, 10.0])
-        .show(ui, |ui| {
-            for (target, label, folder) in rows {
-                ui.label(label);
-                ui.label(RichText::new(folder.display().to_string()).monospace());
+    // A block a folder: its name, its path wrapped to the width, and its buttons below, so a
+    // long path or a narrow window never runs the row out of the window.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (target, label, folder) in rows {
+            ui.strong(label);
+            ui.add(
+                egui::Label::new(RichText::new(folder.display().to_string()).monospace())
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Open folder").clicked() {
                     change = Some(Change::OpenFolder(folder.clone()));
                 }
                 let hover = match target {
                     Target::Catalogue => {
                         "The catalogue with your settings and game history is copied there and \
-                         used from the next start; the copy here is removed then."
+                     used from the next start; the copy here is removed then."
                     }
                     Target::Place(Place::Pictures) => {
                         "The pictures are copied there and used from the next start; the copy \
-                         here is removed then. Choose a folder on this computer: the file can \
-                         be damaged on a network share."
+                     here is removed then. Choose a folder on this computer: the file can \
+                     be damaged on a network share."
                     }
                     Target::Place(_) => {
                         "Move the files there, or use that folder as it is, such as the stock \
-                         XMage client's own decks folder."
+                     XMage client's own decks folder."
                     }
                     Target::Stock => "",
                 };
@@ -112,10 +110,11 @@ pub fn show(
                         ),
                     ));
                 }
-                ui.end_row();
-            }
-            stock_row(ui, state, now, idle, &mut change);
-        });
+            });
+            ui.add_space(8.0);
+        }
+        stock_row(ui, state, now, idle, &mut change);
+    });
     if now.busy {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -200,28 +199,25 @@ fn stock_row(
     idle: bool,
     change: &mut Option<Change>,
 ) {
-    ui.label("Stock XMage pictures");
+    ui.strong("Stock XMage pictures");
     match &now.stock {
         Some(folder) => {
-            ui.label(RichText::new(folder.display().to_string()).monospace());
+            ui.add(
+                egui::Label::new(RichText::new(folder.display().to_string()).monospace())
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
         }
         None => {
             ui.weak("None (read only: its set zips and folders, never written to)");
         }
     }
-    // The same columns as the other rows: Open folder, then Choose folder… (with Stop using
-    // beside it, in the last column, which may grow).
-    match &now.stock {
-        Some(folder) => {
-            if ui.button("Open folder").clicked() {
-                *change = Some(Change::OpenFolder(folder.clone()));
-            }
+    // The same buttons as the other folders: Open folder, Choose folder… and Stop using.
+    ui.horizontal_wrapped(|ui| {
+        if let Some(folder) = &now.stock
+            && ui.button("Open folder").clicked()
+        {
+            *change = Some(Change::OpenFolder(folder.clone()));
         }
-        None => {
-            ui.label("");
-        }
-    }
-    ui.horizontal(|ui| {
         if ui
             .add_enabled(idle, egui::Button::new("Choose folder…"))
             .on_hover_text(
@@ -245,5 +241,4 @@ fn stock_row(
             *change = Some(Change::StockPictures(None));
         }
     });
-    ui.end_row();
 }

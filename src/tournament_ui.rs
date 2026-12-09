@@ -157,29 +157,36 @@ fn show_standings(
     ui.columns(2, |columns| {
         let [standings, rounds] = columns else { return };
         standings.strong("Standings");
-        egui::Grid::new("tournament-standings")
-            .striped(true)
-            .show(standings, |ui| {
-                for column in ["Player", "Points", "Record"] {
-                    ui.strong(column);
-                }
-                ui.end_row();
-                for player in &view.players {
-                    ui.label(&player.name).on_hover_text(&player.state);
-                    ui.label(player.points.to_string());
-                    ui.label(&player.record);
-                    ui.end_row();
-                }
+        // A player a row, the name cut to the column with the whole name and state on hover,
+        // and the points and record below it, wrapping to the column's width.
+        for player in &view.players {
+            standings
+                .add(egui::Label::new(&player.name).truncate())
+                .on_hover_text(format!("{}\n{}", player.name, player.state));
+            standings.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} points · {}", player.points, player.record))
+                        .small()
+                        .color(crate::theme::palette().muted),
+                );
             });
+            standings.add_space(4.0);
+        }
         rounds.strong("Round pairings");
         if view.pairings.is_empty() {
             rounds.weak("XMage will publish pairings once the round begins.");
         }
         for pairing in &view.pairings {
             rounds.horizontal_wrapped(|ui| {
-                ui.strong(format!("Round {}", pairing.round));
-                ui.label(&pairing.players);
-                ui.weak(&pairing.state);
+                let weak = ui.visuals().weak_text_color();
+                crate::theme::joined_label(
+                    ui,
+                    [
+                        egui::RichText::new(format!("Round {}  ", pairing.round)).strong(),
+                        egui::RichText::new(format!("{}  ", pairing.players)),
+                        egui::RichText::new(&pairing.state).color(weak),
+                    ],
+                );
                 if can_watch_pairing
                     && view.watching_allowed
                     && let Some(table) = pairing.watchable_table()
@@ -494,9 +501,11 @@ impl DraftScreen {
         // The pack as card pictures, as MTG Arena and the stock draft grid show it: a click
         // selects a card, a double-click or Pick takes it. Your picks list on the right.
         let picks_width = (ui.available_width() * 0.24).clamp(200.0, 320.0);
+        // Between the pack and the picks: the separator and the spacing on both sides of it.
+        let between = 2.0 * ui.spacing().item_spacing.x + 6.0;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - picks_width - 16.0).max(300.0));
+                ui.set_width((ui.available_width() - picks_width - between).max(300.0));
                 ui.horizontal(|ui| {
                     ui.strong(format!("Pack · {} cards", self.booster.len()));
                     let chosen = self
@@ -739,14 +748,21 @@ fn pick_row(
     let response = ui
         .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
             ui.style_mut().interaction.selectable_labels = false;
+            // The cost at the right first, then the name cut to the room left of it, in a row
+            // a line high.
             ui.horizontal(|ui| {
-                let text = egui::RichText::new(&name);
-                ui.add(egui::Label::new(if hidden { text.color(muted) } else { text }).truncate());
-                if !cost.is_empty() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !cost.is_empty() {
                         crate::mana::label(ui, &cost, |text| egui::RichText::new(text));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = egui::RichText::new(&name);
+                        ui.add(
+                            egui::Label::new(if hidden { text.color(muted) } else { text })
+                                .truncate(),
+                        );
                     });
-                }
+                });
             });
         })
         .response;
@@ -933,8 +949,10 @@ impl LimitedEditor {
         let mut added = None;
         let mut suggest = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Add basic lands");
-            crate::stepper::number(ui, &mut self.basic_quantity, 1..=40, |value| value);
+            theme::together(ui, |ui| {
+                ui.label("Add basic lands");
+                crate::stepper::number(ui, &mut self.basic_quantity, 1..=40, |value| value);
+            });
             for (name, number) in BASICS {
                 if ui.add_enabled(editing, egui::Button::new(name)).clicked() {
                     added = Some(vec![Entry {

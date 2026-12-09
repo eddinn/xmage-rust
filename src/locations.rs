@@ -608,6 +608,10 @@ pub fn point_to(catalogue: &Path) -> Result<bool> {
 /// Opens a folder in the system's file manager.
 pub fn open_folder(folder: &Path) -> Result<()> {
     std::fs::create_dir_all(folder)?;
+    // Tests never start the file manager on the desktop running them.
+    if cfg!(test) {
+        return Ok(());
+    }
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {

@@ -134,7 +134,7 @@ impl MatchPanel {
             seats_area: layout.seats_area,
         };
         let seats_area = layout.seats_area;
-        let mut positions = Positions::default();
+        let mut positions = self.fresh_positions();
         let mut answer = None;
         self.show_column(
             ui,
@@ -153,7 +153,7 @@ impl MatchPanel {
                 &mut answer,
                 action,
                 &mut positions,
-                images,
+                (store, images),
             )),
             _ => None,
         };
@@ -263,18 +263,43 @@ impl MatchPanel {
         action: &mut Option<MatchAction>,
     ) {
         let player = self.start.player;
+        // The steps' width as last drawn, so the pills before them take only what is left.
+        let strip_id = egui::Id::new(("phase-strip-width", self.start.game));
+        let strip_width = ui
+            .ctx()
+            .data(|data| data.get_temp::<f32>(strip_id))
+            .unwrap_or(0.0);
         let placed = ui
             .horizontal(|ui| {
-                theme::pill(ui, format!("Turn {}", view.turn), theme::ACCENT);
+                let spacing = ui.spacing().item_spacing.x;
+                let turn = format!("Turn {}", view.turn);
+                let mut pills = vec![(turn, theme::ACCENT)];
                 if !view.active_player.is_empty() {
-                    theme::pill(ui, format!("{}'s turn", view.active_player), theme::TEXT);
+                    pills.push((format!("{}'s turn", view.active_player), theme::TEXT));
                 }
                 if !view.priority_player.is_empty() {
-                    theme::pill(
-                        ui,
+                    pills.push((
                         format!("Priority · {}", view.priority_player),
                         theme::WARNING,
-                    );
+                    ));
+                }
+                // Long names are cut to the room the steps leave, the whole on hover.
+                let room = ui.available_width() - strip_width - 6.0 - spacing;
+                let each = (room - spacing * (pills.len() - 1) as f32) / pills.len() as f32;
+                let whole: f32 = pills
+                    .iter()
+                    .map(|(text, _)| theme::pill_width(ui, text) + spacing)
+                    .sum();
+                for (text, color) in &pills {
+                    let shown = if whole <= room {
+                        text.clone()
+                    } else {
+                        theme::pill_fitting(ui, text, each.max(60.0))
+                    };
+                    let pill = theme::pill(ui, &shown, *color);
+                    if &shown != text {
+                        pill.on_hover_text(text);
+                    }
                 }
                 // Full control, holding priority and auto-pass show on their own buttons, so
                 // this line keeps its width and the screen never shifts.
@@ -284,7 +309,13 @@ impl MatchPanel {
                     own_turn: entry.name == view.active_player,
                     editable: !busy && !self.ended,
                 });
-                if let Some(changed) = phase_strip(ui, &view.step, marks) {
+                let strip = ui.scope(|ui| phase_strip(ui, &view.step, marks));
+                let width = strip.response.rect.width();
+                if (width - strip_width).abs() > 0.5 {
+                    ui.ctx().data_mut(|data| data.insert_temp(strip_id, width));
+                    ui.ctx().request_discard("the steps were measured");
+                }
+                if let Some(changed) = strip.inner {
                     *action = Some(MatchAction::Preferences(changed));
                 }
                 if player.is_none()
@@ -424,7 +455,7 @@ impl MatchPanel {
         answer: &mut Option<Answer>,
         action: &mut Option<MatchAction>,
         positions: &mut Positions,
-        images: &mut CardImages,
+        (store, images): (&Store, &mut CardImages),
     ) -> egui::Rect {
         let (view, enabled, local, seats_area) =
             (frame.view, frame.enabled, frame.local, frame.seats_area);
@@ -488,9 +519,14 @@ impl MatchPanel {
         let game = egui::Id::new(("game", self.start.game));
         choice_scroll(&mut prompt_ui, game, question, |ui| {
             if let Some(prompt) = &mut self.prompt {
-                mana::label(ui, &prompt.shown_message(), |text| {
-                    RichText::new(text).strong()
-                });
+                // The objects it names show their card on hover, as in the stock dialogs.
+                linked_text(
+                    ui,
+                    (&prompt.shown_message(), &prompt.links),
+                    (&prompt.view, None, &self.hands, &self.seen),
+                    (store, images),
+                    |text| RichText::new(text).strong(),
+                );
                 prompt.controls(
                     ui,
                     player_id,
@@ -782,6 +818,18 @@ impl MatchPanel {
         );
     }
 
+    /// This frame's card places, empty: no card shows enlarged under the pointer while the
+    /// ability menu is open by the card clicked, as the picture covered the menu.
+    fn fresh_positions(&self) -> Positions {
+        Positions {
+            no_preview: matches!(
+                self.prompt.as_ref().map(|prompt| &prompt.kind),
+                Some(GamePrompt::Ability { .. })
+            ),
+            ..Positions::default()
+        }
+    }
+
     /// Your spells rising from your hand to the middle of the table.
     fn draw_casts(&mut self, ui: &egui::Ui, seats_area: egui::Rect, images: &mut CardImages) {
         let (rise, centre) = (
@@ -790,7 +838,7 @@ impl MatchPanel {
         );
         let mut draw = CardDraw {
             images,
-            positions: &mut Positions::default(),
+            positions: &mut self.fresh_positions(),
             motion: &mut self.motion,
         };
         for flight in &self.casts {
@@ -1245,6 +1293,35 @@ impl MatchPanel {
             && !egui::Popup::is_any_open(ui.ctx())
             && !self.prompt.as_ref().is_some_and(Prompt::opens_window);
         let amount_question = self.prompt.as_ref().is_some_and(Prompt::asks_amount);
+        // Holding Alt+1 uses lands' and other sources' first mana ability without asking, and
+        // letting go goes back to how it was, as the stock client's Alt+1.
+        let (alt_one, alt_one_down) = ui.input(|input| {
+            (
+                input.modifiers.alt && input.key_pressed(Key::Num1),
+                input.modifiers.alt && input.key_down(Key::Num1),
+            )
+        });
+        let may_press = free && !self.watching() && !self.replay;
+        let mode = self.modes.unwrap_or_default().first_ability;
+        if let Some((held, sent)) = first_ability_hold(
+            self.first_ability_held,
+            (alt_one && may_press, alt_one_down, action.is_none()),
+            mode,
+        ) {
+            self.first_ability_held = held;
+            if let Some(sent) = sent {
+                *action = Some(MatchAction::Player(sent));
+            }
+            return;
+        }
+        // Ctrl+Enter or Ctrl+Space (Cmd on a Mac) holds priority, as the stock client's do, so
+        // you keep it after what you cast next; a key you bound yourself goes first.
+        if command.is_none() && may_press && ui.input(|input| hold_priority_key(&input.events)) {
+            if !self.holding {
+                *action = Some(MatchAction::Player(PlayerAction::HoldPriority));
+            }
+            return;
+        }
         match command.or(chord).filter(|_| free) {
             // Enter answers a question of numbers, as Space does, instead of passing the turn.
             Some(_) if amount_question && ui.input(|input| input.key_pressed(Key::Enter)) => {
@@ -1357,7 +1434,7 @@ impl MatchPanel {
             }
             // Ctrl+click (Cmd+click on macOS) also holds priority, so you keep it after casting
             // or activating, as in the stock client. It's sent before the answer.
-            let hold = !self.holding && modifiers.command;
+            let hold = click_holds_priority(self.holding, modifiers.command);
             *action = Some(if hold {
                 MatchAction::ActionThenAnswer {
                     action: PlayerAction::HoldPriority,
@@ -1429,7 +1506,7 @@ impl MatchPanel {
         let now = std::time::Instant::now();
         let mut draw = CardDraw {
             images,
-            positions: &mut Positions::default(),
+            positions: &mut self.fresh_positions(),
             motion: &mut self.motion,
         };
         let mut keep = Vec::new();
@@ -1492,12 +1569,28 @@ impl MatchPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for mechanic in found {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&mechanic.name).strong());
-                        ui.label(RichText::new(mechanic.holders.join(", ")).color(theme::ACCENT));
-                    });
+                    // One label wrapping in the column: a second label starting part way along
+                    // a row reaches back past the column's edge as it wraps.
+                    let mut job = egui::text::LayoutJob::default();
+                    for text in [
+                        RichText::new(format!("{} ", mechanic.name)).strong(),
+                        RichText::new(mechanic.holders.join(", ")).color(theme::ACCENT),
+                    ] {
+                        text.append_to(
+                            &mut job,
+                            ui.style(),
+                            egui::FontSelection::Default,
+                            egui::Align::Center,
+                        );
+                    }
+                    ui.add(egui::Label::new(job).wrap());
                     if !mechanic.meaning.is_empty() {
-                        ui.label(RichText::new(&mechanic.meaning).small().color(theme::MUTED));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&mechanic.meaning).small().color(theme::MUTED),
+                            )
+                            .wrap(),
+                        );
                     }
                     ui.add_space(6.0);
                 }
@@ -1720,7 +1813,7 @@ impl MatchPanel {
                 )
                 .on_hover_text(
                     "Keep priority after you cast or activate, to respond to your own spell. \
-                     Ctrl+click (Cmd+click on macOS) holds it for one click.",
+                     Ctrl+click, Ctrl+Enter or Ctrl+Space (Cmd on macOS) hold it too.",
                 )
                 .clicked()
             {
@@ -1822,6 +1915,33 @@ impl MatchPanel {
         local: Option<&GamePlayer>,
         action: &mut Option<MatchAction>,
     ) {
+        if ui
+            .button("Card hints helper")
+            .on_hover_text(
+                "Open a window of the hints on the cards in sight, by hint or by card, for one \
+                 player or all.",
+            )
+            .clicked()
+        {
+            self.open_hints();
+            ui.close();
+        }
+        // As the stock cheat button, only on a server in test mode and only for a player.
+        if self.test_mode
+            && !self.watching()
+            && !self.replay
+            && ui
+                .button("Cheat (test mode)")
+                .on_hover_text(
+                    "Put cards from the server's config/init.txt into the game: XMage asks \
+                     which group at your next priority.",
+                )
+                .clicked()
+        {
+            *action = Some(MatchAction::Cheat);
+            ui.close();
+        }
+        ui.separator();
         let undo = egui::Button::new(PlayerAction::Undo.label())
             .shortcut_text(self.keymap.hint(Command::Undo));
         if ui
@@ -2122,4 +2242,53 @@ pub(super) fn hidden_below(content: f32, shown: f32, offset: f32) -> f32 {
     // Less than a few points is the spacing after the last line, not more to read.
     let below = content - shown - offset;
     if below > 4.0 { below } else { 0.0 }
+}
+
+/// Whether a click sent with Ctrl (Cmd on a Mac) held also holds priority: any click, a card,
+/// a button such as Yes while casting, or Pass, as the stock `GamePanel.handleEvent` sends
+/// `HOLD_PRIORITY` on every Ctrl+press in the game. XMage keeps the hold into its next priority
+/// check and drops it there (`HumanPlayer.priority`), so one sent with a pass does nothing,
+/// and the client's own mark goes at the next priority prompt.
+pub(super) fn click_holds_priority(holding: bool, command: bool) -> bool {
+    command && !holding
+}
+
+/// Whether Ctrl+Enter or Ctrl+Space (Cmd on a Mac) was just pressed: the stock client's keys to
+/// hold priority, with any other modifiers as well.
+pub(super) fn hold_priority_key(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key {
+                key: Key::Enter | Key::Space,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } if modifiers.command
+        )
+    })
+}
+
+/// Alt+1 held, as the stock client's: from `held` (the mode before it, while held) and the keys
+/// (pressed now and may be, still down, and whether an action may go this frame), the new
+/// `held` and the action to send; none when Alt+1 has nothing to do, so the other keys are
+/// read. Pressed, the first mana ability mode goes on, unless it was on; let go, it goes back.
+pub(super) fn first_ability_hold(
+    held: Option<bool>,
+    (pressed, down, may_send): (bool, bool, bool),
+    mode: bool,
+) -> Option<(Option<bool>, Option<PlayerAction>)> {
+    match held {
+        Some(before) if !down && may_send => Some((
+            None,
+            (!before).then_some(PlayerAction::FirstManaAbility(false)),
+        )),
+        Some(before) => Some((Some(before), None)),
+        None if pressed => Some((
+            Some(mode),
+            (!mode).then_some(PlayerAction::FirstManaAbility(true)),
+        )),
+        None => None,
+    }
 }

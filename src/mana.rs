@@ -1,7 +1,10 @@
 //! Mana and other card symbols. XMage writes costs and rules with symbols in braces, such as
 //! `{2}{W}` or `{T}`. The client draws each as a small disc of its own design: coloured mana
 //! with its letter, generic mana with its number, split discs for hybrid mana, Φ for Phyrexian
-//! mana, and arrows for tapping and untapping. Unknown symbols stay as text.
+//! mana, and arrows for tapping and untapping. Other short symbols, as the stock client's
+//! fallback, show their text in a plain disc. A cost with a pipe, `{G}{|}{2}`, shows only what
+//! follows the pipe (the part before gives the card its colour), and the split card separator
+//! `{*}` shows as " / ", both as the stock client draws them.
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Stroke, vec2};
 
 #[derive(Debug, PartialEq)]
@@ -11,8 +14,33 @@ pub enum Piece<'a> {
     Symbol(&'a str),
 }
 
+/// Where a cost's colour part ends and its shown part starts, for a cost with a pipe such as
+/// `{G}{|}{2}` (stock `UI.getDisplayManaCost`): the symbols right before the first `{|}` are
+/// the colour, so (start of those symbols, end of the pipe). None without a pipe, or when no
+/// symbol comes right before it, as in a chat line that merely holds `{|}`.
+fn pipe_cut(text: &str) -> Option<(usize, usize)> {
+    let pipe = text.find("{|}")?;
+    let mut start = pipe;
+    while text[..start].ends_with('}') {
+        let Some(open) = text[..start].rfind('{') else {
+            break;
+        };
+        if text[open + 1..start - 1].contains(['{', '}']) {
+            break;
+        }
+        start = open;
+    }
+    (start < pipe).then_some((start, pipe + 3))
+}
+
 /// Splits text into runs of text and the symbols this module can draw.
 pub fn pieces(text: &str) -> Vec<Piece<'_>> {
+    // A pipe in a cost: the colour is what comes before it, the cost shown what comes after.
+    if let Some((start, end)) = pipe_cut(text) {
+        let mut parts = pieces(&text[..start]);
+        parts.extend(pieces(&text[end..]));
+        return parts;
+    }
     let mut pieces = Vec::new();
     let mut rest = text;
     while let Some(open) = rest.find('{') {
@@ -20,7 +48,12 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
             break;
         };
         let content = &rest[open + 1..close];
-        if drawable(content) {
+        if content == "*" {
+            if open > 0 {
+                pieces.push(Piece::Text(&rest[..open]));
+            }
+            pieces.push(Piece::Text(" / "));
+        } else if drawable(content) {
             if open > 0 {
                 pieces.push(Piece::Text(&rest[..open]));
             }
@@ -36,9 +69,17 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
     // Neighbouring text runs read better as one.
     let mut merged: Vec<Piece<'_>> = Vec::with_capacity(pieces.len());
     for piece in pieces {
-        if let (Some(Piece::Text(previous)), Piece::Text(next)) = (merged.last(), &piece) {
-            let start = previous.as_ptr() as usize - text.as_ptr() as usize;
-            let end = next.as_ptr() as usize - text.as_ptr() as usize + next.len();
+        let base = text.as_ptr() as usize;
+        let within = |part: &str| {
+            let at = part.as_ptr() as usize;
+            at >= base && at + part.len() <= base + text.len()
+        };
+        if let (Some(Piece::Text(previous)), Piece::Text(next)) = (merged.last(), &piece)
+            && within(previous)
+            && within(next)
+        {
+            let start = previous.as_ptr() as usize - base;
+            let end = next.as_ptr() as usize - base + next.len();
             *merged.last_mut().expect("checked") = Piece::Text(&text[start..end]);
         } else {
             merged.push(piece);
@@ -54,7 +95,8 @@ pub fn has_symbols(text: &str) -> bool {
         .any(|piece| matches!(piece, Piece::Symbol(_)))
 }
 
-fn colour(letter: &str) -> Option<Color32> {
+/// The colour a coloured mana symbol is drawn in, by its letter (W, U, B, R, G or C).
+pub fn colour(letter: &str) -> Option<Color32> {
     Some(match letter {
         "W" => Color32::from_rgb(248, 243, 214),
         "U" => Color32::from_rgb(170, 207, 236),
@@ -77,13 +119,30 @@ fn drawable(content: &str) -> bool {
     match parts.as_slice() {
         [single] => {
             mana_or_number(single)
-                || matches!(*single, "X" | "Y" | "Z" | "S" | "E" | "T" | "Q" | "½" | "∞")
+                || matches!(
+                    *single,
+                    "X" | "Y" | "Z" | "S" | "E" | "T" | "Q" | "½" | "∞" | "H" | "TK" | "P"
+                )
+                || half(single).is_some()
+                || fallback(single)
         }
         [first, "P"] => colour(first).is_some(),
         [first, second] => mana_or_number(first) && colour(second).is_some(),
         [first, second, "P"] => colour(first).is_some() && colour(second).is_some(),
         _ => false,
     }
+}
+
+/// Half coloured mana, `{HW}`: its colour.
+fn half(content: &str) -> Option<Color32> {
+    content.strip_prefix('H').and_then(colour)
+}
+
+/// A symbol the client has no drawing of, shown as its text in a plain disc as the stock
+/// client's fallback does: short, letters and digits only, so braces in other text ("{this}")
+/// stay text.
+fn fallback(content: &str) -> bool {
+    (1..=3).contains(&content.chars().count()) && content.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// Points along an arc, for half discs.
@@ -145,8 +204,44 @@ pub fn paint(painter: &egui::Painter, center: Pos2, diameter: f32, content: &str
             painter.circle_filled(center, radius, colour(first).unwrap_or(GENERIC));
             painter.text(center, Align2::CENTER_CENTER, "Φ", font(0.66), INK);
         }
+        [single] if half(single).is_some() => {
+            // Half mana: the left half of a disc in the colour.
+            use std::f32::consts::PI;
+            painter.circle_filled(center, radius, Color32::from_gray(70));
+            painter.add(egui::Shape::convex_polygon(
+                arc(center, radius, 0.5 * PI, 1.5 * PI),
+                half(single).unwrap_or(GENERIC),
+                Stroke::NONE,
+            ));
+        }
+        ["P"] => {
+            // The pawprint of a modal spell's budget.
+            let fill = Color32::from_rgb(40, 38, 36);
+            let ink = Color32::from_gray(235);
+            painter.circle_filled(center, radius, fill);
+            painter.circle_filled(center + vec2(0.0, radius * 0.22), radius * 0.3, ink);
+            for (x, y) in [(-0.42, -0.12), (-0.15, -0.42), (0.15, -0.42), (0.42, -0.12)] {
+                painter.circle_filled(center + vec2(x, y) * radius, radius * 0.13, ink);
+            }
+        }
+        ["TK"] => {
+            // A ticket: a card with notched ends.
+            let fill = Color32::from_rgb(214, 170, 72);
+            painter.circle_filled(center, radius, Color32::from_rgb(40, 38, 36));
+            let ticket = egui::Rect::from_center_size(center, vec2(radius * 1.3, radius * 0.8));
+            painter.rect_filled(ticket, radius * 0.08, fill);
+            for x in [ticket.left(), ticket.right()] {
+                painter.circle_filled(
+                    egui::pos2(x, center.y),
+                    radius * 0.16,
+                    Color32::from_rgb(40, 38, 36),
+                );
+            }
+        }
         [single] => {
             let (fill, mark, ink) = match *single {
+                // One coloured mana or two life: the Phyrexian mark on a plain disc.
+                "H" => (GENERIC, "Φ", INK),
                 "T" => (GENERIC, "⟳", INK),
                 "Q" => (Color32::from_rgb(40, 38, 36), "⟲", Color32::from_gray(235)),
                 "S" => (
@@ -165,7 +260,11 @@ pub fn paint(painter: &egui::Painter, center: Pos2, diameter: f32, content: &str
                 other => (GENERIC, other, INK),
             };
             painter.circle_filled(center, radius, fill);
-            let scale = if mark.chars().count() > 1 { 0.56 } else { 0.7 };
+            let scale = match mark.chars().count() {
+                0 | 1 => 0.7,
+                2 => 0.56,
+                _ => 0.4,
+            };
             painter.text(center, Align2::CENTER_CENTER, mark, font(scale), ink);
         }
         _ => {}
@@ -187,7 +286,6 @@ fn symbol(ui: &mut egui::Ui, content: &str, size: f32) {
 /// Text with symbols drawn in place, wrapping between words. `style` makes each run of text
 /// look like the surrounding label.
 pub fn label(ui: &mut egui::Ui, text: &str, style: impl Fn(&str) -> RichText) {
-    let size = ui.text_style_height(&egui::TextStyle::Body) * 0.95;
     for line in text.lines() {
         if !has_symbols(line) {
             ui.label(style(line));
@@ -195,17 +293,24 @@ pub fn label(ui: &mut egui::Ui, text: &str, style: impl Fn(&str) -> RichText) {
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-            for piece in pieces(line) {
-                match piece {
-                    Piece::Text(text) => {
-                        for word in text.split_inclusive(' ') {
-                            ui.label(style(word));
-                        }
-                    }
-                    Piece::Symbol(content) => symbol(ui, content, size),
+            inline(ui, line, &style);
+        });
+    }
+}
+
+/// A run of text with its symbols drawn, word by word, into a layout already wrapping, such
+/// as a chat line with links.
+pub fn inline(ui: &mut egui::Ui, text: &str, style: &impl Fn(&str) -> RichText) {
+    let size = ui.text_style_height(&egui::TextStyle::Body) * 0.95;
+    for piece in pieces(text) {
+        match piece {
+            Piece::Text(text) => {
+                for word in text.split_inclusive(' ') {
+                    ui.label(style(word));
                 }
             }
-        });
+            Piece::Symbol(content) => symbol(ui, content, size),
+        }
     }
 }
 
@@ -233,12 +338,6 @@ pub fn button(ui: &mut egui::Ui, text: &str) -> egui::Response {
             .show(ui, |ui| symbol_row(ui, text, visuals.text_color()));
     })
     .response
-}
-
-/// A menu row whose label may hold symbols. It spans the menu's width and lights up under the
-/// pointer.
-pub fn menu_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    list_item(ui, text, false)
 }
 
 /// A row of a list whose label may hold symbols, lit while selected or under the pointer. The
@@ -315,10 +414,11 @@ mod tests {
         let _ = context.run(egui::RawInput::default(), |context| {
             egui::CentralPanel::default().show(context, |ui| {
                 ui.allocate_ui(vec2(340.0, 400.0), |ui| {
-                    row = menu_item(
+                    row = list_item(
                         ui,
                         "1. {T}, Sacrifice Terramorphic Expanse: Search your library for a basic \
                          land card, put it onto the battlefield tapped, then shuffle.",
+                        false,
                     )
                     .rect;
                 });
@@ -362,6 +462,57 @@ mod tests {
         );
         assert!(!has_symbols("No symbols here"));
         assert!(has_symbols("{E}{E}"));
+    }
+
+    #[test]
+    fn the_stock_clients_other_symbols_the_pipe_and_the_split_separator() {
+        // {H}, {TK}, {P}, half mana, and the stock fallback disc for other short symbols.
+        assert_eq!(
+            pieces("{H}{TK}{P}{HW}{PW}"),
+            vec![
+                Piece::Symbol("H"),
+                Piece::Symbol("TK"),
+                Piece::Symbol("P"),
+                Piece::Symbol("HW"),
+                Piece::Symbol("PW"),
+            ]
+        );
+        // A pipe: only what follows it shows.
+        assert_eq!(pieces("{G}{|}{2}"), vec![Piece::Symbol("2")]);
+        // Only the cost's colour symbols go: text before them stays, and a pipe with no symbol
+        // before it, as typed in a chat line, is plain text.
+        assert_eq!(
+            pieces("Cost: {G}{|}{2}{U}"),
+            vec![
+                Piece::Text("Cost: "),
+                Piece::Symbol("2"),
+                Piece::Symbol("U")
+            ]
+        );
+        assert_eq!(
+            pieces("x}{G}{|}{2}"),
+            vec![Piece::Text("x}"), Piece::Symbol("2")]
+        );
+        assert_eq!(
+            pieces("look at this {|} trick"),
+            vec![Piece::Text("look at this {|} trick")]
+        );
+        // A split card's cost: the halves with " / " between them.
+        assert_eq!(
+            pieces("{1}{R}{*}{2}{U}"),
+            vec![
+                Piece::Symbol("1"),
+                Piece::Symbol("R"),
+                Piece::Text(" / "),
+                Piece::Symbol("2"),
+                Piece::Symbol("U"),
+            ]
+        );
+        // Text before a separator stays its own run, not joined with the separator.
+        assert_eq!(
+            pieces("a{*}b"),
+            vec![Piece::Text("a"), Piece::Text(" / "), Piece::Text("b")]
+        );
     }
 
     #[test]

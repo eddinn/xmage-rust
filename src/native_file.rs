@@ -256,7 +256,13 @@ fn spawn(
 
 /// Whether the system can show file dialogs. Windows and macOS always can. Linux needs the
 /// desktop portal, which D-Bus starts on demand from its service file, or zenity.
+/// Tests never open one: the test harness draws the app as it runs, and a system dialog would
+/// open on the desktop of whoever runs them (dozens on the owner's screen, 2026-12-08); they
+/// get the typed path instead.
 fn system_dialogs() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     if !cfg!(target_os = "linux") {
         return true;
     }

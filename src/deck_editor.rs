@@ -176,7 +176,7 @@ pub struct Editor {
     missing_printings: HashSet<(String, String, String)>,
     copies: u16,
     dirty: bool,
-    notice: Option<(String, bool)>,
+    notice: crate::notice::Held<(String, bool)>,
     dialog: Option<Dialog>,
     /// An import or export waiting for the system file dialog.
     file: Option<(FileAction, Pending)>,
@@ -419,7 +419,7 @@ impl Editor {
             missing_printings,
             copies: 1,
             dirty: false,
-            notice: None,
+            notice: Default::default(),
             dialog: None,
             file: None,
             paste_requested: None,
@@ -482,12 +482,33 @@ impl Editor {
                 .rename_deck_settings(&old, &id)
                 .context("the deck is saved, but its format and cover card didn't follow it")?;
         }
-        self.notice = Some(("Deck saved locally.".into(), false));
+        self.notice.set(("Deck saved locally.".into(), false));
         Ok(())
     }
 
     fn report(&mut self, error: anyhow::Error) {
-        self.notice = Some((format!("{error:#}"), true));
+        self.notice.set((format!("{error:#}"), true));
+    }
+
+    /// The notice for the page's own strip: none while a question that shows it in its own
+    /// strip is open, so it isn't shown twice.
+    fn page_notice(&self, ui: &egui::Ui) -> Option<crate::notice::Shown<'_>> {
+        if matches!(
+            self.dialog,
+            Some(Dialog::Unsaved(_) | Dialog::Delete { .. })
+        ) {
+            return None;
+        }
+        self.notice_shown(ui)
+    }
+
+    /// The notice for a notice strip: an error in the error colour, information in the
+    /// accent.
+    fn notice_shown(&self, ui: &egui::Ui) -> Option<crate::notice::Shown<'_>> {
+        self.notice.shown(
+            ui.visuals().error_fg_color,
+            ui.visuals().selection.stroke.color,
+        )
     }
 
     fn switch(&mut self, action: Switch, store: &Store, context: &egui::Context) {
@@ -524,7 +545,7 @@ impl Editor {
                 self.revision = None;
                 self.missing_printings = missing_printings;
                 self.dirty = true;
-                self.notice = Some(notice);
+                self.notice.set(notice);
                 self.problems = problems;
                 return Ok(());
             }
@@ -541,7 +562,7 @@ impl Editor {
         self.revision = revision;
         self.missing_printings = missing_printings;
         self.dirty = dirty;
-        self.notice = None;
+        self.notice.clear();
         self.problems.clear();
         Ok(())
     }
@@ -598,28 +619,20 @@ impl Editor {
         if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
             ui.weak("Drop the file to import it as a new deck.");
         }
-        // The notice line keeps its space when empty, so the deck list below never jumps
-        // under the pointer when a notice clears.
-        let line = ui.text_style_height(&egui::TextStyle::Body);
-        match &self.notice {
-            Some((notice, error)) => {
-                let color = if *error {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().selection.stroke.color
-                };
-                let label = ui.add(egui::Label::new(RichText::new(notice).color(color)).truncate());
-                if !self.problems.is_empty() {
-                    label.on_hover_ui(|ui| {
-                        for problem in &self.problems {
-                            ui.label(problem);
-                        }
-                    });
+        // The notice strip keeps its space when empty, so the deck list below never jumps
+        // under the pointer when a notice comes or goes.
+        let strip = crate::notice::strip(ui, "deck-editor", self.page_notice(ui));
+        if let Some(label) = strip.label
+            && !self.problems.is_empty()
+        {
+            label.on_hover_ui(|ui| {
+                for problem in &self.problems {
+                    ui.label(problem);
                 }
-            }
-            None => {
-                ui.allocate_space(egui::vec2(1.0, line));
-            }
+            });
+        }
+        if strip.over {
+            self.notice.clear();
         }
         ui.add_space(8.0);
         self.metadata(ui);
@@ -719,13 +732,8 @@ impl Editor {
                 }
             }
         }
-        if let Some((notice, error)) = &self.notice {
-            let color = if *error {
-                ui.visuals().error_fg_color
-            } else {
-                ui.visuals().selection.stroke.color
-            };
-            ui.colored_label(color, notice);
+        if crate::notice::strip(ui, "deck-wall", self.page_notice(ui)).over {
+            self.notice.clear();
         }
         const WIDTH: f32 = 168.0;
         let palette = theme::palette();
@@ -1014,8 +1022,8 @@ impl Editor {
                         if ui.button(label).clicked() {
                             let deck = self.deck_for_export(store);
                             ui.ctx().copy_text(deck_list::export(&deck, format));
-                            self.notice =
-                                Some((format!("Copied the deck as {}.", format.label()), false));
+                            self.notice
+                                .set((format!("Copied the deck as {}.", format.label()), false));
                             self.problems.clear();
                             ui.close();
                         }
@@ -1112,7 +1120,7 @@ impl Editor {
             .find(|saved| saved.id == id)
             .map_or_else(|| self.deck.name.clone(), |saved| saved.name.clone());
         // The dialog shows only what deleting itself reports.
-        self.notice = None;
+        self.notice.clear();
         self.dialog = Some(Dialog::Delete { id, name });
     }
 
@@ -1128,8 +1136,9 @@ impl Editor {
             if open && self.dirty {
                 ui.label("Your unsaved changes to it are lost too.");
             }
-            if let Some((message, true)) = &self.notice {
-                ui.colored_label(ui.visuals().error_fg_color, message);
+            // Why it failed, in a strip that keeps its space so the buttons never move.
+            if crate::notice::strip(ui, "delete-deck-notice", self.notice_shown(ui)).over {
+                self.notice.clear();
             }
             ui.horizontal(|ui| {
                 let delete = ui
@@ -1177,7 +1186,7 @@ impl Editor {
         self.wall_tiles = None;
         self.wall = true;
         self.deleted = Some((id.to_owned(), name.to_owned()));
-        self.notice = Some(match deleted {
+        self.notice.set(match deleted {
             Ok(()) => (format!("{name} deleted."), false),
             Err(error) => (
                 format!("{name} deleted, but what was kept for it stays: {error:#}"),
@@ -1267,7 +1276,7 @@ impl Editor {
                 Ok(fixed) => {
                     self.dirty = true;
                     self.wall_tiles = None;
-                    self.notice = Some((
+                    self.notice.set((
                         format!(
                             "{fixed} printing{} changed to ones XMage has. Save to keep them.",
                             if fixed == 1 { "" } else { "s" }
@@ -1336,22 +1345,26 @@ impl Editor {
 
     fn metadata(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Deck name");
-            let name = ui.add(
-                egui::TextEdit::singleline(&mut self.deck.name)
-                    .desired_width(215.0)
-                    .char_limit(256),
-            );
-            ui.label("Author");
-            let author = ui.add(
-                egui::TextEdit::singleline(&mut self.deck.author)
-                    .hint_text("Optional")
-                    .desired_width(130.0)
-                    .char_limit(256),
-            );
+            let name = theme::together(ui, |ui| {
+                ui.label("Deck name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.deck.name)
+                        .desired_width(215.0)
+                        .char_limit(256),
+                )
+            });
+            let author = theme::together(ui, |ui| {
+                ui.label("Author");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.deck.author)
+                        .hint_text("Optional")
+                        .desired_width(130.0)
+                        .char_limit(256),
+                )
+            });
             if name.changed() || author.changed() {
                 self.dirty = true;
-                self.notice = None;
+                self.notice.clear();
             }
         });
     }
@@ -1364,7 +1377,8 @@ impl Editor {
             Zone::Main => "the main deck",
             Zone::Sideboard => "the sideboard",
         };
-        self.notice = Some((format!("Added {} to {place}.", printing.name), false));
+        self.notice
+            .set((format!("Added {} to {place}.", printing.name), false));
         Ok(())
     }
 
@@ -1374,14 +1388,23 @@ impl Editor {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(&printing.name).strong());
-            ui.weak(format!(
-                "{} #{}",
-                printing.set_code.to_ascii_uppercase(),
-                printing.number
-            ));
-            ui.label("Copies");
-            crate::stepper::number(ui, &mut self.copies, 1..=u16::MAX, |value| value);
+            let weak = ui.visuals().weak_text_color();
+            theme::joined_label(
+                ui,
+                [
+                    RichText::new(format!("{}  ", printing.name)).strong(),
+                    RichText::new(format!(
+                        "{} #{}",
+                        printing.set_code.to_ascii_uppercase(),
+                        printing.number
+                    ))
+                    .color(weak),
+                ],
+            );
+            theme::together(ui, |ui| {
+                ui.label("Copies");
+                crate::stepper::number(ui, &mut self.copies, 1..=u16::MAX, |value| value);
+            });
             for (label, zone) in [
                 ("Add to main", Zone::Main),
                 ("Add to sideboard", Zone::Sideboard),
@@ -1390,7 +1413,7 @@ impl Editor {
                     match self.deck.add(zone, printing, faces, self.copies) {
                         Ok(()) => {
                             self.dirty = true;
-                            self.notice = None;
+                            self.notice.clear();
                         }
                         Err(error) => self.report(error),
                     }
@@ -1685,7 +1708,8 @@ impl Editor {
             );
             match self.set_cover(store, chosen) {
                 Ok(()) => {
-                    self.notice = Some((format!("{} is now the deck box.", entry.name), false));
+                    self.notice
+                        .set((format!("{} is now the deck box.", entry.name), false));
                 }
                 Err(error) => self.report(error),
             }
@@ -1696,13 +1720,13 @@ impl Editor {
                 .section_mut(Zone::Main)
                 .set_quantity(index, quantity.clamp(0, i32::from(u16::MAX)) as u16);
             self.dirty = true;
-            self.notice = None;
+            self.notice.clear();
         }
         if let Some(index) = moved {
             match self.deck.move_copy(Zone::Main, index) {
                 Ok(()) => {
                     self.dirty = true;
-                    self.notice = None;
+                    self.notice.clear();
                 }
                 Err(error) => self.report(error),
             }
@@ -1775,13 +1799,13 @@ impl Editor {
                 .section_mut(Zone::Sideboard)
                 .set_quantity(index, quantity.clamp(0, i32::from(u16::MAX)) as u16);
             self.dirty = true;
-            self.notice = None;
+            self.notice.clear();
         }
         if let Some(index) = moved {
             match self.deck.move_copy(Zone::Sideboard, index) {
                 Ok(()) => {
                     self.dirty = true;
-                    self.notice = None;
+                    self.notice.clear();
                 }
                 Err(error) => self.report(error),
             }
@@ -1973,22 +1997,38 @@ impl Editor {
                         });
                         ui.vertical(|ui| {
                             let name = RichText::new(&entry.name).strong();
-                            // The name with its cost beside it, as MTG Arena's deck list shows them.
+                            // The name with its cost at the right, as MTG Arena's deck list
+                            // shows them: the cost placed first, the name cut to the room left.
                             ui.horizontal(|ui| {
-                                // Hover shows the printing's picture beside its text, as MTG Arena's
-                                // deck list does.
-                                ui.label(if problem.is_some() {
-                                    name.color(theme::palette().danger)
-                                } else {
-                                    name
-                                })
-                                .on_hover_ui(|ui| entry_preview(ui, entry, store, images));
-                                if let Some(cost) = costs
-                                    .get(&(entry.set_code.clone(), entry.number.clone()))
-                                    .filter(|cost| !cost.is_empty())
-                                {
-                                    mana::label(ui, cost, |text| RichText::new(text));
-                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if let Some(cost) = costs
+                                            .get(&(entry.set_code.clone(), entry.number.clone()))
+                                            .filter(|cost| !cost.is_empty())
+                                        {
+                                            mana::label(ui, cost, |text| RichText::new(text));
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                // Hover shows the printing's picture beside its
+                                                // text, as MTG Arena's deck list does.
+                                                ui.add(
+                                                    egui::Label::new(if problem.is_some() {
+                                                        name.color(theme::palette().danger)
+                                                    } else {
+                                                        name
+                                                    })
+                                                    .truncate(),
+                                                )
+                                                .on_hover_ui(|ui| {
+                                                    entry_preview(ui, entry, store, images);
+                                                });
+                                            },
+                                        );
+                                    },
+                                );
                             });
                             if let Some(problem) = &problem {
                                 ui.label(
@@ -2033,13 +2073,13 @@ impl Editor {
             if let Some((index, quantity)) = edit {
                 self.deck.section_mut(zone).set_quantity(index, quantity);
                 self.dirty = true;
-                self.notice = None;
+                self.notice.clear();
             }
             if let Some(index) = moved {
                 match self.deck.move_copy(zone, index) {
                     Ok(()) => {
                         self.dirty = true;
-                        self.notice = None;
+                        self.notice.clear();
                     }
                     Err(error) => self.report(error),
                 }
@@ -2323,14 +2363,16 @@ impl Editor {
                     .on_hover_text("Allow cards with no colour.");
             });
             egui::CollapsingHeader::new("Card types").show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for (label, share) in [
                         ("Creatures", &mut options.creatures),
                         ("Other spells", &mut options.others),
                         ("Lands", &mut options.lands),
                     ] {
-                        ui.label(label);
-                        crate::stepper::number(ui, share, 0..=100, |value| value.suffix(" %"));
+                        theme::together(ui, |ui| {
+                            ui.label(label);
+                            crate::stepper::number(ui, share, 0..=100, |value| value.suffix(" %"));
+                        });
                     }
                 });
                 let total = options.creatures + options.others + options.lands;
@@ -2623,7 +2665,8 @@ impl Editor {
         }
         self.missing_printings = missing_printings(store, &self.deck)?;
         self.dirty = true;
-        self.notice = Some((format!("Added {added} basic lands from {set}."), false));
+        self.notice
+            .set((format!("Added {added} basic lands from {set}."), false));
         self.problems.clear();
         Ok(())
     }
@@ -2799,7 +2842,7 @@ impl Editor {
             }
             self.missing_printings = missing_printings(store, &self.deck)?;
             self.dirty = true;
-            self.notice = Some(report("Added"));
+            self.notice.set(report("Added"));
             self.problems = problems;
             return Ok(());
         }
@@ -2949,7 +2992,8 @@ impl Editor {
             .ok_or_else(|| anyhow::anyhow!("choose a .dck, .txt or .mtga file name"))?;
         let deck = self.deck_for_export(store);
         deck.export_text(&path, &deck_list::export(&deck, format), replace)?;
-        self.notice = Some((format!("Exported {}.", path.display()), false));
+        self.notice
+            .set((format!("Exported {}.", path.display()), false));
         self.problems.clear();
         Ok(())
     }
@@ -3003,10 +3047,12 @@ impl Editor {
                 self.dirty = false;
                 self.saved_decks = store.decks()?;
                 self.wall_tiles = None;
-                self.notice = Some((format!("Saved {}.", path.display()), false));
+                self.notice
+                    .set((format!("Saved {}.", path.display()), false));
             }
             None => {
-                self.notice = Some((format!("Saved a copy to {}.", path.display()), false));
+                self.notice
+                    .set((format!("Saved a copy to {}.", path.display()), false));
             }
         }
         self.problems.clear();
@@ -3016,8 +3062,9 @@ impl Editor {
     fn confirm_switch(&mut self, context: &egui::Context, store: &Store, action: Switch) {
         let modal = crate::theme::modal(context, egui::Id::new("unsaved-deck-dialog"), |ui| {
             crate::theme::dialog_heading(ui, "Save changes to this deck?");
-            if let Some((message, true)) = &self.notice {
-                ui.colored_label(ui.visuals().error_fg_color, message);
+            // Why it failed, in a strip that keeps its space so the buttons never move.
+            if crate::notice::strip(ui, "unsaved-deck-notice", self.notice_shown(ui)).over {
+                self.notice.clear();
             }
             ui.horizontal(|ui| {
                 (
@@ -4135,9 +4182,11 @@ mod tests {
         editor.deck.name = "Elfball, changed".into();
         editor.dirty = true;
         // An error from before isn't shown as the delete's own (Fable, review of da4703f).
-        editor.notice = Some(("no cards found in this list".into(), true));
+        editor
+            .notice
+            .set(("no cards found in this list".into(), true));
         editor.ask_delete(open.clone());
-        assert!(editor.notice.is_none());
+        assert!(editor.notice.get().is_none());
         let Some(Dialog::Delete { id, name }) = editor.dialog.take() else {
             panic!("Delete deck asks first");
         };
@@ -4181,7 +4230,7 @@ mod tests {
         std::fs::remove_file(directory.path().join("decks").join(&tron))?;
         editor.delete(&store, &context, &tron, "Tron")?;
         assert!(matches!(
-            &editor.notice,
+            editor.notice.get(),
             Some((message, true)) if message.starts_with("Tron deleted, but")
         ));
         assert_eq!(

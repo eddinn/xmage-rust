@@ -2,6 +2,8 @@
 
 This study describes how the stock XMage client behaves, read from its source at the `xmage_1.4.63V2` tag (commit [c5a5215](https://github.com/magefree/mage/tree/c5a5215fa086f487c793627446d5d27e81dfbc97)). Each part lists what the stock client does, with the file that does it, and how the Rust client compares. Parts marked **Gap** are behaviour the Rust client still lacks or does differently. Parts marked **Decided** record the project owner's answer where the code alone didn't settle the choice.
 
+It read about 45 of the stock client's 293 files. The [stock parity audit](stock-parity-audit.md) of 2026-12-08 read all of them, and lists every gap still open.
+
 Paths are relative to `Mage.Client/src/main/java/mage/client/` unless they start with another module.
 
 ## 1. Game screen
@@ -116,7 +118,7 @@ The Rust client has F2–F5, F7, F9–F12 fixed. Done in the Rust client: F6 and
 
 - The server uses `GAME_CHOOSE_ABILITY` for three things: choosing among a card's usable spells and abilities after a click ("Choose spell or ability to play"), choosing a special action, and choosing the modes of a modal spell (`HumanPlayer`, line 2620).
 - For modes, the server adds its own **Done** (ID `33e72ad6-17ae-4bfb-a097-6e7aa06b49e9`, only when the selection is already valid) and **Cancel** (ID `0125bd0c-5610-4eba-bc80-fc6d0a7b9de6`) entries, and asks again after each mode until **Done** (`Mage/src/main/java/mage/abilities/Modes.java`, line 34). Its **Cancel** clears the chosen modes.
-- The picker adds its own **Cancel** only when the server sent none. Number keys pick the entry whose label starts with that number, Space or Enter picks **Done**, Escape picks the server's **Cancel** or closes the picker (`tryChoiceOption`, `tryChoiceDone`, `tryChoiceCancel`, line 400 onward).
+- The picker adds its own **Cancel** only when the server sent none. Number keys pick the entry whose label starts with that number, Space or Enter picks **Done**, and **Backspace** picks the server's **Cancel** or closes the picker; the stock code notes that Escape can be lost to an exile window (`AbilityPicker.java:471-472`; corrected 2026-12-08, an earlier version said Escape) (`tryChoiceOption`, `tryChoiceDone`, `tryChoiceCancel`, line 400 onward).
 - The picker opens **centred** on the screen. `GamePanel.pickAbility` passes the mouse position, but `show` ignores it and calls `MageDialog.makeWindowCentered`.
 - Rust client: menu at the clicked card; number keys pick by label, Enter or Space picks the server's **Done**, Escape its **Cancel**, and the menu adds its own Cancel only when the server sent none. **Decided (2026-11-27):** keep the menu at the clicked card.
 
@@ -281,7 +283,7 @@ The Rust client can't run the Java validators. It can check sizes, copies and si
 - **Game – Phases & Priority**: stop steps for your and opponents' turns, stop on declare attackers and blockers, the F5 and F7 extra modes, stop on new stack objects, pass priority after casting or activating.
 - **Game – Hotkeys**: the table in 1.7, each with **Reset to default**.
 - **Sounds**: the four groups and match music (1.11).
-- **Network**: server, port, user name, remembered password (stored unencrypted).
+- **Network**: only the proxy, which the stock client forces to None (`dialog/PreferencesDialog.java:3362-3365`). (Corrected 2026-12-08: an earlier version of this study said this tab held the server, port, user name and password.)
 
 Rust client: **Phase stops** covers the phases-and-priority tab and the mana and hand settings; `askMoveToGraveOrder` is always off, `autoTargetLevel` always 1, `avatarId` always 0 (until 2026-11-28; see below). Done in the Rust client on the Preferences screen: interface size, dark, light or system theme, sounds, key rebinding, tooltip delay, the auto-target and graveyard-order settings. Done too: a table colour among five felts, in place of the stock background pictures, and a switch for downloading card pictures (the stock Images tab chooses picture sources and download options). Since 2026-11-28 the avatar too: the stock Avatars tab's 23 pictures (10 to 32, default 10) as a grid on the Game tab, sent as `avatarId`; seats show each player's avatar by the stock `PlayerPanelExt` rule (64 is `i64.jpg`, 1001 and up `special/N.gif`, anything else outside 10 to 32 the default). The server's `Session` keeps a number outside 10 to 32 at 10 and turns 11 into the special pictures for the names North, BetaSteward, Bandit, fireshoes, noxx and magenoxx (read from the 1.4.63 server jar with `javap`).
 
@@ -318,6 +320,8 @@ His direction (2026-11-27): use what MTG Arena does well wherever it fits, witho
 - Done in the Rust client (2026-11-27): Space, Enter and Shift+Enter beside the stock F2, F4 and F6; Z for undo; Ctrl+Shift toggles full control, sent as every stop on in `UserSkipPrioritySteps` and your own stops again when it ends; the phase bar's amber and blue stop marks, changed by a click. Holding Ctrl for a moment of full control maps to the stock Ctrl+click hold priority, which keeps priority after you cast.
 
 ## 7. Gaps by priority
+
+This list is not complete: it came from the files this study read. The [stock parity audit](stock-parity-audit.md) of 2026-12-08 read every stock client file and replaces it.
 
 Game play first, since every game depends on it:
 
