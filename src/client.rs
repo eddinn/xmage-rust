@@ -402,6 +402,31 @@ impl Client {
         RoomRoster::decode(&value)
     }
 
+    /// The server's messages of the day (`serverGetPromotionMessages`), as the stock lobby
+    /// shows them under the tables.
+    pub fn promotion_messages(&mut self) -> Result<Vec<String>> {
+        let session = self.rpc.session_id.clone();
+        let value = self.rpc.call(
+            "serverGetPromotionMessages",
+            vec![(STRING, Out::Text(&session))],
+        )?;
+        let unzipped;
+        let list = match value.as_ref() {
+            Value::Null => return Ok(Vec::new()),
+            zipped if zipped.class_name() == "mage.remote.traffic.ZippedObjectImpl" => {
+                unzipped = wire::unzipped(zipped)?;
+                unzipped.as_ref()
+            }
+            plain => plain,
+        };
+        Ok(list
+            .list_items()?
+            .filter_map(|item| item.text().ok())
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .collect())
+    }
+
     pub fn match_history(&mut self) -> Result<Vec<FinishedMatch>> {
         let value = self.rpc.call(
             "roomGetFinishedMatches",
@@ -484,6 +509,11 @@ impl Client {
 
     pub fn quit_tournament(&mut self, tournament: Uuid) -> Result<()> {
         self.session_call("tournamentQuit", tournament)
+    }
+
+    /// Quits a tournament from its draft, as the stock draft screen does (`draftQuit`).
+    pub fn quit_draft(&mut self, draft: Uuid) -> Result<()> {
+        self.session_call("draftQuit", draft)
     }
 
     pub fn tournament_view(&mut self, tournament: Uuid) -> Result<Option<TournamentView>> {
@@ -574,6 +604,20 @@ impl Client {
         ensure!(
             succeeded(&response)?,
             "XMage declined the request to watch this table"
+        );
+        Ok(())
+    }
+
+    /// Shows a tournament, as the stock lobby's Show does (`roomWatchTournament`).
+    pub fn watch_tournament(&mut self, table: Uuid) -> Result<()> {
+        let session = self.rpc.session_id.clone();
+        let response = self.rpc.call(
+            "roomWatchTournament",
+            vec![(STRING, Out::Text(&session)), (UUID, jwrite::uuid(table))],
+        )?;
+        ensure!(
+            succeeded(&response)?,
+            "XMage declined the request to show this tournament"
         );
         Ok(())
     }

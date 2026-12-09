@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
 use std::path::Path;
@@ -105,6 +105,12 @@ pub struct Lobby {
     tournament: Option<TournamentScreen>,
     tournament_chat: RoomChat,
     show_tournament: bool,
+    /// The stock tray message of a waiting room's last change, to show while the window
+    /// is not in front.
+    seat_message: Option<&'static str>,
+    /// The tournament screen was closed (the stock Close Window): the lobby shows while the
+    /// tournament goes on, with a tab to bring it back.
+    tournament_closed: bool,
     preferences: GamePreferences,
     /// MTG Arena's full control: every stop on until it's turned off, never saved.
     full_control: bool,
@@ -145,10 +151,25 @@ pub struct Lobby {
     busy: bool,
     disconnecting: bool,
     close_after_disconnect: bool,
+    /// Disconnect once the matches and tournament you quit are left, staying open.
+    disconnect_after_quit: bool,
+    /// The stock exit or disconnect confirm, while it is open.
+    leaving: Option<Leaving>,
+    /// The sessions XMage may restore, by `restore_key`: kept on connecting, forgotten on a
+    /// full disconnect, as stock MagePreferences keeps them.
+    restore_sessions: std::collections::BTreeMap<String, String>,
+    /// Forget this session's restore once it ends: you quit your tables.
+    forget_session: bool,
+    /// The stock "Automatically connect to this server next time".
+    auto_connect: bool,
+    /// Auto-connect is still to be tried on this start.
+    auto_connect_due: bool,
     only_open: bool,
     /// The stock lobby's table filters, saved on this device.
     table_filter: TableFilter,
     table_sort: TableSort,
+    /// The table list's order the other way round.
+    table_sort_reversed: bool,
     /// The stock client's ignore list, per server, and whether it needs saving.
     ignore: IgnoreList,
     ignore_changed: bool,
@@ -166,45 +187,136 @@ pub struct Lobby {
     history: Option<Vec<FinishedMatch>>,
     player_search: String,
     history_search: String,
+    /// The server's messages of the day and the one shown, as the stock lobby's bottom strip.
+    promotions: Vec<String>,
+    promotion: usize,
+    /// The players list's order (a stock column) and whether it is reversed.
+    player_sort: (usize, bool),
+    /// The finished matches' order (a stock column) and whether it is reversed.
+    history_sort: (usize, bool),
+    /// When the players list and the finished matches were last asked for, to ask again
+    /// every 10 and 30 s while they show, as the stock lobby does.
+    players_at: Option<Instant>,
+    history_at: Option<Instant>,
+    /// A list asked for by its Refresh button, whose answer ends the wait; a timed one
+    /// leaves the lobby as it is.
+    list_asked: bool,
     lobby_chat: RoomChat,
 }
 
-/// The table list's order, as the stock lobby's column sorting offers it.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+/// The table list's order: any of the stock lobby's columns, each either way, as a click on
+/// its header sorts it; or the server's order, as the third click leaves it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 enum TableSort {
     /// The order the server lists them in.
     #[default]
     Server,
     /// Tables you can join first, then those you can watch.
     Open,
+    /// Matches, then tournaments (the stock M/T column).
+    Kind,
     Name,
     Format,
     Mode,
     /// Most open seats first.
     Seats,
+    Owner,
+    Info,
+    Status,
+    Password,
+    /// The stock Created / Started column, newest first.
+    Created,
+    Skill,
+    Rated,
+    QuitRatio,
+    MinimumRating,
 }
 
 impl TableSort {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 16] = [
         Self::Server,
         Self::Open,
+        Self::Kind,
         Self::Name,
         Self::Format,
         Self::Mode,
         Self::Seats,
+        Self::Owner,
+        Self::Info,
+        Self::Status,
+        Self::Password,
+        Self::Created,
+        Self::Skill,
+        Self::Rated,
+        Self::QuitRatio,
+        Self::MinimumRating,
     ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Server => "Server order",
             Self::Open => "Open first",
+            Self::Kind => "Match or tournament",
             Self::Name => "Name",
-            Self::Format => "Format",
-            Self::Mode => "Game mode",
+            Self::Format => "Deck type",
+            Self::Mode => "Game type",
             Self::Seats => "Open seats",
+            Self::Owner => "Owner / players",
+            Self::Info => "Info",
+            Self::Status => "Status",
+            Self::Password => "Password",
+            Self::Created => "Created / started",
+            Self::Skill => "Skill level",
+            Self::Rated => "Rated",
+            Self::QuitRatio => "Quit %",
+            Self::MinimumRating => "Minimum rating",
+        }
+    }
+
+    /// Puts `tables` in this order, the other way round with `reversed`.
+    fn apply(self, tables: &mut [&Table], reversed: bool) {
+        let skill = |table: &Table| match table.skill.as_str() {
+            "BEGINNER" => 0,
+            "CASUAL" => 1,
+            "SERIOUS" => 2,
+            _ => 3,
+        };
+        let number = |text: &str| {
+            text.trim_end_matches('%')
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0)
+        };
+        match self {
+            Self::Server => return,
+            Self::Open => tables.sort_by_key(|table| (!table.can_join(), !table.can_watch())),
+            Self::Kind => tables.sort_by_key(|table| table.tournament),
+            Self::Name => tables.sort_by_key(|table| table.display_name().to_lowercase()),
+            Self::Format => tables.sort_by(|a, b| a.deck_format.cmp(&b.deck_format)),
+            Self::Mode => tables.sort_by(|a, b| a.game_mode.cmp(&b.game_mode)),
+            Self::Seats => tables.sort_by_key(|table| {
+                std::cmp::Reverse(table.total_seats.saturating_sub(table.occupied_seats))
+            }),
+            Self::Owner => tables.sort_by_key(|table| table.controller.to_lowercase()),
+            Self::Info => tables.sort_by(|a, b| a.info.cmp(&b.info)),
+            Self::Status => tables.sort_by(|a, b| a.state_text.cmp(&b.state_text)),
+            Self::Password => tables.sort_by_key(|table| !table.passworded),
+            Self::Created => {
+                tables.sort_by_key(|table| std::cmp::Reverse(table.created.unwrap_or(i64::MIN)))
+            }
+            Self::Skill => tables.sort_by_key(|table| skill(table)),
+            Self::Rated => tables.sort_by_key(|table| !table.rated),
+            Self::QuitRatio => tables.sort_by_key(|table| number(&table.quit_ratio)),
+            Self::MinimumRating => tables.sort_by_key(|table| number(&table.minimum_rating)),
+        }
+        if reversed {
+            tables.reverse();
         }
     }
 }
+
+/// The setting key of the table list's order and its direction.
+const TABLE_SORT_SETTING: &str = "table-sort";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum LobbyPage {
@@ -620,9 +732,57 @@ impl Sideboard {
 enum LeaveMatch {
     /// Leave one match, or stop watching one game.
     Game(Uuid),
-    /// Leave every open match and close the window.
-    CloseWindow,
-    CloseTournament,
+}
+
+/// The setting key of the sessions XMage may restore, by server and user name.
+const RESTORE_SESSIONS: &str = "restore-sessions";
+/// The setting key of the stock "Automatically connect to this server next time".
+const AUTO_CONNECT: &str = "auto-connect";
+/// The port XMage servers listen on, used when an address names none (stock ConnectDialog).
+pub const DEFAULT_PORT: u16 = 17171;
+
+/// Where the session XMage may restore is kept: one per server and user name.
+fn restore_key(server: &str, user: &str) -> String {
+    format!(
+        "{}\n{}",
+        server.trim().to_ascii_lowercase(),
+        user.trim().to_ascii_lowercase()
+    )
+}
+
+/// The server address as connected to: the address with XMage's port added when it names
+/// none, as stock fills in 17171.
+pub fn server_address(server: &str) -> Result<String> {
+    let server = server.trim();
+    ensure!(!server.is_empty(), "Please provide a server address");
+    // An IPv6 address in brackets, or a host name or IPv4 address, with or without a port.
+    let (host, port) = match server.rsplit_once(':') {
+        Some((host, port))
+            if !host.ends_with(':') && (!host.contains(':') || host.ends_with(']')) =>
+        {
+            (host, Some(port))
+        }
+        _ => (server, None),
+    };
+    ensure!(!host.is_empty(), "Please provide a server address");
+    match port {
+        None => Ok(format!("{server}:{DEFAULT_PORT}")),
+        Some(port) => {
+            ensure!(!port.trim().is_empty(), "Please provide a port number");
+            ensure!(
+                port.parse::<u16>().is_ok_and(|port| port >= 1),
+                "Invalid port number"
+            );
+            Ok(server.to_owned())
+        }
+    }
+}
+
+/// Leaving the server with tables open: the stock exit and disconnect confirm.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Leaving {
+    Exit,
+    Disconnect,
 }
 
 enum Dialog {
@@ -726,6 +886,10 @@ struct DeckPicker {
     xmage: Option<(usize, Option<Vec<crate::catalogue::MissingPrinting>>)>,
     /// Why fixing the chosen deck's printings failed, shown until closed.
     fix_error: Held<String>,
+    /// The stock player panel's Generate: the colours chosen while it is open, and why the
+    /// last try failed.
+    generate: Option<Vec<char>>,
+    generate_error: Option<String>,
 }
 
 // The setting key of the deck last chosen for a table, by its saved deck's ID.
@@ -751,6 +915,8 @@ impl DeckPicker {
             checked: None,
             xmage: None,
             fix_error: Held::default(),
+            generate: None,
+            generate_error: None,
         })
     }
 
@@ -776,6 +942,124 @@ impl DeckPicker {
         self.xmage = None;
     }
 
+    /// The stock player panel's Generate: a random deck of the table's format in the colours
+    /// chosen, saved to your decks and chosen for the table.
+    fn generate_fields(&mut self, ui: &mut egui::Ui, store: &Store, deck_format: &str) {
+        let Some(colours) = &mut self.generate else {
+            // A deck these formats take needs a commander, which the generator can't choose
+            // yet (stock's has a Commander box; audit stage 3).
+            let commander = ["Commander", "Brawl", "Oathbreaker", "Tiny Leaders"]
+                .iter()
+                .any(|kind| deck_format.contains(kind));
+            if ui
+                .add_enabled(!commander, egui::Button::new("Generate deck…").small())
+                .on_hover_text(
+                    "Make a random deck for this table's format, as the stock client's \
+                     Generate does; it is saved to your decks.",
+                )
+                .on_disabled_hover_text(
+                    "The generator can't choose a commander yet, so XMage would refuse its deck \
+                     in this format.",
+                )
+                .clicked()
+            {
+                self.generate = Some(crate::deck_generator::Options::default().colours);
+                self.generate_error = None;
+            }
+            return;
+        };
+        let mut generate = false;
+        let mut cancel = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Colours");
+            // The mana symbols as toggles, as the Decks tab's generator shows them.
+            for colour in crate::lands::COLOURS {
+                let on = colours.contains(&colour);
+                let response = ui.add(
+                    egui::Button::new("")
+                        .selected(on)
+                        .min_size(egui::vec2(30.0, 28.0)),
+                );
+                crate::mana::paint(
+                    ui.painter(),
+                    response.rect.center(),
+                    20.0,
+                    &colour.to_string(),
+                );
+                if response.clicked() {
+                    if on {
+                        colours.retain(|chosen| *chosen != colour);
+                    } else {
+                        colours.push(colour);
+                    }
+                }
+            }
+            generate = ui
+                .add_enabled(!colours.is_empty(), egui::Button::new("Generate"))
+                .on_disabled_hover_text("Choose at least one colour.")
+                .clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+        if let Some(error) = &self.generate_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if cancel {
+            self.generate = None;
+            return;
+        }
+        if !generate {
+            return;
+        }
+        let legality = crate::legality::FORMATS
+            .iter()
+            .find(|format| format.xmage == deck_format)
+            .map_or("vintage", |format| format.legality);
+        let options = crate::deck_generator::Options {
+            colours: colours.clone(),
+            // A limited table's decks are 40 cards, as stock's generator offers.
+            size: if deck_format.starts_with("Limited") {
+                40
+            } else {
+                60
+            },
+            ..Default::default()
+        };
+        let letters: String = crate::lands::COLOURS
+            .iter()
+            .filter(|colour| options.colours.contains(colour))
+            .collect();
+        let name = {
+            let base = format!("Generated deck {letters}");
+            let taken = |candidate: &str| self.decks.iter().any(|deck| deck.name == candidate);
+            if taken(&base) {
+                (2..)
+                    .map(|number| format!("{base} ({number})"))
+                    .find(|candidate| !taken(candidate))
+                    .unwrap_or(base)
+            } else {
+                base
+            }
+        };
+        let saved = crate::deck_editor::generate_deck(store, &options, legality, name)
+            .and_then(|deck| store.save_deck(&deck, None))
+            .and_then(|(id, _)| Ok((id, store.decks()?)));
+        match saved {
+            Ok((id, decks)) => {
+                self.decks = decks;
+                self.selected = self
+                    .decks
+                    .iter()
+                    .position(|deck| deck.id == id)
+                    .unwrap_or_default();
+                let _ = store.save_setting(TABLE_DECK, &Some(&id));
+                self.checked = None;
+                self.xmage = None;
+                self.generate = None;
+            }
+            Err(error) => self.generate_error = Some(format!("{error:#}")),
+        }
+    }
+
     fn show(&mut self, ui: &mut egui::Ui, store: &Store) {
         let before = self.selected;
         deck_choice(ui, &self.decks, &mut self.selected);
@@ -794,6 +1078,7 @@ impl DeckPicker {
     /// marks a deck that can't enter a queue: XMage checks the deck again when you sit down.
     fn show_for_format(&mut self, ui: &mut egui::Ui, store: &Store, deck_format: &str) {
         self.show(ui, store);
+        self.generate_fields(ui, store, deck_format);
         // Whether the server will find every printing, before you sit down with the deck.
         if self
             .xmage
@@ -972,6 +1257,7 @@ impl Lobby {
     pub fn new(store: &Store) -> Result<Self> {
         let profiles = store.server_profiles()?;
         let last = profiles.first();
+        let has_profile = last.is_some();
         Ok(Self {
             server: last.map_or_else(|| BETA.into(), |profile| profile.server.clone()),
             other_server: false,
@@ -994,6 +1280,8 @@ impl Lobby {
             tournament: None,
             tournament_chat: RoomChat::default(),
             show_tournament: false,
+            seat_message: None,
+            tournament_closed: false,
             preferences: store.game_preferences()?,
             full_control: false,
             keymap: store.setting(KEYMAP)?.unwrap_or_default(),
@@ -1021,9 +1309,38 @@ impl Lobby {
             busy: false,
             disconnecting: false,
             close_after_disconnect: false,
+            disconnect_after_quit: false,
+            leaving: None,
+            // Settings that don't read (another build wrote them) fall back to the default,
+            // rather than keep the client from starting.
+            restore_sessions: store
+                .setting(RESTORE_SESSIONS)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            forget_session: false,
+            auto_connect: store.setting(AUTO_CONNECT).ok().flatten().unwrap_or(false),
+            auto_connect_due: store.setting(AUTO_CONNECT).ok().flatten().unwrap_or(false)
+                && !cfg!(test)
+                && has_profile,
             only_open: false,
-            table_filter: store.setting(TABLE_FILTERS_SETTING)?.unwrap_or_default(),
-            table_sort: TableSort::default(),
+            table_filter: store
+                .setting(TABLE_FILTERS_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            table_sort: store
+                .setting::<(TableSort, bool)>(TABLE_SORT_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .0,
+            table_sort_reversed: store
+                .setting::<(TableSort, bool)>(TABLE_SORT_SETTING)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .1,
             ignore: store.setting(crate::ignore::SETTING)?.unwrap_or_default(),
             ignore_changed: false,
             filters_open: false,
@@ -1036,6 +1353,13 @@ impl Lobby {
             history: None,
             player_search: String::new(),
             history_search: String::new(),
+            promotions: Vec::new(),
+            promotion: 0,
+            player_sort: (0, false),
+            history_sort: HISTORY_SORT_DEFAULT,
+            players_at: None,
+            history_at: None,
+            list_asked: false,
             lobby_chat: RoomChat::default(),
         })
     }
@@ -1044,6 +1368,33 @@ impl Lobby {
     /// isn't in front of you: another tab, another screen, or another window. When the window
     /// isn't in front, its taskbar entry also asks for attention, as MTG Arena's does.
     pub fn sound_attention(&mut self, context: &egui::Context, in_front: bool, focused: bool) {
+        let attention = || {
+            context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        };
+        // The stock tray's blinks and messages while the window is not in front: your game
+        // started, a pick is due, or a player joined or left your table or it can start
+        // (those last ones stock shows always). The taskbar takes the tray's place and the
+        // message shows in the lobby's notice.
+        let mut message = self.seat_message.take().map(str::to_owned);
+        if self.games.iter_mut().any(MatchPanel::take_started) {
+            message = message.or(Some("Your game has started!".into()));
+        }
+        if self
+            .tournament
+            .as_mut()
+            .and_then(|event| event.draft.as_mut())
+            .is_some_and(DraftScreen::take_pick_due)
+        {
+            message = message.or(Some("Pick the next card.".into()));
+        }
+        if let Some(message) = message
+            && !focused
+        {
+            attention();
+            self.notice.set((message, false));
+        }
         for panel in &mut self.games {
             if panel.take_attention() && !(in_front && self.current == Some(panel.game())) {
                 crate::sounds::play(crate::sounds::Sound::FeedbackNeeded);
@@ -1298,16 +1649,25 @@ impl Lobby {
     }
 
     fn connect(&mut self, context: &egui::Context) -> Result<()> {
-        let server = self.server.trim().to_owned();
+        let server = server_address(&self.server)?;
         let guest = self.guest.trim().to_owned();
+        ensure!(!guest.is_empty(), "Please provide a user name");
         validate_login_name(&guest)?;
+        let restore = self
+            .restore_sessions
+            .get(&restore_key(&server, &guest))
+            .cloned()
+            .unwrap_or_default();
         self.session = Some(Session::start(
             context.clone(),
-            server,
+            server.clone(),
             guest,
             std::mem::take(&mut self.password),
+            restore,
             self.preferences,
         )?);
+        self.server = server;
+        self.forget_session = false;
         self.full_control = false;
         self.guest = self.guest.trim().to_owned();
         self.notice.clear();
@@ -1327,6 +1687,9 @@ impl Lobby {
         self.snapshot = None;
         self.roster = None;
         self.history = None;
+        self.promotions.clear();
+        self.promotion = 0;
+        self.list_asked = false;
         self.lobby_chat = RoomChat::default();
         self.page = LobbyPage::Tables;
         self.waiting.clear();
@@ -1334,6 +1697,7 @@ impl Lobby {
         self.games.clear();
         self.current = None;
         self.tournament = None;
+        self.tournament_closed = false;
         self.tournament_chat = RoomChat::default();
         self.show_tournament = false;
         self.sideboard = None;
@@ -1342,6 +1706,8 @@ impl Lobby {
         self.submitted = None;
         self.busy = false;
         self.disconnecting = false;
+        self.disconnect_after_quit = false;
+        self.leaving = None;
         // A Play vs computer asked for in this session doesn't start a table in the next.
         self.quick_start = false;
         self.quick_table = None;
@@ -1354,30 +1720,156 @@ impl Lobby {
     pub fn intercept_close(&mut self, context: &egui::Context) {
         if self.session.is_some() && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.reconnect.is_none()
-                && self
-                    .tournament
+            self.ask_leave(context, Leaving::Exit);
+        }
+    }
+
+    /// The tables you have open, as the stock confirm counts its panels: waiting tables,
+    /// games and a tournament.
+    /// A match restored while sideboarding, between games: it has no game screen yet, only
+    /// its sideboard, and is still a table you play at.
+    fn sideboarding_only(&self) -> Option<Uuid> {
+        self.sideboard
+            .as_ref()
+            .map(|sideboard| sideboard.game)
+            .filter(|game| !self.games.iter().any(|panel| panel.game() == *game))
+    }
+
+    fn active_tables(&self) -> usize {
+        self.waiting.len()
+            + self.games.len()
+            + usize::from(self.sideboarding_only().is_some())
+            + usize::from(
+                self.tournament
                     .as_ref()
-                    .is_some_and(|event| event.start.player.is_some() && event.result.is_none())
-            {
-                self.leave_match = Some(LeaveMatch::CloseTournament);
-            } else if !self.games.is_empty() && self.reconnect.is_none() {
-                self.leave_match = Some(LeaveMatch::CloseWindow);
-            } else {
-                self.close_after_disconnect = true;
-                self.disconnect(context);
-            }
+                    .is_some_and(|event| event.result.is_none()),
+            )
+    }
+
+    /// Exit or Disconnect: with tables open the stock confirm asks Cancel, Wait for me or
+    /// Quit; with none, or while the connection is lost, there is nothing to keep or quit.
+    fn ask_leave(&mut self, context: &egui::Context, leaving: Leaving) {
+        if self.active_tables() == 0 || self.reconnect.is_some() {
+            self.close_after_disconnect = leaving == Leaving::Exit;
+            self.disconnect(context);
+        } else {
+            self.leaving = Some(leaving);
+        }
+    }
+
+    /// Quit from every table, then disconnect: a tournament you play is withdrawn from,
+    /// each open match left, and waiting tables are left as the connection ends.
+    fn quit_all(&mut self, context: &egui::Context, leaving: Leaving) {
+        let requests: Vec<Request> = if self
+            .tournament
+            .as_ref()
+            .is_some_and(|event| event.start.player.is_some() && event.result.is_none())
+        {
+            vec![Request::QuitTournament]
+        } else {
+            self.games
+                .iter()
+                .map(|panel| panel.game())
+                .chain(self.sideboarding_only())
+                .map(Request::QuitMatch)
+                .collect()
+        };
+        if requests.is_empty() {
+            self.close_after_disconnect = leaving == Leaving::Exit;
+            self.disconnect(context);
+            return;
+        }
+        let mut sent = true;
+        for request in requests {
+            sent &= self.run_action(request);
+        }
+        if sent {
+            self.close_after_disconnect = leaving == Leaving::Exit;
+            self.disconnect_after_quit = leaving == Leaving::Disconnect;
         }
     }
 
     fn disconnect(&mut self, context: &egui::Context) {
+        self.end_connection(context, false);
+    }
+
+    /// Ends the connection; with `keep_games`, the stock "Wait for me".
+    fn end_connection(&mut self, context: &egui::Context, keep_games: bool) {
         if self.disconnecting {
             return;
         }
         self.dialog = None;
         self.disconnecting = true;
-        if let Err(error) = self.request(Request::Disconnect) {
+        self.forget_session = !keep_games;
+        if let Err(error) = self.request(Request::Disconnect { keep_games }) {
             self.end_session(context, Some(format!("{error:#}")));
+        }
+    }
+
+    /// The stock exit and disconnect confirm (MageFrame.tryDisconnectOrExit).
+    pub fn show_leaving(&mut self, context: &egui::Context) {
+        let Some(leaving) = self.leaving else {
+            return;
+        };
+        let tables = self.active_tables();
+        let action = match leaving {
+            Leaving::Exit => "exit",
+            Leaving::Disconnect => "disconnect",
+        };
+        let shown = crate::theme::modal(context, egui::Id::new("confirm-leaving"), |ui| {
+            ui.set_max_width(crate::theme::dialog_width(ui, 460.0));
+            crate::theme::dialog_heading(ui, format!("Confirm {action}"));
+            ui.add(
+                egui::Label::new(format!(
+                    "You are connected and have {tables} active table{}. You can quit all \
+                     your tables (concede) or ask the server to wait a few minutes for you to \
+                     reconnect. What to do?",
+                    if tables == 1 { "" } else { "s" }
+                ))
+                .wrap(),
+            );
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Cancel").clicked() {
+                    return Some(None);
+                }
+                if ui
+                    .button("Wait for me")
+                    .on_hover_text(
+                        "Leave your tables and games as they are. XMage keeps them a few \
+                         minutes; connect again as the same user to get them back, after a \
+                         restart too.",
+                    )
+                    .clicked()
+                {
+                    return Some(Some(true));
+                }
+                if ui
+                    .button(format!(
+                        "Quit from {tables} table{}",
+                        if tables == 1 { "" } else { "s" }
+                    ))
+                    .clicked()
+                {
+                    return Some(Some(false));
+                }
+                None
+            })
+            .inner
+        });
+        let choice = match shown.inner {
+            Some(choice) => choice,
+            None if shown.should_close() => None,
+            None => return,
+        };
+        self.leaving = None;
+        match choice {
+            None => {}
+            Some(true) => {
+                self.close_after_disconnect = leaving == Leaving::Exit;
+                self.end_connection(context, true);
+            }
+            Some(false) => self.quit_all(context, leaving),
         }
     }
 
@@ -1426,6 +1918,14 @@ impl Lobby {
     fn on_event(&mut self, context: &egui::Context, store: &Store, event: Event) {
         match event {
             Event::Connected(snapshot) => self.connected(store, snapshot),
+            Event::Session(id) => {
+                // Kept for a restore after a restart, as stock saves it on connecting.
+                self.restore_sessions
+                    .insert(restore_key(&self.server, &self.guest), id);
+                if let Err(error) = store.save_setting(RESTORE_SESSIONS, &self.restore_sessions) {
+                    eprintln!("Could not keep the session for a restore: {error:#}");
+                }
+            }
             Event::ConnectionLost(message) => self.connection_lost(message),
             Event::Reconnected => {
                 self.reconnect = None;
@@ -1474,11 +1974,22 @@ impl Lobby {
             Event::SeatsReordered => self.busy = false,
             Event::Players(roster) => {
                 self.roster = Some(roster);
-                self.busy = false;
+                if std::mem::take(&mut self.list_asked) {
+                    self.busy = false;
+                }
+            }
+            Event::Promotions(messages) => {
+                // As stock, a new read starts again from the first.
+                if messages != self.promotions {
+                    self.promotion = 0;
+                }
+                self.promotions = messages;
             }
             Event::History(history) => {
                 self.history = Some(history);
-                self.busy = false;
+                if std::mem::take(&mut self.list_asked) {
+                    self.busy = false;
+                }
             }
             Event::Joined {
                 seat,
@@ -1515,11 +2026,18 @@ impl Lobby {
             Event::PreferencesSent => {
                 self.busy = false;
             }
-            Event::Returned(message) => {
+            Event::Returned {
+                message,
+                tournament_gone,
+            } => {
                 // Back in the lobby from a tournament or a spectator view; open games and
-                // the tables you wait at stay.
-                self.tournament = None;
-                self.tournament_chat = RoomChat::default();
+                // the tables you wait at stay, and so does your tournament when only a
+                // spectator view ended.
+                if tournament_gone {
+                    self.tournament = None;
+                    self.tournament_closed = false;
+                    self.tournament_chat = RoomChat::default();
+                }
                 self.show_tournament = false;
                 // A match still open keeps its sideboarding (one restored beside a tournament
                 // that wasn't).
@@ -1533,13 +2051,16 @@ impl Lobby {
                 self.leave_match = None;
                 self.busy = false;
                 self.notice.put(message.map(|message| (message, false)));
-                if self.close_after_disconnect {
+                if self.close_after_disconnect || self.disconnect_after_quit {
                     self.disconnect(context);
                 }
             }
             Event::Rejected(message) => {
                 self.busy = false;
+                // A refused list refresh: a later quiet answer mustn't end another wait.
+                self.list_asked = false;
                 self.close_after_disconnect = false;
+                self.disconnect_after_quit = false;
                 // A Play vs computer refused: a table made later isn't its own.
                 self.quick_start = false;
                 // The form sent comes back to be put right, the refusal in its strip; a
@@ -1562,7 +2083,19 @@ impl Lobby {
                         .push_back((title, crate::game::plain_text(&message)));
                 }
             }
-            Event::Ended(error) => self.end_session(context, error),
+            Event::Ended(error) => {
+                // A full disconnect quit your tables: nothing is left to restore.
+                if self.forget_session
+                    && self
+                        .restore_sessions
+                        .remove(&restore_key(&self.server, &self.guest))
+                        .is_some()
+                    && let Err(error) = store.save_setting(RESTORE_SESSIONS, &self.restore_sessions)
+                {
+                    eprintln!("Could not forget the restored session: {error:#}");
+                }
+                self.end_session(context, error);
+            }
         }
     }
 
@@ -1645,18 +2178,43 @@ impl Lobby {
         let Some(waiting) = self.waiting_at(details.table.id) else {
             return;
         };
+        // The stock waiting room counts human players only, so a computer seat added or
+        // removed makes no sound; the table can start once every seat is taken.
+        let humans = |table: &WaitingTable| {
+            table
+                .players
+                .iter()
+                .enumerate()
+                .filter(|(index, seat)| {
+                    seat.is_some()
+                        && table
+                            .seats
+                            .get(*index)
+                            .is_none_or(|facts| facts.kind.is_empty() || facts.kind == "Human")
+                })
+                .count()
+        };
         let taken =
             |table: &WaitingTable| table.players.iter().filter(|seat| seat.is_some()).count();
-        let before = waiting.details.as_ref().map_or(0, taken);
-        if let Some(sound) =
-            crate::sounds::Sound::of_seats(before, taken(&details), details.players.len())
-        {
+        let before = waiting.details.as_ref().map_or(0, humans);
+        let after = humans(&details);
+        let sound = if before > 0 && before != after && taken(&details) == details.players.len() {
+            Some(crate::sounds::Sound::GameCanStart)
+        } else {
+            crate::sounds::Sound::of_seats(before, after, usize::MAX)
+        };
+        if let Some(sound) = sound {
             crate::sounds::play(sound);
         }
+        let message = sound.and_then(crate::sounds::Sound::seat_message);
         let ready = details.table.state == "READY TO START";
         let table = details.table.id;
         waiting.details = Some(details);
-        if quick_start && waiting.owner && ready {
+        let start = quick_start && waiting.owner && ready;
+        if message.is_some() {
+            self.seat_message = message;
+        }
+        if start {
             self.quick_table = None;
             self.run_action(Request::StartMatch(table));
         }
@@ -1682,6 +2240,7 @@ impl Lobby {
                 {
                     self.tournament = Some(TournamentScreen::new(start));
                     self.tournament_chat = RoomChat::default();
+                    self.tournament_closed = false;
                 }
                 self.tournament_chat.ready = chat_enabled;
                 self.show_tournament = self.current.is_none();
@@ -1714,6 +2273,7 @@ impl Lobby {
                     event.draft = None;
                     event.limited = None;
                     self.show_tournament = true;
+                    self.tournament_closed = false;
                     self.busy = false;
                 }
             }
@@ -1759,6 +2319,7 @@ impl Lobby {
                         store,
                     ));
                     self.show_tournament = true;
+                    self.tournament_closed = false;
                     self.busy = false;
                 }
             }
@@ -1794,8 +2355,15 @@ impl Lobby {
             .map(|folder| {
                 crate::draft_log::DraftLog::new(&folder, start.id, std::time::SystemTime::now())
             });
-        event.draft = Some(DraftScreen::new(start, log));
+        let mut draft = DraftScreen::new(start, log);
+        draft.set_test_mode(
+            self.snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.test_mode),
+        );
+        event.draft = Some(draft);
         self.show_tournament = true;
+        self.tournament_closed = false;
         self.busy = false;
     }
 
@@ -1928,7 +2496,7 @@ impl Lobby {
             self.show_tournament = true;
         }
         self.busy = false;
-        if self.close_after_disconnect && self.games.is_empty() {
+        if (self.close_after_disconnect || self.disconnect_after_quit) && self.games.is_empty() {
             self.disconnect(context);
         }
     }
@@ -2050,12 +2618,25 @@ impl Lobby {
 
     /// The lobby (or tournament) and every open game, as tabs. A game waiting for your answer
     /// is marked, so a prompt in a game you aren't looking at isn't missed.
+    /// Whether the tournament takes the screen: unless a waiting room or game beside it is
+    /// chosen. A match's sideboarding comes first, except over the tournament's own draft or
+    /// deck building, whose clock runs (the match's tab shows its sideboard).
+    fn tournament_in_front(&self) -> bool {
+        let room_chosen = self.current.is_none() && !self.show_tournament && self.waiting();
+        self.tournament.as_ref().is_some_and(|event| {
+            !self.tournament_closed
+                && (self.show_tournament || (self.current.is_none() && !room_chosen))
+                && (self.sideboard.is_none() || (self.show_tournament && event.in_activity()))
+        })
+    }
+
     fn game_tabs(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         let mut room = None;
+        let mut reopen = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let home = if self.tournament.is_some() {
+            let home = if self.tournament.is_some() && !self.tournament_closed {
                 "Tournament"
             } else {
                 "Lobby"
@@ -2067,6 +2648,15 @@ impl Lobby {
                 .clicked()
             {
                 chosen = Some(None);
+            }
+            // The closed tournament's tab, which brings its screen back.
+            if self.tournament_closed
+                && ui
+                    .add(egui::Button::new("🏆 Tournament").corner_radius(99))
+                    .on_hover_text("Open the tournament you play in again")
+                    .clicked()
+            {
+                reopen = true;
             }
             // A tab for each table you wait at.
             for waiting in &self.waiting {
@@ -2117,6 +2707,12 @@ impl Lobby {
             }
         });
         ui.add_space(6.0);
+        if reopen {
+            self.tournament_closed = false;
+            self.current = None;
+            self.shown_table = None;
+            self.show_tournament = true;
+        }
         if let Some(table) = room {
             self.current = None;
             self.show_tournament = false;
@@ -2126,7 +2722,7 @@ impl Lobby {
             Some(None) => {
                 self.current = None;
                 self.shown_table = None;
-                self.show_tournament = self.tournament.is_some();
+                self.show_tournament = self.tournament.is_some() && !self.tournament_closed;
             }
             Some(Some(game)) => {
                 self.current = Some(game);
@@ -2134,6 +2730,11 @@ impl Lobby {
             }
             None => {}
         }
+    }
+
+    /// Whether a server is connected and its lobby read, as the stock title counts it.
+    pub fn is_connected(&self) -> bool {
+        self.session.is_some() && self.snapshot.is_some() && self.reconnect.is_none()
     }
 
     pub fn in_tournament(&self) -> bool {
@@ -2243,13 +2844,10 @@ impl Lobby {
             }
             return;
         }
-        if !self.games.is_empty() || !self.waiting.is_empty() {
+        if !self.games.is_empty() || !self.waiting.is_empty() || self.tournament_closed {
             self.game_tabs(ui);
         }
-        if self.tournament.is_some()
-            && (self.show_tournament || self.current.is_none())
-            && self.sideboard.is_none()
-        {
+        if self.tournament_in_front() {
             self.show_tournament_panel(ui, store, images);
             return;
         }
@@ -2281,6 +2879,7 @@ impl Lobby {
         {
             if self.tournament.is_some() && ui.button("Tournament standings").clicked() {
                 self.show_tournament = true;
+                self.tournament_closed = false;
                 ui.ctx().request_repaint();
             }
             Self::notice_strip(&mut self.notice, ui, true, "lobby-notice");
@@ -2412,7 +3011,7 @@ impl Lobby {
             return;
         }
         if self.snapshot.is_none() {
-            self.show_connection(ui);
+            self.show_connection(ui, store);
             return;
         }
         let mut disconnect = false;
@@ -2435,7 +3034,7 @@ impl Lobby {
             }
         });
         if disconnect {
-            self.disconnect(ui.ctx());
+            self.ask_leave(ui.ctx(), Leaving::Disconnect);
             return;
         }
         ui.add_space(15.0);
@@ -2478,6 +3077,12 @@ impl Lobby {
         Self::notice_strip(&mut self.notice, ui, true, "lobby-notice");
         let activity = event.in_activity();
         let request = event.show(ui, self.busy, store, images, self.games.is_empty());
+        if std::mem::take(&mut event.close_window) {
+            self.tournament_closed = true;
+            self.show_tournament = false;
+            self.current = None;
+            ui.ctx().request_repaint();
+        }
         // Between the games of a tournament match, the result of the game just ended stays in
         // front of the sideboard until it is closed, as in a match outside a tournament.
         if activity && let Some(panel) = self.games.last_mut() {
@@ -2609,17 +3214,42 @@ impl Lobby {
             })
             .inner;
         if (refresh || (opened && self.roster.is_none())) && !self.busy {
-            self.run_action(Request::RefreshPlayers);
+            self.list_asked = self.run_action(Request::RefreshPlayers);
+            self.players_at = Some(Instant::now());
         }
+        // Asked again every 10 s while it shows, as the stock lobby does.
+        self.players_at = quiet_refresh(
+            ui,
+            self.players_at,
+            Duration::from_secs(10),
+            !self.busy,
+            || self.request(Request::RefreshPlayers),
+        );
         let Some(roster) = &self.roster else {
             ui.weak("Asking the server who is online…");
             return;
         };
-        ui.weak(format!(
-            "{} players · {} active games",
-            roster.players.len(),
-            roster.active_games
-        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!("{} players", roster.players.len()));
+            // The stock Games header: active games, game threads when they differ, and
+            // the server's limit.
+            ui.weak(format!(
+                "· Games {}{} limit: {})",
+                roster.active_games,
+                if roster.active_games == roster.game_threads {
+                    " (".to_owned()
+                } else {
+                    format!(" (T:{} ", roster.game_threads)
+                },
+                roster.most_games
+            ))
+            .on_hover_text(
+                "Games now running. T: the server's game threads, which differ from the \
+                 games while some sideboard or crashed. Limit: the most games the server \
+                 runs at once; more wait until others end.",
+            );
+            sort_choice(ui, "players-sort", &PLAYER_SORTS, &mut self.player_sort);
+        });
         let query = self.player_search.trim().to_lowercase();
         let server = self.server.trim().to_owned();
         let me = self.guest.trim().to_owned();
@@ -2632,11 +3262,13 @@ impl Lobby {
             .show(ui, |ui| {
                 // A row a player: name and flag, then what they do, both ratings, and
                 // Whisper and Ignore, wrapping to the list's width.
-                let players = roster
+                let mut players: Vec<&crate::lobby::RoomPlayer> = roster
                     .players
                     .iter()
-                    .filter(|player| player.name.to_lowercase().contains(&query));
-                for (index, player) in players.enumerate() {
+                    .filter(|player| player.name.to_lowercase().contains(&query))
+                    .collect();
+                sort_players(&mut players, self.player_sort);
+                for (index, player) in players.into_iter().enumerate() {
                     if index > 0 {
                         ui.separator();
                     }
@@ -2658,6 +3290,25 @@ impl Lobby {
                     ui.horizontal_wrapped(|ui| {
                         rating_cell(ui, "Constructed", player.constructed_rating);
                         rating_cell(ui, "Limited", player.limited_rating);
+                        // The stock MQP, TQP and Ping columns.
+                        ui.label(
+                            RichText::new(format!(
+                                "MQP {}% · TQP {}%{}",
+                                player.match_quit_ratio,
+                                player.tournament_quit_ratio,
+                                if player.ping.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" · Ping {}", player.ping)
+                                }
+                            ))
+                            .small()
+                            .color(theme::palette().muted),
+                        )
+                        .on_hover_text(
+                            "MQP: the matches this player quit. TQP: the tournaments they \
+                             quit. Ping: how long the server last waited for their client.",
+                        );
                         // Whisper through the server's \w command, or ignore, as the stock
                         // chat commands do.
                         if !player.name.eq_ignore_ascii_case(&me) {
@@ -2748,23 +3399,37 @@ impl Lobby {
             })
             .inner;
         if (refresh || (opened && self.history.is_none())) && !self.busy {
-            self.run_action(Request::RefreshHistory);
+            self.list_asked = self.run_action(Request::RefreshHistory);
+            self.history_at = Some(Instant::now());
         }
+        // Asked again every 30 s while it shows, as the stock lobby's finished matches.
+        self.history_at = quiet_refresh(
+            ui,
+            self.history_at,
+            Duration::from_secs(30),
+            !self.busy,
+            || self.request(Request::RefreshHistory),
+        );
         let Some(history) = &self.history else { return };
+        sort_choice(ui, "history-sort", &HISTORY_SORTS, &mut self.history_sort);
         let query = self.history_search.trim().to_lowercase();
-        let matches = history.iter().filter(|entry| {
-            [&entry.name, &entry.players, &entry.format, &entry.mode]
-                .iter()
-                .any(|text| text.to_lowercase().contains(&query))
-        });
-        if matches.clone().next().is_none() {
+        let mut matches: Vec<&crate::lobby::FinishedMatch> = history
+            .iter()
+            .filter(|entry| {
+                [&entry.name, &entry.players, &entry.format, &entry.mode]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&query))
+            })
+            .collect();
+        sort_history(&mut matches, self.history_sort);
+        if matches.is_empty() {
             ui.weak("No finished matches found.");
         }
         let width = ui.available_width();
         egui::Grid::new("match-history")
             .striped(true)
             .show(ui, |ui| {
-                for heading in ["Match", "Format and mode", "Result"] {
+                for heading in ["Match", "Format and mode", "Result", "Duration"] {
                     ui.strong(heading);
                 }
                 ui.end_row();
@@ -2776,9 +3441,9 @@ impl Lobby {
                         } else {
                             &entry.name
                         },
-                        (width * 0.24).max(100.0),
+                        (width * 0.22).max(100.0),
                     )
-                    .on_hover_text(&entry.players);
+                    .on_hover_text(format!("Players: {}", entry.players));
                     grid_label(
                         ui,
                         &format!(
@@ -2787,11 +3452,27 @@ impl Lobby {
                             entry.mode,
                             if entry.rated { " · Rated" } else { "" }
                         ),
-                        (width * 0.33).max(125.0),
+                        (width * 0.28).max(115.0),
                     )
                     .on_hover_text(format!("{} · {}", entry.format, entry.mode));
-                    grid_label(ui, &entry.result, (width * 0.37).max(130.0))
+                    grid_label(ui, &entry.result, (width * 0.28).max(115.0))
                         .on_hover_text(&entry.result);
+                    // The stock Duration, Start Time and End Time columns.
+                    let times = [("Started", entry.start), ("Ended", entry.end)]
+                        .into_iter()
+                        .filter_map(|(label, at)| {
+                            Some(format!("{label} {}", crate::clock::local_date_time(at?)?))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let duration = grid_label(
+                        ui,
+                        &entry.duration().unwrap_or_else(|| "–".into()),
+                        (width * 0.12).max(70.0),
+                    );
+                    if !times.is_empty() {
+                        duration.on_hover_text(times);
+                    }
                     ui.end_row();
                 }
             });
@@ -2840,7 +3521,15 @@ impl Lobby {
         }
     }
 
-    fn show_connection(&mut self, ui: &mut egui::Ui) {
+    fn show_connection(&mut self, ui: &mut egui::Ui, store: &Store) {
+        // The stock auto-connect: once at start, to the last server and name, as a guest.
+        if std::mem::take(&mut self.auto_connect_due)
+            && self.session.is_none()
+            && self.invite.is_none()
+            && let Err(error) = self.connect(ui.ctx())
+        {
+            self.report(error);
+        }
         ui.horizontal(|ui| {
             ui.weak(format!(
                 "Connect to an XMage {} server.",
@@ -2860,6 +3549,7 @@ impl Lobby {
         }
         ui.add_space(12.0);
         let mut connect = false;
+        let mut connect_by_enter = false;
         const INPUT_WIDTH: f32 = 320.0;
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             if !self.profiles.is_empty() {
@@ -2914,6 +3604,9 @@ impl Lobby {
                 if address.changed() {
                     self.password.clear();
                 }
+                // Enter in the address connects too, as in the stock dialog.
+                connect_by_enter |=
+                    address.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             } else if let Some((_, address, about)) = chosen.map(|index| STANDARD_SERVERS[index]) {
                 ui.weak(format!("{address} · {about}"));
             }
@@ -2946,19 +3639,48 @@ impl Lobby {
                     .on_hover_text(UNENCRYPTED_WHY);
                 });
             }
-            ui.add_space(10.0);
+            ui.add_space(4.0);
+            let auto = ui
+                .checkbox(
+                    &mut self.auto_connect,
+                    "Automatically connect to this server next time",
+                )
+                .on_hover_text(
+                    "At the next start, connect at once to the last server with the last user \
+                     name, as a guest, instead of waiting here.",
+                );
+            if auto.changed()
+                && let Err(error) = store.save_setting(AUTO_CONNECT, &self.auto_connect)
+            {
+                self.report(error);
+            }
+            ui.add_space(6.0);
+            // Why Connect is off, in the stock dialog's words.
+            let missing = server_address(&self.server)
+                .err()
+                .map(|error| error.to_string())
+                .or_else(|| {
+                    self.guest
+                        .trim()
+                        .is_empty()
+                        .then(|| "Please provide a user name".to_owned())
+                });
             let button = ui.add_enabled(
-                !self.server.trim().is_empty() && !self.guest.trim().is_empty(),
+                missing.is_none(),
                 egui::Button::new(if self.password.is_empty() {
                     "Connect as guest"
                 } else {
                     "Sign in"
                 }),
             );
+            if let Some(missing) = &missing {
+                button.clone().on_disabled_hover_text(missing);
+            }
             connect = button.clicked()
                 || (button.enabled()
-                    && (name.lost_focus() || password.lost_focus())
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                    && (connect_by_enter
+                        || ((name.lost_focus() || password.lost_focus())
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter)))));
             ui.horizontal(|ui| {
                 for (label, register) in [("Create account", true), ("Reset password", false)] {
                     if ui
@@ -2968,7 +3690,9 @@ impl Lobby {
                         self.account = Some(AccountDialog {
                             register,
                             username: self.guest.clone(),
-                            email: String::new(),
+                            email: account_emails(store)
+                                .remove(&email_key(&self.server))
+                                .unwrap_or_default(),
                             code: String::new(),
                             password: String::new(),
                             confirmation: String::new(),
@@ -3009,7 +3733,7 @@ impl Lobby {
         if connect && let Err(error) = self.connect(ui.ctx()) {
             self.report(error);
         }
-        self.show_account(ui.ctx());
+        self.show_account(ui.ctx(), store);
     }
 
     /// The oldest message from the server in a dialog over every screen, until OK closes it,
@@ -3034,7 +3758,7 @@ impl Lobby {
         }
     }
 
-    fn show_account(&mut self, context: &egui::Context) {
+    fn show_account(&mut self, context: &egui::Context, store: &Store) {
         let Some(dialog) = &mut self.account else {
             return;
         };
@@ -3153,12 +3877,24 @@ impl Lobby {
         } else if let Some((action, success)) = action {
             dialog.message.clear();
             let server = self.server.trim().to_owned();
+            // The e-mail is kept for this server, as stock keeps it for the next form.
+            let (AccountAction::Register { email, .. }
+            | AccountAction::SendResetCode { email }
+            | AccountAction::ResetPassword { email, .. }) = &action;
+            let mut emails = account_emails(store);
+            emails.insert(email_key(&server), email.clone());
+            if let Err(error) = store.save_setting(ACCOUNT_EMAILS, &emails) {
+                eprintln!("Could not keep the account e-mail: {error:#}");
+            }
             let repaint = context.clone();
             let (send, receive) = mpsc::channel();
             match thread::Builder::new()
                 .name("xmage-account".into())
                 .spawn(move || {
-                    let _ = send.send(perform_account_action(&server, action).map(|()| success));
+                    // As Connect does: a server typed without a port gets 17171.
+                    let result = server_address(&server)
+                        .and_then(|server| perform_account_action(&server, action));
+                    let _ = send.send(result.map(|()| success));
                     repaint.request_repaint();
                 }) {
                 Ok(_) => self.account_job = Some(receive),
@@ -3237,13 +3973,38 @@ impl Lobby {
                 "Filters · on".to_owned()
             };
             ui.toggle_value(&mut self.filters_open, label);
-            egui::ComboBox::from_id_salt("table-sort")
-                .selected_text(format!("Sort: {}", self.table_sort.label()))
-                .show_ui(ui, |ui| {
-                    for sort in TableSort::ALL {
-                        ui.selectable_value(&mut self.table_sort, sort, sort.label());
-                    }
-                });
+            let sorted = (self.table_sort, self.table_sort_reversed);
+            theme::together(ui, |ui| {
+                egui::ComboBox::from_id_salt("table-sort")
+                    .selected_text(format!("Sort: {}", self.table_sort.label()))
+                    .show_ui(ui, |ui| {
+                        for sort in TableSort::ALL {
+                            ui.selectable_value(&mut self.table_sort, sort, sort.label());
+                        }
+                    });
+                if ui
+                    .add_enabled(
+                        self.table_sort != TableSort::Server,
+                        egui::Button::new(if self.table_sort_reversed {
+                            "⏷"
+                        } else {
+                            "⏶"
+                        }),
+                    )
+                    .on_hover_text("Sort the other way round")
+                    .clicked()
+                {
+                    self.table_sort_reversed = !self.table_sort_reversed;
+                }
+            });
+            if (self.table_sort, self.table_sort_reversed) != sorted
+                && let Err(error) = store.save_setting(
+                    TABLE_SORT_SETTING,
+                    &(self.table_sort, self.table_sort_reversed),
+                )
+            {
+                self.notice.set((format!("{error:#}"), true));
+            }
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
                     .background_color(theme::palette().input)
@@ -3292,6 +4053,27 @@ impl Lobby {
                 self.notice.set((format!("{error:#}"), true));
             }
         }
+        // The server's message of the day, its links opening in the browser, and Next
+        // message when there are more, as the stock lobby's bottom strip.
+        if let Some(message) = self.promotions.get(self.promotion) {
+            ui.add_space(6.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Message of the day").small().strong());
+                    for word in message.split_whitespace() {
+                        if let Some(url) = message_link(word) {
+                            ui.hyperlink_to(word, url);
+                        } else {
+                            ui.label(word);
+                        }
+                    }
+                    if self.promotions.len() > 1 && ui.small_button("Next message").clicked() {
+                        self.promotion = (self.promotion + 1) % self.promotions.len();
+                    }
+                });
+            });
+        }
         ui.add_space(10.0);
         let mut join = None;
         let mut watch = None;
@@ -3311,24 +4093,14 @@ impl Lobby {
                             &table.controller,
                             &table.deck_format,
                             &table.game_mode,
+                            &table.info,
                         ]
                         .iter()
                         .any(|field| field.to_lowercase().contains(&query)))
             })
             .collect();
-        // The stock lobby sorts by any column; these are its useful orders.
-        match self.table_sort {
-            TableSort::Server => {}
-            TableSort::Open => {
-                tables.sort_by_key(|table| (!table.can_join(), !table.can_watch()));
-            }
-            TableSort::Name => tables.sort_by_key(|table| table.display_name().to_lowercase()),
-            TableSort::Format => tables.sort_by(|a, b| a.deck_format.cmp(&b.deck_format)),
-            TableSort::Mode => tables.sort_by(|a, b| a.game_mode.cmp(&b.game_mode)),
-            TableSort::Seats => tables.sort_by_key(|table| {
-                std::cmp::Reverse(table.total_seats.saturating_sub(table.occupied_seats))
-            }),
-        }
+        // The stock lobby sorts by any column, either way.
+        self.table_sort.apply(&mut tables, self.table_sort_reversed);
         if tables.is_empty() {
             let message = if !query.is_empty() {
                 "No tables match your search."
@@ -3460,7 +4232,19 @@ impl Lobby {
             }
         }
         if let Some(table) = watch {
-            self.run_action(Request::WatchMatch(table));
+            // Show on the tournament you play in brings its screen back, as the server's
+            // answer to the stock Show does.
+            if self
+                .tournament
+                .as_ref()
+                .is_some_and(|event| event.start.table == table)
+            {
+                self.tournament_closed = false;
+                self.current = None;
+                self.show_tournament = true;
+            } else {
+                self.run_action(Request::WatchMatch(table));
+            }
             return;
         }
         if quick {
@@ -3498,10 +4282,10 @@ impl Lobby {
                 }))
             })()
         } else if create {
-            let Some(mode) = snapshot.game_modes.first() else {
+            let Some(mode) = stock_mode(snapshot) else {
                 return;
             };
-            let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+            let format = stock_format(snapshot);
             // The form starts from the last match created, while the server still offers it.
             let last = store.setting::<MatchDraft>(MATCH_DRAFT).ok().flatten();
             DeckPicker::new(store).map(|decks| {
@@ -3556,87 +4340,123 @@ impl Lobby {
                 table.status_label()
             ));
             ui.add_space(8.0);
+            // Each seat as the stock waiting room's row: seat, name and flag, then its rating,
+            // player type and history; an open seat shows only its number. XMage swaps seats
+            // only once every seat is taken, so the owner's moves wait for Ready to start, as
+            // in stock.
+            let ready = table.state == "READY TO START";
+            let moves = waiting.owner && table.is_waiting();
+            let mut removing = None;
             for (index, player) in details.players.iter().enumerate() {
-                let player = player.as_deref().unwrap_or("Open seat");
-                let you = if player.eq_ignore_ascii_case(&self.guest) {
-                    " (you)"
-                } else {
-                    ""
-                };
                 ui.push_id(index, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Seat {}    {player}{you}", index + 1));
+                    let Some(player) = player.as_deref() else {
+                        ui.label(format!("Seat {}    Open seat", index + 1));
+                        return;
+                    };
+                    let you = player.eq_ignore_ascii_case(&self.guest);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "Seat {}    {player}{}",
+                            index + 1,
+                            if you { " (you)" } else { "" }
+                        ));
                         if let Some(flag) = details.flags.get(index) {
                             crate::flags::show(ui, flag);
                         }
-                        if waiting.owner && table.is_waiting() {
-                            for (label, neighbor) in [
-                                ("⏶", index.checked_sub(1)),
-                                (
-                                    "⏷",
-                                    (index + 1 < details.players.len()).then_some(index + 1),
-                                ),
-                            ] {
-                                if ui
-                                    .add_enabled(
-                                        !self.busy && neighbor.is_some(),
-                                        egui::Button::new(label),
-                                    )
-                                    .on_hover_text("Move seat")
-                                    .clicked()
-                                    && let Some(neighbor) = neighbor
-                                {
-                                    swap = Some(Request::SwapSeats {
-                                        table: table_id,
-                                        first: index as i32,
-                                        second: neighbor as i32,
-                                    });
-                                }
-                            }
-                            // XMage can't take one player off; a match is opened again
-                            // without them.
-                            let removable = you.is_empty()
-                                && details.players[index].is_some()
-                                && !waiting.joined.tournament
-                                && !is_computer_name(player);
-                            if removable
-                                && ui
-                                    .add_enabled(!self.busy, egui::Button::new("Remove…"))
-                                    .on_hover_text(format!(
-                                        "Open this table again without {player}"
-                                    ))
-                                    .clicked()
+                        if !moves {
+                            return;
+                        }
+                        for (label, neighbor) in [
+                            ("⏶", index.checked_sub(1)),
+                            (
+                                "⏷",
+                                (index + 1 < details.players.len()).then_some(index + 1),
+                            ),
+                        ] {
+                            let button = ui
+                                .add_enabled(
+                                    !self.busy && ready && neighbor.is_some(),
+                                    egui::Button::new(label),
+                                )
+                                .on_hover_text("Move seat")
+                                .on_disabled_hover_text(if ready {
+                                    "Move seat"
+                                } else {
+                                    "XMage moves seats once every seat is taken"
+                                });
+                            if button.clicked()
+                                && let Some(neighbor) = neighbor
                             {
-                                waiting.removing = Some(player.to_owned());
+                                swap = Some(Request::SwapSeats {
+                                    table: table_id,
+                                    first: index as i32,
+                                    second: neighbor as i32,
+                                });
                             }
                         }
+                        // XMage can't take one player off; a match is opened again without
+                        // them.
+                        let removable =
+                            !you && !waiting.joined.tournament && !is_computer_name(player);
+                        if removable
+                            && ui
+                                .add_enabled(!self.busy, egui::Button::new("Remove…"))
+                                .on_hover_text(format!("Open this table again without {player}"))
+                                .clicked()
+                        {
+                            removing = Some(player.to_owned());
+                        }
                     });
-                    if waiting.removing.as_deref() == Some(player) {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.label(format!(
-                                "XMage can't take one player off a table. Open it again without \
-                                 {player}? The table closes and opens at once with the same \
-                                 settings; {player} can't join it, and the others join again."
-                            ));
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        !self.busy,
-                                        theme::primary(&format!("Reopen without {player}")),
-                                    )
-                                    .clicked()
-                                {
-                                    reopen = Some(Request::Reopen {
-                                        table: table_id,
-                                        without: player.to_owned(),
-                                    });
-                                }
-                                if ui.button("Cancel").clicked() {
-                                    waiting.removing = None;
-                                }
-                            });
+                    // The stock waiting room's Rating, Player Type and History columns.
+                    if let Some(facts) = details.seats.get(index) {
+                        let mut parts = vec![format!("Rating {}", facts.rating)];
+                        if !facts.kind.is_empty() {
+                            parts.push(facts.kind.clone());
+                        }
+                        if !facts.history.trim().is_empty() {
+                            parts.push(facts.history.trim().to_owned());
+                        }
+                        ui.indent("seat-facts", |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(parts.join(" · ")).weak()).wrap(),
+                            );
                         });
                     }
+                });
+            }
+            if removing.is_some() {
+                waiting.removing = removing;
+            }
+            // Asked only while that player still sits at the table.
+            if let Some(player) = waiting.removing.clone().filter(|player| {
+                details
+                    .players
+                    .iter()
+                    .any(|seated| seated.as_deref() == Some(player.as_str()))
+            }) {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(format!(
+                        "XMage can't take one player off a table. Open it again without \
+                         {player}? The table closes and opens at once with the same \
+                         settings; {player} can't join it, and the others join again."
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !self.busy,
+                                theme::primary(&format!("Reopen without {player}")),
+                            )
+                            .clicked()
+                        {
+                            reopen = Some(Request::Reopen {
+                                table: table_id,
+                                without: player.clone(),
+                            });
+                        }
+                        if ui.button("Cancel").clicked() {
+                            waiting.removing = None;
+                        }
+                    });
                 });
             }
             if table.is_waiting() && table.occupied_seats < table.total_seats {
@@ -3753,37 +4573,27 @@ impl Lobby {
     }
 
     pub fn show_dialog(&mut self, context: &egui::Context, store: &Store) {
-        if let Some(intent) = self.leave_match.take() {
-            let watching = match intent {
-                LeaveMatch::Game(game) => self
-                    .games
-                    .iter()
-                    .any(|panel| panel.game() == game && panel.watching()),
-                _ => self.games.iter().all(MatchPanel::watching),
-            };
-            let tournament = matches!(intent, LeaveMatch::CloseTournament);
+        if let Some(LeaveMatch::Game(game)) = self.leave_match.take() {
+            let watching = self
+                .games
+                .iter()
+                .any(|panel| panel.game() == game && panel.watching());
             let dialog = crate::theme::modal(context, egui::Id::new("leave-live-match"), |ui| {
                 crate::theme::dialog_heading(
                     ui,
-                    if tournament {
-                        "Withdraw and close?"
-                    } else if watching {
+                    if watching {
                         "Stop watching?"
                     } else {
                         "Leave this match?"
                     },
                 );
-                if tournament {
-                    ui.label("XMage will remove you from the tournament and any current pairing.");
-                } else if !watching {
+                if !watching {
                     ui.label("XMage can record leaving an active match as a loss.");
                 }
                 ui.horizontal(|ui| {
                     (
                         ui.button("Cancel").clicked(),
-                        ui.button(if tournament {
-                            "Withdraw and close"
-                        } else if watching {
+                        ui.button(if watching {
                             "Stop watching"
                         } else {
                             "Leave match"
@@ -3794,29 +4604,9 @@ impl Lobby {
                 .inner
             });
             if dialog.inner.1 {
-                let close = matches!(
-                    intent,
-                    LeaveMatch::CloseWindow | LeaveMatch::CloseTournament
-                );
-                let requests: Vec<Request> = match intent {
-                    LeaveMatch::CloseTournament => vec![Request::QuitTournament],
-                    LeaveMatch::Game(game) => vec![Request::QuitMatch(game)],
-                    // Closing the window leaves every open match first.
-                    LeaveMatch::CloseWindow => self
-                        .games
-                        .iter()
-                        .map(|panel| Request::QuitMatch(panel.game()))
-                        .collect(),
-                };
-                let mut sent = true;
-                for request in requests {
-                    sent &= self.run_action(request);
-                }
-                if sent {
-                    self.close_after_disconnect = close;
-                }
+                self.run_action(Request::QuitMatch(game));
             } else if !dialog.inner.0 && !dialog.should_close() {
-                self.leave_match = Some(intent);
+                self.leave_match = Some(LeaveMatch::Game(game));
             }
             return;
         }
@@ -3826,7 +4616,8 @@ impl Lobby {
         let mut form_notice = self.form_notice.take();
         let modal = crate::theme::modal(context, egui::Id::new("match-form"), |ui| {
             ui.set_width(crate::theme::dialog_width(ui, 510.0));
-            let (ready, submit_label) = match &mut dialog {
+            // Each form's submit and, while it is turned off, why.
+            let (why_not, submit_label): (Option<&str>, &str) = match &mut dialog {
                 Dialog::Create {
                     options,
                     decks,
@@ -3876,9 +4667,9 @@ impl Lobby {
                                 }
                             }
                             if ui.button("Load default settings").clicked()
-                                && let Some(mode) = snapshot.game_modes.first()
+                                && let Some(mode) = stock_mode(snapshot)
                             {
-                                let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+                                let format = stock_format(snapshot);
                                 *options = default_match(mode, format);
                                 computers.clear();
                                 ui.close();
@@ -3895,7 +4686,13 @@ impl Lobby {
                             computer_fields(ui, snapshot, options.seats, decks, computers);
                         });
                     (
-                        !options.name.trim().is_empty() && !decks.decks.is_empty(),
+                        if options.name.trim().is_empty() {
+                            Some("Give the table a name.")
+                        } else if decks.decks.is_empty() {
+                            Some("Save a deck for this format in Decks first.")
+                        } else {
+                            None
+                        },
                         "Create and join",
                     )
                 }
@@ -3977,12 +4774,25 @@ impl Lobby {
                             && options.packs.iter().all(|code| !code.trim().is_empty())
                     };
                     (
-                        !options.name.trim().is_empty()
-                            && if options.mode.limited {
-                                limited_ready
+                        if options.name.trim().is_empty() {
+                            Some("Give the tournament a name.")
+                        } else if options.mode.limited && !limited_ready {
+                            Some(if options.imports_cube() {
+                                "Choose the cube's card list first."
+                            } else if options.mode.cube {
+                                "Choose a cube."
+                            } else if options.mode.jumpstart {
+                                "Choose the Jumpstart packs file first."
+                            } else if options.mode.pool.is_some() {
+                                "Choose at least one set for the pool."
                             } else {
-                                !decks.decks.is_empty()
-                            },
+                                "Choose a set for every pack."
+                            })
+                        } else if !options.mode.limited && decks.decks.is_empty() {
+                            Some("Save a deck for this format in Decks first.")
+                        } else {
+                            None
+                        },
                         "Create and join",
                     )
                 }
@@ -4007,8 +4817,13 @@ impl Lobby {
                         password_field(ui, "Table password", password);
                     }
                     (
-                        (supplies_pool || !decks.decks.is_empty())
-                            && (!table.passworded || !password.is_empty()),
+                        if !supplies_pool && decks.decks.is_empty() {
+                            Some("Save a deck for this format in Decks first.")
+                        } else if table.passworded && password.is_empty() {
+                            Some("Type the table's password.")
+                        } else {
+                            None
+                        },
                         if table.tournament {
                             "Join tournament"
                         } else {
@@ -4024,7 +4839,8 @@ impl Lobby {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 (
-                    ui.add_enabled(ready, egui::Button::new(submit_label))
+                    ui.add_enabled(why_not.is_none(), egui::Button::new(submit_label))
+                        .on_disabled_hover_text(why_not.unwrap_or_default())
                         .clicked(),
                     ui.button("Cancel").clicked(),
                 )
@@ -4144,11 +4960,8 @@ fn quick_match(
         .context(
             "the deck chosen to play is no longer saved: choose another beside Play vs computer",
         )?;
-    let first = snapshot
-        .game_modes
-        .first()
-        .context("the server offers no game modes")?;
-    let format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+    let first = stock_mode(snapshot).context("the server offers no game modes")?;
+    let format = stock_format(snapshot);
     let (mut options, mut computers) = store
         .setting::<MatchDraft>(MATCH_DRAFT)
         .ok()
@@ -4172,7 +4985,7 @@ fn quick_match(
     while computers.len() < seats as usize - 1 {
         computers.push(ComputerDraft {
             kind,
-            skill: 1,
+            skill: 2,
             deck_index: decks.selected,
         });
     }
@@ -4370,11 +5183,34 @@ fn match_form(
 
 /// The stock dialog's defaults for a tournament: Booster Draft Elimination of Dominaria, or
 /// the first mode the server offers without custom boosters.
+/// The stock new table's game type, Two Player Duel, or the first the server offers.
+fn stock_mode(snapshot: &LobbySnapshot) -> Option<&crate::lobby::Mode> {
+    snapshot
+        .game_modes
+        .iter()
+        .find(|mode| mode.name == "Two Player Duel")
+        .or_else(|| snapshot.game_modes.first())
+}
+
+/// The stock new table's deck type, Limited, or the first the server offers.
+fn stock_format(snapshot: &LobbySnapshot) -> String {
+    snapshot
+        .deck_formats
+        .iter()
+        .find(|format| format.as_str() == "Limited")
+        .or_else(|| snapshot.deck_formats.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The stock new tournament dialog's defaults: Sealed Elimination, four players for a draft
+/// and two otherwise, the newest set with boosters in every pack, and the server's first deck
+/// type for a constructed one.
 fn default_tournament(snapshot: &LobbySnapshot) -> Option<TournamentOptions> {
     let mode = snapshot
         .tournament_modes
         .iter()
-        .find(|mode| mode.name == "Booster Draft Elimination")
+        .find(|mode| mode.name == "Sealed Elimination")
         .or_else(|| {
             snapshot
                 .tournament_modes
@@ -4382,19 +5218,18 @@ fn default_tournament(snapshot: &LobbySnapshot) -> Option<TournamentOptions> {
                 .find(|mode| mode.pool.is_none())
         })
         .cloned()?;
-    let deck_format = snapshot
-        .deck_formats
-        .iter()
-        .find(|format| format.as_str() == "Constructed - Modern")
-        .or_else(|| snapshot.deck_formats.first())
-        .cloned()
-        .unwrap_or_default();
+    let deck_format = snapshot.deck_formats.first().cloned().unwrap_or_default();
+    let newest = crate::tournament::pool_sets()
+        .first()
+        .map_or_else(|| "DOM".to_owned(), |(code, _)| code.clone());
+    let seats =
+        if mode.draft { 4 } else { 2 }.clamp(mode.min_seats, mode.max_seats.max(mode.min_seats));
     Some(TournamentOptions {
-        name: String::new(),
-        seats: mode.min_seats,
+        name: "Tournament".into(),
+        seats,
         password: String::new(),
-        rounds: 2,
-        packs: vec!["DOM".into(); mode.boosters],
+        rounds: TournamentOptions::fewest_rounds(seats),
+        packs: vec![newest; mode.boosters],
         pool: crate::tournament::pool_sets()
             .into_iter()
             .map(|(code, _)| code)
@@ -4412,6 +5247,7 @@ fn default_tournament(snapshot: &LobbySnapshot) -> Option<TournamentOptions> {
         computers: Vec::new(),
         construction_minutes: 10,
         timing: DraftTiming::Regular,
+        single_game: false,
         match_rules: MatchOptions {
             name: String::new(),
             game_mode: "Two Player Duel".into(),
@@ -4432,7 +5268,7 @@ fn default_tournament(snapshot: &LobbySnapshot) -> Option<TournamentOptions> {
 /// The stock dialog's defaults for a mode and format.
 fn default_match(mode: &crate::lobby::Mode, format: String) -> MatchOptions {
     MatchOptions {
-        name: String::new(),
+        name: "Game".into(),
         game_mode: mode.name.clone(),
         deck_format: format,
         seats: mode.min_seats,
@@ -4444,6 +5280,157 @@ fn default_match(mode: &crate::lobby::Mode, format: String) -> MatchOptions {
         rollbacks: true,
         rules: MatchRules::default(),
         computers: Vec::new(),
+    }
+}
+
+/// The setting key of the e-mail used for an account, by server.
+const ACCOUNT_EMAILS: &str = "account-emails";
+
+fn account_emails(store: &Store) -> std::collections::BTreeMap<String, String> {
+    store
+        .setting(ACCOUNT_EMAILS)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// A server's host, as stock keeps the e-mail by host.
+fn email_key(server: &str) -> String {
+    let server = server.trim().to_lowercase();
+    match server.rsplit_once(':') {
+        // A port after a name, an IPv4 address or a bracketed IPv6 one.
+        Some((host, port))
+            if port.parse::<u16>().is_ok() && (!host.contains(':') || host.ends_with(']')) =>
+        {
+            host.to_owned()
+        }
+        _ => server,
+    }
+}
+
+/// Asks for a list again once `every` has passed since `at`, quietly: the request goes
+/// without making the lobby wait. Gives the time of the last ask.
+fn quiet_refresh(
+    ui: &egui::Ui,
+    at: Option<Instant>,
+    every: Duration,
+    free: bool,
+    ask: impl FnOnce() -> Result<()>,
+) -> Option<Instant> {
+    let now = Instant::now();
+    let due = at.is_none_or(|at| now.duration_since(at) >= every);
+    ui.ctx().request_repaint_after(every);
+    if due && free && ask().is_ok() {
+        Some(now)
+    } else {
+        at
+    }
+}
+
+/// The stock players list's columns, to sort it by.
+const PLAYER_SORTS: [&str; 10] = [
+    "Name",
+    "Location",
+    "Constructed rating",
+    "Limited rating",
+    "Matches",
+    "MQP",
+    "Tourneys",
+    "TQP",
+    "Games",
+    "Ping",
+];
+
+/// The stock finished matches' columns, to sort them by.
+const HISTORY_SORTS: [&str; 10] = [
+    "Server order",
+    "Name",
+    "Deck type",
+    "Players",
+    "Game type",
+    "Rated",
+    "Result",
+    "Duration",
+    "Start time",
+    "End time",
+];
+
+/// Finished matches open sorted by End time, newest first, as stock's list does.
+const HISTORY_SORT_DEFAULT: (usize, bool) = (9, false);
+
+/// Where a word of the message of the day links to, as stock URLHandler finds links: a web
+/// address, or one starting "www." opened with http://. Other kinds stock's `URL` takes, such
+/// as file: links, stay text: a server's message shouldn't open files here.
+fn message_link(word: &str) -> Option<String> {
+    if word.starts_with("http://") || word.starts_with("https://") {
+        Some(word.to_owned())
+    } else if word.starts_with("www.") {
+        Some(format!("http://{word}"))
+    } else {
+        None
+    }
+}
+
+/// A sort as the stock lists' column headers give it: a column, and either way.
+fn sort_choice(ui: &mut egui::Ui, id: &str, columns: &[&str], sort: &mut (usize, bool)) {
+    theme::together(ui, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(format!("Sort: {}", columns[sort.0.min(columns.len() - 1)]))
+            .show_ui(ui, |ui| {
+                for (index, column) in columns.iter().enumerate() {
+                    ui.selectable_value(&mut sort.0, index, *column);
+                }
+            });
+        if ui
+            .button(if sort.1 { "⏷" } else { "⏶" })
+            .on_hover_text("Sort the other way round")
+            .clicked()
+        {
+            sort.1 = !sort.1;
+        }
+    });
+}
+
+fn sort_players(players: &mut [&crate::lobby::RoomPlayer], (column, reversed): (usize, bool)) {
+    // "Matches: 12 (…)": the first number.
+    let count = |text: &str| -> i64 {
+        text.split(|c: char| !c.is_ascii_digit())
+            .find(|part| !part.is_empty())
+            .and_then(|part| part.parse().ok())
+            .unwrap_or(0)
+    };
+    match column {
+        1 => players.sort_by(|a, b| a.flag.cmp(&b.flag)),
+        2 => players.sort_by_key(|p| std::cmp::Reverse(p.constructed_rating)),
+        3 => players.sort_by_key(|p| std::cmp::Reverse(p.limited_rating)),
+        4 => players.sort_by_key(|p| std::cmp::Reverse(count(&p.match_history))),
+        5 => players.sort_by_key(|p| p.match_quit_ratio),
+        6 => players.sort_by_key(|p| std::cmp::Reverse(count(&p.tournament_history))),
+        7 => players.sort_by_key(|p| p.tournament_quit_ratio),
+        8 => players.sort_by(|a, b| a.activity.cmp(&b.activity)),
+        9 => players.sort_by_key(|p| count(&p.ping)),
+        _ => players.sort_by_key(|p| p.name.to_lowercase()),
+    }
+    if reversed {
+        players.reverse();
+    }
+}
+
+fn sort_history(matches: &mut [&crate::lobby::FinishedMatch], (column, reversed): (usize, bool)) {
+    match column {
+        1 => matches.sort_by_key(|m| m.name.to_lowercase()),
+        2 => matches.sort_by(|a, b| a.format.cmp(&b.format)),
+        3 => matches.sort_by_key(|m| m.players.to_lowercase()),
+        4 => matches.sort_by(|a, b| a.mode.cmp(&b.mode)),
+        5 => matches.sort_by_key(|m| !m.rated),
+        6 => matches.sort_by(|a, b| a.result.cmp(&b.result)),
+        7 => matches.sort_by_key(|m| std::cmp::Reverse(m.end.zip(m.start).map(|(e, s)| e - s))),
+        8 => matches.sort_by_key(|m| std::cmp::Reverse(m.start)),
+        9 => matches.sort_by_key(|m| std::cmp::Reverse(m.end)),
+        _ => {}
+    }
+    if reversed {
+        matches.reverse();
     }
 }
 
@@ -4490,6 +5477,7 @@ fn tournament_fields(
                 }
             }
         });
+    let seats_before = options.seats;
     options.seats = options
         .seats
         .clamp(options.mode.min_seats, options.mode.max_seats);
@@ -4507,6 +5495,24 @@ fn tournament_fields(
                 options.mode.min_seats, options.mode.max_seats
             ));
         });
+        let single = ui
+            .checkbox(&mut options.single_game, "Play as single game")
+            .on_hover_text(
+                "Play one game with all the tournament's players instead of pairings, such as \
+                 one game after a draft with four players. Wins required is set to one.",
+            );
+        // As stock: turning it on, or changing the seats while it is on, sets one win, as
+        // more would make a long match of a game with many players.
+        if options.single_game && (single.changed() || options.seats != seats_before) {
+            options.match_rules.wins = 1;
+        }
+        // As stock: more than four players raise the Swiss rounds to at least three when the
+        // seats change; fewer may still be chosen after.
+        if options.seats != seats_before {
+            options.rounds = options
+                .rounds
+                .max(TournamentOptions::fewest_rounds(options.seats));
+        }
         if !options.mode.elimination {
             theme::together(ui, |ui| {
                 ui.label("Swiss rounds");
@@ -4659,14 +5665,16 @@ fn tournament_fields(
     password_field(ui, "Table password (optional)", &mut options.password);
     egui::CollapsingHeader::new("Pairing options").show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label("Wins required");
+            ui.label("Wins required").on_hover_text(TIP_WINS);
             crate::stepper::number(ui, &mut options.match_rules.wins, 1..=5, |value| value);
         });
-        ui.checkbox(&mut options.match_rules.spectators, "Allow spectators");
+        ui.checkbox(&mut options.match_rules.spectators, "Allow spectators")
+            .on_hover_text(TIP_SPECTATORS);
         ui.checkbox(
             &mut options.match_rules.rollbacks,
             "Allow rollbacks by agreement",
-        );
+        )
+        .on_hover_text(TIP_ROLLBACKS);
         match_rule_fields(ui, &mut options.match_rules.rules, false);
         emblem_fields(ui, &mut options.match_rules.rules, &decks.decks);
     });
@@ -4782,7 +5790,7 @@ fn create_fields(
         });
         if mode.use_attack {
             ui.horizontal(|ui| {
-                ui.label("Attack");
+                ui.label("Attack").on_hover_text(TIP_ATTACK);
                 egui::ComboBox::from_id_salt("match-attack")
                     .selected_text(options.attack.label())
                     .show_ui(ui, |ui| {
@@ -4796,7 +5804,7 @@ fn create_fields(
         }
         if mode.use_range {
             ui.horizontal(|ui| {
-                ui.label("Range of influence");
+                ui.label("Range of influence").on_hover_text(TIP_RANGE);
                 egui::ComboBox::from_id_salt("match-range")
                     .selected_text(options.range.label())
                     .show_ui(ui, |ui| {
@@ -4812,11 +5820,13 @@ fn create_fields(
     password_field(ui, "Table password (optional)", &mut options.password);
     egui::CollapsingHeader::new("Match options").show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label("Wins required");
+            ui.label("Wins required").on_hover_text(TIP_WINS);
             crate::stepper::number(ui, &mut options.wins, 1..=5, |value| value);
         });
-        ui.checkbox(&mut options.spectators, "Allow spectators");
-        ui.checkbox(&mut options.rollbacks, "Allow rollbacks by agreement");
+        ui.checkbox(&mut options.spectators, "Allow spectators")
+            .on_hover_text(TIP_SPECTATORS);
+        ui.checkbox(&mut options.rollbacks, "Allow rollbacks by agreement")
+            .on_hover_text(TIP_ROLLBACKS);
         match_rule_fields(
             ui,
             &mut options.rules,
@@ -4903,7 +5913,7 @@ fn computer_fields(
             count,
             ComputerDraft {
                 kind: default,
-                skill: 1,
+                skill: 2,
                 deck_index: decks.selected,
             },
         );
@@ -4929,6 +5939,28 @@ fn computer_fields(
     });
 }
 
+/// The stock new table dialog's tooltips on its match options.
+const TIP_TIME_LIMIT: &str = "The active time a player may use to finish the match. If their \
+     time runs out, the player loses the current game.";
+const TIP_BUFFER: &str = "The extra time a player gets whenever the timer starts before their \
+     normal time limit starts going down.";
+const TIP_ROLLBACKS: &str =
+    "Allow to rollback to the start of previous turns if all players agree.";
+const TIP_SPECTATORS: &str = "Allow spectators to view your game.";
+const TIP_SKILL: &str = "This option can be used to make it easier to find matches with \
+     opponents of the appropriate skill level.";
+const TIP_WINS: &str = "How many games a player has to win to win the match.";
+const TIP_MINIMUM_RATING: &str = "Players with rating less than this value can't join this table.";
+const TIP_RATED: &str = "Indicates if match will be rated.";
+const TIP_RANGE: &str = "An option for multiplayer games. A player's range of influence is the \
+     maximum distance from that player, measured in player seats, that the player can affect. \
+     Players within that many seats of the player are within that player's range of influence. \
+     Objects controlled by players within a player's range of influence are also within that \
+     player's range of influence. Range of influence covers spells, abilities, effects, damage \
+     dealing, attacking, making choices, and winning the game.";
+const TIP_ATTACK: &str = "An option for multiplayer games that defines which opponents can be \
+     attacked from a player.";
+
 fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool) {
     let clock_label = |value| {
         if value == 0 {
@@ -4945,7 +5977,7 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
         }
     };
     egui::Grid::new("match-rule-options").show(ui, |ui| {
-        ui.label("Clock per player");
+        ui.label("Clock per player").on_hover_text(TIP_TIME_LIMIT);
         egui::ComboBox::from_id_salt("clock")
             .selected_text(clock_label(rules.clock_minutes))
             .show_ui(ui, |ui| {
@@ -4954,7 +5986,7 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
                 }
             });
         ui.end_row();
-        ui.label("Priority buffer");
+        ui.label("Priority buffer").on_hover_text(TIP_BUFFER);
         egui::ComboBox::from_id_salt("clock-buffer")
             .selected_text(buffer_label(rules.buffer_seconds))
             .show_ui(ui, |ui| {
@@ -4963,11 +5995,19 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
                 }
             });
         ui.end_row();
-        for (label, selection, choices) in [
-            ("Skill level", &mut rules.skill, SKILL_LEVELS.as_slice()),
-            ("Mulligan", &mut rules.mulligan, MULLIGANS.as_slice()),
+        for (label, selection, choices, tip) in [
+            (
+                "Skill level",
+                &mut rules.skill,
+                SKILL_LEVELS.as_slice(),
+                TIP_SKILL,
+            ),
+            ("Mulligan", &mut rules.mulligan, MULLIGANS.as_slice(), ""),
         ] {
-            ui.label(label);
+            let label_response = ui.label(label);
+            if !tip.is_empty() {
+                label_response.on_hover_text(tip);
+            }
             egui::ComboBox::from_id_salt(label)
                 .selected_text(*selection)
                 .show_ui(ui, |ui| {
@@ -4977,16 +6017,25 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
                 });
             ui.end_row();
         }
-        for (label, value, range) in [
-            ("Free mulligans", &mut rules.free_mulligans, 0..=20),
+        for (label, value, range, tip) in [
+            ("Free mulligans", &mut rules.free_mulligans, 0..=20, ""),
             (
                 "Maximum quit ratio (%)",
                 &mut rules.maximum_quit_ratio,
                 0..=100,
+                "",
             ),
-            ("Minimum rating", &mut rules.minimum_rating, 0..=3000),
+            (
+                "Minimum rating",
+                &mut rules.minimum_rating,
+                0..=3000,
+                TIP_MINIMUM_RATING,
+            ),
         ] {
-            ui.label(label);
+            let label_response = ui.label(label);
+            if !tip.is_empty() {
+                label_response.on_hover_text(tip);
+            }
             crate::stepper::number(ui, value, range, |value| value);
             ui.end_row();
         }
@@ -5013,7 +6062,8 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
             }
         });
     }
-    ui.checkbox(&mut rules.rated, "Rated match");
+    ui.checkbox(&mut rules.rated, "Rated match")
+        .on_hover_text(TIP_RATED);
     ui.checkbox(&mut rules.planechase, "Planechase");
 }
 
@@ -5136,8 +6186,16 @@ fn table_row(
                             .truncate(),
                         )
                         .on_hover_text(name);
-                        // The host, then the stock lobby's skill, rating and quit limits.
-                        let mut details = vec![format!("Host · {}", table.controller)];
+                        // Match or tournament, the owner and players, then the stock lobby's
+                        // skill, rating and quit limits, status detail and age.
+                        let mut details = vec![
+                            if table.tournament {
+                                "🏆 Tournament".to_owned()
+                            } else {
+                                "⚔ Match".to_owned()
+                            },
+                            table.controller.clone(),
+                        ];
                         if !table.skill.is_empty() {
                             details.push(crate::game::title_case(&table.skill));
                         }
@@ -5150,6 +6208,15 @@ fn table_row(
                         if !table.minimum_rating.is_empty() && table.minimum_rating != "0" {
                             details.push(format!("Rating {}+", table.minimum_rating));
                         }
+                        if let Some(detail) = table.state_detail() {
+                            details.push(detail);
+                        }
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |since| since.as_millis() as i64);
+                        if let Some(age) = table.age(now) {
+                            details.push(age);
+                        }
                         let details = details.join(" · ");
                         ui.add(
                             egui::Label::new(
@@ -5160,6 +6227,24 @@ fn table_row(
                             .truncate(),
                         )
                         .on_hover_text(details);
+                        // The stock Info column, its full text on hover.
+                        if !table.info.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&table.info)
+                                        .small()
+                                        .color(theme::palette().muted),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(
+                                if table.info_full.is_empty() {
+                                    &table.info
+                                } else {
+                                    &table.info_full
+                                },
+                            );
+                        }
                     };
                     let rest = |ui: &mut egui::Ui, chosen: &mut Option<bool>| {
                         grid_label(ui, &table.deck_format, format_width)
@@ -5176,13 +6261,29 @@ fn table_row(
                         };
                         ui.allocate_ui(egui::vec2(132.0, 24.0), |ui| {
                             theme::pill(ui, table.status_label(), status);
+                        })
+                        .response
+                        .on_hover_text(if table.state_text.is_empty() {
+                            table.status_label()
+                        } else {
+                            &table.state_text
                         });
                         if table.can_join() {
                             if ui.add_enabled(!busy, theme::primary("Join")).clicked() {
                                 *chosen = Some(true);
                             }
                         } else if table.can_watch()
-                            && ui.add_enabled(!busy, egui::Button::new("Watch")).clicked()
+                            && ui
+                                .add_enabled(
+                                    !busy,
+                                    // The stock lobby's Show for a tournament.
+                                    egui::Button::new(if table.tournament {
+                                        "Show"
+                                    } else {
+                                        "Watch"
+                                    }),
+                                )
+                                .clicked()
                         {
                             *chosen = Some(false);
                         }
@@ -5205,6 +6306,22 @@ fn table_row(
         })
         .inner;
     let hovered = ui.rect_contains_pointer(row.rect);
+    // A double-click on the row runs its action, as in the stock lobby.
+    if chosen.is_none()
+        && !busy
+        && hovered
+        && ui.input(|input| {
+            input
+                .pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        })
+    {
+        if table.can_join() {
+            chosen = Some(true);
+        } else if table.can_watch() {
+            chosen = Some(false);
+        }
+    }
     let glow = ui
         .ctx()
         .animate_bool_with_time(row.id.with("hover"), hovered, 0.12);
@@ -5408,6 +6525,94 @@ mod session_tests {
         (directory, lobby)
     }
 
+    #[test]
+    fn settings_another_build_wrote_dont_stop_the_lobby() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        store
+            .save_setting(TABLE_SORT_SETTING, &("NoSuchColumn", true))
+            .unwrap();
+        store.save_setting(AUTO_CONNECT, &"maybe").unwrap();
+        store.save_setting(RESTORE_SESSIONS, &17).unwrap();
+        let lobby = Lobby::new(&store).unwrap();
+        assert_eq!(lobby.table_sort, TableSort::Server);
+        assert!(!lobby.auto_connect);
+    }
+
+    #[test]
+    fn a_restored_sideboarding_counts_as_a_table_to_leave() {
+        let (_directory, mut lobby) = lobby();
+        assert_eq!(lobby.active_tables(), 0);
+        // Restored between games: the sideboard is open with no game screen behind it.
+        let game = Uuid::from_u128(4);
+        lobby.sideboard = Some(Sideboard {
+            game,
+            original: crate::deck::Deck::new("Deck".into()),
+            deck: crate::deck::Deck::new("Deck".into()),
+            deadline: Instant::now(),
+            submitted: false,
+            pictures: true,
+            details: Default::default(),
+        });
+        assert_eq!(lobby.sideboarding_only(), Some(game));
+        assert_eq!(
+            lobby.active_tables(),
+            1,
+            "exit asks first, as with any table"
+        );
+    }
+
+    #[test]
+    fn a_refused_list_refresh_leaves_no_wait_behind() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        lobby.list_asked = true;
+        lobby.on_event(
+            &egui::Context::default(),
+            &store,
+            Event::Rejected("Not now.".into()),
+        );
+        assert!(!lobby.list_asked);
+    }
+
+    #[test]
+    fn finished_matches_sort_by_end_time_newest_first() {
+        let (_directory, lobby) = lobby();
+        assert_eq!(lobby.history_sort, HISTORY_SORT_DEFAULT);
+        assert_eq!(HISTORY_SORTS[HISTORY_SORT_DEFAULT.0], "End time");
+        let finished = |name: &str, start: i64, end: i64| crate::lobby::FinishedMatch {
+            name: name.into(),
+            mode: String::new(),
+            format: String::new(),
+            players: String::new(),
+            result: String::new(),
+            rated: false,
+            start: Some(start),
+            end: Some(end),
+        };
+        // Started first, ended last: on top by End time, not by Start time.
+        let (long, short) = (finished("long", 0, 900), finished("short", 100, 200));
+        let mut matches = vec![&short, &long];
+        sort_history(&mut matches, HISTORY_SORT_DEFAULT);
+        assert_eq!(matches[0].name, "long");
+        sort_history(&mut matches, (8, false));
+        assert_eq!(matches[0].name, "short");
+    }
+
+    #[test]
+    fn message_of_the_day_links_as_stock_finds_them() {
+        assert_eq!(
+            message_link("https://xmage.today").as_deref(),
+            Some("https://xmage.today")
+        );
+        assert_eq!(
+            message_link("www.example.org").as_deref(),
+            Some("http://www.example.org")
+        );
+        assert_eq!(message_link("file:///etc/passwd"), None);
+        assert_eq!(message_link("welcome"), None);
+    }
+
     fn ready(id: Uuid) -> WaitingTable {
         WaitingTable {
             table: crate::lobby::Table {
@@ -5427,9 +6632,14 @@ mod session_tests {
                 skill: "CASUAL".into(),
                 quit_ratio: String::new(),
                 minimum_rating: String::new(),
+                info: String::new(),
+                info_full: String::new(),
+                state_text: String::new(),
+                created: None,
             },
             players: vec![Some("me".into()), Some("Computer".into())],
             flags: vec![String::new(); 2],
+            seats: Vec::new(),
         }
     }
 
@@ -5440,6 +6650,44 @@ mod session_tests {
             message_id: 0,
             tournament: false,
         }
+    }
+
+    #[test]
+    fn only_human_players_coming_and_going_blink_as_in_stock() {
+        let (_directory, mut lobby) = lobby();
+        let id = Uuid::from_u128(5);
+        lobby.joined(seat(id), true, false);
+        let facts = |kind: &str| crate::lobby::SeatFacts {
+            kind: kind.into(),
+            ..Default::default()
+        };
+        let table = |players: Vec<Option<&str>>, kinds: Vec<&str>| {
+            let mut table = ready(id);
+            table.table.total_seats = players.len() as u32;
+            table.players = players.into_iter().map(|p| p.map(str::to_owned)).collect();
+            table.flags = vec![String::new(); table.players.len()];
+            table.seats = kinds.into_iter().map(facts).collect();
+            table
+        };
+        lobby.seats(table(vec![Some("me"), None, None], vec!["Human", "", ""]));
+        assert_eq!(lobby.seat_message, None, "the first count is the start");
+        // A computer seat: no message, as stock counts human players only.
+        lobby.seats(table(
+            vec![Some("me"), Some("Computer"), None],
+            vec!["Human", "Computer - mad", ""],
+        ));
+        assert_eq!(lobby.seat_message, None);
+        lobby.seats(table(
+            vec![Some("me"), Some("Computer"), Some("Friend")],
+            vec!["Human", "Computer - mad", "Human"],
+        ));
+        assert_eq!(lobby.seat_message, Some("The game can start."));
+        lobby.seat_message = None;
+        lobby.seats(table(
+            vec![Some("me"), Some("Computer"), None],
+            vec!["Human", "Computer - mad", ""],
+        ));
+        assert_eq!(lobby.seat_message, Some("A player left your game."));
     }
 
     #[test]
@@ -5495,10 +6743,24 @@ mod session_tests {
             details: Default::default(),
         };
         lobby.sideboard = Some(sideboarding(open));
-        lobby.on_event(&egui::Context::default(), &store, Event::Returned(None));
+        lobby.on_event(
+            &egui::Context::default(),
+            &store,
+            Event::Returned {
+                message: None,
+                tournament_gone: true,
+            },
+        );
         assert!(lobby.sideboard.is_some());
         lobby.sideboard = Some(sideboarding(closed));
-        lobby.on_event(&egui::Context::default(), &store, Event::Returned(None));
+        lobby.on_event(
+            &egui::Context::default(),
+            &store,
+            Event::Returned {
+                message: None,
+                tournament_gone: true,
+            },
+        );
         assert!(lobby.sideboard.is_none());
         // Nor after the connection dropped, or ended, while it waited.
         lobby.quick_start = true;
@@ -5740,6 +7002,79 @@ mod session_tests {
     }
 
     #[test]
+    fn tables_beside_a_tournament_can_be_brought_in_front() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let tournament = Uuid::from_u128(10);
+        let mut screen = TournamentScreen::new(crate::tournament::TournamentStart {
+            table: tournament,
+            id: Uuid::from_u128(11),
+            player: Some(Uuid::from_u128(12)),
+        });
+        screen.draft = Some(crate::tournament_ui::DraftScreen::new(
+            crate::tournament::DraftStart {
+                table: tournament,
+                id: Uuid::from_u128(13),
+                player: Uuid::from_u128(12),
+            },
+            None,
+        ));
+        lobby.tournament = Some(screen);
+        lobby.show_tournament = true;
+        assert!(lobby.tournament_in_front());
+        // A waiting room beside it, chosen by its tab, takes the screen.
+        let table = Uuid::from_u128(20);
+        lobby.joined(seat(table), true, false);
+        lobby.current = None;
+        lobby.show_tournament = false;
+        lobby.shown_table = Some(table);
+        assert!(!lobby.tournament_in_front(), "the chosen waiting room");
+        // A match's sideboarding beside it: the draft's clock runs, so its tab wins.
+        lobby.shown_table = None;
+        lobby.sideboard = Some(Sideboard {
+            game: Uuid::from_u128(30),
+            original: crate::deck::Deck::new("Match".into()),
+            deck: crate::deck::Deck::new("Match".into()),
+            deadline: Instant::now(),
+            submitted: false,
+            pictures: true,
+            details: Default::default(),
+        });
+        lobby.show_tournament = true;
+        assert!(lobby.tournament_in_front(), "the draft over the sideboard");
+        lobby.show_tournament = false;
+        lobby.current = Some(Uuid::from_u128(30));
+        assert!(
+            !lobby.tournament_in_front(),
+            "the match's tab shows its sideboard"
+        );
+        // Out of the draft, the tournament's own sideboarding comes first, as before.
+        lobby.tournament.as_mut().unwrap().draft = None;
+        lobby.show_tournament = true;
+        assert!(!lobby.tournament_in_front());
+        // A spectator view that didn't open leaves your tournament as it is.
+        lobby.sideboard = None;
+        lobby.on_event(
+            &egui::Context::default(),
+            &store,
+            Event::Returned {
+                message: None,
+                tournament_gone: false,
+            },
+        );
+        assert!(lobby.tournament.is_some());
+        lobby.on_event(
+            &egui::Context::default(),
+            &store,
+            Event::Returned {
+                message: None,
+                tournament_gone: true,
+            },
+        );
+        assert!(lobby.tournament.is_none());
+    }
+
+    #[test]
     fn another_tables_match_leaves_the_draft_open() {
         let (_directory, mut lobby) = lobby();
         let tournament = Uuid::from_u128(10);
@@ -5828,5 +7163,152 @@ mod session_tests {
             TOURNAMENT_START_MESSAGE
         );
         assert_eq!(lobby.tournament_chat.messages.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod leaving_tests {
+    use super::*;
+
+    #[test]
+    fn the_tables_sort_by_any_column_either_way() {
+        let table = |name: &str, created: i64, skill: &str| crate::lobby::Table {
+            id: Uuid::nil(),
+            tournament: false,
+            limited: false,
+            passworded: false,
+            spectators: true,
+            controller: name.into(),
+            name: name.into(),
+            state: "WAITING".into(),
+            occupied_seats: 1,
+            total_seats: 2,
+            game_mode: "Two Player Duel".into(),
+            deck_format: "Constructed - Modern".into(),
+            rated: false,
+            skill: skill.into(),
+            quit_ratio: "100".into(),
+            minimum_rating: "0".into(),
+            info: String::new(),
+            info_full: String::new(),
+            state_text: String::new(),
+            created: Some(created),
+        };
+        let (a, b, c) = (
+            table("alpha", 3, "SERIOUS"),
+            table("Bravo", 1, "BEGINNER"),
+            table("charlie", 2, "CASUAL"),
+        );
+        let names = |sort: TableSort, reversed: bool| {
+            let mut tables = vec![&a, &b, &c];
+            sort.apply(&mut tables, reversed);
+            tables.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(TableSort::Server, true),
+            ["alpha", "Bravo", "charlie"]
+        );
+        assert_eq!(names(TableSort::Name, false), ["alpha", "Bravo", "charlie"]);
+        assert_eq!(names(TableSort::Name, true), ["charlie", "Bravo", "alpha"]);
+        assert_eq!(
+            names(TableSort::Created, false),
+            ["alpha", "charlie", "Bravo"]
+        );
+        assert_eq!(
+            names(TableSort::Skill, false),
+            ["Bravo", "charlie", "alpha"]
+        );
+    }
+
+    #[test]
+    fn the_account_email_is_kept_by_server_host() {
+        assert_eq!(email_key(" XMage.example.org:17171 "), "xmage.example.org");
+        assert_eq!(email_key("xmage.example.org"), "xmage.example.org");
+        assert_eq!(email_key("[::1]:17171"), "[::1]");
+        assert_eq!(email_key("::1"), "::1");
+    }
+
+    #[test]
+    fn a_server_address_gets_the_stock_port_and_checks() {
+        assert_eq!(
+            server_address(" xmage.example.org ").unwrap(),
+            "xmage.example.org:17171"
+        );
+        assert_eq!(server_address("10.0.0.5:17200").unwrap(), "10.0.0.5:17200");
+        assert_eq!(server_address("[::1]").unwrap(), "[::1]:17171");
+        assert_eq!(server_address("[::1]:17171").unwrap(), "[::1]:17171");
+        let error = |address: &str| server_address(address).unwrap_err().to_string();
+        assert_eq!(error("  "), "Please provide a server address");
+        assert_eq!(error("host:"), "Please provide a port number");
+        assert_eq!(error("host:0"), "Invalid port number");
+        assert_eq!(error("host:70000"), "Invalid port number");
+        assert_eq!(error("host:abc"), "Invalid port number");
+    }
+
+    #[test]
+    fn leaving_with_tables_asks_and_wait_for_me_keeps_the_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let mut lobby = Lobby::new(&store).unwrap();
+        let (session, events, requests) = Session::detached();
+        lobby.sign_in_detached(session, "xmage.example.org:17171", "Edvin");
+        let context = egui::Context::default();
+        // Nothing open: Disconnect ends the connection at once, quitting it all.
+        lobby.ask_leave(&context, Leaving::Disconnect);
+        assert!(lobby.leaving.is_none());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Disconnect { keep_games: false })
+        ));
+        lobby.disconnecting = false;
+        // A table open: the stock confirm.
+        lobby.joined(
+            JoinedTable {
+                room: Uuid::nil(),
+                table: Uuid::from_u128(1),
+                message_id: 1,
+                tournament: false,
+            },
+            true,
+            false,
+        );
+        assert_eq!(lobby.active_tables(), 1);
+        lobby.ask_leave(&context, Leaving::Exit);
+        assert_eq!(lobby.leaving, Some(Leaving::Exit));
+        assert!(
+            requests.try_recv().is_err(),
+            "nothing sent before the answer"
+        );
+        // Wait for me.
+        lobby.leaving = None;
+        lobby.close_after_disconnect = true;
+        lobby.end_connection(&context, true);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Disconnect { keep_games: true })
+        ));
+        // The session XMage gave is kept for the next start, and only a full quit forgets it.
+        events.send(Event::Session("session-1".into())).unwrap();
+        lobby.poll(&context, &store);
+        let kept: std::collections::BTreeMap<String, String> =
+            store.setting(RESTORE_SESSIONS).unwrap().unwrap();
+        assert_eq!(
+            kept.get(&restore_key("XMage.example.org:17171", "edvin")),
+            Some(&"session-1".to_owned())
+        );
+        events.send(Event::Ended(None)).unwrap();
+        lobby.poll(&context, &store);
+        assert!(lobby.session.is_none());
+        let kept: std::collections::BTreeMap<String, String> =
+            store.setting(RESTORE_SESSIONS).unwrap().unwrap();
+        assert_eq!(kept.len(), 1, "Wait for me keeps it");
+        let (session, events, _requests) = Session::detached();
+        lobby.sign_in_detached(session, "xmage.example.org:17171", "Edvin");
+        lobby.end_connection(&context, false);
+        events.send(Event::Ended(None)).unwrap();
+        lobby.poll(&context, &store);
+        let kept: std::collections::BTreeMap<String, String> =
+            store.setting(RESTORE_SESSIONS).unwrap().unwrap();
+        assert!(kept.is_empty(), "a full quit forgets it");
     }
 }

@@ -88,52 +88,65 @@ Each stage is built, tested, seen live and reviewed before the next one starts, 
 
 ### Stage 2: lobby, tables, tournaments and drafts
 
-1. **Deck type against game type** when creating a table or tournament (Commander, Freeform, Brawl, Tiny Leaders, Momir, Oathbreaker), with the stock messages. (B1-41, B1-63)
-2. **Draft pick protection:** for 1.5 s after a new pack, a double-click only marks the card. (G-115)
-3. **User requests** are queued, not overwritten. (B1-85, B1-86)
-4. **Seat moves** are enabled only in Ready to start. (B1-75)
-5. **Waiting room:** Rating, Player Type and History columns. (B1-73)
-6. **Tournament option** "play as single game" (wins 1, six-player warning); Swiss rounds at least 3 above four players. (B1-57, B1-52)
-7. **"Wait for me"** on exit keeps games running; session restore after a restart; auto-connect. (B1-89, B1-8, G-13, G-20, G-22)
-8. **Connect:** messages for an empty server, an empty name or a bad port; default port 17171; Enter connects. (B1-5, B1-16)
-9. **Tables list:**
-   - Info (`additionalInfo`), Created, M/T, and round or pick status (`tableStateText`) columns.
-   - Double-click a row to run its action.
-   - Click any column to sort, with the three-state toggle.
-   - Saved column widths, the Finished filter, the regex type filter, and tournament "Show" without spectators.
+Built 2026-12-09 and checked on archvillain against the stock 1.4.63 server in test mode, with computer players. "Seen" means seen on screen there; the rest rests on unit tests, as the note says.
+
+1. **Seen on archvillain 2026-12-09.** **Deck type against game type** when creating a table or tournament (Commander, Freeform, Brawl, Tiny Leaders, Momir, Oathbreaker), both ways, with the stock messages word for word (`NewTableDialog.checkMatchOptions`). Seen: Commander Two Player Duel with Limited gave "Deck type Commander needs also a Commander game type". (B1-41, B1-63)
+2. **Coded; unit-tested.** **Draft pick protection:** for 1.5 s after a new pack (100 ms on a test-mode server, as stock), a double-click only marks the card. Double-click picks were seen working through a whole draft; the guard itself is too short to catch on a screenshot. (G-115)
+3. **Coded; unit-tested.** **User requests** are queued, not overwritten. Review round 1 found the connection still kept only the newest, so answering the older one failed and left its dialog stuck; the connection now keeps them all (unit-tested). A live check needs two requests at once from other humans. (B1-85, B1-86)
+4. **Seen on archvillain 2026-12-09.** **Seat moves** are enabled only in Ready to start. Seen: moving your seat below a computer's. (B1-75)
+5. **Seen on archvillain 2026-12-09.** **Waiting room:** Rating, Player Type and History for each seat. (B1-73)
+6. **Seen on archvillain 2026-12-09.** **Tournament option** "play as single game", with the stock warning above six players (seen: "Warning, in single game mode you can choose 6 human/ai players but selected 8"); draft bots don't count, as stock. Swiss rounds at least 3 above four players (unit-tested). (B1-57, B1-52)
+7. **Seen on archvillain 2026-12-09.** **"Wait for me"** on exit keeps games running; session restore after a restart; auto-connect. Seen: closing with a waiting table asked "Confirm exit" with **Cancel**, **Wait for me** and **Quit from 1 table**; after **Wait for me** and a restart of the client, connecting brought the waiting room back; with **Automatically connect** ticked, a restart connected by itself. Review round 1 found a match left with **Wait for me** between games came back without its sideboarding (XMage restores only the offer, no game); it now opens, held for the match's next game (unit-tested). Seen after the fix: **Wait for me** during sideboarding, a client restart and a connect reopened the sideboard with its time left; submitting it started game 2 in its place, and the match finished with its full length. (B1-89, B1-8, G-13, G-20, G-22)
+8. **Seen on archvillain 2026-12-09.** **Connect:** the stock messages, shown on the turned-off **Connect** button; default port 17171; Enter connects. Seen: "Please provide a user name", "Invalid port number" for port 0, and Enter connecting. The empty server message and the default port are unit-tested. Review round 1 found **Create account** and **Reset password** without the default port; they now add it as **Connect** does. Seen after the fix: **Email reset code** for "127.0.0.1" tried 127.0.0.1:17171. (B1-5, B1-16)
+9. **Seen on archvillain 2026-12-09.** **Tables list:**
+   - Info (`additionalInfo`, whole on hover), created or started age, match or tournament mark, and round or pick status (`tableStateText`). Seen: "🏆 Tournament · gamma, Computer - mad 1, … · Casual · Pack 1, pick 5 · Started 1 min ago".
+   - Double-click a row to run its action (unit-tested).
+   - Sort by any stock column, either way, kept on this device.
+   - Tournament **Show** for any running tournament, spectators allowed or not, through `roomWatchTournament`; on your own tournament it brings its screen back. Seen both: our own draft reopened, and another event watched after withdrawing.
 
    (G-41..60, G-67, I)
-10. **Finished matches:** start, end and duration; refreshed every 30 s. (G-74, G-76)
-11. **Message of the Day:** request `serverGetPromotionMessages` and show it with links and Next. (G-28, G-78, I)
-12. **Players list:** MQP, TQP, ping, thread and game counts, sortable columns, refreshed every 10 s. (G-82..87)
-13. **Draft screen:**
-    - Timer colours, pack checkboxes and the seat image.
-    - Picks with a picture view, sort and piles.
-    - The pick sound on each new booster.
+10. **Seen on archvillain 2026-12-09.** **Finished matches:** the stock Duration column (h:mm:ss), start and end on hover, sort by any column, refreshed every 30 s while the page is open. Review round 1 found no End time sort; added, and the list opens by End time, newest first, as stock's does (unit-tested; seen: "Sort: End time" with the latest match on top). (G-74, G-76)
+11. **Seen on archvillain 2026-12-09.** **Message of the day:** `serverGetPromotionMessages` (a zipped list) at connect and every 5 minutes, shown above the tables with links: web addresses, and "www." ones opened with http://, as stock `URLHandler` finds them (review round 1 found the second kind missing; unit-tested). Seen: the lab server's "Server uptime …" message. **Next message** is unit-tested: the lab server has one message. (G-28, G-78, I)
+12. **Seen on archvillain 2026-12-09.** **Players list:** MQP, TQP, ping, and the stock Games heading with threads and limit ("Games 0 ( limit: 10)", stock's text), sort by any column, refreshed every 10 s while open. (G-82..87)
+13. **Seen on archvillain 2026-12-09.** **Draft screen:**
+    - "Pack 1 · Pick 5", "Card #5", the clock orange from 30 s and red from 10 s, pack checkboxes with "Pack 1: TRK - Star Trek", and the seat table with the passing direction.
+    - Picks as a list, or as cards sorted by the stock **Sort by**, with piles. Seen: Card Type piles. Review round 1 found two piles off stock's comparators: Card Type merged artifact creatures with creatures, and Name made one pile; now each card type list and each name has its own pile, as stock's `getCategoryName` (unit-tested; seen: "Artifact, Creature", "Artifact" and "Creature" piles, a pile per name, and the EDH Power Level piles "EDH: 0", "EDH: 1", "EDH: 3"). Review round 2 found Color still in WUBRG order; it now follows stock `ObjectColor.compareTo` (colorless, black, blue, green, red, white, then one multicolored pile), and Color Identity gives each colour combination its own pile in stock's hash order (unit-tested). Writing these notes found the **EDH Power Level** sort missing: it is stock's own rules-text score (`CardViewEDHPowerLevelComparator`), now ported rule for rule and name for name in `edh_power.rs` (unit-tested; stage 3 item 5 uses it for the deck editor). It reads the catalogue's rules text, where stock reads XMage's, so a card whose wording differs between the two can score differently.
+    - The select sound on a pick and on each pack that replaces one still shown, as stock `DraftGrid` (unit-tested; sounds stay off at night). Live checking found the second case missing; added. Review round 1 found the first pack sounding, where stock's empty grid keeps it silent; fixed.
 
     (G-108..110, D-57..59, I)
-14. **Tournament screen:**
-    - Start and end time, the deck-building countdown, "(time left)" and "(used time)".
-    - Flag and History columns.
-    - Close Window, and a 2 s refresh.
+14. **Seen on archvillain 2026-12-09.** **Tournament screen:**
+    - Start and end time ("running..."), the state line "Dueling (0:00:14)", counting each second.
+    - Flag, state, points, results and History for each player. Live checking found the state shown only on hover and an empty result leaving a stray "·"; both fixed, and seen after the fix: "Finished (Winner) · 6 points · R1 gamma [1-0] …", "Eliminated · 0 points · …".
+    - **Close window**, a **🏆 Tournament** tab to bring it back, and a 2 s refresh. Review round 1 found two gaps: Close window during the draft hid its running clock, where stock's draft and deck editor stay open, so it is now offered on the standings only; and the lobby behind it refused every new seat, where stock's lobby stays usable, so matches can now be created, joined and watched beside the tournament. Seen after the fix: no Close window during the draft or deck building; on the standings it showed the lobby, where a match against a computer was created and played. Watching beside it is not seen live (the same check). Review round 2 found three more gaps beside a tournament, all fixed and unit-tested: the lobby chat still refused messages; after **Wait for me** and a restart, a match played beside the tournament wasn't reopened (XMage announces the tournament before the games); and closing the client with only a restored sideboard open didn't ask first, nor did **Quit from N tables** leave that match. Fable's round 2 found three more, also fixed and unit-tested: a waiting room's ⏳ tab didn't bring it in front of an open tournament; a match beside it sideboarding hid the tournament's next draft or deck building with its clock (the tournament's tab now shows it, the match's tab the sideboard); and a spectator view that didn't reopen after a reconnect dropped your own tournament from the screen. Seen after the fix on archvillain 2026-12-09: the ⏳ tab brought a waiting room in front of the tournament, and a lobby chat line sent with a tournament game running showed ("gamma: chat-beside-tournament"); no errors in trace-213. The sideboard-over-draft order, the restart and the spectator view are unit-tested only.
 
     (G-97..107, I)
-15. **Window attention, tray icon and pop-up messages:**
-    - When: game start, a player joins or leaves your table, the table can start, a pick is due.
-    - Human seats only.
-
-    (D-119..121, B1-79, I)
-16. **Window title** with the server version; connect status text. (G-1, G-3)
-17. **Game end:** match duration, start and end times, hours; the score from the server. (B2-60..63, I)
-18. **`draftQuit`** when leaving a draft. Check its server effect against `tournamentQuit`. (G-122)
-19. **Smaller items:**
-    - Tooltips on match options.
-    - Say why Create is disabled.
-    - Generate deck in the table forms.
-    - Prefill the reset e-mail.
-    - Stock defaults for new tables, after checking the format order.
+15. **Seen on archvillain 2026-12-09.** **Window attention:** game start and a pick due, with the window behind another, flashed the taskbar entry. Players joining or leaving and "The game can start" count human seats only (unit-tested; a live check needs a second human). (D-119..121, B1-79, I)
+16. **Seen on archvillain 2026-12-09.** **Window title** "XMage Rust  Client: 0.2.0-rc.11  Server: 1.4.63-V2", and "<not connected>". (G-1, G-3)
+17. **Seen on archvillain 2026-12-09.** **Game end:** game and match length in h:mm:ss with start and end on hover, and the server's score. Seen: "Game length · 0:00:32 Match length · 0:00:32", "Score · Computer 1 [1-0], gamma [0-1]". (B2-60..63, I)
+18. **Seen on archvillain 2026-12-09.** **`draftQuit`** when withdrawing during a draft, after stock's question "Are you sure you want to quit the draft tournament?". The server logged "draft player gamma quit, no other humans - draft tournament aborted": the same `TournamentController.quit` as `tournamentQuit`. (G-122)
+19. **Seen on archvillain 2026-12-09.** **Smaller items:**
+    - Tooltips on match options, the stock dialog's text (seen on the clock).
+    - Why Create is off, on hover (seen: "Give the table a name.").
+    - **Generate deck…** in the table forms. Live checking found it could pick cards XMage lacks (the server would refuse the deck); it now draws only XMage's printings, as the stock generator does, which also fixes the Decks tab's generator. Review round 1 found it made a 60-card singleton for a Commander or Brawl table, which XMage refuses without a commander; it is off for formats with a commander until stage 3 item 11 brings the generator's Commander option (seen: off at a Commander table, with its reason on hover).
+    - The reset e-mail, kept per server host (seen after closing and opening the dialog).
+    - Stock defaults: "Game", Two Player Duel, Limited, computer skill 2; "Tournament", Sealed Elimination, 4 seats for a draft and 2 otherwise, the newest set with boosters (TRK). Live checking found **Load default settings** still took the first format; fixed.
 
     (B1-28, B1-33, B1-37, B1-46, B1-47, B1-50, B1-69)
+
+Stage 2 changes from stock, kept on purpose:
+
+- No tray icon or balloon. The taskbar flash and a lobby notice stand in for the tray blink and its messages.
+- "The game can start" also sounds when computer seats fill the table. Stock compares the human count with the seat count, so with any computer seat it never fires.
+- No exit or disconnect question with no tables, or with the connection already lost; there is nothing to keep.
+- The Playing filter counts Starting tables as active. Stock's Active filter (`Dueling|Constructing|Drafting|Sideboard`) hides a table while it starts.
+- The table type filter reads the table's tournament and Limited flags where stock matches the game type's name (`Two|Commander|Free|Tiny|Momir`, `Constructed`, `Booster|Sealed|Jumpstart`); on 1.4.63's game types both give the same rows.
+- Finished matches are on the **Match history** page, refreshed while it is open, where stock shows them under the tables behind its Finished toggle. The table rows have no resizable columns, so there are no widths to save.
+- Generated decks are saved to your decks, where stock writes a temporary file.
+- Unsorted picks keep stock's name order.
+- The end of a tournament brings back a closed tournament screen, to show the result.
+- One tournament at a time: joining, creating or showing a second asks you to withdraw from the first. Matches beside it, to play or watch, are fine.
+- Message of the day links open only web addresses; stock's `URL` would also take kinds such as file: links, which a server's message shouldn't open here.
+- Auto-connect connects as a guest when no password is kept, as the client never stores passwords.
 
 ### Stage 3: deck editor
 

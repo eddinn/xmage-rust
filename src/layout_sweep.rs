@@ -303,9 +303,14 @@ impl Harness {
                     tournament_history: "Tourneys: 56 (Quit: 0%)".into(),
                     constructed_rating: 1500 + index,
                     limited_rating: 1400 + index,
+                    match_quit_ratio: 5,
+                    tournament_quit_ratio: 0,
+                    ping: "0.4 secs".into(),
                 })
                 .collect(),
             active_games: 12,
+            game_threads: 14,
+            most_games: 200,
         }));
         self.send(Event::History(
             (0..30)
@@ -316,9 +321,15 @@ impl Harness {
                     players: "Somebody0WithAVeryLongUserNameIndeed, Computer - mad".into(),
                     result: "Somebody0WithAVeryLongUserNameIndeed won 2 - 1".into(),
                     rated: index % 2 == 0,
+                    start: Some(1_765_000_000_000),
+                    end: Some(1_765_000_000_000 + 1_234_000),
                 })
                 .collect(),
         ));
+        self.send(Event::Promotions(vec![
+            format!("Welcome to the server! Read the rules at https://xmage.example.org/a/very/long/path/to/the/rules/page.html {LONG_NAME}"),
+            "Second message".into(),
+        ]));
     }
 
     /// What is cut in the last frame: text past the area it is drawn in or the window, text
@@ -540,6 +551,15 @@ fn snapshot() -> LobbySnapshot {
                 skill: "SERIOUS".into(),
                 quit_ratio: "30%".into(),
                 minimum_rating: "1500".into(),
+                info: "Wins: 2, Mulligan: Vancouver, Time: 20 Minutes, Buffer: 30 Seconds, SP, Rng: All".into(),
+                info_full: "Wins required: 2 (Best of 3)\nSeats: 1/4\nSpectators allowed (SP)".into(),
+                state_text: if index % 2 == 0 {
+                    "Waiting for players (1/4)"
+                } else {
+                    "Dueling Round: 2"
+                }
+                .into(),
+                created: Some(1_765_000_000_000 + index as i64 * 60_000),
             })
             .collect(),
         game_modes: vec![
@@ -806,6 +826,14 @@ fn the_lobby_fits_every_window() {
             .map(|index| (index < 8).then(|| format!("Seated{index}WithAVeryLongUserNameIndeed")))
             .collect(),
         flags: vec!["se".into(); 10],
+        seats: vec![
+            crate::lobby::SeatFacts {
+                rating: 1512,
+                kind: "Human".into(),
+                history: "Matches: 120 (Won: 70, Lost: 50, Quit: 0) Tourneys: 9".into(),
+            };
+            10
+        ],
     }));
     for index in 0..20 {
         harness.send(Event::TableChat(
@@ -845,6 +873,7 @@ fn the_lobby_fits_every_window() {
             Some("You with a rather long name".into()),
         ],
         flags: vec!["se".into(); 2],
+        seats: Vec::new(),
     }));
     if std::env::var_os("SWEEP_LABELS").is_some() {
         eprintln!("LABELS waiting as a guest: {:?}", harness.labels());
@@ -1377,6 +1406,9 @@ fn a_game_fits_every_window() {
         wins: 1,
         wins_needed: 2,
         duration: Some(std::time::Duration::from_secs(1800)),
+        game_times: Some((1_765_000_000_000, 1_765_001_800_000)),
+        match_times: Some((1_765_000_000_000, 1_765_003_600_000)),
+        score: format!("You with a rather long name: 1 - {LONG_NAME}: 1"),
         players: vec![
             crate::game::ResultPlayer {
                 name: "You with a rather long name".into(),
@@ -1447,6 +1479,8 @@ fn a_tournament_fits_every_window() {
                 state: "Drafting (pick 3 of pack 1) and waiting".into(),
                 points: 3,
                 record: "2-1-0 (Won, Lost, Won)".into(),
+                flag: "se".into(),
+                history: "Matches: 1234 (Quit: 5%) Tourneys: 56 (Quit: 0%)".into(),
             })
             .collect(),
         pairings: (0..8)
@@ -1461,6 +1495,11 @@ fn a_tournament_fits_every_window() {
                 result: "1-1 in game 3".into(),
             })
             .collect(),
+        start: Some(1_765_000_000_000),
+        end: None,
+        step_elapsed: Some(std::time::Duration::from_secs(95)),
+        construction_seconds: 1200,
+        received: std::time::Instant::now(),
     }));
     for index in 0..20 {
         harness.send(Event::TournamentChat(ChatEvent {
@@ -1476,6 +1515,13 @@ fn a_tournament_fits_every_window() {
         }));
     }
     found.extend(harness.sweep("tournament standings"));
+    harness.click("Close window");
+    found.extend(harness.sweep("lobby beside a closed tournament"));
+    harness.click("🏆 Tournament");
+    assert!(
+        harness.labels().iter().any(|label| label == "Close window"),
+        "the tournament tab brings the screen back"
+    );
     harness.send(Event::OpenDraft(DraftStart {
         table,
         id,
@@ -1492,7 +1538,7 @@ fn a_tournament_fits_every_window() {
         view: DraftProgress {
             id,
             position: (1, 3),
-            sets: vec!["Modern Horizons 2".into(); 3],
+            packs: vec!["MH2 - Modern Horizons 2".into(); 3],
             players: (0..8)
                 .map(|index| format!("Drafter{index}WithAVeryLongUserNameIndeed"))
                 .collect(),
@@ -1507,6 +1553,14 @@ fn a_tournament_fits_every_window() {
         deadline: None,
     });
     found.extend(harness.sweep("draft"));
+    harness.resize(egui::vec2(
+        WIDTHS[WIDTHS.len() - 1],
+        HEIGHTS[HEIGHTS.len() - 1],
+    ));
+    harness.click("Cards");
+    found.extend(harness.sweep("draft picks as cards"));
+    harness.click("Piles");
+    found.extend(harness.sweep("draft picks in piles"));
     let mut deck = crate::deck::Deck::new(format!("Draft deck: {LONG_NAME}"));
     for index in 0..45 {
         deck.add_printing(

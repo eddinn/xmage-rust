@@ -19,6 +19,7 @@ mod deck_list;
 mod deck_stats;
 mod draft_log;
 mod draft_reasons;
+mod edh_power;
 mod effects;
 mod flags;
 mod folders_ui;

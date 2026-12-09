@@ -1050,6 +1050,12 @@ pub struct GameResult {
     pub wins_needed: i64,
     pub duration: Option<Duration>,
     pub players: Vec<ResultPlayer>,
+    /// The game's start and end, and the match's start and when this summary came, in
+    /// Unix milliseconds: the stock dialog's lengths and their times on hover.
+    pub game_times: Option<(i64, i64)>,
+    pub match_times: Option<(i64, i64)>,
+    /// The server's match score (`MatchView.getResult`).
+    pub score: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1091,6 +1097,17 @@ impl GameResult {
             _ => None,
         };
         let text = |field| plain_text(field_text(value, field)).trim().to_owned();
+        let match_view = value.field("matchView").ok();
+        // Stock counts the match up to the moment the dialog opens.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        let match_times = match_view
+            .and_then(|view| view.field("startTime").and_then(Value::date_millis).ok())
+            .map(|start| (start, now));
+        let score = match_view
+            .map(|view| plain_text(field_text(view, "result")).trim().to_owned())
+            .unwrap_or_default();
         Ok(Self {
             game,
             won: field_bool(value, "won"),
@@ -1101,6 +1118,9 @@ impl GameResult {
             wins_needed: field_number(value, "winsNeeded"),
             duration,
             players,
+            game_times: time("startTime").zip(time("endTime")),
+            match_times,
+            score,
         })
     }
 }

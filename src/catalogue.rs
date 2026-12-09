@@ -902,6 +902,51 @@ mod tests {
     }
 
     #[test]
+    fn generated_decks_draw_only_cards_xmage_has() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        for (id, name, set, number) in [
+            ("bolt-m11", "Lightning Bolt", "m11", "149"),
+            ("bolt-2xm", "Lightning Bolt", "2xm", "129"),
+            ("quark", "Unreleased Card", "xyz", "1"),
+        ] {
+            store.0.execute(
+                "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text,
+                     faces, type_line, mana_value)
+                 VALUES (?, ?, ?, 'Fixture', ?, 0, '', '[]', 'Instant', 1)",
+                params![id, name, set, number],
+            )?;
+            store.0.execute(
+                "INSERT OR IGNORE INTO card_rules (name, rules)
+                 VALUES (?, '{\"legal\":{\"vintage\":\"legal\"}}')",
+                [name],
+            )?;
+        }
+        let pool = |store: &Store| -> Result<Vec<(String, String)>> {
+            let mut cards: Vec<(String, String)> = store
+                .generator_pool("vintage")?
+                .into_iter()
+                .map(|card| (card.name, card.set.to_ascii_uppercase()))
+                .collect();
+            cards.sort();
+            Ok(cards)
+        };
+        assert_eq!(
+            pool(&store)?.len(),
+            2,
+            "every card before XMage's list is here"
+        );
+        let index = "card\tM11\t149\tLightning Bolt\thttps://cards.scryfall.io/normal/front/a/b/x.jpg\tbolt-m11\t0\n";
+        store.import_hosted_pictures(Cursor::new(index))?;
+        assert_eq!(
+            pool(&store)?,
+            [("Lightning Bolt".to_owned(), "M11".to_owned())],
+            "only XMage's printings, so the server takes the deck"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn decks_are_checked_against_xmages_cards() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -2575,6 +2620,9 @@ impl Store {
     /// Every card legal in a format (a Scryfall legality key such as "modern"), each by its
     /// preferred printing, for the deck generator. Needs the deck rules a refresh stores.
     pub fn generator_pool(&self, legality: &str) -> Result<Vec<crate::deck_generator::PoolCard>> {
+        // Like the stock generator, which draws from XMage's own card list: only printings
+        // XMage has (the hosted picture index) once that index is here.
+        let unchecked = self.hosted_picture_count()? == 0;
         let mut statement = self.0.prepare(
             "SELECT p.name, p.set_code, p.number, p.type_line, p.mana_value,
                     coalesce(json_extract(p.faces, '$[0].mana_cost'), ''),
@@ -2584,13 +2632,17 @@ impl Store {
                               PARTITION BY name
                               ORDER BY preference DESC, released DESC, set_code, number
                           ) AS rank
-                   FROM printings WHERE token = 0) AS p
+                   FROM printings
+                   WHERE token = 0
+                     AND (?2 OR EXISTS (SELECT 1 FROM hosted_pictures h WHERE h.kind = 'card'
+                                        AND h.set_code = upper(printings.set_code)
+                                        AND h.number = printings.number))) AS p
              JOIN card_rules AS r ON r.name = p.name
              WHERE p.rank = 1
                AND json_extract(r.rules, '$.legal.' || ?1) IN ('legal', 'restricted')",
         )?;
         let cards = statement
-            .query_map([legality], |row| {
+            .query_map(params![legality, unchecked], |row| {
                 Ok(crate::deck_generator::PoolCard {
                     name: row.get(0)?,
                     set: row.get(1)?,

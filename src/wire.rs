@@ -128,6 +128,23 @@ pub struct JoinedTable {
     pub tournament: bool,
 }
 
+/// XMage's compressed object (`CompressUtil.compress`).
+const ZIPPED: &str = "mage.remote.traffic.ZippedObjectImpl";
+
+/// What XMage compressed, read out, as `CompressUtil.decompress` does.
+pub fn unzipped(value: &Value) -> Result<crate::java::Object> {
+    if value.class_name() != ZIPPED {
+        bail!(
+            "expected a compressed XMage object, got {}",
+            value.class_name()
+        );
+    }
+    let Value::Bytes(bytes) = value.field("data")? else {
+        bail!("compressed XMage object has no byte array");
+    };
+    Reader::new(BufReader::new(GzDecoder::new(bytes.as_slice())))?.read_object()
+}
+
 /// A question XMage asks one player for another user, such as a rollback or a request to see
 /// their hand. Each button sends its player action, or nothing for a plain refusal.
 #[derive(Debug)]
@@ -413,12 +430,8 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
     }
     let payload = callback.field("data")?;
     let decompressed;
-    let payload = if payload.class_name() == "mage.remote.traffic.ZippedObjectImpl" {
-        let Value::Bytes(bytes) = payload.field("data")? else {
-            bail!("compressed callback has no byte array");
-        };
-        decompressed =
-            Reader::new(BufReader::new(GzDecoder::new(bytes.as_slice())))?.read_object()?;
+    let payload = if payload.class_name() == ZIPPED {
+        decompressed = unzipped(payload)?;
         decompressed.as_ref()
     } else {
         payload

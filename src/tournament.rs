@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
@@ -138,7 +139,14 @@ pub struct TournamentOptions {
     pub computers: Vec<TournamentComputer>,
     pub construction_minutes: i32,
     pub timing: DraftTiming,
+    /// The stock "play as single game": one game with every player instead of pairings
+    /// (XMage `MatchOptions.multiPlayer`).
+    pub single_game: bool,
 }
+
+/// The most human and computer players stock lets play one single game; draft bots don't
+/// count, as they concede at once (NewTournamentDialog.MAX_WORKABLE_PLAYERS_PER_GAME).
+pub const SINGLE_GAME_MOST_PLAYERS: usize = 6;
 
 pub const CUSTOM_CUBE: &str = "Cube From Deck";
 
@@ -163,6 +171,7 @@ pub struct TournamentDraft {
     pub construction_minutes: i32,
     pub timing: String,
     pub match_rules: MatchDraft,
+    pub single_game: bool,
 }
 
 impl TournamentDraft {
@@ -187,6 +196,7 @@ impl TournamentDraft {
             construction_minutes: options.construction_minutes,
             timing: options.timing.protocol_name().to_owned(),
             match_rules: MatchDraft::new(&options.match_rules, Vec::new()),
+            single_game: options.single_game,
         }
     }
 
@@ -253,6 +263,7 @@ impl TournamentDraft {
                 .match_rules
                 .options(snapshot)
                 .unwrap_or(defaults.match_rules),
+            single_game: self.single_game,
             mode,
             ..defaults
         })
@@ -260,6 +271,21 @@ impl TournamentDraft {
 }
 
 impl TournamentOptions {
+    /// The players who play in a single game: every seat but the draft bots.
+    pub fn single_game_players(&self) -> usize {
+        self.seats as usize
+            - self
+                .computers
+                .iter()
+                .filter(|seat| seat.kind == crate::lobby::ComputerKind::DraftBot)
+                .count()
+    }
+
+    /// The fewest Swiss rounds stock sets for this many seats: three above four players.
+    pub fn fewest_rounds(seats: u32) -> i32 {
+        if seats > 4 { 3 } else { 2 }
+    }
+
     pub fn imports_cube(&self) -> bool {
         self.mode.cube && self.cube.starts_with(CUSTOM_CUBE)
     }
@@ -415,7 +441,9 @@ pub struct DraftPick {
 pub struct DraftProgress {
     pub id: Uuid,
     pub position: (i64, i64),
-    pub sets: Vec<String>,
+    /// What each of the three packs is, as the stock draft's Pack 1-3 lines say it: "DOM -
+    /// Dominaria", a cube's name, or "Random Boosters" for a draft without three set packs.
+    pub packs: Vec<String>,
     pub players: Vec<String>,
     pub pick: Option<DraftPick>,
 }
@@ -433,7 +461,11 @@ impl DraftProgress {
         Ok(Self {
             id,
             position: (number(view, "boosterNum")?, number(view, "cardNum")?),
-            sets: strings("setNames")?,
+            packs: pack_labels(
+                &strings("setCodes").unwrap_or_default(),
+                &strings("setNames")?,
+                flag(view, "isCube"),
+            ),
             players: strings("players")?,
             pick: if matches!(pick_view, Value::Null) {
                 None
@@ -625,6 +657,15 @@ pub struct TournamentView {
     pub watching_allowed: bool,
     pub players: Vec<TournamentPlayer>,
     pub pairings: Vec<Pairing>,
+    /// When it started and ended, in Unix milliseconds (the stock Start and End time).
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    /// How far into the current step it was when the server answered, and the seconds the
+    /// step allows for deck building: the stock state's time left or time used.
+    pub step_elapsed: Option<Duration>,
+    pub construction_seconds: i64,
+    /// When the view arrived, to count the step's time on from.
+    pub received: Instant,
 }
 
 #[derive(Debug)]
@@ -633,6 +674,50 @@ pub struct TournamentPlayer {
     pub state: String,
     pub points: i64,
     pub record: String,
+    /// The stock Loc and History columns.
+    pub flag: String,
+    pub history: String,
+}
+
+impl TournamentPlayer {
+    /// The stock State, Points and Results columns on one line, leaving out empty ones.
+    pub fn summary(&self) -> String {
+        let points = format!("{} points", self.points);
+        [self.state.as_str(), points.as_str(), self.record.as_str()]
+            .into_iter()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+impl TournamentView {
+    /// The stock State field: "Constructing (time left)", "Dueling (time used)" or
+    /// "Drafting (time used)", then the running info after a comma.
+    pub fn state_line(&self, now: Instant) -> String {
+        let since = self
+            .step_elapsed
+            .map(|elapsed| elapsed + now.saturating_duration_since(self.received));
+        let clock = crate::clock::duration;
+        let mut line = match (self.state.as_str(), since) {
+            ("Constructing", Some(since)) => format!(
+                "{} ({})",
+                self.state,
+                clock((self.construction_seconds.max(0) as u64).saturating_sub(since.as_secs()))
+            ),
+            ("Constructing", None) => format!("{} ()", self.state),
+            ("Dueling" | "Drafting", Some(since)) => {
+                format!("{} ({})", self.state, clock(since.as_secs()))
+            }
+            ("Dueling" | "Drafting", None) => format!("{} ()", self.state),
+            _ => self.state.clone(),
+        };
+        if !self.info.is_empty() {
+            line.push_str(", ");
+            line.push_str(&self.info);
+        }
+        line
+    }
 }
 
 #[derive(Debug)]
@@ -661,9 +746,12 @@ impl TournamentView {
                     state: display(entry, "state"),
                     points: number(entry, "points")?,
                     record: display(entry, "results"),
+                    flag: display(entry, "flagName"),
+                    history: display(entry, "history"),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let time = |field: &str| value.field(field).and_then(Value::date_millis).ok();
         let mut pairings = Vec::new();
         for round in value.field("rounds")?.list_items()? {
             for game in round.field("games")?.list_items()? {
@@ -685,6 +773,13 @@ impl TournamentView {
             watching_allowed: flag(value, "watchingAllowed"),
             players,
             pairings,
+            start: time("startTime"),
+            end: time("endTime"),
+            step_elapsed: time("serverTime")
+                .zip(time("stepStartTime"))
+                .map(|(now, step)| Duration::from_millis((now - step).max(0) as u64)),
+            construction_seconds: number(value, "constructionTime").unwrap_or_default(),
+            received: Instant::now(),
         })
     }
 }
@@ -703,6 +798,24 @@ fn number(value: &Value, field: &str) -> Result<i64> {
         .with_context(|| format!("reading XMage {field}"))
 }
 
+/// The stock draft's Pack 1-3 lines (`DraftPanel.updateDraft`, `DraftView.getBoosterInfo`).
+pub fn pack_labels(codes: &[String], names: &[String], cube: bool) -> Vec<String> {
+    if names.len() != 3 {
+        return vec!["Random Boosters".to_owned(); 3];
+    }
+    (0..3)
+        .map(|index| {
+            if codes.len() != names.len() {
+                "error".to_owned()
+            } else if cube {
+                names[index].clone()
+            } else {
+                format!("{} - {}", codes[index], names[index])
+            }
+        })
+        .collect()
+}
+
 fn flag(value: &Value, field: &str) -> bool {
     number(value, field).unwrap_or_default() != 0
 }
@@ -714,6 +827,55 @@ fn display(value: &Value, field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_standings_row_shows_the_stock_state_points_and_results() {
+        let mut player = TournamentPlayer {
+            name: "gamma".into(),
+            state: "Dueling".into(),
+            points: 0,
+            record: String::new(),
+            flag: String::new(),
+            history: String::new(),
+        };
+        assert_eq!(player.summary(), "Dueling · 0 points");
+        player.points = 3;
+        player.record = "(1-0-0)".into();
+        assert_eq!(player.summary(), "Dueling · 3 points · (1-0-0)");
+        player.state = " ".into();
+        assert_eq!(player.summary(), "3 points · (1-0-0)");
+    }
+
+    #[test]
+    fn the_tournament_state_counts_time_as_the_stock_screen_does() {
+        let received = Instant::now();
+        let mut view = TournamentView {
+            id: Uuid::nil(),
+            name: String::new(),
+            mode: String::new(),
+            state: "Constructing".into(),
+            info: String::new(),
+            watching_allowed: false,
+            players: Vec::new(),
+            pairings: Vec::new(),
+            start: None,
+            end: None,
+            step_elapsed: Some(Duration::from_secs(100)),
+            construction_seconds: 600,
+            received,
+        };
+        // Time left while building, counting on from when the view came.
+        assert_eq!(
+            view.state_line(received + Duration::from_secs(5)),
+            "Constructing (0:08:15)"
+        );
+        view.state = "Dueling".into();
+        view.info = "Round 2".into();
+        assert_eq!(view.state_line(received), "Dueling (0:01:40), Round 2");
+        view.state = "Finished".into();
+        view.info.clear();
+        assert_eq!(view.state_line(received), "Finished");
+    }
 
     #[test]
     fn the_last_tournament_form_returns_while_the_server_offers_it() {
@@ -770,6 +932,7 @@ mod tests {
             computers: Vec::new(),
             construction_minutes: 10,
             timing: DraftTiming::Regular,
+            single_game: false,
         };
         let mut sealed = defaults();
         sealed.mode = mode("Sealed Elimination", 6);
@@ -799,6 +962,42 @@ mod tests {
             ..draft
         };
         assert!(gone.apply(&snapshot, defaults()).is_none());
+        // Play as single game: kept with the form, and checked as stock checks it.
+        let mut single = defaults();
+        single.single_game = true;
+        single.name = "one game".into();
+        single.pool = vec!["DOM".into()];
+        let restored = TournamentDraft::new(&single)
+            .apply(&snapshot, defaults())
+            .unwrap();
+        assert!(restored.single_game);
+        single.seats = 8;
+        single.computers = vec![
+            TournamentComputer {
+                kind: ComputerKind::DraftBot,
+                skill: 2,
+            };
+            2
+        ];
+        assert_eq!(single.single_game_players(), 6, "draft bots don't play");
+        // A booster draft, where the server offers draft bots.
+        single.mode.draft = true;
+        let snapshot = LobbySnapshot {
+            tournament_modes: vec![single.mode.clone()],
+            draft_bot_available: true,
+            ..snapshot
+        };
+        snapshot.validate_tournament(&single, None).unwrap();
+        single.computers.pop();
+        assert_eq!(
+            snapshot
+                .validate_tournament(&single, None)
+                .unwrap_err()
+                .to_string(),
+            "Warning, in single game mode you can choose 6 human/ai players but selected 7"
+        );
+        assert_eq!(TournamentOptions::fewest_rounds(4), 2);
+        assert_eq!(TournamentOptions::fewest_rounds(5), 3);
     }
 
     #[test]
@@ -868,6 +1067,7 @@ mod tests {
                 computers: Vec::new(),
                 construction_minutes: 10,
                 timing: DraftTiming::Regular,
+                single_game: false,
             }
         };
         let random = options(Pool::Random, 4, 40).pool_packs().unwrap();

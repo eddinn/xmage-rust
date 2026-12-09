@@ -45,6 +45,16 @@ pub struct Table {
     /// The most a player may have quit, such as "30%", or empty for no limit.
     pub quit_ratio: String,
     pub minimum_rating: String,
+    /// The stock Info column (`additionalInfoShort`), such as "Wins: 2, SP".
+    pub info: String,
+    /// Its full text, the stock Info column's tooltip, a line per option.
+    pub info_full: String,
+    /// The stock Status column (`tableStateText`): the state with its seats, round or pick,
+    /// such as "Dueling Round: 2" or "Drafting 1/3".
+    pub state_text: String,
+    /// When the table was made, or when its match or tournament started once under way
+    /// (the stock Created / Started column), in Unix milliseconds.
+    pub created: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -61,11 +71,40 @@ pub struct WaitingTable {
     pub players: Vec<Option<String>>,
     /// Each seat's flag code, beside `players`.
     pub flags: Vec<String>,
+    /// Each seat's rating, player type and history, beside `players`, as the stock waiting
+    /// room's columns show them.
+    pub seats: Vec<SeatFacts>,
+}
+
+/// What the stock waiting room shows of a taken seat besides its name and flag.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeatFacts {
+    /// The limited rating at a limited table, the constructed one elsewhere.
+    pub rating: i64,
+    /// XMage's player type as the stock client names it ("Human", "Computer - mad").
+    pub kind: String,
+    /// XMage's match and tournament history line.
+    pub history: String,
+}
+
+/// The stock name of an XMage player type (`PlayerType.toString`).
+pub fn player_type_label(protocol: &str) -> &str {
+    match protocol {
+        "HUMAN" => "Human",
+        "COMPUTER_DRAFT_BOT" => "Computer - draftbot",
+        "COMPUTER_MONTE_CARLO" => "Computer - monte carlo",
+        "COMPUTER_MAD" => "Computer - mad",
+        other => other,
+    }
 }
 
 pub struct RoomRoster {
     pub players: Vec<RoomPlayer>,
     pub active_games: i64,
+    /// The server's game threads, which differ from its active games while games
+    /// sideboard or crash, and the most games it runs at once (the stock Games header).
+    pub game_threads: i64,
+    pub most_games: i64,
 }
 
 pub struct RoomPlayer {
@@ -76,6 +115,11 @@ pub struct RoomPlayer {
     pub tournament_history: String,
     pub constructed_rating: i64,
     pub limited_rating: i64,
+    /// The stock MQP and TQP columns: the share of matches and tournaments quit, in percent.
+    pub match_quit_ratio: i64,
+    pub tournament_quit_ratio: i64,
+    /// The stock Ping column, as the server words it.
+    pub ping: String,
 }
 
 pub struct FinishedMatch {
@@ -85,6 +129,18 @@ pub struct FinishedMatch {
     pub players: String,
     pub result: String,
     pub rated: bool,
+    /// When it started and ended, in Unix milliseconds (the stock Start and End Time).
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+}
+
+impl FinishedMatch {
+    /// How long it lasted, as the stock Duration column: hours, minutes and seconds.
+    pub fn duration(&self) -> Option<String> {
+        Some(crate::clock::duration(
+            ((self.end? - self.start?).max(0) / 1000) as u64,
+        ))
+    }
 }
 
 impl RoomRoster {
@@ -93,6 +149,8 @@ impl RoomRoster {
             return Ok(Self {
                 players: Vec::new(),
                 active_games: 0,
+                game_threads: 0,
+                most_games: 0,
             });
         };
         let players = room
@@ -107,12 +165,28 @@ impl RoomRoster {
                     tournament_history: display_field(value, "tourneyHistory")?,
                     constructed_rating: value.field("constructedRating")?.integer()?,
                     limited_rating: value.field("limitedRating")?.integer()?,
+                    match_quit_ratio: value
+                        .field("matchQuitRatio")
+                        .and_then(Value::integer)
+                        .unwrap_or_default(),
+                    tournament_quit_ratio: value
+                        .field("tourneyQuitRatio")
+                        .and_then(Value::integer)
+                        .unwrap_or_default(),
+                    ping: display_field(value, "infoPing").unwrap_or_default(),
                 })
             })
             .collect::<Result<_>>()?;
+        let number = |field: &str| {
+            room.field(field)
+                .and_then(Value::integer)
+                .unwrap_or_default()
+        };
         Ok(Self {
             players,
             active_games: room.field("numberActiveGames")?.integer()?,
+            game_threads: number("numberGameThreads"),
+            most_games: number("numberMaxGames"),
         })
     }
 }
@@ -129,6 +203,8 @@ impl FinishedMatch {
                     players: display_field(value, "players")?,
                     result: display_field(value, "result")?,
                     rated: value.field("rated")?.integer()? != 0,
+                    start: value.field("startTime").and_then(Value::date_millis).ok(),
+                    end: value.field("endTime").and_then(Value::date_millis).ok(),
                 })
             })
             .collect()
@@ -430,7 +506,7 @@ impl ComputerKind {
         match self {
             Self::Mad => "Computer - mad",
             Self::MonteCarlo => "Computer - monte carlo",
-            Self::DraftBot => "Draft bot",
+            Self::DraftBot => "Computer - draftbot",
         }
     }
 
@@ -516,6 +592,7 @@ impl LobbySnapshot {
 
     pub fn validate_match(&self, options: &MatchOptions) -> Result<()> {
         ensure!(!options.name.trim().is_empty(), "enter a table name");
+        deck_fits_game(&options.deck_format, &options.game_mode)?;
         let mode = self
             .game_modes
             .iter()
@@ -671,11 +748,25 @@ impl LobbySnapshot {
                 self.deck_formats.contains(&options.match_rules.deck_format),
                 "choose an advertised deck format"
             );
+            // Stock checks this for tables only; a constructed tournament's games break
+            // the same way, so it is checked here too.
+            deck_fits_game(
+                &options.match_rules.deck_format,
+                &options.match_rules.game_mode,
+            )?;
         }
         ensure!(
             (1..=5).contains(&options.match_rules.wins),
             "choose one to five wins per pairing"
         );
+        if options.single_game {
+            let players = options.single_game_players();
+            ensure!(
+                players <= crate::tournament::SINGLE_GAME_MOST_PLAYERS,
+                "Warning, in single game mode you can choose {} human/ai players but selected {players}",
+                crate::tournament::SINGLE_GAME_MOST_PLAYERS
+            );
+        }
         Ok(())
     }
 
@@ -733,16 +824,46 @@ impl Table {
         matches!(self.state.as_str(), "WAITING" | "READY TO START")
     }
 
+    /// Watch a match, or Show a tournament: XMage shows any tournament under way, whether
+    /// or not it allows spectators, and the stock lobby offers Show for each (a game of it is
+    /// watched only with spectators allowed).
     pub fn can_watch(&self) -> bool {
-        self.spectators
-            && if self.tournament {
-                matches!(
-                    self.state.as_str(),
-                    "DRAFTING" | "CONSTRUCTING" | "DUELING" | "SIDEBOARDING"
-                )
-            } else {
-                self.state == "DUELING"
-            }
+        if self.tournament {
+            matches!(
+                self.state.as_str(),
+                "DRAFTING" | "CONSTRUCTING" | "DUELING" | "SIDEBOARDING"
+            )
+        } else {
+            self.spectators && self.state == "DUELING"
+        }
+    }
+
+    /// What the stock Status column adds to the state: the tournament round or the draft's
+    /// pack and pick (`tableStateText`, such as "Dueling Round: 2" or "Drafting 1/3").
+    pub fn state_detail(&self) -> Option<String> {
+        let text = self.state_text.trim();
+        if let Some(round) = text.strip_prefix("Dueling Round:") {
+            return Some(format!("Round {}", round.trim()));
+        }
+        let (pack, pick) = text.strip_prefix("Drafting")?.trim().split_once('/')?;
+        Some(format!("Pack {}, pick {}", pack.trim(), pick.trim()))
+    }
+
+    /// The stock Created / Started column as time ago: when a waiting table was made, or
+    /// when a running one started.
+    pub fn age(&self, now_millis: i64) -> Option<String> {
+        let created = self.created?;
+        let minutes = (now_millis - created).max(0) / 60_000;
+        let ago = match minutes {
+            0 => "just now".to_owned(),
+            1..=59 => format!("{minutes} min ago"),
+            _ => format!("{} h {} min ago", minutes / 60, minutes % 60),
+        };
+        Some(if self.is_waiting() || self.state == "STARTING" {
+            format!("Created {ago}")
+        } else {
+            format!("Started {ago}")
+        })
     }
 
     pub fn status_label(&self) -> &str {
@@ -810,6 +931,10 @@ impl Table {
                 .and_then(Value::text)
                 .unwrap_or_default()
                 .to_owned(),
+            info: display_field(value, "additionalInfoShort").unwrap_or_default(),
+            info_full: display_field(value, "additionalInfoFull").unwrap_or_default(),
+            state_text: display_field(value, "tableStateText").unwrap_or_default(),
+            created: value.field("createTime").and_then(Value::date_millis).ok(),
         })
     }
 }
@@ -874,12 +999,13 @@ pub const TABLE_FILTERS: [(&str, &[FilterToggle]); 6] = [
             FilterToggle {
                 key: "waiting",
                 label: "Waiting",
-                matches: |table| table.state.eq_ignore_ascii_case("waiting"),
+                // As stock's "Waiting" matches both waiting states' names.
+                matches: Table::is_waiting,
             },
             FilterToggle {
                 key: "active",
                 label: "Playing",
-                matches: |table| !table.state.eq_ignore_ascii_case("waiting"),
+                matches: |table| !table.is_waiting(),
             },
         ],
     ),
@@ -1061,6 +1187,7 @@ impl WaitingTable {
         let table = Table::decode(&value)?;
         let mut players = Vec::new();
         let mut flags = Vec::new();
+        let mut seats = Vec::new();
         for seat in value.field("seats")?.list_items()? {
             ensure!(
                 seat.class_name() == "mage.view.SeatView",
@@ -1075,11 +1202,37 @@ impl WaitingTable {
                     .unwrap_or_default()
                     .to_owned(),
             );
+            let number = |field: &str| {
+                seat.field(field)
+                    .ok()
+                    .and_then(|value| value.integer().ok())
+                    .unwrap_or_default()
+            };
+            seats.push(SeatFacts {
+                rating: number(if table.limited {
+                    "limitedRating"
+                } else {
+                    "constructedRating"
+                }),
+                kind: seat
+                    .field("playerType")
+                    .ok()
+                    .and_then(|kind| kind.text().ok())
+                    .map(|kind| player_type_label(kind).to_owned())
+                    .unwrap_or_default(),
+                history: seat
+                    .field("history")
+                    .ok()
+                    .and_then(|history| history.text().ok())
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
         }
         Ok(Some(Self {
             table,
             players,
             flags,
+            seats,
         }))
     }
 }
@@ -1137,9 +1290,259 @@ impl Mode {
     }
 }
 
+/// The stock client's deck type against game type check, both ways, with its messages
+/// word for word (NewTableDialog.checkMatchOptions, XMage 1.4.63).
+pub fn deck_fits_game(deck: &str, game: &str) -> Result<()> {
+    const COMMANDER: &str = "Deck type Commander needs also a Commander game type";
+    const FREEFORM: &str = "Deck type Freeform Commander needs also a Freeform Commander game type";
+    const BRAWL: &str = "Deck type Brawl needs also a Brawl game type";
+    const TINY: &str = "Deck type Tiny Leaders needs also a Tiny Leaders game type";
+    const OATHBREAKER: &str = "Deck type Oathbreaker needs also a Oathbreaker game type";
+    // Deck type to game type.
+    let wanted = match deck {
+        "Variant Magic - Commander"
+        | "Variant Magic - Duel Commander"
+        | "Variant Magic - MTGO 1v1 Commander"
+        | "Variant Magic - Centurion Commander"
+        | "Variant Magic - Penny Dreadful Commander" => Some(("Commander", COMMANDER)),
+        "Variant Magic - Freeform Commander" => Some(("Freeform Commander", FREEFORM)),
+        "Variant Magic - Freeform Unlimited Commander" => Some((
+            "Freeform Unlimited Commander",
+            "Deck type Freeform+ Commander needs also a Freeform Unlimited Commander game type",
+        )),
+        "Variant Magic - Brawl" | "Variant Magic - Duel Brawl" => Some(("Brawl", BRAWL)),
+        "Variant Magic - Tiny Leaders" => Some(("Tiny Leaders", TINY)),
+        "Variant Magic - Momir Basic" => Some((
+            "Momir Basic",
+            "Deck type Momir Basic needs also a Momir Basic game type",
+        )),
+        "Variant Magic - Oathbreaker" => Some(("Oathbreaker", OATHBREAKER)),
+        _ => None,
+    };
+    if let Some((prefix, message)) = wanted {
+        ensure!(game.starts_with(prefix), "{message}");
+    }
+    // Game type to deck type.
+    let allowed: Option<(&[&str], &str)> = match game {
+        "Commander Two Player Duel" | "Commander Free For All" => Some((
+            &[
+                "Variant Magic - Commander",
+                "Variant Magic - Duel Commander",
+                "Variant Magic - MTGO 1v1 Commander",
+                "Variant Magic - Centurion Commander",
+                "Variant Magic - Freeform Commander",
+                "Variant Magic - Penny Dreadful Commander",
+            ],
+            COMMANDER,
+        )),
+        "Freeform Commander Two Player Duel" | "Freeform Commander Free For All" => {
+            Some((&["Variant Magic - Freeform Commander"], FREEFORM))
+        }
+        "Freeform Unlimited Commander" => Some((
+            &["Variant Magic - Freeform Unlimited Commander"],
+            "Deck type Freeform Unlimited Commander needs also a Freeform Unlimited Commander game type",
+        )),
+        "Brawl Two Player Duel" | "Brawl Free For All" => Some((
+            &["Variant Magic - Brawl", "Variant Magic - Duel Brawl"],
+            BRAWL,
+        )),
+        "Tiny Leaders Two Player Duel" => Some((&["Variant Magic - Tiny Leaders"], TINY)),
+        "Oathbreaker Two Player Duel" | "Oathbreaker Free For All" => {
+            Some((&["Variant Magic - Oathbreaker"], OATHBREAKER))
+        }
+        _ => None,
+    };
+    if let Some((decks, message)) = allowed {
+        ensure!(decks.contains(&deck), "{message}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_rows_say_round_pick_age_and_show_any_running_tournament() {
+        let mut duel = table("Limited", true, true);
+        duel.state = "DUELING".into();
+        duel.state_text = "Dueling Round: 2".into();
+        assert_eq!(duel.state_detail().as_deref(), Some("Round 2"));
+        duel.state_text = "Drafting 1/3".into();
+        assert_eq!(duel.state_detail().as_deref(), Some("Pack 1, pick 3"));
+        duel.state_text = "Waiting for players (1/4)".into();
+        assert_eq!(duel.state_detail(), None);
+        // A tournament shows whether or not it lets spectators watch its games.
+        duel.spectators = false;
+        assert!(duel.can_watch());
+        let mut game = table("Constructed - Modern", false, false);
+        game.state = "DUELING".into();
+        game.spectators = false;
+        assert!(!game.can_watch(), "a match needs spectators allowed");
+        game.created = Some(0);
+        assert_eq!(
+            game.age(90 * 60_000).as_deref(),
+            Some("Started 1 h 30 min ago")
+        );
+        game.state = "WAITING".into();
+        assert_eq!(game.age(30_000).as_deref(), Some("Created just now"));
+        // Ready to start counts as waiting in the state filter, as stock's "Waiting".
+        let mut ready = table("Constructed - Modern", false, false);
+        ready.state = "READY TO START".into();
+        let mut filter = TableFilter::default();
+        filter.toggle("active");
+        assert!(filter.shows(&ready));
+        filter.toggle("active");
+        filter.toggle("waiting");
+        assert!(!filter.shows(&ready));
+    }
+
+    #[test]
+    fn a_finished_match_lasts_as_the_stock_duration_column_says() {
+        let mut finished = FinishedMatch {
+            name: String::new(),
+            mode: String::new(),
+            format: String::new(),
+            players: String::new(),
+            result: String::new(),
+            rated: false,
+            start: Some(1_000),
+            end: Some(1_000 + (3600 + 2 * 60 + 5) * 1000),
+        };
+        assert_eq!(finished.duration().as_deref(), Some("1:02:05"));
+        finished.end = None;
+        assert_eq!(finished.duration(), None);
+    }
+
+    #[test]
+    fn waiting_seats_carry_the_stock_rating_type_and_history() {
+        let seat = |name: &str, kind: &str| {
+            Value::test_object(
+                "mage.view.SeatView",
+                None,
+                vec![
+                    ("playerName", Value::Text(name.into())),
+                    ("flagName", Value::Text("se".into())),
+                    ("playerType", Value::Enum(kind.into())),
+                    ("history", Value::Text("Matches: 3".into())),
+                    ("constructedRating", Value::Integer(1500)),
+                    ("limitedRating", Value::Integer(1420)),
+                ],
+                vec![],
+            )
+        };
+        let table = |limited: i64| {
+            let id = Value::test_object(
+                "java.util.UUID",
+                None,
+                vec![
+                    ("mostSigBits", Value::Integer(0)),
+                    ("leastSigBits", Value::Integer(7)),
+                ],
+                vec![],
+            );
+            let seats = Value::test_object(
+                "java.util.ArrayList",
+                None,
+                vec![("size", Value::Integer(2))],
+                vec![seat("me", "HUMAN"), seat("", "COMPUTER_MAD")],
+            );
+            std::rc::Rc::new(Value::test_object(
+                "mage.view.TableView",
+                None,
+                vec![
+                    ("tableId", id),
+                    ("tableName", Value::Text("Duel".into())),
+                    ("seatsInfo", Value::Text("1/2".into())),
+                    ("isTournament", Value::Integer(0)),
+                    ("limited", Value::Integer(limited)),
+                    ("passworded", Value::Integer(0)),
+                    ("spectatorsAllowed", Value::Integer(1)),
+                    ("controllerName", Value::Text("me".into())),
+                    ("tableState", Value::Enum("WAITING".into())),
+                    ("gameType", Value::Text("Two Player Duel".into())),
+                    ("deckType", Value::Text("Limited".into())),
+                    ("seats", seats),
+                ],
+                vec![],
+            ))
+        };
+        let waiting = WaitingTable::decode(table(0)).unwrap().unwrap();
+        assert_eq!(waiting.players, [Some("me".to_owned()), None]);
+        assert_eq!(
+            waiting.seats[0],
+            SeatFacts {
+                rating: 1500,
+                kind: "Human".into(),
+                history: "Matches: 3".into(),
+            }
+        );
+        assert_eq!(waiting.seats[1].kind, "Computer - mad");
+        let limited = WaitingTable::decode(table(1)).unwrap().unwrap();
+        assert_eq!(
+            limited.seats[0].rating, 1420,
+            "a limited table shows the limited rating"
+        );
+    }
+
+    #[test]
+    fn deck_type_and_game_type_are_checked_both_ways_as_in_stock() {
+        let message = |deck: &str, game: &str| {
+            deck_fits_game(deck, game)
+                .err()
+                .map(|error| error.to_string())
+        };
+        assert_eq!(
+            message("Variant Magic - Commander", "Commander Free For All"),
+            None
+        );
+        assert_eq!(
+            message("Variant Magic - Commander", "Two Player Duel").as_deref(),
+            Some("Deck type Commander needs also a Commander game type")
+        );
+        assert_eq!(
+            message("Constructed - Modern", "Commander Two Player Duel").as_deref(),
+            Some("Deck type Commander needs also a Commander game type")
+        );
+        // Stock's two lists disagree here: a Freeform Commander deck passes the game
+        // list of Commander, then fails its own, so it needs Freeform Commander games.
+        assert_eq!(
+            message(
+                "Variant Magic - Freeform Commander",
+                "Commander Two Player Duel"
+            )
+            .as_deref(),
+            Some("Deck type Freeform Commander needs also a Freeform Commander game type")
+        );
+        assert_eq!(
+            message(
+                "Variant Magic - Freeform Unlimited Commander",
+                "Two Player Duel"
+            )
+            .as_deref(),
+            Some(
+                "Deck type Freeform+ Commander needs also a Freeform Unlimited Commander game type"
+            )
+        );
+        assert_eq!(
+            message("Variant Magic - Duel Brawl", "Brawl Two Player Duel"),
+            None
+        );
+        assert_eq!(
+            message("Variant Magic - Momir Basic", "Two Player Duel").as_deref(),
+            Some("Deck type Momir Basic needs also a Momir Basic game type")
+        );
+        assert_eq!(
+            message("Constructed - Modern", "Oathbreaker Free For All").as_deref(),
+            Some("Deck type Oathbreaker needs also a Oathbreaker game type")
+        );
+        assert_eq!(
+            message("Constructed - Modern", "Momir Basic Two Player Duel"),
+            None,
+            "stock does not check the Momir game type the other way"
+        );
+        assert_eq!(message("Constructed - Modern", "Free For All"), None);
+    }
 
     fn table(format: &str, tournament: bool, limited: bool) -> Table {
         Table {
@@ -1159,6 +1562,10 @@ mod tests {
             skill: "CASUAL".into(),
             quit_ratio: "100".into(),
             minimum_rating: "0".into(),
+            info: String::new(),
+            info_full: String::new(),
+            state_text: String::new(),
+            created: None,
         }
     }
 

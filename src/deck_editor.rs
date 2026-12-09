@@ -2482,41 +2482,16 @@ impl Editor {
         let legality = dialog
             .format
             .map_or("vintage", |index| FORMATS[index].legality);
-        let pool = store.generator_pool(legality)?;
-        ensure!(
-            !pool.is_empty(),
-            "the catalogue has no format data yet; choose Refresh catalogue first"
-        );
-        let generated = deck_generator::generate(
-            &dialog.options,
-            &pool,
-            &mut deck_generator::Random::from_clock(),
-        )
-        .map_err(anyhow::Error::msg)?;
         let colours: String = lands::COLOURS
             .iter()
             .filter(|colour| dialog.options.colours.contains(colour))
             .collect();
-        let mut deck = new_deck();
-        deck.name = self.unused_name(&format!("Generated deck {colours}"));
-        for (index, copies) in &generated.cards {
-            let card = &pool[*index];
-            let found = match store.card_by_printing_full(&card.set, &card.number)? {
-                Some(found) => Some(found),
-                None => store.preferred_printing(&card.name)?,
-            };
-            if let Some((printing, faces)) = found {
-                deck.add(Zone::Main, &printing, &faces, *copies)?;
-            }
-        }
-        for (count, name) in generated.basics.iter().zip(lands::BASICS) {
-            if *count > 0
-                && let Some((printing, faces)) = store.preferred_printing(name)?
-            {
-                deck.add(Zone::Main, &printing, &faces, *count as u16)?;
-            }
-        }
-        Ok(deck)
+        generate_deck(
+            store,
+            &dialog.options,
+            legality,
+            self.unused_name(&format!("Generated deck {colours}")),
+        )
     }
 
     fn lands_dialog(&self, store: &Store) -> Result<LandsDialog> {
@@ -3776,6 +3751,44 @@ fn deck_fingerprint(deck: &Deck) -> u64 {
 
 fn new_deck() -> Deck {
     Deck::new("Untitled deck".into())
+}
+
+/// A random deck by the stock generator's rules, of cards legal under `legality`, named
+/// `name`: the Decks tab's New deck and the table forms' Generate both make one.
+pub fn generate_deck(
+    store: &Store,
+    options: &deck_generator::Options,
+    legality: &str,
+    name: String,
+) -> Result<Deck> {
+    let pool = store.generator_pool(legality)?;
+    ensure!(
+        !pool.is_empty(),
+        "the catalogue has no format data yet; choose Refresh catalogue first"
+    );
+    let generated =
+        deck_generator::generate(options, &pool, &mut deck_generator::Random::from_clock())
+            .map_err(anyhow::Error::msg)?;
+    let mut deck = new_deck();
+    deck.name = name;
+    for (index, copies) in &generated.cards {
+        let card = &pool[*index];
+        let found = match store.card_by_printing_full(&card.set, &card.number)? {
+            Some(found) => Some(found),
+            None => store.preferred_printing(&card.name)?,
+        };
+        if let Some((printing, faces)) = found {
+            deck.add(Zone::Main, &printing, &faces, *copies)?;
+        }
+    }
+    for (count, name) in generated.basics.iter().zip(lands::BASICS) {
+        if *count > 0
+            && let Some((printing, faces)) = store.preferred_printing(name)?
+        {
+            deck.add(Zone::Main, &printing, &faces, *count as u16)?;
+        }
+    }
+    Ok(deck)
 }
 
 fn printing_key(entry: &Entry) -> (String, String, String) {

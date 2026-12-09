@@ -719,6 +719,9 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
         wins: mine,
         wins_needed: 2,
         duration: None,
+        game_times: None,
+        match_times: None,
+        score: String::new(),
         players: [("You", mine, true), ("test1", theirs, false)]
             .into_iter()
             .map(|(name, wins, local)| crate::game::ResultPlayer {
@@ -1571,4 +1574,37 @@ fn ctrl_enter_and_ctrl_space_are_the_keys_to_hold_priority() {
         "not on repeat"
     );
     assert!(!hold_priority_key(&[key(egui::Key::F2, command, false)]));
+}
+
+#[test]
+fn requests_wait_in_turn_and_none_replaces_another() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let request = |message_id: i64, title: &str| UserRequest {
+        game: Uuid::from_u128(9),
+        message_id,
+        title: title.into(),
+        requester: "test1".into(),
+        message: String::new(),
+        buttons: Vec::new(),
+    };
+    panel.receive_request(request(1, "See hand"));
+    panel.receive_request(request(2, "Rollback"));
+    panel.receive_request(request(1, "See hand again"));
+    let titles = |panel: &MatchPanel| -> Vec<String> {
+        panel.requests.iter().map(|r| r.title.clone()).collect()
+    };
+    assert_eq!(titles(&panel), ["See hand again", "Rollback"]);
+    panel.request_replied(1);
+    assert_eq!(titles(&panel), ["Rollback"]);
+    panel.request_replied(2);
+    assert!(panel.requests.is_empty());
 }

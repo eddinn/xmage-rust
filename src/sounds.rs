@@ -102,8 +102,8 @@ impl Sound {
         }
     }
 
-    /// The stock waiting room's sound when its seat count changes: every seat taken, someone
-    /// joined, or someone left.
+    /// The stock waiting room's sound when its count of human players changes: every seat
+    /// taken, someone joined, or someone left.
     pub fn of_seats(before: usize, after: usize, seats: usize) -> Option<Self> {
         if before == 0 || before == after {
             None
@@ -113,6 +113,16 @@ impl Sound {
             Some(Self::PlayerJoined)
         } else {
             Some(Self::PlayerLeft)
+        }
+    }
+
+    /// The stock tray message beside a waiting room's sound.
+    pub fn seat_message(self) -> Option<&'static str> {
+        match self {
+            Self::GameCanStart => Some("The game can start."),
+            Self::PlayerJoined => Some("New player joined your game."),
+            Self::PlayerLeft => Some("A player left your game."),
+            _ => None,
         }
     }
 

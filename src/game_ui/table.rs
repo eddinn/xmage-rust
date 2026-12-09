@@ -111,7 +111,7 @@ impl MatchPanel {
             && !self.ended
             && self.settings.is_none()
             && self.confirmation.is_none()
-            && self.request.is_none();
+            && self.requests.is_empty();
         // The menus and action buttons stay usable while an answer is out: their items are
         // always the same, each turned off on its own when it can't be used. Dialogs above
         // them are modal and block them anyway.

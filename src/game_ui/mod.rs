@@ -107,8 +107,9 @@ pub struct MatchPanel {
     holding: bool,
     settings: Option<GamePreferences>,
     confirmation: Option<PlayerAction>,
-    /// A request XMage asks you to answer, such as a rollback or a request to see your hand.
-    request: Option<UserRequest>,
+    /// Requests XMage asks you to answer, such as a rollback or a request to see your hand,
+    /// oldest first. Stock opens a dialog for each, so none replaces another.
+    requests: VecDeque<UserRequest>,
     /// This game's mana payment and hand request settings, from the preferences at first.
     modes: Option<PlayModes>,
     /// Other players' hands you may see, completed from the catalogue.
@@ -198,6 +199,8 @@ pub struct MatchPanel {
     typing: bool,
     /// A question arrived that the lobby may sound when the game isn't in front of you.
     attention: bool,
+    /// The game has just started, for the stock "Your game has started!" blink.
+    started: bool,
     /// When the result's banner first showed.
     banner_since: Option<f64>,
     /// Another player's spell to show large for a moment, as MTG Arena shows what an opponent
@@ -536,7 +539,7 @@ impl MatchPanel {
             holding: false,
             settings: None,
             confirmation: None,
-            request: None,
+            requests: VecDeque::new(),
             modes: None,
             hands: Vec::new(),
             printings: HashMap::new(),
@@ -583,6 +586,7 @@ impl MatchPanel {
             full_control: false,
             typing: false,
             attention: false,
+            started: false,
             banner_since: None,
             reveal: None,
             drawn: None,
@@ -704,6 +708,11 @@ impl MatchPanel {
     /// Whether a question arrived since the last call, for the stock "feedback needed" sound.
     pub fn take_attention(&mut self) -> bool {
         std::mem::take(&mut self.attention)
+    }
+
+    /// Whether the game started since last asked.
+    pub fn take_started(&mut self) -> bool {
+        std::mem::take(&mut self.started)
     }
 
     pub fn game(&self) -> Uuid {
@@ -831,7 +840,10 @@ impl MatchPanel {
             self.follow_turns(&event.view, matches!(event.kind, GameUpdate::Prompt(_)));
         }
         match event.kind {
-            GameUpdate::Init => sounds::play(Sound::GameStarted),
+            GameUpdate::Init => {
+                sounds::play(Sound::GameStarted);
+                self.started = true;
+            }
             GameUpdate::Prompt(kind) => {
                 self.attention = true;
                 // The same choice of targets again, right after Done: answered Done again.
@@ -859,7 +871,7 @@ impl MatchPanel {
                 self.ended = true;
                 self.status = Some(message);
                 self.prompt = None;
-                self.request = None;
+                self.requests.clear();
             }
             _ => {}
         }
@@ -891,17 +903,20 @@ impl MatchPanel {
     }
 
     pub fn receive_request(&mut self, request: UserRequest) {
-        self.request = Some(request);
+        // The same request sent again takes its own place; a new one waits its turn.
+        match self
+            .requests
+            .iter_mut()
+            .find(|queued| queued.message_id == request.message_id)
+        {
+            Some(queued) => *queued = request,
+            None => self.requests.push_back(request),
+        }
     }
 
     pub fn request_replied(&mut self, message_id: i64) {
-        if self
-            .request
-            .as_ref()
-            .is_some_and(|request| request.message_id == message_id)
-        {
-            self.request = None;
-        }
+        self.requests
+            .retain(|request| request.message_id != message_id);
     }
 
     /// Fills in shown hands from the catalogue: XMage sends only each card's printing.
@@ -1450,7 +1465,7 @@ impl MatchPanel {
             self.hint_windows
                 .retain_mut(|window| window.show(ui.ctx(), game, (store, images)));
         }
-        if let Some(request) = &self.request {
+        if let Some(request) = self.requests.front() {
             egui::Modal::new(egui::Id::new("user-request")).show(ui.ctx(), |ui| {
                 ui.set_max_width(crate::theme::dialog_width(ui, 420.0));
                 // The words scroll in a small window, the buttons staying in sight under them.
@@ -1465,6 +1480,12 @@ impl MatchPanel {
                         });
                         if !request.requester.is_empty() {
                             ui.strong(&request.requester);
+                        }
+                        if self.requests.len() > 1 {
+                            ui.weak(format!(
+                                "{} more waiting after this one",
+                                self.requests.len() - 1
+                            ));
                         }
                         ui.label(plain_text(&request.message));
                     });

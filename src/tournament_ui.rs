@@ -26,6 +26,8 @@ pub struct TournamentScreen {
     pub limited: Option<LimitedEditor>,
     pub result: Option<String>,
     pub confirm_quit: bool,
+    /// Close window was clicked: back to the lobby while the tournament goes on.
+    pub close_window: bool,
     cards: CardDetails,
 }
 
@@ -38,6 +40,7 @@ impl TournamentScreen {
             limited: None,
             result: None,
             confirm_quit: false,
+            close_window: false,
             cards: CardDetails::default(),
         }
     }
@@ -101,13 +104,33 @@ impl TournamentScreen {
                     self.confirm_quit = true;
                 }
             }
+            // The stock Close Window, on the standings only: the screen goes, you stay in the
+            // tournament. Stock's draft and deck building are panes of their own that stay, so
+            // their running clocks stay in sight here too.
+            if !watching
+                && !self.in_activity()
+                && ui
+                    .button("Close window")
+                    .on_hover_text(
+                        "Back to the lobby; the tournament goes on. Its tab above brings it \
+                         back, and deck building or a game opens it again.",
+                    )
+                    .clicked()
+            {
+                self.close_window = true;
+            }
         });
         if self.confirm_quit {
             let mut cancel = false;
             let dialog =
                 crate::theme::modal(ui.ctx(), egui::Id::new("withdraw-tournament"), |ui| {
                     crate::theme::dialog_heading(ui, "Withdraw from tournament?");
-                    ui.label("XMage will remove you from the event and any current pairing.");
+                    ui.label(if self.draft.is_some() {
+                        // The stock draft screen's question.
+                        "Are you sure you want to quit the draft tournament?"
+                    } else {
+                        "XMage will remove you from the event and any current pairing."
+                    });
                     ui.horizontal(|ui| {
                         cancel = ui.button("Keep playing").clicked();
                         if ui.button("Withdraw").clicked() {
@@ -149,26 +172,47 @@ fn show_standings(
     can_watch_pairing: bool,
     enabled: bool,
 ) -> Option<Request> {
-    ui.weak(format!("{} · {}", view.mode, view.state));
-    if !view.info.is_empty() {
-        ui.label(&view.info);
+    // The stock Type, State, Start time and End time fields.
+    ui.weak(&view.mode);
+    ui.label(view.state_line(Instant::now()));
+    if view.step_elapsed.is_some()
+        && matches!(view.state.as_str(), "Constructing" | "Dueling" | "Drafting")
+    {
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
+    let when = |at: Option<i64>| at.and_then(crate::clock::local_date_time);
+    ui.weak(format!(
+        "Started {} · Ended {}",
+        when(view.start).unwrap_or_else(|| "–".into()),
+        when(view.end).unwrap_or_else(|| "running...".into())
+    ));
     let mut watch = None;
     ui.columns(2, |columns| {
         let [standings, rounds] = columns else { return };
         standings.strong("Standings");
-        // A player a row, the name cut to the column with the whole name and state on hover,
-        // and the points and record below it, wrapping to the column's width.
+        // A player a row, the name cut to the column with the whole name on hover, and the
+        // stock State, Points, Results and History columns below it, wrapping to the
+        // column's width.
         for player in &view.players {
-            standings
-                .add(egui::Label::new(&player.name).truncate())
-                .on_hover_text(format!("{}\n{}", player.name, player.state));
+            standings.horizontal(|ui| {
+                crate::flags::show(ui, &player.flag);
+                ui.add(egui::Label::new(&player.name).truncate())
+                    .on_hover_text(&player.name);
+            });
             standings.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("{} points · {}", player.points, player.record))
+                    egui::RichText::new(player.summary())
                         .small()
                         .color(crate::theme::palette().muted),
                 );
+                // The stock History column.
+                if !player.history.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&player.history)
+                            .small()
+                            .color(crate::theme::palette().muted),
+                    );
+                }
             });
             standings.add_space(4.0);
         }
@@ -212,6 +256,9 @@ struct Detail {
     name: String,
     faces: Vec<Face>,
     rarity: String,
+    /// The card's colours and colour identity, as WUBRG letters.
+    colours: String,
+    identity: String,
 }
 
 impl Detail {
@@ -245,10 +292,23 @@ impl CardDetails {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            let colours = store
+                .colours_of(&printing.set, &printing.number)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let identity = store
+                .card_rules(&name)
+                .ok()
+                .flatten()
+                .map(|rules| rules.identity)
+                .unwrap_or_else(|| colours.clone());
             Detail {
                 name,
                 faces,
                 rarity,
+                colours,
+                identity,
             }
         })
     }
@@ -309,7 +369,8 @@ impl CardDetails {
 pub struct DraftScreen {
     start: DraftStart,
     position: (i64, i64),
-    sets: Vec<String>,
+    /// The stock Pack 1-3 lines.
+    packs: Vec<String>,
     players: Vec<String>,
     booster: Vec<DraftCard>,
     picks: Vec<DraftCard>,
@@ -329,14 +390,210 @@ pub struct DraftScreen {
     /// Picks hidden as the stock draft hides them: XMage keeps them in the sideboard when the
     /// deck is built, and the rest go to the main deck.
     hidden: BTreeSet<Uuid>,
+    /// Until when a double-click only marks a card, as the stock draft's guard against a
+    /// double-click meant for the pack before (DraftPanel PROTECTION_CLICKS_TIMEOUT_MS).
+    protected_until: Option<Instant>,
+    /// A test-mode server, where stock shortens the guard to 100 ms.
+    test_mode: bool,
+    /// A new pack came to pick from, for the stock "Pick the next card." blink.
+    pick_due: bool,
+    /// The pack area is empty (stock DraftGrid's `emptyGrid`): at first, and after your pick.
+    /// The next pack then comes without the select sound, which your pick already played.
+    pack_emptied: bool,
+    /// How the picks show (the stock draft's list or card view, sort and piles), read from
+    /// the settings when the screen first shows.
+    picks_view: Option<PicksView>,
 }
+
+/// How the draft picks show, as the stock picks list's view buttons, Sort by and Piles do it;
+/// saved as the stock client saves its draft view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PicksView {
+    pictures: bool,
+    sort: PickSort,
+    piles: bool,
+}
+
+impl Default for PicksView {
+    fn default() -> Self {
+        Self {
+            pictures: false,
+            sort: PickSort::Unsorted,
+            piles: false,
+        }
+    }
+}
+
+/// The setting key of the picks view.
+const PICKS_VIEW: &str = "draft-picks-view";
+
+/// The stock Sort by choices of the picks' card view (`Constants.SortBy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum PickSort {
+    CardType,
+    CastingCost,
+    Colour,
+    ColourIdentity,
+    Name,
+    Rarity,
+    Unsorted,
+    EdhPower,
+}
+
+impl PickSort {
+    const ALL: [Self; 8] = [
+        Self::CardType,
+        Self::CastingCost,
+        Self::Colour,
+        Self::ColourIdentity,
+        Self::Name,
+        Self::Rarity,
+        Self::Unsorted,
+        Self::EdhPower,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::CardType => "Card Type",
+            Self::CastingCost => "Casting Cost",
+            Self::Colour => "Color",
+            Self::ColourIdentity => "Color Identity",
+            Self::Name => "Name",
+            Self::Rarity => "Rarity",
+            Self::Unsorted => "Unsorted",
+            Self::EdhPower => "EDH Power Level",
+        }
+    }
+
+    /// The card's pile under this sort: a key to order by and the pile's name.
+    fn pile(self, detail: &Detail) -> (u32, String) {
+        let face = detail.faces.first();
+        let word = |letter: char| match letter {
+            'W' => "White",
+            'U' => "Blue",
+            'B' => "Black",
+            'R' => "Red",
+            _ => "Green",
+        };
+        // Stock ObjectColor.compareTo: colorless, black, blue, green, red, white, then every
+        // multicolored card in one pile.
+        let colours = |letters: &str| -> (u32, String) {
+            let mut one = letters.chars();
+            match (one.next(), one.next()) {
+                (None, _) => (0, "Colorless".to_owned()),
+                (Some(letter), None) => (
+                    "?BUGRW".find(letter).unwrap_or(6) as u32,
+                    word(letter).to_owned(),
+                ),
+                _ => (7, "Multicolor".to_owned()),
+            }
+        };
+        // Stock CardViewColorIdentityComparator: a pile for each combination, ordered by
+        // ManaUtil.getColorIdentityHash (W, U, B, R, G as base-23 digits).
+        let identity = |letters: &str| -> (u32, String) {
+            let hash = "WUBRG".chars().fold(3, |hash, letter| {
+                23 * hash + u32::from(letters.contains(letter))
+            });
+            let name = "WUBRG"
+                .chars()
+                .filter(|letter| letters.contains(*letter))
+                .map(word)
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                hash,
+                if name.is_empty() {
+                    "Colorless".to_owned()
+                } else {
+                    name
+                },
+            )
+        };
+        match self {
+            Self::CardType => {
+                // Stock CardViewCardTypeComparator: every card type, in the card's order, as
+                // one pile name ("Artifact, Creature"); piles in that name's order.
+                const TYPES: [&str; 15] = [
+                    "Artifact",
+                    "Battle",
+                    "Conspiracy",
+                    "Creature",
+                    "Dungeon",
+                    "Enchantment",
+                    "Instant",
+                    "Kindred",
+                    "Land",
+                    "Phenomenon",
+                    "Plane",
+                    "Planeswalker",
+                    "Scheme",
+                    "Sorcery",
+                    "Vanguard",
+                ];
+                let type_line = face.map(|face| face.type_line.as_str()).unwrap_or("");
+                let types: Vec<&str> = type_line
+                    .split('—')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .map(|word| if word == "Tribal" { "Kindred" } else { word })
+                    .filter(|word| TYPES.contains(word))
+                    .collect();
+                (0, types.join(", "))
+            }
+            Self::CastingCost => {
+                let value = crate::deck_stats::mana_value(
+                    face.map(|face| face.mana_cost.as_str()).unwrap_or(""),
+                );
+                (value, format!("Mana value {value}"))
+            }
+            Self::Colour => colours(&detail.colours),
+            Self::ColourIdentity => identity(&detail.identity),
+            Self::Rarity => {
+                const RARITIES: [&str; 5] = ["common", "uncommon", "rare", "mythic", "special"];
+                let rarity = detail.rarity.to_lowercase();
+                let index = RARITIES
+                    .iter()
+                    .position(|known| *known == rarity)
+                    .unwrap_or(RARITIES.len());
+                let mut name = rarity.clone();
+                if let Some(first) = name.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                (index as u32, name)
+            }
+            Self::EdhPower => {
+                let rules: Vec<String> = detail
+                    .faces
+                    .iter()
+                    .flat_map(|face| face.rules.lines().map(str::to_owned))
+                    .collect();
+                let planeswalker = face.is_some_and(|face| {
+                    face.type_line
+                        .split_whitespace()
+                        .any(|word| word == "Planeswalker")
+                });
+                let power = crate::edh_power::power_level(&detail.name, &rules, planeswalker);
+                (power, format!("EDH: {power}"))
+            }
+            // Stock CardViewNameComparator: a pile for each name.
+            Self::Name => (0, detail.name.clone()),
+            Self::Unsorted => (0, "Cards".to_owned()),
+        }
+    }
+}
+
+/// How long the stock draft keeps a new pack's double-clicks from picking.
+pub const PICK_PROTECTION: Duration = Duration::from_millis(1500);
+/// The same on a test-mode server.
+pub const PICK_PROTECTION_TEST: Duration = Duration::from_millis(100);
 
 impl DraftScreen {
     pub fn new(start: DraftStart, log: Option<DraftLog>) -> Self {
         Self {
             start,
             position: (0, 0),
-            sets: Vec::new(),
+            packs: Vec::new(),
             players: Vec::new(),
             booster: Vec::new(),
             picks: Vec::new(),
@@ -349,7 +606,27 @@ impl DraftScreen {
             mark: None,
             suggestions: Vec::new(),
             hidden: BTreeSet::new(),
+            protected_until: None,
+            test_mode: false,
+            pick_due: false,
+            pack_emptied: true,
+            picks_view: None,
         }
+    }
+
+    /// Shortens the pick guard on a test-mode server, as stock does.
+    /// Whether a new pack came to pick from since last asked.
+    pub fn take_pick_due(&mut self) -> bool {
+        std::mem::take(&mut self.pick_due)
+    }
+
+    pub fn set_test_mode(&mut self, on: bool) {
+        self.test_mode = on;
+    }
+
+    /// Whether a double-click picks now: stock lets it once the new pack's guard ran out.
+    fn may_pick(&self, now: Instant) -> bool {
+        self.protected_until.is_none_or(|until| now >= until)
     }
 
     /// The mark to send for the selected card, once.
@@ -370,7 +647,7 @@ impl DraftScreen {
         if self.start.id != progress.id {
             return;
         }
-        self.sets = progress.sets;
+        self.packs = progress.packs;
         self.players = progress.players;
         if !self.players.is_empty()
             && let Some(log) = &mut self.log
@@ -399,6 +676,22 @@ impl DraftScreen {
                     self.log_pick(progress.position, &pick.booster[0], &pick.booster, store);
                 } else if progress.position != self.position {
                     self.logged_pack = Some((progress.position, pick.booster.clone()));
+                }
+                if progress.position != self.position {
+                    self.pick_due = true;
+                    if self.pack_sound() {
+                        crate::sounds::play(crate::sounds::Sound::DraftSelect);
+                    }
+                    // A new pack starts the guard once, as stock restarts its timer for a new
+                    // pick number only.
+                    self.protected_until = Some(
+                        Instant::now()
+                            + if self.test_mode {
+                                PICK_PROTECTION_TEST
+                            } else {
+                                PICK_PROTECTION
+                            },
+                    );
                 }
                 self.position = progress.position;
                 self.booster = pick.booster;
@@ -437,12 +730,20 @@ impl DraftScreen {
         }
     }
 
+    /// Whether a new pack plays the select sound, as stock DraftGrid.loadBooster does: only a
+    /// pack that replaces one still shown (the server picked when time ran out); not the
+    /// first pack, nor one after your own pick, which played it.
+    fn pack_sound(&mut self) -> bool {
+        !std::mem::take(&mut self.pack_emptied)
+    }
+
     pub fn picked(&mut self, position: (i64, i64), picks: Option<Vec<DraftCard>>) {
         if self.position != position {
             return;
         }
         self.selected = None;
         self.booster.clear();
+        self.pack_emptied = true;
         self.suggestions.clear();
         self.deadline = None;
         crate::sounds::play(crate::sounds::Sound::DraftSelect);
@@ -466,25 +767,61 @@ impl DraftScreen {
         } else if let Some(log) = &self.log {
             ui.weak(format!("Logging your picks to {}", log.path().display()));
         }
-        ui.horizontal_wrapped(|ui| {
-            if self.position.0 > 0 {
-                ui.strong(format!(
-                    "Pack {} · Pick {}",
-                    self.position.0, self.position.1
-                ));
-            }
-            if let Some(deadline) = self.deadline {
-                // The stock draft warns six seconds before a pick is made for you.
-                countdown(ui, deadline, 6, &mut self.warned);
-            }
-            if !self.sets.is_empty() {
-                ui.weak(self.sets.join(" · "));
-            }
+        // The seats beside the packs where there is room for both, below them otherwise.
+        const SEATS_WIDTH: f32 = 290.0;
+        let beside = ui.available_width() >= 2.0 * SEATS_WIDTH + 40.0;
+        let packs_width = if beside {
+            ui.available_width() - SEATS_WIDTH - 2.0 * ui.spacing().item_spacing.x - 12.0
+        } else {
+            ui.available_width()
+        };
+        let header = |ui: &mut egui::Ui| {
+            ui.vertical(|ui| {
+                ui.set_width(packs_width);
+                ui.horizontal_wrapped(|ui| {
+                    if self.position.0 > 0 {
+                        ui.strong(format!(
+                            "Pack {} · Pick {}",
+                            self.position.0, self.position.1
+                        ));
+                        // The stock draft's card number.
+                        ui.weak(format!("Card #{}", self.position.1));
+                    }
+                    if let Some(deadline) = self.deadline {
+                        // The stock draft warns six seconds before a pick is made for you,
+                        // and colours its clock orange then red as time runs out.
+                        countdown(ui, deadline, 6, &mut self.warned, true);
+                    }
+                });
+                // The stock Pack 1-3 lines, each ticked once its pack is done.
+                for (index, pack) in self.packs.iter().enumerate() {
+                    let done = self.position.0 > index as i64 + 1;
+                    ui.horizontal(|ui| {
+                        ui.label(if done { "☑" } else { "☐" });
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Pack {}: {pack}", index + 1)).small(),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(pack);
+                    });
+                }
+            });
             if !self.players.is_empty() {
-                ui.label(format!("{} seats", self.players.len()))
-                    .on_hover_text(self.players.join("\n"));
+                // Space, not a separator: a separator in a row reaches the window's foot.
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(SEATS_WIDTH);
+                    seat_table(ui, &self.players, self.position.0);
+                });
             }
-        });
+        };
+        if beside {
+            ui.horizontal_top(header);
+        } else {
+            ui.vertical(header);
+        }
         let mut picked = None;
         let hidden: Vec<Uuid> = self.hidden.iter().copied().collect();
         let (draft, position) = (self.start.id, self.position);
@@ -588,9 +925,12 @@ impl DraftScreen {
                         if let Some(first) = reasons.first() {
                             reason_strip(ui, rect, first, reasons.len());
                         }
-                        if response.double_clicked() {
+                        let now = Instant::now();
+                        if response.double_clicked() && self.may_pick(now) {
                             picked = Some(pick(card.id));
-                        } else if response.clicked() {
+                        } else if response.clicked() || response.double_clicked() {
+                            // Within the new pack's guard a double-click only marks the
+                            // card, as a single click does (stock DraftGrid).
                             self.selected = Some(card.id);
                             // The stock grid marks the selected card for the server,
                             // which takes it if time runs out.
@@ -631,6 +971,44 @@ impl DraftScreen {
         details: &mut CardDetails,
         images: &mut CardImages,
     ) {
+        // The stock picks list's view buttons, Sort by and Piles; the last choice is kept.
+        let mut view = *self.picks_view.get_or_insert_with(|| {
+            store
+                .setting::<PicksView>(PICKS_VIEW)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        });
+        let before = view;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut view.pictures, false, "List")
+                .on_hover_text("Your picks as a list, in pick order");
+            ui.selectable_value(&mut view.pictures, true, "Cards")
+                .on_hover_text("Your picks as card pictures");
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(view.pictures, |ui| {
+                egui::ComboBox::from_id_salt("draft-picks-sort")
+                    .width((ui.available_width() - 80.0).clamp(80.0, 130.0))
+                    .truncate()
+                    .selected_text(view.sort.label())
+                    .show_ui(ui, |ui| {
+                        for sort in PickSort::ALL {
+                            ui.selectable_value(&mut view.sort, sort, sort.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Sort the cards in the card view");
+                ui.checkbox(&mut view.piles, "Piles")
+                    .on_hover_text("Stack the cards in a pile for each sort group");
+            });
+        });
+        if view != before {
+            self.picks_view = Some(view);
+            if let Err(error) = store.save_setting(PICKS_VIEW, &view) {
+                self.log_error = Some(format!("Could not keep the picks view. {error:#}"));
+            }
+        }
         let shown: Vec<&DraftCard> = self
             .picks
             .iter()
@@ -675,12 +1053,15 @@ impl DraftScreen {
             ));
         }
         let mut toggle = None;
+        if view.pictures {
+            toggle = pick_pictures(ui, &shown, view, store, details, images);
+        }
         egui::ScrollArea::vertical()
             .scroll_source(crate::theme::SCROLL)
             .id_salt("draft-picks-limited")
             .max_height(520.0)
             .show(ui, |ui| {
-                for card in &shown {
+                for card in shown.iter().filter(|_| !view.pictures) {
                     let response = pick_row(ui, details, store, images, card, false);
                     response.context_menu(|ui| {
                         if ui.button("Hide this card").clicked() {
@@ -725,6 +1106,159 @@ impl DraftScreen {
             self.hidden.insert(card);
         }
     }
+}
+
+/// The picks as card pictures, as the stock picks list's card view lays them out: sorted by
+/// name and then the chosen sort, in rows, or with Piles in a column of overlapping cards
+/// for each sort group under its count. Gives a card right-clicked to hide.
+fn pick_pictures(
+    ui: &mut egui::Ui,
+    shown: &[&DraftCard],
+    view: PicksView,
+    store: &Store,
+    details: &mut CardDetails,
+    images: &mut CardImages,
+) -> Option<Uuid> {
+    const WIDTH: f32 = 92.0;
+    const OVERLAP: f32 = 20.0;
+    let height = WIDTH * board::CARD_ASPECT;
+    let mut cards: Vec<(&DraftCard, (u32, String), String)> = shown
+        .iter()
+        .map(|card| {
+            let detail = details.get(&card.printing, store);
+            (*card, view.sort.pile(detail), detail.name.to_lowercase())
+        })
+        .collect();
+    // By name, then by the sort's key and pile name (in brackets, as stock compares the card
+    // type list's text, so "Artifact, Creature" comes before "Artifact").
+    cards.sort_by(|a, b| a.2.cmp(&b.2));
+    cards.sort_by_cached_key(|card| (card.1.0, format!("[{}]", card.1.1)));
+    let groups: Vec<Vec<&DraftCard>> = if view.piles {
+        cards
+            .chunk_by(|a, b| a.1 == b.1)
+            .map(|group| group.iter().map(|card| card.0).collect())
+            .collect()
+    } else {
+        vec![cards.iter().map(|card| card.0).collect()]
+    };
+    let names: Vec<String> = cards
+        .chunk_by(|a, b| a.1 == b.1)
+        .map(|group| group[0].1.1.clone())
+        .collect();
+    let mut hide = None;
+    let mut card_picture = |ui: &mut egui::Ui, rect: egui::Rect, card: &DraftCard| {
+        let name = details.get(&card.printing, store).name.clone();
+        board::printing_picture(
+            ui,
+            rect,
+            &name,
+            (&card.printing.set, &card.printing.number, false),
+            images,
+        );
+        let response = ui.interact(
+            rect,
+            ui.id().with(("pick-picture", card.id)),
+            egui::Sense::click(),
+        );
+        response.context_menu(|ui| {
+            if ui.button("Hide this card").clicked() {
+                hide = Some(card.id);
+                ui.close();
+            }
+        });
+        response.on_hover_ui(|ui| details.show_card(ui, &card.printing, store, images));
+    };
+    egui::ScrollArea::both()
+        .scroll_source(crate::theme::SCROLL)
+        .id_salt("draft-picks-pictures")
+        .max_height(520.0)
+        .show(ui, |ui| {
+            if view.piles {
+                ui.horizontal_top(|ui| {
+                    for (group, name) in groups.iter().zip(&names) {
+                        ui.vertical(|ui| {
+                            ui.set_width(WIDTH);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{} {name}", group.len())).small(),
+                                )
+                                .truncate(),
+                            );
+                            let (column, _) = ui.allocate_exact_size(
+                                egui::vec2(
+                                    WIDTH,
+                                    height + OVERLAP * group.len().saturating_sub(1) as f32,
+                                ),
+                                egui::Sense::hover(),
+                            );
+                            for (index, card) in group.iter().enumerate() {
+                                let rect = egui::Rect::from_min_size(
+                                    column.min + egui::vec2(0.0, OVERLAP * index as f32),
+                                    egui::vec2(WIDTH, height),
+                                );
+                                card_picture(ui, rect, card);
+                            }
+                        });
+                    }
+                });
+            } else {
+                let cards = &groups[0];
+                theme::tile_grid(ui, WIDTH, 6.0, 1, cards.len(), |ui, index, width| {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(width, width * board::CARD_ASPECT),
+                        egui::Sense::hover(),
+                    );
+                    card_picture(ui, rect, cards[index]);
+                });
+            }
+        });
+    hide
+}
+
+/// The stock draft clock's colour: red at 10 s or less, orange at 30 s or less.
+fn timer_colour(seconds: u64) -> Option<egui::Color32> {
+    match seconds {
+        0..=10 => Some(egui::Color32::RED),
+        11..=30 => Some(egui::Color32::from_rgb(255, 160, 60)),
+        _ => None,
+    }
+}
+
+/// The stock draft's table: the seats in passing order, down the left side and up the right,
+/// with the way packs go round (left for packs 1 and 3, right for pack 2).
+fn seat_table(ui: &mut egui::Ui, players: &[String], pack: i64) {
+    let right = players.len() / 2;
+    let left = players.len() - right;
+    ui.vertical(|ui| {
+        ui.label(
+            egui::RichText::new(if pack % 2 == 0 {
+                "Passing right ↻"
+            } else {
+                "Passing left ↺"
+            })
+            .small()
+            .strong(),
+        )
+        .on_hover_text(
+            "Packs 1 and 3 go to the left; pack 2 goes to the right. The seats run down \
+             the left side and back up the right.",
+        );
+        ui.horizontal_top(|ui| {
+            let sides: [Vec<&String>; 2] = [
+                players[..left].iter().collect(),
+                players[left..].iter().rev().collect(),
+            ];
+            for side in sides {
+                ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width().min(140.0));
+                    for name in side {
+                        ui.add(egui::Label::new(egui::RichText::new(name).small()).truncate())
+                            .on_hover_text(name);
+                    }
+                });
+            }
+        });
+    });
 }
 
 /// One pick: its name and cost, dimmed when hidden, with the card on hover.
@@ -930,7 +1464,7 @@ impl LimitedEditor {
             return Ok(None);
         }
         // The stock deck editor warns a minute before time runs out.
-        countdown(ui, self.deadline, 60, &mut self.warned);
+        countdown(ui, self.deadline, 60, &mut self.warned, false);
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.query).hint_text("Find a card or printing"),
@@ -1478,20 +2012,185 @@ fn cost_and_type(details: &mut CardDetails, store: &Store, entry: &Entry) -> (St
 }
 
 /// The time left, with the stock countdown sound once `warn_at` seconds remain.
-fn countdown(ui: &mut egui::Ui, deadline: Instant, warn_at: u64, warned: &mut Option<Instant>) {
+fn countdown(
+    ui: &mut egui::Ui,
+    deadline: Instant,
+    warn_at: u64,
+    warned: &mut Option<Instant>,
+    coloured: bool,
+) {
     let remaining = deadline.saturating_duration_since(Instant::now());
     let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
     if seconds > 0 && seconds <= warn_at && *warned != Some(deadline) {
         *warned = Some(deadline);
         crate::sounds::play(crate::sounds::Sound::Countdown);
     }
-    ui.label(format!("{}:{:02} remaining", seconds / 60, seconds % 60));
+    let text = egui::RichText::new(format!("{}:{:02} remaining", seconds / 60, seconds % 60));
+    // The stock draft clock: red from 10 s, orange from 30 s.
+    ui.label(match timer_colour(seconds) {
+        Some(colour) if coloured => text.color(colour).strong(),
+        _ => text,
+    });
     ui.ctx().request_repaint_after(Duration::from_secs(1));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_draft_header_says_packs_and_colours_the_clock_as_stock_does() {
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            crate::tournament::pack_labels(
+                &names(&["DOM", "DOM", "M19"]),
+                &names(&["Dominaria", "Dominaria", "Core Set 2019"]),
+                false
+            ),
+            ["DOM - Dominaria", "DOM - Dominaria", "M19 - Core Set 2019"]
+        );
+        assert_eq!(
+            crate::tournament::pack_labels(&names(&["c", "c", "c"]), &names(&["My Cube"; 3]), true),
+            ["My Cube"; 3]
+        );
+        assert_eq!(
+            crate::tournament::pack_labels(&[], &names(&["A", "B"]), false),
+            ["Random Boosters"; 3]
+        );
+        assert_eq!(timer_colour(10), Some(egui::Color32::RED));
+        assert_eq!(
+            timer_colour(30),
+            Some(egui::Color32::from_rgb(255, 160, 60))
+        );
+        assert_eq!(timer_colour(31), None);
+    }
+
+    #[test]
+    fn picks_fall_into_the_stock_piles() {
+        let detail = |cost: &str, type_line: &str, colours: &str, rarity: &str| Detail {
+            name: "Card".into(),
+            faces: vec![Face {
+                name: "Card".into(),
+                type_line: type_line.into(),
+                mana_cost: cost.into(),
+                rules: String::new(),
+                stats: String::new(),
+            }],
+            rarity: rarity.into(),
+            colours: colours.into(),
+            identity: colours.into(),
+        };
+        let bear = detail("{1}{G}", "Creature — Bear", "G", "common");
+        let charm = detail("{U}{R}", "Instant", "UR", "uncommon");
+        let land = detail("", "Land", "", "rare");
+        assert_eq!(PickSort::CardType.pile(&bear), (0, "Creature".into()));
+        assert_eq!(PickSort::CardType.pile(&land).1, "Land");
+        let golem = detail("{3}", "Legendary Artifact Creature — Golem", "", "rare");
+        assert_eq!(
+            PickSort::CardType.pile(&golem).1,
+            "Artifact, Creature",
+            "every type, supertypes left out, as stock"
+        );
+        assert_eq!(PickSort::Name.pile(&bear).1, "Card", "a pile for each name");
+        assert_eq!(
+            PickSort::CastingCost.pile(&charm),
+            (2, "Mana value 2".into())
+        );
+        // Stock's colour order: colorless, black, blue, green, red, white, multicolored.
+        let colour =
+            |letters: &str| PickSort::Colour.pile(&detail("", "Instant", letters, "common"));
+        let order: Vec<u32> = ["", "B", "U", "G", "R", "W", "UR"]
+            .iter()
+            .map(|letters| colour(letters).0)
+            .collect();
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        assert_eq!(PickSort::Colour.pile(&bear).1, "Green");
+        assert_eq!(PickSort::Colour.pile(&charm).1, "Multicolor");
+        assert_eq!(colour("WB"), colour("UR"), "one multicolored pile");
+        // Identity: a pile for each combination, in stock's hash order.
+        assert_eq!(PickSort::ColourIdentity.pile(&land).1, "Colorless");
+        assert_eq!(PickSort::ColourIdentity.pile(&charm).1, "Blue, Red");
+        let identity = |letters: &str| {
+            PickSort::ColourIdentity
+                .pile(&detail("", "Instant", letters, "common"))
+                .0
+        };
+        assert!(identity("") < identity("G") && identity("G") < identity("R"));
+        assert!(identity("RG") < identity("B") && identity("U") < identity("W"));
+        assert_ne!(identity("WB"), identity("UR"));
+        assert_eq!(PickSort::Rarity.pile(&land), (2, "Rare".into()));
+        let mut walker = detail("{2}{W}", "Legendary Planeswalker — Ajani", "W", "mythic");
+        assert_eq!(PickSort::EdhPower.pile(&walker), (6, "EDH: 6".into()));
+        walker.faces[0].rules = "+1: You gain 2 life.\nTake an extra turn after this one.".into();
+        assert_eq!(
+            PickSort::EdhPower.pile(&walker).0,
+            7,
+            "every rules line counts"
+        );
+        assert_eq!(PickSort::EdhPower.pile(&bear), (0, "EDH: 0".into()));
+    }
+
+    #[test]
+    fn a_new_pack_guards_double_clicks_as_stock_does() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let id = Uuid::from_u128(1);
+        let card = |n: u128| DraftCard {
+            id: Uuid::from_u128(n),
+            printing: crate::tournament::PrintingRef {
+                set: "DOM".into(),
+                number: n.to_string(),
+            },
+        };
+        let progress = |position: (i64, i64), booster: Vec<DraftCard>| DraftProgress {
+            id,
+            position,
+            packs: Vec::new(),
+            players: Vec::new(),
+            pick: Some(crate::tournament::DraftPick {
+                booster,
+                picks: Vec::new(),
+                seconds: 60,
+                picking: true,
+                suggestions: Vec::new(),
+            }),
+        };
+        let start = DraftStart {
+            table: Uuid::nil(),
+            id,
+            player: Uuid::nil(),
+        };
+        let mut draft = DraftScreen::new(start, None);
+        assert!(draft.may_pick(Instant::now()), "no pack, no guard");
+        draft.update(progress((1, 1), vec![card(2), card(3)]), None, &store);
+        let now = Instant::now();
+        assert!(!draft.may_pick(now), "a double-click only marks at first");
+        assert!(draft.may_pick(now + PICK_PROTECTION));
+        // The same pack sent again (the server repeats it until loaded) keeps the guard.
+        let until = draft.protected_until;
+        std::thread::sleep(Duration::from_millis(5));
+        draft.update(progress((1, 1), vec![card(2), card(3)]), None, &store);
+        assert_eq!(draft.protected_until, until);
+        // A test-mode server shortens it to 100 ms.
+        draft.set_test_mode(true);
+        draft.update(progress((1, 2), vec![card(4)]), None, &store);
+        let guard = draft.protected_until.unwrap() - Instant::now();
+        assert!(guard <= PICK_PROTECTION_TEST, "{guard:?}");
+        // The select sound, as stock DraftGrid.loadBooster plays it: a pack replacing one still
+        // shown sounds; the first pack and one after your own pick, which sounded, don't.
+        let mut fresh = DraftScreen::new(start, None);
+        assert!(!fresh.pack_sound(), "the first pack");
+        assert!(fresh.pack_sound(), "a pack the server picked from for you");
+        fresh.update(progress((1, 1), vec![card(2), card(3)]), None, &store);
+        fresh.picked((1, 1), None);
+        assert!(!fresh.pack_sound(), "your pick played it");
+        assert!(fresh.pack_sound());
+        Ok(())
+    }
 
     #[test]
     fn a_restart_keeps_the_pool_first_offered() -> Result<()> {

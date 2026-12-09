@@ -769,10 +769,11 @@ pub fn integer(value: i32) -> Out<'static> {
 }
 
 pub fn match_options(options: &MatchOptions) -> Out<'_> {
-    match_options_record(options, true)
+    match_options_record(options, true, false)
 }
 
-fn match_options_record(options: &MatchOptions, use_seats: bool) -> Out<'_> {
+/// XMage's `MatchOptions`; `single_game` is a tournament's "play as single game".
+fn match_options_record(options: &MatchOptions, use_seats: bool, single_game: bool) -> Out<'_> {
     let limited = options.deck_format.starts_with("Limited")
         || options.deck_format == "Variant Magic - Freeform Unlimited Commander";
     let rules = &options.rules;
@@ -802,7 +803,7 @@ fn match_options_record(options: &MatchOptions, use_seats: bool) -> Out<'_> {
             ("freeMulligans", Int(rules.free_mulligans)),
             ("limited", Bool(limited)),
             ("minimumRating", Int(rules.minimum_rating)),
-            ("multiPlayer", Bool(false)),
+            ("multiPlayer", Bool(single_game)),
             ("planeChase", Bool(rules.planechase)),
             ("quitRatio", Int(rules.maximum_quit_ratio)),
             ("rated", Bool(rules.rated)),
@@ -951,7 +952,7 @@ pub fn tournament_options(options: &TournamentOptions) -> Out<'_> {
             ("limitedOptions", record(limited_class, limited)),
             (
                 "matchOptions",
-                match_options_record(&options.match_rules, false),
+                match_options_record(&options.match_rules, false, options.single_game),
             ),
             ("name", Text(options.name.trim())),
             ("password", Text(&options.password)),
@@ -1308,8 +1309,11 @@ mod tests {
     class!(TEST_GAME_END, "mage.view.GameEndView", 1, None, 2, {
         "won": "Z", "wins": "I", "winsNeeded": "I", "additionalInfo": "Ljava/lang/String;",
         "endTime": "Ljava/util/Date;", "gameInfo": "Ljava/lang/String;",
-        "matchInfo": "Ljava/lang/String;", "players": "Ljava/util/List;",
-        "startTime": "Ljava/util/Date;",
+        "matchInfo": "Ljava/lang/String;", "matchView": "Lmage/view/MatchView;",
+        "players": "Ljava/util/List;", "startTime": "Ljava/util/Date;",
+    });
+    class!(TEST_MATCH_VIEW, "mage.view.MatchView", 1, None, 2, {
+        "result": "Ljava/lang/String;", "startTime": "Ljava/util/Date;",
     });
     class!(TEST_USER_REQUEST, "mage.view.UserRequestMessage", 1, None, 2, {
         "button1Action": "Lmage/constants/PlayerAction;", "button1Text": "Ljava/lang/String;",
@@ -1530,6 +1534,16 @@ mod tests {
                 ("gameInfo", Text("You won the game on turn 7.")),
                 ("matchInfo", Text("You need one more win to win the match.")),
                 (
+                    "matchView",
+                    record(
+                        &TEST_MATCH_VIEW,
+                        vec![
+                            ("result", Text("Host: 1 - Guest: 0")),
+                            ("startTime", date(1_699_999_000_000)),
+                        ],
+                    ),
+                ),
+                (
                     "players",
                     array_list(vec![
                         player("Host", 14, 1, false, true),
@@ -1549,6 +1563,15 @@ mod tests {
         assert_eq!(result.additional_info, "Opponent has quit the match.");
         assert_eq!((result.wins, result.wins_needed), (1, 2));
         assert_eq!(result.duration, Some(std::time::Duration::from_secs(754)));
+        assert_eq!(
+            result.game_times,
+            Some((1_700_000_000_000, 1_700_000_754_000))
+        );
+        assert_eq!(result.score, "Host: 1 - Guest: 0");
+        assert_eq!(
+            result.match_times.map(|times| times.0),
+            Some(1_699_999_000_000)
+        );
         let players: Vec<_> = result
             .players
             .iter()

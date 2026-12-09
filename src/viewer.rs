@@ -358,6 +358,8 @@ struct Viewer {
     screen: Screen,
     deck_editor: Editor,
     lobby: Lobby,
+    /// The window title last set: the stock title's client and server versions.
+    title: String,
     count: usize,
     query: String,
     filter: SearchFilter,
@@ -504,6 +506,7 @@ impl Viewer {
             screen,
             deck_editor,
             lobby,
+            title: String::new(),
             count,
             query: String::new(),
             filter: SearchFilter::default(),
@@ -2204,6 +2207,20 @@ impl eframe::App for Viewer {
         crate::frame_probe::start();
         theme::follow(context);
         theme::note_pass(context);
+        // The stock title: the client's version and the server's, or that none is connected.
+        let title = format!(
+            "XMage Rust  Client: {}  Server: {}",
+            env!("CARGO_PKG_VERSION"),
+            if self.lobby.is_connected() {
+                crate::client::VERSION
+            } else {
+                "<not connected>"
+            }
+        );
+        if title != self.title {
+            context.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
         // Play vs computer plays the deck open in Decks, while it is saved.
         self.lobby.set_open_deck(self.deck_editor.saved_deck_id());
         // Ctrl and + or − change the size anywhere; the new size is kept for next time.
@@ -2409,6 +2426,7 @@ impl eframe::App for Viewer {
             self.lobby.forget_deck(&self.store, &id, &name);
         }
         self.lobby.show_dialog(context, &self.store);
+        self.lobby.show_leaving(context);
         // A card clicked in a chat, over whatever screen shows.
         crate::chat_text::show_pinned(context, &self.store, &mut self.images);
         native_file::show(context, frame);

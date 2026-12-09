@@ -862,15 +862,35 @@ impl MatchPanel {
                             result.wins, result.wins_needed
                         ));
                     }
+                    // The stock game and match lengths, their times on hover.
+                    let times = |(start, end): (i64, i64)| {
+                        format!(
+                            "{} - {}",
+                            crate::clock::local_date_time(start).unwrap_or_default(),
+                            crate::clock::local_date_time(end).unwrap_or_default()
+                        )
+                    };
                     if let Some(duration) = result.duration {
-                        let seconds = duration.as_secs();
-                        ui.label(format!(
-                            "Game length · {}:{:02}",
-                            seconds / 60,
-                            seconds % 60
+                        let label = ui.label(format!(
+                            "Game length · {}",
+                            crate::clock::duration(duration.as_secs())
                         ));
+                        if let Some(game) = result.game_times {
+                            label.on_hover_text(times(game));
+                        }
+                    }
+                    if let Some(span) = result.match_times {
+                        ui.label(format!(
+                            "Match length · {}",
+                            crate::clock::duration(((span.1 - span.0).max(0) / 1000) as u64)
+                        ))
+                        .on_hover_text(times(span));
                     }
                 });
+                // The stock match score, as the server words it.
+                if !result.score.is_empty() {
+                    ui.label(format!("Score · {}", result.score));
+                }
                 // The game in numbers, as XMage Nexus ends a game.
                 if let Some(stats) = &self.stats {
                     ui.add_space(4.0);
