@@ -68,7 +68,9 @@ impl ArtKey {
             set: card.set.to_ascii_uppercase(),
             number: card.number.clone(),
             name: card.art_name.clone(),
-            token: card.token,
+            // A token copy of a card is pictured as the card; a catalogue's token printing
+            // keeps its own number and is a token.
+            token: card.token && !card.card_picture,
             variant: card.image_number,
             width,
             back: false,
@@ -1222,6 +1224,34 @@ mod tests {
         assert!(ArtKey::of(&card, 100).is_some_and(|key| !key.back));
         assert!(ArtKey::card_back(100).same_picture(&ArtKey::card_back(240)));
         assert!(!ArtKey::card_back(100).same_picture(&ArtKey::of(&card, 100).unwrap()));
+        // A token copy of a card is pictured as that card; a token sent without a number, by
+        // its art variant among the tokens.
+        let copy = GameCard {
+            set: "DDK".into(),
+            number: "4".into(),
+            art_name: "Wall of Omens".into(),
+            token: true,
+            card_picture: true,
+            ..GameCard::default()
+        };
+        assert!(ArtKey::of(&copy, 100).is_some_and(|key| !key.token));
+        // A catalogue's token printing, with its own number in its token set, stays a token.
+        let saproling = GameCard {
+            set: "TDOM".into(),
+            number: "8".into(),
+            art_name: "Saproling".into(),
+            token: true,
+            ..GameCard::default()
+        };
+        assert!(ArtKey::of(&saproling, 100).is_some_and(|key| key.token));
+        let soldier = GameCard {
+            set: "DOM".into(),
+            art_name: "Soldier Token".into(),
+            token: true,
+            image_number: 1,
+            ..GameCard::default()
+        };
+        assert!(ArtKey::of(&soldier, 100).is_some_and(|key| key.token));
     }
 
     #[test]

@@ -335,20 +335,26 @@ impl CardDetails {
         store: &Store,
         images: &mut CardImages,
     ) {
-        let name = self.get(printing, store).name.clone();
+        let detail = self.get(printing, store);
+        let name = detail.name.clone();
+        // A split card lies on its side, as the stock client's enlarged view turns it.
+        let sideways = detail.faces.first().is_some_and(|face| face.sideways);
         ui.horizontal_top(|ui| {
             let popup = crate::sizes::factor(crate::sizes::Area::Popup);
             let width = 220.0 * popup;
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(width, width * board::CARD_ASPECT),
-                egui::Sense::hover(),
-            );
-            board::printing_picture(
+            let size = if sideways {
+                egui::vec2(width * board::CARD_ASPECT, width)
+            } else {
+                egui::vec2(width, width * board::CARD_ASPECT)
+            };
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            board::printing_picture_turned(
                 ui,
                 rect,
                 &name,
                 (&printing.set, &printing.number, false),
                 images,
+                sideways,
             );
             ui.vertical(|ui| {
                 ui.set_max_width(260.0 * popup);
@@ -2140,6 +2146,7 @@ mod tests {
                 mana_cost: cost.into(),
                 rules: String::new(),
                 stats: String::new(),
+                sideways: false,
             }],
             rarity: rarity.into(),
             colours: colours.into(),

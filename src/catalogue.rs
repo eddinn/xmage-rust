@@ -1257,9 +1257,29 @@ mod tests {
             card(3, "Ajani, the Greathearted", "war", "184★", "normal"),
             card(4, "Huatli, Radiant Champion Emblem", "trix", "5", "emblem"),
             card(5, "Plague Sliver", "sld", "633Φ", "normal"),
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000006", "name": "Commit // Memory",
+                "set": "akh", "set_name": "Amonkhet", "collector_number": "211",
+                "layout": "split", "image_uris": { "normal": image("6") },
+                "card_faces": [
+                    { "name": "Commit", "oracle_text": "Put target spell or nonland permanent into its owner's library second from the top." },
+                    { "name": "Memory", "oracle_text": "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards." }
+                ],
+            })
+            .to_string(),
         ]
         .join("\n");
-        assert_eq!(store.import_lines(Cursor::new(lines))?, 5);
+        assert_eq!(store.import_lines(Cursor::new(lines))?, 6);
+        // As XMage's `CardView.rotate`: a split card lies on its side when enlarged; an
+        // aftermath card, Scryfall's split layout too, and any other card don't.
+        let sideways = |set: &str, number: &str| -> Result<bool> {
+            Ok(store
+                .card_by_printing(set, number)?
+                .is_some_and(|(_, faces)| faces.first().is_some_and(|face| face.sideways)))
+        };
+        assert!(sideways("DGM", "121")?, "Alive // Well");
+        assert!(!sideways("AKH", "211")?, "Commit // Memory");
+        assert!(!sideways("LTR", "236")?);
         let link = |set: &str, number: &str, name: &str, token: bool| -> Result<Option<String>> {
             Ok(store
                 .card_art(set, number, name, token, 0)?
@@ -1285,6 +1305,16 @@ mod tests {
             Some(image("5")),
             "XMage's Ph is Scryfall's Φ"
         );
+        assert_eq!(
+            imgur_referer("https://i.imgur.com/4B4lBl5.jpeg").as_deref(),
+            Some("https://imgur.com/4B4lBl5"),
+            "the stock GrabBag source's Referer"
+        );
+        assert_eq!(
+            imgur_referer("https://cards.scryfall.io/normal/a.jpg"),
+            None
+        );
+        assert_eq!(imgur_referer("https://i.imgur.com/"), None);
         // Only at the end, as the stock client turns them.
         assert_eq!(scryfall_number("633Ph").as_deref(), Some("633Φ"));
         assert_eq!(scryfall_number("184*").as_deref(), Some("184★"));
@@ -1588,6 +1618,11 @@ pub struct Face {
     pub mana_cost: String,
     pub rules: String,
     pub stats: String,
+    /// A split card (Fire // Ice; not an aftermath card), which the stock client's enlarged view
+    /// shows turned a quarter clockwise (`CardView.rotate`). Kept on its one face; catalogues
+    /// made before it read false until they are updated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sideways: bool,
 }
 
 pub struct ServerProfile {
@@ -1627,6 +1662,7 @@ impl CardText {
             mana_cost: self.mana_cost.unwrap_or_default(),
             rules: self.oracle_text.unwrap_or_default(),
             stats,
+            sideways: false,
         }
     }
 }
@@ -2070,6 +2106,7 @@ impl SourcePrinting {
                 })
                 .unzip()
         } else {
+            let split = self.layout == "split";
             let mut face = self.text.into_face(printing.name.clone());
             if face.rules.is_empty() && !self.card_faces.is_empty() {
                 face.rules = self
@@ -2085,6 +2122,9 @@ impl SourcePrinting {
                     .collect::<Vec<_>>()
                     .join("\n\n");
             }
+            // As XMage's `CardView`: a split card turns, an aftermath card (Scryfall's split
+            // layout too, its second half cast from the graveyard) doesn't.
+            face.sideways = split && !face.rules.contains("Aftermath");
             (
                 vec![face],
                 vec![self.image_uris.and_then(|uris| uris.normal)],
@@ -6193,15 +6233,29 @@ fn picture_agent(https_only: bool) -> &'static ureq::Agent {
     })
 }
 
+/// The page an imgur picture belongs to, which the stock GrabBag source sends as the Referer
+/// ("imgur require page referer to download image", `GrabbagImageSource.getHttpRequestHeaders`):
+/// `https://imgur.com/<id>` for `https://i.imgur.com/<id>.<ext>`.
+fn imgur_referer(link: &str) -> Option<String> {
+    let id: String = link
+        .strip_prefix("https://i.imgur.com/")?
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!id.is_empty()).then(|| format!("https://imgur.com/{id}"))
+}
+
 fn fetch_image_bytes(
     link: &str,
     https_only: bool,
 ) -> std::result::Result<Vec<u8>, ImageFetchError> {
-    let response = match picture_agent(https_only)
+    let mut request = picture_agent(https_only)
         .get(link)
-        .header("Accept", "image/*")
-        .call()
-    {
+        .header("Accept", "image/*");
+    if let Some(referer) = imgur_referer(link) {
+        request = request.header("Referer", referer);
+    }
+    let response = match request.call() {
         Ok(response) => response,
         Err(error) => return Err(fetch_failure(error, "downloading a card image")),
     };

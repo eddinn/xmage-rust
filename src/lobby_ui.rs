@@ -5836,7 +5836,11 @@ fn create_fields(
         .iter()
         .find(|mode| mode.name == options.game_mode)
     {
-        options.seats = options.seats.clamp(mode.min_seats, mode.max_seats);
+        // As stock's game type change: the count kept while the type allows it, else the
+        // type's least (`NewTableDialog.setGameOptions`).
+        if !(mode.min_seats..=mode.max_seats).contains(&options.seats) {
+            options.seats = mode.min_seats;
+        }
         ui.horizontal(|ui| {
             ui.label("Seats");
             if mode.min_seats == mode.max_seats {

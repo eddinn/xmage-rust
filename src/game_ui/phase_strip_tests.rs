@@ -861,4 +861,12 @@ fn a_card_dragged_along_the_hand_opens_its_place() {
     assert_eq!(hand_places(5, Some((0, 3))), [3, 0, 1, 2, 4]);
     // The last card held over the second place: those from there shift right.
     assert_eq!(hand_places(5, Some((4, 1))), [0, 2, 3, 4, 1]);
+    // It lifts only past 20 of the system's pixels, as stock's; short of that it is a click.
+    use super::seats::lifts;
+    assert!(!lifts(egui::vec2(19.0, -19.0), 1.0));
+    assert!(lifts(egui::vec2(-20.0, 0.0), 1.0));
+    assert!(lifts(egui::vec2(0.0, 20.0), 1.0));
+    // At 200 % a point is two of the system's pixels.
+    assert!(!lifts(egui::vec2(9.0, 0.0), 2.0));
+    assert!(lifts(egui::vec2(10.0, 0.0), 2.0));
 }

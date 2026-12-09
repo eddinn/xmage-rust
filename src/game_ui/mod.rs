@@ -962,6 +962,8 @@ impl MatchPanel {
                                             stats: face
                                                 .map(|face| face.stats.replace(' ', ""))
                                                 .unwrap_or_default(),
+                                            // A split card lies on its side when enlarged.
+                                            rotate: face.is_some_and(|face| face.sideways),
                                             ..GameCard::default()
                                         }
                                     })
@@ -1587,7 +1589,7 @@ impl MatchPanel {
                                 self.requests.len() - 1
                             ));
                         }
-                        ui.label(plain_text(&request.message));
+                        bold_label(ui, &request.message);
                     });
                 ui.horizontal_wrapped(|ui| {
                     for (button, (label, _)) in request.buttons.iter().enumerate() {
@@ -2003,5 +2005,44 @@ impl DoneTargets {
     /// Whether `kind` asks the very same again.
     fn asks_again(&self, kind: &GamePrompt) -> bool {
         Self::of(kind).as_ref() == Some(self)
+    }
+}
+
+/// A server message with its bold words bold, as the stock client's HTML labels show requests
+/// ("Allow user <b>Rude</b> for this match to see your hand cards?"). The interface's fonts have
+/// no bold face, so a bold word is drawn again a pixel to the right, in the strong text colour,
+/// with a pixel of room after it, as a bold face is wider.
+fn bold_label(ui: &mut egui::Ui, html: &str) {
+    let runs = crate::game::bold_runs(html);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = ui.available_width();
+    let (plain, strong) = (ui.visuals().text_color(), ui.visuals().strong_text_color());
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    let job = |only_bold: bool| {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = width;
+        let mut after_bold = false;
+        for (text, bold) in &runs {
+            let color = match (*bold, only_bold) {
+                (true, _) => strong,
+                (false, false) => plain,
+                (false, true) => egui::Color32::TRANSPARENT,
+            };
+            let room = if after_bold { pixel } else { 0.0 };
+            job.append(text, room, egui::TextFormat::simple(font.clone(), color));
+            after_bold = *bold;
+        }
+        job
+    };
+    let painter = ui.painter().clone();
+    let galley = painter.layout_job(job(false));
+    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    // Read out as the label it replaces.
+    let said: String = runs.iter().map(|(text, _)| text.as_str()).collect();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &said));
+    painter.galley(rect.min, galley, plain);
+    if runs.iter().any(|(_, bold)| *bold) {
+        let again = painter.layout_job(job(true));
+        painter.galley(rect.min + egui::vec2(pixel, 0.0), again, plain);
     }
 }

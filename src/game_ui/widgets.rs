@@ -836,6 +836,8 @@ pub(crate) fn catalogue_card(printing: &Printing, faces: &[Face]) -> GameCard {
         stats: face
             .map(|face| face.stats.replace(' ', ""))
             .unwrap_or_default(),
+        // A split card lies on its side when enlarged, as XMage marks it to turn.
+        rotate: face.is_some_and(|face| face.sideways),
         ..GameCard::default()
     }
 }
@@ -976,15 +978,29 @@ pub(crate) fn preview_width() -> f32 {
 pub(crate) fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut CardImages) {
     ui.set_max_width(preview_width());
     let width = 240.0 * crate::sizes::factor(crate::sizes::Area::Popup);
-    let pixels = width * ui.ctx().pixels_per_point();
+    // A card XMage turns (a split card, a plane) lies on its side in the same width, as the
+    // stock client's enlarged view turns it.
+    let upright = if card.rotate {
+        width / board::CARD_ASPECT
+    } else {
+        width
+    };
+    let pixels = upright * ui.ctx().pixels_per_point();
     let texture = images.texture_fixed(card, pixels);
     let missing = texture.is_none() && images.missing(card, pixels);
     if let Some(texture) = texture {
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(width, width * board::CARD_ASPECT),
-            egui::Sense::hover(),
-        );
-        board::paint_picture(ui.painter(), rect, &texture);
+        // Upright, the card's height to its width; on its side, the upright width tall.
+        let height = if card.rotate {
+            upright
+        } else {
+            width * board::CARD_ASPECT
+        };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        if card.rotate {
+            board::paint_picture_sideways(ui.painter(), rect, &texture);
+        } else {
+            board::paint_picture(ui.painter(), rect, &texture);
+        }
     }
     // A picture still loading asks for its own frame when it comes: the image workers repaint
     // on every picture they finish, so a card with none (downloads off) costs no frames.

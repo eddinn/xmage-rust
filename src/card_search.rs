@@ -704,6 +704,7 @@ mod tests {
                     mana_cost: cost.to_owned(),
                     rules: rules.to_owned(),
                     stats: String::new(),
+                    sideways: false,
                 }],
                 rarity: "common".to_owned(),
                 colours: String::new(),

@@ -636,6 +636,22 @@ impl BoardInteraction<'_> {
             .filter(|index| Some(*index) != raised)
             .chain(raised);
         let mut dropped = None;
+        let pressed_memory = ui.id().with("hand-pressed");
+        let (primary_down, released, pressed_now, press_origin, escape) = ui.input(|input| {
+            (
+                input.pointer.button_down(egui::PointerButton::Primary),
+                input.pointer.primary_released(),
+                input.pointer.primary_pressed(),
+                input.pointer.press_origin(),
+                input.key_pressed(egui::Key::Escape) || input.pointer.any_pressed(),
+            )
+        });
+        // A kept press is forgotten by a new press of any button, Escape, the pointer leaving
+        // (a cancelled touch) or the left button no longer held, so it never clicks a card
+        // later.
+        if escape || pointer.is_none() || (!primary_down && !released) {
+            ui.data_mut(|data| data.remove::<(Uuid, egui::Pos2)>(pressed_memory));
+        }
         for index in draw_order {
             let card = shown[index];
             if Some(index) != raised && !rects[index].intersects(area) {
@@ -667,10 +683,46 @@ impl BoardInteraction<'_> {
             if chosen {
                 *self.answer = Some(Answer::Choose(card.id));
             }
-            if response.drag_started() {
+            // As in stock (`MageActionCallback.HAND_CARDS_MIN_DISTANCE_TO_START_DRAGGING`), a
+            // card lifts only once the pointer has gone 20 pixels across or down from where it
+            // was pressed with the left button; short of that, letting go of the button is a
+            // click, as a hand shakes. The press is kept here, as egui reports neither a click
+            // nor a drag when the move and the release come in one frame.
+            // The press point is kept too, as egui forgets it on the release. Only a left press
+            // that starts on this card, in this frame, is kept.
+            if pressed_now
+                && primary_down
+                && response.is_pointer_button_down_on()
+                && let Some(origin) = press_origin
+                && rects[index].contains(origin)
+            {
+                ui.data_mut(|data| data.insert_temp(pressed_memory, (card.id, origin)));
+            }
+            let press = ui
+                .data(|data| data.get_temp::<(Uuid, egui::Pos2)>(pressed_memory))
+                .filter(|(id, _)| *id == card.id)
+                .map(|(_, origin)| origin);
+            if response.dragged_by(egui::PointerButton::Primary)
+                && !held.is_some_and(|id| id == card.id)
+                && let (Some(pointer), Some(origin)) = (pointer, press)
+                && lifts(pointer - origin, ui.ctx().zoom_factor())
+            {
                 ui.data_mut(|data| data.insert_temp(held_memory, card.id));
             }
-            if response.dragged()
+            let lifted = held.is_some_and(|id| id == card.id)
+                || ui.data(|data| data.get_temp::<Uuid>(held_memory)) == Some(card.id);
+            // Let go short of the distance: a click, whether or not egui saw one.
+            if released
+                && let Some(origin) = press
+                && !lifted
+                && !chosen
+                && look.selectable
+                && pointer.is_some_and(|pointer| !lifts(pointer - origin, ui.ctx().zoom_factor()))
+            {
+                *self.answer = Some(Answer::Choose(card.id));
+            }
+            if response.dragged_by(egui::PointerButton::Primary)
+                && lifted
                 && let Some(pointer) = pointer
             {
                 let lifted = egui::Rect::from_center_size(pointer, rects[index].size() * 1.06);
@@ -684,12 +736,24 @@ impl BoardInteraction<'_> {
                     },
                 );
             }
+            // Dropped only when the button is let go: a drag egui ends otherwise (Escape)
+            // puts the card back, and its press is forgotten, so letting go is no click.
             if response.drag_stopped()
+                && released
+                && lifted
                 && let Some(pointer) = pointer
             {
-                ui.data_mut(|data| data.remove::<Uuid>(held_memory));
                 dropped = Some((index, pointer, look.selectable));
             }
+            if response.drag_stopped() {
+                ui.data_mut(|data| data.remove::<Uuid>(held_memory));
+                if !released {
+                    ui.data_mut(|data| data.remove::<(Uuid, egui::Pos2)>(pressed_memory));
+                }
+            }
+        }
+        if released {
+            ui.data_mut(|data| data.remove::<(Uuid, egui::Pos2)>(pressed_memory));
         }
         if let Some((index, pointer, playable)) = dropped {
             if pointer.y < area.top() - 12.0 {
@@ -1451,6 +1515,15 @@ pub(super) const HAND_STRIP: f32 = 0.45;
 
 /// The height of the scroll bar under a hand too long to show at once.
 const HAND_BAR: f32 = 8.0;
+/// How far, in the system's pixels (stock's), a hand card is dragged before it lifts.
+const HAND_DRAG_PIXELS: f32 = 20.0;
+
+/// Whether a hand card moved so far (in points, at the interface's `zoom`) from where it was
+/// pressed lifts: 20 of the system's pixels across or down, as stock's.
+pub(super) fn lifts(moved: egui::Vec2, zoom: f32) -> bool {
+    let reach = HAND_DRAG_PIXELS / zoom;
+    moved.x.abs() >= reach || moved.y.abs() >= reach
+}
 
 /// The place in a hand of `count` cards nearest `x` points from the first card's left edge.
 pub(super) fn hand_spot(x: f32, layout: HandLayout, count: usize) -> usize {

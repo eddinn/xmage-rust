@@ -708,6 +708,12 @@ pub struct GameCard {
     pub base_stats: Option<(i64, i64)>,
     /// A flip card flipped (Kamigawa's flip cards): drawn turned 180°, as the card is.
     pub flipped: bool,
+    /// A token XMage sent with a collector number: a copy of a card, pictured as that card.
+    pub card_picture: bool,
+    /// A card XMage shows on its side when enlarged (`CardView.rotate`): a split card or a
+    /// split half cast (Fire // Ice, not an aftermath card) and a plane. The stock client's
+    /// enlarged view turns its picture a quarter clockwise, landscape.
+    pub rotate: bool,
     /// A permanent copying another (a Clone): XMage's `copy`.
     pub copy: bool,
     /// The card a copy really is, as XMage sends it to the permanent's controller
@@ -1458,18 +1464,24 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
                 && (field_bool(card, "isToken") || field_text(card, "mageObjectType") == "TOKEN"))
         })
         .map(Box::new);
+    let number = art_visible("cardNumber").to_owned();
+    let token = !hidden
+        && (field_bool(art, "isToken")
+            || matches!(
+                art_visible("mageObjectType"),
+                "TOKEN" | "ABILITY_STACK_FROM_TOKEN"
+            ));
     GameCard {
         id,
         name,
         art_name,
         set: art_visible("expansionSetCode").to_owned(),
-        number: art_visible("cardNumber").to_owned(),
-        token: !hidden
-            && (field_bool(art, "isToken")
-                || matches!(
-                    art_visible("mageObjectType"),
-                    "TOKEN" | "ABILITY_STACK_FROM_TOKEN"
-                )),
+        // A token XMage sends with a collector number is a copy of a card (Cackling
+        // Counterpart's copy of Wall of Omens comes as DDK 4), pictured as that card, as stock
+        // takes it from its cards (`CardImageUtils.buildImagePathToCardView`).
+        card_picture: token && !number.is_empty(),
+        number,
+        token,
         image_number: usize::try_from(field_number(art, "imageNumber")).unwrap_or(0),
         face_down: hidden,
         phased_out: card.class_name() == "mage.view.PermanentView" && !field_bool(card, "phasedIn"),
@@ -1615,6 +1627,8 @@ fn decode_card(id: Uuid, card: &Value) -> GameCard {
             .collect::<Option<Vec<i64>>>()
             .map(|both| (both[0], both[1])),
         flipped: field_bool(card, "flipped"),
+        // An ability shows its source's picture, turned as its source is.
+        rotate: field_bool(art, "rotate"),
         copy: field_bool(card, "copy"),
         copy_of,
         mutated_with: card
@@ -2118,6 +2132,67 @@ pub fn plain_text(html: &str) -> String {
     decode_entities(&output)
 }
 
+/// A message's text in runs, each plain text and whether it is bold (`<b>` or `<strong>`), as the
+/// stock client's HTML labels show the server's requests ("Allow user <b>Ann</b> to see your hand
+/// cards?").
+pub fn bold_runs(html: &str) -> Vec<(String, bool)> {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    let mut raw = String::new();
+    let mut bold = false;
+    let flush = |raw: &mut String, bold: bool, runs: &mut Vec<(String, bool)>| {
+        let text = plain_text(raw);
+        raw.clear();
+        if text.is_empty() {
+            return;
+        }
+        match runs.last_mut() {
+            Some((last, last_bold)) if *last_bold == bold => last.push_str(&text),
+            _ => runs.push((text, bold)),
+        }
+    };
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        raw.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('>') else {
+            raw.push_str(&rest[open..]);
+            rest = "";
+            break;
+        };
+        let tag = &rest[open..=open + close];
+        // A '<' that opens no tag ("2 < 3") is text: the next tag may start after it.
+        if tag[1..].contains('<') {
+            raw.push('<');
+            rest = &rest[open + 1..];
+            continue;
+        }
+        let inner = &tag[1..tag.len() - 1];
+        let name = if inner.starts_with(char::is_whitespace) {
+            String::new()
+        } else {
+            inner
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        };
+        match name.as_str() {
+            "b" | "strong" => {
+                flush(&mut raw, bold, &mut runs);
+                bold = true;
+            }
+            "/b" | "/strong" => {
+                flush(&mut raw, bold, &mut runs);
+                bold = false;
+            }
+            _ => raw.push_str(tag),
+        }
+        rest = &rest[open + close + 1..];
+    }
+    raw.push_str(rest);
+    flush(&mut raw, bold, &mut runs);
+    runs
+}
+
 /// A piece of a game log line: plain text, or an object XMage names in it. The server marks
 /// those as `<font color=… object_id='…' alternative_name='…'>Name</font>` (`GameLog`), and the
 /// stock log turns them into links that show the card on hover.
@@ -2368,6 +2443,39 @@ mod tests {
             ),
             "Choose any number —\n• Each player & you\n• it's — <b> &unknown; R&D"
         );
+    }
+
+    #[test]
+    fn requests_keep_their_bold_words() {
+        let runs = |html: &str| -> Vec<(String, bool)> { bold_runs(html) };
+        assert_eq!(
+            runs("Allow user <b>Ann</b> to see your hand cards?"),
+            [
+                ("Allow user ".to_owned(), false),
+                ("Ann".to_owned(), true),
+                (" to see your hand cards?".to_owned(), false)
+            ]
+        );
+        assert_eq!(
+            runs("<B>R&amp;D</B><br><font color='red'>then</font> <strong>x</strong>"),
+            [
+                ("R&D".to_owned(), true),
+                ("\nthen ".to_owned(), false),
+                ("x".to_owned(), true)
+            ]
+        );
+        assert_eq!(
+            runs("no tags &lt;b&gt;"),
+            [("no tags <b>".to_owned(), false)]
+        );
+        assert_eq!(
+            runs("a < b"),
+            [("a ".to_owned(), false)],
+            "as plain_text reads it"
+        );
+        // A '<' that opens no tag leaves the next tag whole; "< b >" isn't a tag.
+        assert_eq!(runs("2 < 3 <b>X</b>").last(), Some(&("X".to_owned(), true)));
+        assert!(runs("< b >x").iter().all(|(_, bold)| !bold));
     }
 
     #[test]
@@ -2931,6 +3039,31 @@ mod tests {
             )
             .flipped
         );
+        // A split card XMage turns when enlarged.
+        assert!(
+            decode_card(
+                Uuid::from_u128(7),
+                &card("Fire // Ice", vec![("rotate", Value::Integer(1))])
+            )
+            .rotate
+        );
+        assert!(!decode_card(Uuid::from_u128(8), &card("Craw Wurm", vec![])).rotate);
+        // A token with a collector number is a copy of a card, pictured as the card; one
+        // without is pictured from the tokens.
+        let token = |number: &str| {
+            decode_card(
+                Uuid::from_u128(9),
+                &card(
+                    "Wall of Omens",
+                    vec![
+                        ("isToken", Value::Integer(1)),
+                        ("cardNumber", Value::Text(number.into())),
+                    ],
+                ),
+            )
+        };
+        assert!(token("4").card_picture && token("4").token);
+        assert!(!token("").card_picture && token("").token);
     }
 
     #[test]

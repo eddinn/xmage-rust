@@ -3642,23 +3642,34 @@ fn card_preview(
     store: &Store,
     images: &mut CardImages,
 ) {
+    let faces = store
+        .card_by_printing(set_code, number)
+        .ok()
+        .flatten()
+        .map(|(_, faces)| faces)
+        .unwrap_or_default();
     ui.horizontal_top(|ui| {
         let popup = crate::sizes::factor(crate::sizes::Area::Popup);
         let width = 220.0 * popup;
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(width, width * crate::board::CARD_ASPECT),
-            egui::Sense::hover(),
+        // A split card lies on its side, as the stock client's enlarged view turns it.
+        let sideways = faces.first().is_some_and(|face| face.sideways);
+        let size = if sideways {
+            egui::vec2(width * crate::board::CARD_ASPECT, width)
+        } else {
+            egui::vec2(width, width * crate::board::CARD_ASPECT)
+        };
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        crate::board::printing_picture_turned(
+            ui,
+            rect,
+            name,
+            (set_code, number, token),
+            images,
+            sideways,
         );
-        crate::board::printing_picture(ui, rect, name, (set_code, number, token), images);
         ui.vertical(|ui| {
             ui.set_max_width(260.0 * popup);
             ui.strong(name);
-            let faces = store
-                .card_by_printing(set_code, number)
-                .ok()
-                .flatten()
-                .map(|(_, faces)| faces)
-                .unwrap_or_default();
             for face in &faces {
                 if faces.len() > 1 {
                     ui.strong(&face.name);

@@ -360,10 +360,12 @@ impl CardDraw<'_> {
             let place = Rect::from_min_size(at, vec2(size, size));
             at.y += size + 4.0;
             let response = ui
+                // It takes drags too, so a press on it is never the card's (a hand card's
+                // press is kept as a click on the card).
                 .interact(
                     place,
                     ui.id().with(("card-button", card.id, what)),
-                    Sense::click(),
+                    Sense::click_and_drag(),
                 )
                 .on_hover_text(hint);
             let centre = place.center();
@@ -1308,6 +1310,22 @@ pub fn paint_picture(painter: &egui::Painter, rect: Rect, texture: &TextureHandl
     painter.add(Shape::mesh(mesh));
 }
 
+/// A card picture turned a quarter clockwise to fill the landscape `rect`, as the stock
+/// client's enlarged view shows a card XMage marks to rotate (`BigCard.setCard`, its picture
+/// turned 90°): a split card or a plane.
+pub fn paint_picture_sideways(painter: &egui::Painter, rect: Rect, texture: &TextureHandle) {
+    let pixels = painter.pixels_per_point();
+    let upright = Rect::from_center_size(rect.center(), vec2(rect.height(), rect.width()));
+    let upright = Rect::from_center_size(
+        upright.center(),
+        fitted(upright, texture.size(), pixels).size(),
+    );
+    let mut mesh = picture_mesh(texture.id(), upright);
+    mesh.rotate(Rot2::from_angle(FRAC_PI_2), upright.center());
+    on_pixels(&mut mesh, pixels);
+    painter.add(Shape::mesh(mesh));
+}
+
 /// `rect` at the size of a copy `size` pixels big when the copy was made for it (within a
 /// pixel either way; the height also within half a point, as a view may round it to whole
 /// points), so each of its pixels covers one of the screen's; else, as for a copy shown while
@@ -1435,8 +1453,14 @@ fn show_preview(
         card_text(ui, card, icons);
         missing_image(ui, card, missing);
     };
+    // Your own face-down card shows the card it really is, turned as that card is.
+    let turned = card
+        .other_face
+        .as_deref()
+        .filter(|_| card.face_down)
+        .map_or(card.rotate, |real| real.rotate);
     let width = if picture.is_some() {
-        enlarged_width() + 300.0
+        enlarged_width() * if turned { CARD_ASPECT } else { 1.0 } + 300.0
     } else {
         320.0
     };
@@ -1457,9 +1481,15 @@ fn show_preview(
                 Some(texture) => {
                     ui.horizontal_top(|ui| {
                         let width = enlarged_width();
-                        let size = vec2(width, width * CARD_ASPECT);
-                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                        paint_picture(ui.painter(), rect, texture);
+                        if turned {
+                            let size = vec2(width * CARD_ASPECT, width);
+                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                            paint_picture_sideways(ui.painter(), rect, texture);
+                        } else {
+                            let size = vec2(width, width * CARD_ASPECT);
+                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                            paint_picture(ui.painter(), rect, texture);
+                        }
                         ui.vertical(|ui| {
                             ui.set_max_width(280.0);
                             text(ui);
@@ -2060,8 +2090,21 @@ pub fn printing_picture(
     ui: &egui::Ui,
     rect: Rect,
     name: &str,
+    printing: (&str, &str, bool),
+    images: &mut CardImages,
+) {
+    printing_picture_turned(ui, rect, name, printing, images, false);
+}
+
+/// [`printing_picture`], turned a quarter clockwise into a landscape `rect` when `sideways`: a
+/// split card's enlarged view.
+pub fn printing_picture_turned(
+    ui: &egui::Ui,
+    rect: Rect,
+    name: &str,
     (set, number, token): (&str, &str, bool),
     images: &mut CardImages,
+    sideways: bool,
 ) {
     let palette = crate::theme::palette();
     let card = GameCard {
@@ -2073,9 +2116,11 @@ pub fn printing_picture(
         ..GameCard::default()
     };
     let painter = ui.painter();
-    let radius = rect.width() * 0.045;
+    let radius = rect.width().min(rect.height()) * 0.045;
     painter.rect_filled(rect, radius, egui::Color32::from_black_alpha(90));
-    match images.texture_for(&card, rect.width() * ui.ctx().pixels_per_point()) {
+    let pixels = rect.width().min(rect.height()) * ui.ctx().pixels_per_point();
+    match images.texture_for(&card, pixels) {
+        Some(texture) if sideways => paint_picture_sideways(painter, rect, &texture),
         Some(texture) => paint_picture(painter, rect, &texture),
         None => {
             painter.rect(
