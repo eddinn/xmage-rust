@@ -1256,9 +1256,10 @@ mod tests {
             card(2, "Alive // Well", "dgm", "121", "split"),
             card(3, "Ajani, the Greathearted", "war", "184★", "normal"),
             card(4, "Huatli, Radiant Champion Emblem", "trix", "5", "emblem"),
+            card(5, "Plague Sliver", "sld", "633Φ", "normal"),
         ]
         .join("\n");
-        assert_eq!(store.import_lines(Cursor::new(lines))?, 4);
+        assert_eq!(store.import_lines(Cursor::new(lines))?, 5);
         let link = |set: &str, number: &str, name: &str, token: bool| -> Result<Option<String>> {
             Ok(store
                 .card_art(set, number, name, token, 0)?
@@ -1279,6 +1280,18 @@ mod tests {
             Some(image("3")),
             "XMage's * is Scryfall's ★"
         );
+        assert_eq!(
+            link("SLD", "633Ph", "Plague Sliver", false)?,
+            Some(image("5")),
+            "XMage's Ph is Scryfall's Φ"
+        );
+        // Only at the end, as the stock client turns them.
+        assert_eq!(scryfall_number("633Ph").as_deref(), Some("633Φ"));
+        assert_eq!(scryfall_number("184*").as_deref(), Some("184★"));
+        assert_eq!(scryfall_number("5+").as_deref(), Some("5†"));
+        assert_eq!(scryfall_number("5+*").as_deref(), Some("5+★"));
+        assert_eq!(scryfall_number("*5"), None);
+        assert_eq!(scryfall_number("12"), None);
         assert_eq!(
             link("RIX", "", "Emblem Huatli", true)?,
             Some(image("4")),
@@ -1916,7 +1929,27 @@ pub enum ImageFetchError {
     RateLimited,
     /// The address has no picture (404), as for a card never printed in a language.
     NotFound,
+    /// The server answered, but not with the picture (another status, or not an image).
     Failed(anyhow::Error),
+    /// No answer: the name lookup or the connection failed, it timed out, or the address or a
+    /// redirect couldn't be followed: everything but a server's status. The stock download
+    /// counts these, its exceptions, as errors, apart from a server's answers.
+    Unreachable(anyhow::Error),
+    /// The server answered 200, which ends the stock download's run of failures, but the body
+    /// couldn't be read (`read`: an error, as stock counts one) or isn't a picture.
+    Broken { error: anyhow::Error, read: bool },
+}
+
+/// What a failed request to a picture or Scryfall's API means for the download.
+fn fetch_failure(error: ureq::Error, doing: &'static str) -> ImageFetchError {
+    match error {
+        ureq::Error::StatusCode(429) => ImageFetchError::RateLimited,
+        ureq::Error::StatusCode(404) => ImageFetchError::NotFound,
+        ureq::Error::StatusCode(_) => {
+            ImageFetchError::Failed(anyhow::Error::new(error).context(doing))
+        }
+        _ => ImageFetchError::Unreachable(anyhow::Error::new(error).context(doing)),
+    }
 }
 
 /// The languages the stock client offers card pictures in, by Scryfall's codes for them.
@@ -4418,9 +4451,16 @@ fn plain_name(name: &str) -> String {
     crate::deck_list::normal_name(name).to_lowercase()
 }
 
-/// Scryfall's collector number for XMage's variant numbers: `*` is ★ and `+` is †.
+/// Scryfall's collector number for XMage's variant numbers, as the stock client turns them
+/// (`ScryfallApiCard.transformCardNumberFromXmageToScryfall`): a `*` at the end is ★, a `+`
+/// is † and a `Ph` is Φ.
 fn scryfall_number(number: &str) -> Option<String> {
-    let scryfall = number.replace('*', "★").replace('+', "†");
+    let mut scryfall = number.to_owned();
+    for (xmage, theirs) in [("*", "★"), ("+", "†"), ("Ph", "Φ")] {
+        if let Some(front) = scryfall.strip_suffix(xmage) {
+            scryfall = format!("{front}{theirs}");
+        }
+    }
     (scryfall != number).then_some(scryfall)
 }
 
@@ -4726,13 +4766,7 @@ pub fn fetch_card_entry(link: &str) -> std::result::Result<Vec<u8>, ImageFetchEr
         .call()
     {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(429)) => return Err(ImageFetchError::RateLimited),
-        Err(ureq::Error::StatusCode(404)) => return Err(ImageFetchError::NotFound),
-        Err(error) => {
-            return Err(ImageFetchError::Failed(
-                anyhow::Error::new(error).context("looking up a printing"),
-            ));
-        }
+        Err(error) => return Err(fetch_failure(error, "looking up a printing")),
     };
     let mut bytes = Vec::new();
     response
@@ -4740,7 +4774,10 @@ pub fn fetch_card_entry(link: &str) -> std::result::Result<Vec<u8>, ImageFetchEr
         .into_reader()
         .take(1024 * 1024)
         .read_to_end(&mut bytes)
-        .map_err(|error| ImageFetchError::Failed(error.into()))?;
+        .map_err(|error| ImageFetchError::Broken {
+            error: anyhow::Error::new(error).context("reading a printing"),
+            read: true,
+        })?;
     Ok(bytes)
 }
 
@@ -6166,30 +6203,30 @@ fn fetch_image_bytes(
         .call()
     {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(429)) => return Err(ImageFetchError::RateLimited),
-        Err(ureq::Error::StatusCode(404)) => return Err(ImageFetchError::NotFound),
-        Err(error) => {
-            return Err(ImageFetchError::Failed(
-                anyhow::Error::new(error).context("downloading a card image"),
-            ));
-        }
+        Err(error) => return Err(fetch_failure(error, "downloading a card image")),
     };
     let mut bytes = Vec::new();
-    let read = response
+    if let Err(error) = response
         .into_body()
         .into_reader()
         .take((MAX_IMAGE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes);
-    let checked = read.map_err(anyhow::Error::from).and_then(|_| {
+        .read_to_end(&mut bytes)
+    {
+        return Err(ImageFetchError::Broken {
+            error: anyhow::Error::new(error).context("reading a card image"),
+            read: true,
+        });
+    }
+    let checked = (|| {
         ensure!(
             bytes.len() <= MAX_IMAGE_BYTES,
             "the card image exceeds 12 MiB"
         );
         decode_image(&bytes).map(|_| ())
-    });
+    })();
     match checked {
         Ok(()) => Ok(bytes),
-        Err(error) => Err(ImageFetchError::Failed(error)),
+        Err(error) => Err(ImageFetchError::Broken { error, read: false }),
     }
 }
 

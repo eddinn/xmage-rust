@@ -1102,6 +1102,7 @@ impl Viewer {
                     source,
                     language,
                     redownload,
+                    threads,
                 } => {
                     match Download::start(
                         self.directory.clone(),
@@ -1109,6 +1110,7 @@ impl Viewer {
                         source,
                         language,
                         redownload,
+                        threads,
                         context,
                     ) {
                         Ok(download) => self.download = Some(download),
@@ -1136,6 +1138,18 @@ impl Viewer {
                 .lock()
                 .ok()
                 .and_then(|slot| slot.clone());
+            let gave_up = download
+                .progress
+                .gave_up
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone());
+            let log = download
+                .progress
+                .log
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone());
             self.images.retry_missing();
             let ended = if download.stopped() {
                 "Stopped: downloaded"
@@ -1147,19 +1161,30 @@ impl Viewer {
                 picture_download::grouped(done),
                 picture_download::grouped(failed),
             );
-            let (summary, colour) = match error {
-                Some(error) => (
-                    format!("Downloading pictures failed: {error}"),
+            // Where to read what became of each picture, when something went wrong.
+            let details = log.map_or_else(String::new, |log| {
+                format!(" What became of each picture is in {}.", log.display())
+            });
+            let (summary, colour) = match (error, gave_up) {
+                (Some(error), _) => (
+                    format!("Downloading pictures failed: {error}.{details}"),
                     theme::palette().danger,
                 ),
-                None if any_failed => (
-                    format!("{ended} {done} pictures; {failed} could not be downloaded."),
+                (None, Some(why)) => (
+                    format!(
+                        "Stopped by itself: {why}. Downloaded {done} pictures; {failed} could \
+                         not be downloaded.{details}"
+                    ),
+                    theme::palette().danger,
+                ),
+                (None, None) if any_failed => (
+                    format!("{ended} {done} pictures; {failed} could not be downloaded.{details}"),
                     theme::palette().warning,
                 ),
-                None => (format!("{ended} {done} pictures."), theme::palette().accent),
+                (None, None) => (format!("{ended} {done} pictures."), theme::palette().accent),
             };
             if let Some(dialog) = &mut self.download_dialog {
-                dialog.finished(summary.clone());
+                dialog.finished(summary.clone(), colour);
             }
             self.notice
                 .set((summary, colour, colour != theme::palette().accent));

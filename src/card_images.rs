@@ -703,7 +703,7 @@ fn load_back(
             None => Outcome::Image(None),
         },
         Fetched::NotFound => Outcome::Image(None),
-        Fetched::Failed => Outcome::Failed,
+        Fetched::Failed(_) | Fetched::Unreachable(_) | Fetched::Broken { .. } => Outcome::Failed,
     }
 }
 
@@ -914,7 +914,7 @@ fn larger(
             no_larger.missing.insert(address);
             None
         }
-        Fetched::Failed => {
+        Fetched::Failed(_) | Fetched::Unreachable(_) | Fetched::Broken { .. } => {
             no_larger.failed.insert(tried, Instant::now() + RETRY_AFTER);
             None
         }
@@ -936,28 +936,16 @@ pub fn fetch_art(
     stop: &AtomicBool,
 ) -> Option<Vec<u8>> {
     // Failed cache writes only mean a picture is fetched again next session.
-    if let Some((address, size)) = catalogue::localized_address(art, source) {
-        // The language's picture only when Scryfall has a high-resolution scan of it; else
-        // none is kept for the language, and the English one shows.
-        let found = match fetch_by(&address, last_fetch, stop, catalogue::fetch_card_entry) {
-            Fetched::Bytes(entry) => match catalogue::sharp_picture_link(&entry, art.face, size) {
-                Some(Some(link)) => fetch(&link, false, last_fetch, stop),
-                Some(None) => Fetched::NotFound,
-                None => Fetched::Failed,
-            },
-            other => other,
-        };
-        match found {
-            Fetched::Bytes(bytes) => {
-                let _ = store.cache_localized(art, Some(&bytes));
-                return Some(bytes);
-            }
-            Fetched::NotFound => {
-                let _ = store.cache_localized(art, None);
-            }
-            // Tried again another time; the English picture shows meanwhile.
-            Fetched::Failed => {}
+    match fetch_localized(art, source, last_fetch, stop) {
+        Some(Fetched::Bytes(bytes)) => {
+            let _ = store.cache_localized(art, Some(&bytes));
+            return Some(bytes);
         }
+        Some(Fetched::NotFound) => {
+            let _ = store.cache_localized(art, None);
+        }
+        // Tried again another time; the English picture shows meanwhile.
+        Some(Fetched::Failed(_) | Fetched::Unreachable(_) | Fetched::Broken { .. }) | None => {}
     }
     if let Some(bytes) = art
         .bytes
@@ -967,10 +955,37 @@ pub fn fetch_art(
         return Some(bytes);
     }
     let (address, any_host) = catalogue::art_address(art, source)?;
-    let bytes = fetch(&address, any_host, last_fetch, stop).bytes()?;
+    let Fetched::Bytes(bytes) = fetch(&address, any_host, last_fetch, stop) else {
+        return None;
+    };
     // A picture not kept is only fetched again next time; it still shows now.
     keep(store, art, &bytes);
     Some(bytes)
+}
+
+/// The art's picture in the language it is to be fetched in, from Scryfall, when it is to be
+/// fetched in one: only when Scryfall has a high-resolution scan of it, else not found (the
+/// English one shows). None when there is no language to fetch it in. Nothing is kept here.
+pub fn fetch_localized(
+    art: &catalogue::CardArt,
+    source: &PictureSource,
+    last_fetch: &mut Option<Instant>,
+    stop: &AtomicBool,
+) -> Option<Fetched> {
+    let (address, size) = catalogue::localized_address(art, source)?;
+    Some(
+        match fetch_by(&address, last_fetch, stop, catalogue::fetch_card_entry) {
+            Fetched::Bytes(entry) => match catalogue::sharp_picture_link(&entry, art.face, size) {
+                Some(Some(link)) => fetch(&link, false, last_fetch, stop),
+                Some(None) => Fetched::NotFound,
+                None => Fetched::Broken {
+                    why: format!("{address}: no picture link in Scryfall's answer"),
+                    read: false,
+                },
+            },
+            other => other,
+        },
+    )
 }
 
 /// The width of the copy for a card drawn `pixels` screen pixels wide: its own, in whole
@@ -1010,16 +1025,16 @@ pub enum Fetched {
     Bytes(Vec<u8>),
     /// The address has no picture, as for a card never printed in a language.
     NotFound,
-    Failed,
-}
-
-impl Fetched {
-    pub fn bytes(self) -> Option<Vec<u8>> {
-        match self {
-            Self::Bytes(bytes) => Some(bytes),
-            Self::NotFound | Self::Failed => None,
-        }
-    }
+    /// The server answered without the picture, or it was stopped, and why: the address and
+    /// the error.
+    Failed(String),
+    /// No answer from the server (name lookup, connection, timeout), and why.
+    Unreachable(String),
+    /// The server answered 200 but the body couldn't be read (`read`) or isn't a picture.
+    Broken {
+        why: String,
+        read: bool,
+    },
 }
 
 /// Until when every download waits after a server said "too many requests": one pause shared
@@ -1053,16 +1068,42 @@ pub static NEVER_STOPPED: AtomicBool = AtomicBool::new(false);
 /// Keeps a downloaded picture, trying again twice when the catalogue is busy with another
 /// writer; a picture that still can't be kept is logged.
 pub fn keep(store: &Store, art: &catalogue::CardArt, bytes: &[u8]) -> bool {
+    keep_or_why(store, art, bytes).is_ok()
+}
+
+/// As [`keep`], with why a picture couldn't be kept.
+pub fn keep_or_why(
+    store: &Store,
+    art: &catalogue::CardArt,
+    bytes: &[u8],
+) -> std::result::Result<(), String> {
+    retried(|| store.cache_art(art, bytes))
+}
+
+/// Keeps the art's picture in its language, or notes that Scryfall has none sharp in it
+/// (`None`), trying again twice when the catalogue is busy, as [`keep_or_why`].
+pub fn keep_localized_or_why(
+    store: &Store,
+    art: &catalogue::CardArt,
+    bytes: Option<&[u8]>,
+) -> std::result::Result<(), String> {
+    retried(|| store.cache_localized(art, bytes))
+}
+
+/// A write to the pictures, tried again twice when the catalogue is busy with another writer;
+/// why, when it still fails.
+fn retried(write: impl Fn() -> anyhow::Result<()>) -> std::result::Result<(), String> {
     for attempt in 0..3_u64 {
-        match store.cache_art(art, bytes) {
-            Ok(()) => return true,
+        match write() {
+            Ok(()) => return Ok(()),
             Err(error) if attempt == 2 => {
                 eprintln!("A downloaded picture couldn't be kept: {error:#}");
+                return Err(format!("{error:#}"));
             }
             Err(_) => thread::sleep(Duration::from_millis(200 * (attempt + 1))),
         }
     }
-    false
+    Err("not kept".to_owned())
 }
 
 /// Downloads one picture, waiting out a rate limit up to twice, each time longer. A picture
@@ -1090,7 +1131,7 @@ fn fetch_by(
     let unlimited = catalogue::is_unlimited_picture_host(link);
     for attempt in 0..3_u32 {
         if !wait_out_pause(stop) {
-            return Fetched::Failed;
+            return Fetched::Failed("stopped".to_owned());
         }
         if !unlimited {
             if let Some(previous) = *last_fetch {
@@ -1112,16 +1153,29 @@ fn fetch_by(
             }
             Err(ImageFetchError::RateLimited) => {
                 eprintln!("Scryfall is still rate limiting card images; skipping {link}");
-                return Fetched::Failed;
+                return Fetched::Failed(format!(
+                    "{link}: too many requests (HTTP 429), still after waiting twice"
+                ));
             }
             Err(ImageFetchError::NotFound) => return Fetched::NotFound,
             Err(ImageFetchError::Failed(error)) => {
                 eprintln!("Card image {link} unavailable: {error:#}");
-                return Fetched::Failed;
+                return Fetched::Failed(format!("{link}: {error:#}"));
+            }
+            Err(ImageFetchError::Unreachable(error)) => {
+                eprintln!("Card image {link} unavailable: {error:#}");
+                return Fetched::Unreachable(format!("{link}: {error:#}"));
+            }
+            Err(ImageFetchError::Broken { error, read }) => {
+                eprintln!("Card image {link} unavailable: {error:#}");
+                return Fetched::Broken {
+                    why: format!("{link}: {error:#}"),
+                    read,
+                };
             }
         }
     }
-    Fetched::Failed
+    Fetched::Failed(format!("{link}: no answer"))
 }
 
 #[cfg(test)]

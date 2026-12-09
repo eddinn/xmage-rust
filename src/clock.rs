@@ -34,7 +34,7 @@ pub fn duration(seconds: u64) -> String {
     )
 }
 
-/// A moment in local time, in SQLite's `strftime` format.
+/// A moment in local time, in SQLite's `strftime` format, to the millisecond (`%f`).
 pub fn local(millis: i64, format: &str) -> Option<String> {
     CLOCK.with(|clock| {
         let mut clock = clock.borrow_mut();
@@ -44,7 +44,7 @@ pub fn local(millis: i64, format: &str) -> Option<String> {
         clock
             .as_ref()?
             .query_row(
-                "SELECT strftime(?2, ?1 / 1000, 'unixepoch', 'localtime')",
+                "SELECT strftime(?2, ?1 / 1000.0, 'unixepoch', 'localtime')",
                 rusqlite::params![millis, format],
                 |row| row.get::<_, String>(0),
             )
@@ -68,5 +68,16 @@ mod tests {
         let date = local_date_time(1_765_200_000_000).expect("a date");
         assert_eq!(date.len(), 16, "{date}");
         assert!(date.ends_with(&time), "{date} ends with {time}");
+        // Milliseconds show where asked for, and whole seconds stay whole.
+        assert!(
+            local(1_765_200_007_234, "%M:%f")
+                .unwrap()
+                .ends_with(":07.234")
+        );
+        assert!(local(1_765_200_007_999, "%M:%S").unwrap().ends_with(":07"));
+        assert_eq!(
+            file_stamp(1_765_200_007_999).unwrap(),
+            file_stamp(1_765_200_007_000).unwrap()
+        );
     }
 }
