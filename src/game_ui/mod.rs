@@ -1459,7 +1459,7 @@ impl MatchPanel {
                     .map(|(name, _)| name)
             });
         }
-        self.show_card_list(ui.ctx());
+        self.show_card_list(ui.ctx(), store);
         if let Some(view) = self.view.clone() {
             let game = (&*view, self.prompt.as_ref(), &self.hands[..], &self.seen);
             self.hint_windows

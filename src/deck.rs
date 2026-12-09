@@ -70,15 +70,6 @@ impl Section {
         self.layout = layout;
     }
 
-    /// The sort the stock editor's layout names, such as `CMC` or `CARD_TYPE`.
-    pub fn layout_sort(&self) -> Option<&str> {
-        // "(rows,columns)(SORT,separate creatures,card size)|stacks"
-        let layout = self.layout.as_deref()?;
-        let settings = layout.split_once(')')?.1;
-        let sort = settings.strip_prefix('(')?.split([',', ')']).next()?;
-        (!sort.is_empty()).then_some(sort)
-    }
-
     pub fn total(&self) -> u64 {
         self.entries
             .iter()
@@ -330,6 +321,8 @@ impl Deck {
             .split_once(']')
             .context("missing closing ] after printing")?;
         let (set, number) = printing.split_once(':').context("expected [SET:number]")?;
+        // A .dck_info line's card info follows the name after " ;; ".
+        let name = name.split(" ;; ").next().unwrap_or(name);
         let (set, number, name) = (set.trim(), number.trim(), name.trim());
         ensure!(
             !set.is_empty() && !number.is_empty() && !number.contains(':') && !name.is_empty(),
@@ -397,6 +390,41 @@ impl Deck {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
+    /// The deck as stock's `.dck_info` (`XmageInfoDeckExporter`): each printing once with its
+    /// copies, and after the name, the card's colour, types and mana value as XMage words
+    /// them; a card not in the catalogue has its line without them.
+    pub fn dck_info_text(&self, info: &dyn Fn(&Entry) -> Option<CardInfo>) -> String {
+        let mut text = String::new();
+        if !self.name.trim().is_empty() {
+            text.push_str(&format!("NAME:{}\n", single_line(&self.name)));
+        }
+        if !self.author.trim().is_empty() {
+            text.push_str(&format!("AUTHOR:{}\n", single_line(&self.author)));
+        }
+        for zone in [Zone::Main, Zone::Sideboard] {
+            let prefix = if zone == Zone::Sideboard { "SB: " } else { "" };
+            for entry in &self.section(zone).entries {
+                let line = format!(
+                    "{prefix}{} [{}:{}] {}",
+                    entry.quantity, entry.set_code, entry.number, entry.name
+                );
+                match info(entry) {
+                    Some(card) => text.push_str(&format!(
+                        "{line} ;; {} ;; {} ;; {} \n",
+                        card.colour, card.types, card.mana_value
+                    )),
+                    None => text.push_str(&format!("{line}\n")),
+                }
+            }
+        }
+        for zone in [Zone::Main, Zone::Sideboard] {
+            if let Some(layout) = &self.section(zone).layout {
+                text.push_str(&format!("{}{layout}\n", zone.layout_prefix()));
+            }
+        }
+        text
+    }
+
     fn write_dck(&self, mut output: impl Write) -> Result<()> {
         if !self.name.trim().is_empty() {
             writeln!(output, "NAME:{}", single_line(&self.name))?;
@@ -425,6 +453,40 @@ impl Deck {
             }
         }
         Ok(())
+    }
+}
+
+/// A card's information in a `.dck_info` line: XMage's colour description ("white", or
+/// "multicolored"), its types as a list ("[Artifact, Creature]"), and its mana value.
+pub struct CardInfo {
+    pub colour: &'static str,
+    pub types: String,
+    pub mana_value: u32,
+}
+
+impl CardInfo {
+    /// From the catalogue's colour letters, front type line and mana value.
+    pub fn new(colours: &str, type_line: &str, mana_value: f64) -> Self {
+        let colour = match colours {
+            "W" => "white",
+            "U" => "blue",
+            "B" => "black",
+            "R" => "red",
+            "G" => "green",
+            "" => "colorless",
+            _ => "multicolored",
+        };
+        let front = type_line.split(" // ").next().unwrap_or_default();
+        let kinds = front.split(" — ").next().unwrap_or_default();
+        let types: Vec<&str> = kinds
+            .split_whitespace()
+            .filter(|word| crate::card_sort::CARD_TYPES.contains(word))
+            .collect();
+        Self {
+            colour,
+            types: format!("[{}]", types.join(", ")),
+            mana_value: mana_value.max(0.0) as u32,
+        }
     }
 }
 

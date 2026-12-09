@@ -76,10 +76,10 @@ def sets_table(commit, raw_sets, output):
     with open(output, "w", encoding="utf-8") as out:
         out.write(f"# XMage's sets (DumpXmageSets.java) with the stock client's download sources for each,\n")
         out.write(f"# from magefree/mage {commit}. Newest first.\n")
-        out.write("# code\tname\treleased\ttype\tmodern\tstandard\tscryfall\twizards\tgrabbag\tboosters\n")
-        for code, name, released, kind, modern, standard, boosters in rows:
+        out.write("# code\tname\treleased\ttype\tmodern\tstandard\tscryfall\twizards\tgrabbag\tboosters\tblock\thave\tmissing\n")
+        for code, name, released, kind, modern, standard, boosters, block_name, have, missing in rows:
             flags = ["1" if code in group else "0" for group in (scryfall, wizards, grabbag_sets)]
-            out.write("\t".join([code, name, released, kind, modern, standard, *flags, boosters]) + "\n")
+            out.write("\t".join([code, name, released, kind, modern, standard, *flags, boosters, block_name, have, missing]) + "\n")
     print(f"{len(rows)} sets written: Scryfall {len(scryfall)}, wizards.com {len(wizards)}, GrabBag {len(grabbag_sets)}")
 
 

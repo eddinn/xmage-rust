@@ -7,7 +7,8 @@ use eframe::egui::{self, Color32, RichText, TextureHandle, Vec2};
 use image::RgbaImage;
 
 use crate::card_images::CardImages;
-use crate::card_search::{CardRow, CardSearch};
+use crate::card_search::{CardRow, CardSearch, SearchIn};
+use crate::card_sort::PileSort;
 use crate::catalogue::{Face, KindFilter, PictureSource, Printing, SearchFilter, Store};
 use crate::deck::Zone;
 use crate::deck_editor::Editor;
@@ -15,6 +16,7 @@ use crate::lobby_ui::Lobby;
 use crate::native_file;
 use crate::picture_download::{self, Download, DownloadDialog};
 use crate::preferences_ui::{Change, Current, PreferencesScreen};
+use crate::set_groups::SetEntry;
 use crate::sounds::{self, SoundSettings};
 use crate::theme::{self, Appearance};
 
@@ -48,6 +50,58 @@ enum HeaderExtra {
 }
 /// The setting keys of where card pictures and the catalogue come from.
 const PICTURE_SOURCE: &str = "picture-source";
+/// Where the catalogue search looks, its results' sort and whether they show in piles.
+const SEARCH_IN: &str = "catalogue-search-in";
+const RESULT_SORT: &str = "catalogue-result-sort";
+const RESULT_PILES: &str = "catalogue-result-piles";
+/// The card viewer's book size, as stock's "Choose size" (`collectionViewerLayoutConfig`).
+const BOOK_SIZE: &str = "catalogue-book-size";
+/// The set choice, as stock's viewer keeps its format (`collectionViewerFormat`).
+const SET_CHOICE: &str = "catalogue-set-choice";
+
+/// The stock card viewer's "Choose size": a double page of 3×3 or 4×4 cards; or as many
+/// cards as the window holds, sized to fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum BookSize {
+    #[default]
+    Fit,
+    Three,
+    Four,
+}
+
+impl BookSize {
+    const ALL: [Self; 3] = [Self::Fit, Self::Three, Self::Four];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fit => "Fit",
+            Self::Three => "3x3",
+            Self::Four => "4x4",
+        }
+    }
+
+    /// Cards a row of a page, as stock's `_3x3Configuration` and `_4x4Configuration`.
+    fn across(self) -> Option<usize> {
+        match self {
+            Self::Fit => None,
+            Self::Three => Some(3),
+            Self::Four => Some(4),
+        }
+    }
+
+    /// Cards a double page: 18 and 32 as stock's book.
+    fn page_size(self) -> Option<usize> {
+        self.across().map(|across| 2 * across * across)
+    }
+}
+
+/// The set choice as remembered: the chosen entries' words and the open set tab.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SavedChoice {
+    picked: Vec<String>,
+    tab: Option<String>,
+}
 const CATALOGUE_ADDRESS: &str = "catalogue-address";
 /// The setting key of the language card pictures are shown in.
 const PICTURE_LANGUAGE: &str = "picture-language";
@@ -365,10 +419,32 @@ struct Viewer {
     filter: SearchFilter,
     /// Whether the catalogue has the details the filters need, which a refresh stores.
     filters_ready: bool,
-    /// The catalogue's sets, newest first, for the set filter.
+    /// The catalogue's sets, newest first, and the set choice made of them with stock's
+    /// format groups and blocks.
     sets: Vec<(String, String)>,
+    set_choice: SetChoice,
+    /// The card viewer's book size.
+    book: BookSize,
+    /// The boosters opened with Open Booster, which the selector shows in place of the
+    /// catalogue until Clear, as stock's; and where their randomness comes from.
+    booster_pool: Option<Vec<Printing>>,
+    /// The deck editor's chosen rows of the selector, for stock's Add to deck and sideboard,
+    /// and the row a Shift-click chooses from.
+    marked: Vec<Printing>,
+    mark_anchor: Option<usize>,
+    random: crate::deck_generator::Random,
+    /// A message the selector shows in a dialog, as stock's booster message.
+    selector_message: Option<String>,
     page: usize,
     has_next: bool,
+    /// How many cards match in all, as the stock selector's "Card count".
+    total: usize,
+    /// Where the search looks: stock's Names, Types and Rules boxes.
+    search_in: SearchIn,
+    /// The stock sort chosen for the results, or none for the best matches first, and whether
+    /// they show in piles.
+    result_sort: Option<PileSort>,
+    piles: bool,
     /// The search's page: one row per card, with the printing it shows.
     results: Vec<CardRow>,
     card_search: CardSearch,
@@ -463,10 +539,35 @@ impl Viewer {
         );
         let count = store.count()?;
         let mut card_search = CardSearch::default();
-        let (results, has_next) = card_search.search(&store, "", &SearchFilter::default(), 0)?;
-        let filters_ready = store.has_card_rules()?;
+        let search_in: SearchIn = store.setting(SEARCH_IN).ok().flatten().unwrap_or_default();
+        let result_sort: Option<PileSort> = store.setting(RESULT_SORT).ok().flatten().flatten();
+        let piles = store.setting(RESULT_PILES).ok().flatten().unwrap_or(false);
+        let book: BookSize = store.setting(BOOK_SIZE).ok().flatten().unwrap_or_default();
         let sets = store.sets_newest_first()?;
+        let mut set_choice = SetChoice::new(&sets);
+        if let Some(saved) = store.setting::<SavedChoice>(SET_CHOICE).ok().flatten() {
+            set_choice.restore(&saved);
+        }
+        let filter = SearchFilter {
+            sets: set_choice.shown_codes(),
+            ..SearchFilter::default()
+        };
         let deck_editor = Editor::new(&store)?;
+        let screen = if start_in_lobby {
+            Screen::Lobby
+        } else if deck_editor.has_saved_deck() {
+            Screen::Decks
+        } else {
+            Screen::Catalogue
+        };
+        card_search.set_page_size(if screen == Screen::Catalogue {
+            book.page_size()
+        } else {
+            None
+        });
+        let found = card_search.search(&store, "", &filter, 0, search_in, result_sort, None)?;
+        let (results, has_next, total) = (found.rows, found.has_next, found.total);
+        let filters_ready = store.has_card_rules()?;
         let lobby = Lobby::new(&store)?;
         let appearance: Appearance = store
             .setting(theme::APPEARANCE_SETTING)?
@@ -481,13 +582,6 @@ impl Viewer {
         let picture_cache_limit: u32 = store.setting(PICTURE_CACHE_LIMIT)?.unwrap_or(0);
         let update_check: bool = store.setting(crate::update::SETTING)?.unwrap_or(true);
         sounds::configure(&sounds);
-        let screen = if start_in_lobby {
-            Screen::Lobby
-        } else if deck_editor.has_saved_deck() {
-            Screen::Decks
-        } else {
-            Screen::Catalogue
-        };
         Ok(Self {
             shown: None,
             shown_at: 0.0,
@@ -509,11 +603,22 @@ impl Viewer {
             title: String::new(),
             count,
             query: String::new(),
-            filter: SearchFilter::default(),
+            filter,
             filters_ready,
+            set_choice,
+            book,
             sets,
+            booster_pool: None,
+            marked: Vec::new(),
+            mark_anchor: None,
+            random: crate::deck_generator::Random::from_clock(),
+            selector_message: None,
             page: 0,
             has_next,
+            total,
+            search_in,
+            result_sort,
+            piles,
             results,
             card_search,
             selected: None,
@@ -805,10 +910,62 @@ impl Viewer {
         })
     }
 
+    /// Stock's Open Booster: a booster of the one set chosen joins those opened, and the
+    /// selector shows them; with no single set chosen, stock's message.
+    fn open_booster(&mut self) -> Result<()> {
+        let Some(set) = self.filter.one_set().map(str::to_owned) else {
+            self.selector_message = Some(
+                "An expansion set must be selected to be able to generate a booster.".to_owned(),
+            );
+            return Ok(());
+        };
+        let Some(booster) = crate::boosters::open(&set, &mut self.random) else {
+            self.selector_message = Some(format!(
+                "XMage makes no boosters of {}.",
+                set.to_uppercase()
+            ));
+            return Ok(());
+        };
+        let mut cards = Vec::new();
+        let mut missing = 0;
+        for (code, number) in booster {
+            match self.store.booster_printing(code, number)? {
+                Some(printing) => cards.push(printing),
+                None => missing += 1,
+            }
+        }
+        if missing > 0 {
+            self.notice.set((
+                format!("{missing} of the booster's cards aren't in your catalogue."),
+                theme::palette().danger,
+                true,
+            ));
+        }
+        self.booster_pool.get_or_insert_with(Vec::new).extend(cards);
+        Ok(())
+    }
+
     fn refresh_search(&mut self) -> Result<()> {
-        (self.results, self.has_next) =
-            self.card_search
-                .search(&self.store, &self.query, &self.filter, self.page)?;
+        // The card viewer's book holds its own number of cards a page.
+        self.card_search
+            .set_page_size(if self.screen == Screen::Catalogue {
+                self.book.page_size()
+            } else {
+                None
+            });
+        let found = self.card_search.search(
+            &self.store,
+            &self.query,
+            &self.filter,
+            self.page,
+            self.search_in,
+            self.result_sort,
+            self.booster_pool.as_deref(),
+        )?;
+        (self.results, self.has_next, self.total) = (found.rows, found.has_next, found.total);
+        // New rows: none of them chosen, as the stock list reloads.
+        self.marked.clear();
+        self.mark_anchor = None;
         // The card stays chosen while it is in the results, whichever printing shows.
         if self.selected.as_ref().is_some_and(|card| {
             !self.results.iter().any(|row| {
@@ -1000,9 +1157,16 @@ impl Viewer {
                 self.count = self.store.count()?;
                 self.filters_ready = self.store.has_card_rules()?;
                 self.sets = self.store.sets_newest_first()?;
+                // The entries are rebuilt from the new sets; the choice is kept where its
+                // entries still are.
+                let saved = self.set_choice.saved();
+                self.set_choice = SetChoice::new(&self.sets);
+                self.set_choice.restore(&saved);
+                self.filter.sets = self.set_choice.shown_codes();
                 self.page = 0;
                 self.refresh_search()?;
                 self.deck_editor.refresh_catalogue_matches(&self.store)?;
+                self.lobby.catalogue_refreshed(&self.store);
                 self.images.retry_missing();
                 self.notice.set(match hosted {
                     Ok(pictures) => (
@@ -1169,7 +1333,18 @@ impl Viewer {
                             if screen == Screen::Preferences && !selected {
                                 self.notice.clear();
                             }
+                            // The card viewer's book and the deck editor's selector hold
+                            // pages of their own sizes.
+                            let book = |screen| screen == Screen::Catalogue;
+                            let resize = book(screen) != book(self.screen)
+                                && self.book.page_size().is_some();
                             self.screen = screen;
+                            if resize {
+                                self.page = 0;
+                                if let Err(error) = self.refresh_search() {
+                                    self.report(error);
+                                }
+                            }
                         }
                         if selected {
                             open = Some(tab.rect);
@@ -1444,12 +1619,41 @@ impl Viewer {
             )
             .show(context, |ui| {
                 ui.label(RichText::new("Search catalogue").strong());
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Name, set, collector number, or type")
-                        .char_limit(256)
-                        .desired_width(f32::INFINITY),
-                );
+                let mut search = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("Name, set, collector number, or type")
+                            .char_limit(256)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .on_hover_text(
+                        "Search cards by any data like name or mana symbols like {W}, {U}, {C}, \
+                         etc (use quotes for exact search)",
+                    );
+                // Stock's Clear, and where the search looks.
+                let before = self.search_in;
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!self.query.is_empty(), egui::Button::new("Clear"))
+                        .on_hover_text("Clears the search field.")
+                        .clicked()
+                    {
+                        self.query.clear();
+                        search.mark_changed();
+                    }
+                    ui.checkbox(&mut self.search_in.names, "Names")
+                        .on_hover_text("Search in card names.");
+                    ui.checkbox(&mut self.search_in.types, "Types")
+                        .on_hover_text("Search in card types.");
+                    ui.checkbox(&mut self.search_in.rules, "Rules")
+                        .on_hover_text("Search in card rules.");
+                });
+                if self.search_in != before {
+                    search.mark_changed();
+                    if let Err(error) = self.store.save_setting(SEARCH_IN, &self.search_in) {
+                        self.report(error);
+                    }
+                }
                 let previous_filter = self.filter.clone();
                 ui.add_space(5.0);
                 ui.horizontal(|ui| {
@@ -1457,13 +1661,71 @@ impl Viewer {
                     ui.selectable_value(&mut self.filter.kind, KindFilter::Cards, "Cards");
                     ui.selectable_value(&mut self.filter.kind, KindFilter::Tokens, "Tokens");
                 });
-                search_filters(
+                let pool_action = search_filters(
                     ui,
                     &mut self.filter,
                     self.filters_ready,
-                    &self.sets,
+                    &mut self.set_choice,
+                    self.booster_pool.is_some(),
                     (&mut self.images.icons, &self.store),
                 );
+                match pool_action {
+                    Some(PoolAction::Open) => match self.open_booster() {
+                        Ok(()) => search.mark_changed(),
+                        Err(error) => self.report(error),
+                    },
+                    Some(PoolAction::Clear) => {
+                        self.booster_pool = None;
+                        search.mark_changed();
+                    }
+                    None => {}
+                }
+                if self.filter.sets != previous_filter.sets {
+                    self.remember_choice();
+                }
+                if let Some(text) = self.selector_message.take() {
+                    let modal = theme::modal(ui.ctx(), egui::Id::new("catalogue-message"), |ui| {
+                        ui.label(&text);
+                        ui.button("OK").clicked()
+                    });
+                    if !modal.inner && !modal.should_close() {
+                        self.selector_message = Some(text);
+                    }
+                }
+                // Stock's Sort by and Piles for the results.
+                let (sort_before, piles_before) = (self.result_sort, self.piles);
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("catalogue-result-sort")
+                        .selected_text(format!(
+                            "Sort by: {}",
+                            self.result_sort.map_or("Best match", PileSort::label)
+                        ))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.result_sort, None, "Best match");
+                            for sort in PileSort::ALL {
+                                ui.selectable_value(
+                                    &mut self.result_sort,
+                                    Some(sort),
+                                    sort.label(),
+                                );
+                            }
+                        });
+                    ui.add_enabled(
+                        self.result_sort.is_some(),
+                        egui::Checkbox::new(&mut self.piles, "Piles"),
+                    )
+                    .on_hover_text("Shows the card in piles by the selected sort.");
+                });
+                if (self.result_sort, self.piles) != (sort_before, piles_before) {
+                    search.mark_changed();
+                    let saved = self
+                        .store
+                        .save_setting(RESULT_SORT, &self.result_sort)
+                        .and_then(|()| self.store.save_setting(RESULT_PILES, &self.piles));
+                    if let Err(error) = saved {
+                        self.report(error);
+                    }
+                }
                 if search.changed() || self.filter != previous_filter {
                     self.page = 0;
                     if let Err(error) = self.refresh_search() {
@@ -1480,6 +1742,12 @@ impl Viewer {
                     ui.label(RichText::new(text).color(theme::palette().muted));
                     return;
                 }
+                ui.label(
+                    RichText::new(format!("Card count: {}", self.total))
+                        .small()
+                        .color(theme::palette().muted),
+                )
+                .on_hover_text("Number of cards currently shown.");
                 if self.page > 0 || self.has_next {
                     ui.horizontal(|ui| {
                         let previous = ui
@@ -1498,6 +1766,10 @@ impl Viewer {
                             } else {
                                 self.page + 1
                             };
+                            // The stock card viewer's page sound.
+                            if self.screen == Screen::Catalogue {
+                                sounds::play(sounds::Sound::PageTurn);
+                            }
                             if let Err(error) = self.refresh_search() {
                                 self.report(error);
                             }
@@ -1505,20 +1777,82 @@ impl Viewer {
                     });
                     ui.add_space(5.0);
                 }
+                let decks = self.screen == Screen::Decks;
+                // Stock's buttons under the selector: the rows chosen go to the deck or the
+                // sideboard; the deck's or sideboard's chosen cards come out of it.
+                let mut add_marked = None;
+                if decks {
+                    ui.horizontal_wrapped(|ui| {
+                        let any = !self.marked.is_empty();
+                        if ui
+                            .add_enabled(any, egui::Button::new("Add to deck"))
+                            .on_hover_text(
+                                "Add selected cards to deck.\nAlternative: Double click the card \
+                                 in card selector to move a card to the deck.",
+                            )
+                            .clicked()
+                        {
+                            add_marked = Some(Zone::Main);
+                        }
+                        if ui
+                            .add_enabled(any, egui::Button::new("Add to sideboard"))
+                            .on_hover_text(
+                                "Add selected cards to sideboard.\nAlternative: ALT key + Double \
+                                 click the card in card selector to move a card to the sideboard.",
+                            )
+                            .clicked()
+                        {
+                            add_marked = Some(Zone::Sideboard);
+                        }
+                        for (label, tip, role) in [
+                            (
+                                "Remove from deck",
+                                "Remove selected cards from deck",
+                                crate::deck_grid::Role::Main,
+                            ),
+                            (
+                                "Remove from sideboard",
+                                "Remove selected cards from sideboard.",
+                                crate::deck_grid::Role::Sideboard,
+                            ),
+                        ] {
+                            let chosen = self.deck_editor.has_grid_selection(role);
+                            if ui
+                                .add_enabled(chosen, egui::Button::new(label))
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.deck_editor.remove_grid_selection(role, &self.store);
+                            }
+                        }
+                    });
+                }
                 ui.separator();
                 let mut selection = None;
                 let mut quick_add = None;
-                let decks = self.screen == Screen::Decks;
+                let mut marking = None;
                 egui::ScrollArea::vertical()
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt(("printings", &self.query, self.page, &self.filter))
                     .show(ui, |ui| {
-                        for result in &self.results {
+                        let mut pile = None;
+                        for (index, result) in self.results.iter().enumerate() {
+                            // Each pile under its name, as stock's piles.
+                            if self.piles && result.pile.is_some() && result.pile != pile {
+                                pile.clone_from(&result.pile);
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(result.pile.as_deref().unwrap_or_default())
+                                        .strong(),
+                                );
+                            }
                             let printing = &result.printing;
-                            let selected = self.selected.as_ref().is_some_and(|card| {
-                                card.printing.name == printing.name
-                                    && card.printing.token == printing.token
-                            });
+                            let one_set = self.filter.one_set().is_some();
+                            let selected =
+                                self.selected.as_ref().is_some_and(|card| {
+                                    same_card(&card.printing, printing, one_set)
+                                }) || (decks
+                                    && self.marked.iter().any(|marked| marked.id == printing.id));
                             let kind = if printing.token { " · Token" } else { "" };
                             let others = match result.printings {
                                 0 | 1 => String::new(),
@@ -1554,6 +1888,16 @@ impl Viewer {
                                     &self.store,
                                     &mut self.images,
                                 );
+                                if decks && !printing.token {
+                                    ui.label(
+                                        RichText::new(
+                                            "Double click to add the card to the main deck. \
+                                             ALT + Double click to add the card to the sideboard.",
+                                        )
+                                        .small()
+                                        .color(theme::palette().muted),
+                                    );
+                                }
                             });
                             // In the deck editor, a double-click adds a copy as a click does in
                             // MTG Arena's collection, and a right-click offers either section.
@@ -1563,7 +1907,12 @@ impl Viewer {
                                 let response = response.interact(egui::Sense::drag());
                                 response.dnd_set_drag_payload(printing.clone());
                                 if response.double_clicked() {
-                                    quick_add = Some((printing.clone(), Zone::Main));
+                                    let zone = if ui.input(|input| input.modifiers.alt) {
+                                        Zone::Sideboard
+                                    } else {
+                                        Zone::Main
+                                    };
+                                    quick_add = Some((printing.clone(), zone));
                                 }
                                 response.context_menu(|ui| {
                                     for (label, zone) in [
@@ -1578,10 +1927,68 @@ impl Viewer {
                                 });
                             }
                             if response.clicked() {
-                                selection = Some(printing.clone());
+                                let modifiers = ui.input(|input| input.modifiers);
+                                if decks && (modifiers.command || modifiers.ctrl) {
+                                    marking = Some((index, printing.clone(), false));
+                                } else if decks && modifiers.shift {
+                                    marking = Some((index, printing.clone(), true));
+                                } else {
+                                    selection = Some(printing.clone());
+                                }
                             }
                         }
                     });
+                // Ctrl or Cmd-click adds a row to those chosen or takes it out; Shift-click
+                // chooses the rows from the last one clicked, as in the stock list.
+                if let Some((index, printing, range)) = marking {
+                    if range
+                        && let Some(anchor) = self
+                            .mark_anchor
+                            .filter(|anchor| *anchor < self.results.len())
+                    {
+                        let (low, high) = (anchor.min(index), anchor.max(index));
+                        self.marked = self.results[low..=high.min(self.results.len() - 1)]
+                            .iter()
+                            .filter(|row| !row.printing.token)
+                            .map(|row| row.printing.clone())
+                            .collect();
+                    } else {
+                        match self
+                            .marked
+                            .iter()
+                            .position(|marked| marked.id == printing.id)
+                        {
+                            Some(at) => {
+                                self.marked.remove(at);
+                            }
+                            None => self.marked.push(printing),
+                        }
+                        self.mark_anchor = Some(index);
+                    }
+                } else if let Some(printing) = &selection {
+                    self.marked = if printing.token {
+                        Vec::new()
+                    } else {
+                        vec![printing.clone()]
+                    };
+                    self.mark_anchor = self
+                        .results
+                        .iter()
+                        .position(|row| row.printing.id == printing.id);
+                }
+                if let Some(zone) = add_marked {
+                    // As stock adds the chosen rows, last first.
+                    for printing in self.marked.clone().into_iter().rev() {
+                        let added = self
+                            .store
+                            .faces(&printing.id)
+                            .and_then(|faces| self.deck_editor.add_copy(&printing, &faces, zone));
+                        if let Err(error) = added {
+                            self.report(error);
+                            break;
+                        }
+                    }
+                }
                 if let Some(printing) = selection {
                     match self.select(printing) {
                         // In the catalogue a card opens its details; in the deck editor it is
@@ -1631,15 +2038,51 @@ impl Viewer {
     /// The current page of results as card pictures; a click opens a printing's details.
     fn picture_grid(&mut self, ui: &mut egui::Ui) {
         const WIDTH: f32 = 150.0;
+        const GAP: f32 = 10.0;
+        // Under each card, as stock's viewer: its number and its draft rating.
+        let label_height = 2.0 * ui.text_style_height(&egui::TextStyle::Small) + 4.0;
+        // The book: two pages of 3×3 or 4×4 side by side, sized to the visible area; one page
+        // across where two would make the cards too small.
+        let book = self.book.across().map(|across| {
+            let room = ui.available_width();
+            let height = (ui.clip_rect().bottom() - ui.cursor().top() - 8.0).max(200.0);
+            let fit = |columns: usize| {
+                let wide = (room - GAP * (columns - 1) as f32) / columns as f32;
+                let tall = ((height - GAP * (across - 1) as f32) / across as f32 - label_height)
+                    / crate::board::CARD_ASPECT;
+                wide.min(tall)
+            };
+            if fit(2 * across) >= 80.0 {
+                (2 * across, fit(2 * across))
+            } else {
+                (across, fit(across).max(60.0))
+            }
+        });
         let mut chosen = None;
-        let count = self.results.len();
-        theme::tile_grid(
-            ui,
-            WIDTH,
-            10.0,
-            theme::LEAST_ACROSS,
-            count,
-            |ui, index, width| {
+        // In piles, each pile under its name; otherwise the page as one.
+        let mut groups: Vec<(Option<String>, std::ops::Range<usize>)> = Vec::new();
+        for (index, result) in self.results.iter().enumerate() {
+            let pile = if self.piles {
+                result.pile.clone()
+            } else {
+                None
+            };
+            match groups.last_mut() {
+                Some((last, range)) if *last == pile => range.end = index + 1,
+                _ => groups.push((pile, index..index + 1)),
+            }
+        }
+        for (pile, range) in groups {
+            if let Some(pile) = pile {
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("{pile} ({})", range.len())).strong());
+            }
+            let start = range.start;
+            let (across, width) = book.unwrap_or_else(|| {
+                theme::tile_layout(ui.available_width(), WIDTH, GAP, theme::LEAST_ACROSS)
+            });
+            theme::tile_grid_across(ui, across, width, GAP, range.len(), |ui, index, width| {
+                let index = start + index;
                 let size = Vec2::new(width, width * crate::board::CARD_ASPECT);
                 let printing = &self.results[index].printing;
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -1650,9 +2093,11 @@ impl Viewer {
                     (&printing.set_code, &printing.number, printing.token),
                     &mut self.images,
                 );
-                let selected = self.selected.as_ref().is_some_and(|card| {
-                    card.printing.name == printing.name && card.printing.token == printing.token
-                });
+                let one_set = self.filter.one_set().is_some();
+                let selected = self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|card| same_card(&card.printing, printing, one_set));
                 if selected || response.hovered() {
                     ui.painter().rect_stroke(
                         rect,
@@ -1677,8 +2122,31 @@ impl Viewer {
                 if clicked {
                     chosen = Some(printing.clone());
                 }
-            },
-        );
+                // Stock's labels under the card: the number, and the draft rating of a
+                // card (none for a token).
+                let rating = (!printing.token)
+                    .then(|| crate::ratings::rating(&printing.set_code, &printing.name))
+                    .flatten();
+                let (lines, _) =
+                    ui.allocate_exact_size(Vec2::new(width, label_height), egui::Sense::hover());
+                // Stock's labels are bold; the strong colour stands for that here.
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let colour = ui.visuals().strong_text_color();
+                let line = font.size + 2.0;
+                let mut at = lines.center_top();
+                for text in std::iter::once(printing.number.clone())
+                    .chain(rating.map(|rating| format!("draft rating: {rating}")))
+                {
+                    let galley = ui.painter().layout(text, font.clone(), colour, width);
+                    ui.painter().galley(
+                        egui::pos2(at.x - galley.size().x / 2.0, at.y),
+                        galley,
+                        colour,
+                    );
+                    at.y += line;
+                }
+            });
+        }
         if let Some(printing) = chosen {
             match self.select(printing) {
                 Ok(()) => self.details_open = true,
@@ -1693,6 +2161,7 @@ impl Viewer {
         if crate::notice::strip(ui, "viewer-notice", Self::notice_shown(&self.notice)).over {
             self.notice.clear();
         }
+        self.book_header(ui);
         if !self.results.is_empty() {
             self.picture_grid(ui);
             return;
@@ -1706,6 +2175,151 @@ impl Viewer {
             })
             .color(theme::palette().muted),
         );
+    }
+
+    fn remember_choice(&mut self) {
+        if let Err(error) = self
+            .store
+            .save_setting(SET_CHOICE, &self.set_choice.saved())
+        {
+            self.report(error);
+        }
+    }
+
+    /// The stock card viewer's top: "Choose size", the set tabs with "Switch tabs" Prev and
+    /// Next, and the open set's caption with how many of its cards XMage has.
+    fn book_header(&mut self, ui: &mut egui::Ui) {
+        let (mut stepped, mut tabbed, mut resized) = (false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            theme::together(ui, |ui| {
+                ui.label("Choose size:");
+                for size in BookSize::ALL {
+                    let hint = match size {
+                        BookSize::Fit => "As many cards as the window holds.",
+                        BookSize::Three => "Two pages of 3 × 3 cards.",
+                        BookSize::Four => "Two pages of 4 × 4 cards.",
+                    };
+                    if ui
+                        .selectable_label(self.book == size, size.label())
+                        .on_hover_text(hint)
+                        .clicked()
+                        && self.book != size
+                    {
+                        self.book = size;
+                        resized = true;
+                    }
+                }
+            });
+            theme::together(ui, |ui| {
+                ui.label("Switch tabs:");
+                for (label, forward) in [("Prev", false), ("Next", true)] {
+                    if ui
+                        .button(label)
+                        .on_hover_text(if forward { "Next set" } else { "Previous set" })
+                        .clicked()
+                    {
+                        self.set_choice.step(forward);
+                        stepped = true;
+                    }
+                }
+            });
+        });
+        let tabs = self.set_choice.tab_sets();
+        if !tabs.is_empty() {
+            egui::ScrollArea::horizontal()
+                .id_salt("catalogue-set-tabs")
+                .scroll_source(crate::theme::SCROLL)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let all = self.set_choice.tab.is_none();
+                        let response = ui
+                            .selectable_label(all, "All")
+                            .on_hover_text("Every set chosen.");
+                        if all && stepped {
+                            response.scroll_to_me(None);
+                        }
+                        if response.clicked() && !all {
+                            self.set_choice.tab = None;
+                            tabbed = true;
+                        }
+                        for code in &tabs {
+                            let open = self.set_choice.tab.as_ref() == Some(code);
+                            // Room at the left for the set's symbol.
+                            let response =
+                                ui.selectable_label(open, format!("      {}", code.to_uppercase()));
+                            let icon = egui::Rect::from_center_size(
+                                response.rect.left_center() + Vec2::new(13.0, 0.0),
+                                Vec2::splat(16.0),
+                            );
+                            self.images.icons.paint(ui, icon, &self.store, code, None);
+                            if open && stepped {
+                                response.scroll_to_me(None);
+                            }
+                            let name = self
+                                .sets
+                                .iter()
+                                .find(|(set, _)| set.eq_ignore_ascii_case(code))
+                                .map_or("", |(_, name)| name.as_str());
+                            if response.on_hover_text(name).clicked() && !open {
+                                self.set_choice.tab = Some(code.clone());
+                                tabbed = true;
+                            }
+                        }
+                    });
+                });
+        }
+        // The open set's caption, "{CODE} - {name}", and stock's set statistics.
+        if let [code] = self.set_choice.shown_codes().as_slice() {
+            let name = self
+                .sets
+                .iter()
+                .find(|(set, _)| set.eq_ignore_ascii_case(code))
+                .map_or("", |(_, name)| name.as_str());
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(format!("{} - {name}", code.to_uppercase())).size(25.0));
+                // Stock counts cards only; with tokens shown the line is empty.
+                if let Some(set) = crate::catalogue::xmage_sets()
+                    .iter()
+                    .find(|set| set.code.eq_ignore_ascii_case(code))
+                    .filter(|_| self.filter.kind != KindFilter::Tokens)
+                {
+                    // Red, as stock's, when numbers are missing between the set's first and
+                    // last card.
+                    let colour = if set.missing > 0 {
+                        ui.visuals().error_fg_color
+                    } else {
+                        theme::palette().text
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "{} cards of {} are available",
+                            set.have,
+                            set.have + set.missing
+                        ))
+                        .color(colour),
+                    )
+                    .on_hover_text(
+                        "The cards XMage has of the set, of the card numbers from its first to \
+                         its last.",
+                    );
+                }
+            });
+            ui.add_space(6.0);
+        }
+        if stepped || tabbed {
+            sounds::play(sounds::Sound::AnotherTab);
+            self.filter.sets = self.set_choice.shown_codes();
+            self.remember_choice();
+        }
+        if resized && let Err(error) = self.store.save_setting(BOOK_SIZE, &self.book) {
+            self.report(error);
+        }
+        if stepped || tabbed || resized {
+            self.page = 0;
+            if let Err(error) = self.refresh_search() {
+                self.report(error);
+            }
+        }
     }
 
     /// The chosen card's details as a popup over the catalogue, closed with its X or Escape.
@@ -2002,72 +2616,317 @@ fn saved_copy(
 /// selector's toggles offer them: colours (and colourless), mana values, card types, rarities
 /// and a format, and one set to browse as the stock card viewer and MTG Arena's set filter do.
 /// All but the set need the details a catalogue refresh stores.
+/// The stock selector's set choice: its entries, those chosen, and the fast search dialog.
+#[derive(Default)]
+struct SetChoice {
+    entries: Vec<SetEntry>,
+    picked: Vec<usize>,
+    dialog: Option<SetDialog>,
+    /// The card viewer's set tab open among the sets chosen (a lower-case code); none for
+    /// all of them.
+    tab: Option<String>,
+}
+
+/// The stock fast search ("Select set or expansion"): the checks, the search text, and the
+/// highlighted row that Up and Down move.
+struct SetDialog {
+    checked: Vec<usize>,
+    find: String,
+    cursor: usize,
+}
+
+impl SetChoice {
+    fn new(sets: &[(String, String)]) -> Self {
+        Self {
+            entries: crate::set_groups::set_entries(sets),
+            ..Self::default()
+        }
+    }
+
+    /// Every set again, with no tab open (the filters' Reset).
+    fn clear(&mut self) {
+        self.picked.clear();
+        self.tab = None;
+    }
+
+    /// The chosen entries' sets, each once.
+    fn codes(&self) -> Vec<String> {
+        let mut codes: Vec<String> = Vec::new();
+        for code in self
+            .picked
+            .iter()
+            .flat_map(|index| &self.entries[*index].codes)
+        {
+            if !codes.contains(code) {
+                codes.push(code.clone());
+            }
+        }
+        codes
+    }
+
+    /// The sets the catalogue shows: the open tab's, or all those chosen.
+    fn shown_codes(&self) -> Vec<String> {
+        match &self.tab {
+            Some(code) => vec![code.clone()],
+            None => self.codes(),
+        }
+    }
+
+    /// The stock viewer's set tabs: each set the choice covers, newest first, when it covers
+    /// more than one; every set for all sets.
+    fn tab_sets(&self) -> Vec<String> {
+        // The sets the catalogue has, each an entry of its own.
+        let known: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.set.as_ref().map(|code| code.to_lowercase()))
+            .collect();
+        if self.picked.is_empty() {
+            return known;
+        }
+        let codes: Vec<String> = self
+            .codes()
+            .into_iter()
+            .filter(|code| known.contains(code))
+            .collect();
+        if codes.len() > 1 { codes } else { Vec::new() }
+    }
+
+    /// Stock's Prev and Next: the set tab before or after the open one, round from the last
+    /// to "All" and the first; with one set chosen, the set before or after it in the list.
+    fn step(&mut self, forward: bool) {
+        let tabs = self.tab_sets();
+        if !tabs.is_empty() {
+            // "All" first, then each set.
+            let at = self
+                .tab
+                .as_ref()
+                .and_then(|tab| tabs.iter().position(|code| code == tab))
+                .map_or(0, |index| index + 1);
+            let count = tabs.len() + 1;
+            let next = if forward {
+                (at + 1) % count
+            } else {
+                (at + count - 1) % count
+            };
+            self.tab = next.checked_sub(1).map(|index| tabs[index].clone());
+            return;
+        }
+        let singles: Vec<usize> = (0..self.entries.len())
+            .filter(|index| self.entries[*index].set.is_some())
+            .collect();
+        let Some(at) = self
+            .picked
+            .first()
+            .and_then(|picked| singles.iter().position(|index| index == picked))
+        else {
+            return;
+        };
+        let next = if forward {
+            (at + 1) % singles.len()
+        } else {
+            (at + singles.len() - 1) % singles.len()
+        };
+        self.picked = vec![singles[next]];
+        self.tab = None;
+    }
+
+    fn saved(&self) -> SavedChoice {
+        SavedChoice {
+            picked: self
+                .picked
+                .iter()
+                .map(|index| self.entries[*index].label.clone())
+                .collect(),
+            tab: self.tab.clone(),
+        }
+    }
+
+    /// The choice remembered, of the entries still there.
+    fn restore(&mut self, saved: &SavedChoice) {
+        self.picked = saved
+            .picked
+            .iter()
+            .filter_map(|label| self.entries.iter().position(|entry| entry.label == *label))
+            .collect();
+        self.tab = saved
+            .tab
+            .clone()
+            .filter(|tab| self.tab_sets().contains(tab));
+    }
+
+    /// What the set box shows, in the stock words.
+    fn label(&self) -> String {
+        match self.picked.as_slice() {
+            [] => crate::set_groups::ALL_SETS.to_owned(),
+            [index] => self.entries[*index].label.clone(),
+            picked => format!("{}: {}", crate::set_groups::MULTIPLE, picked.len()),
+        }
+    }
+
+    /// The entries whose words hold the search, as the stock dialog filters.
+    fn matching(&self, find: &str) -> Vec<usize> {
+        let needle = find.trim().to_lowercase();
+        (0..self.entries.len())
+            .filter(|index| {
+                needle.is_empty() || self.entries[*index].label.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+}
+
+/// The selector's booster buttons, for the caller to act on.
+enum PoolAction {
+    Open,
+    Clear,
+}
+
+/// Stock's Alt-click (only this one) and Ctrl-click (all the others) on a filter toggle; a
+/// plain click turns it on or off. An empty list shows everything, as all on does in stock.
+fn toggle_with_modifiers<T: PartialEq + Copy>(
+    ui: &egui::Ui,
+    values: &mut Vec<T>,
+    all: &[T],
+    value: T,
+) {
+    let modifiers = ui.input(|input| input.modifiers);
+    if modifiers.alt {
+        *values = vec![value];
+    } else if modifiers.ctrl || modifiers.command {
+        *values = all
+            .iter()
+            .copied()
+            .filter(|other| *other != value)
+            .collect();
+    } else {
+        toggle(values, value);
+    }
+}
+
+const COLOUR_TIP: &str = "Hold the ALT-key while clicking to deselect all other colors or hold the \
+                          CTRL-key to select only all other colors.";
+const TYPE_TIP: &str = "Hold the ALT-key while clicking to deselect all other card types or hold \
+                        the CTRL-key to only select all other card types.";
+const RARITY_TIP: &str = "Hold the ALT-key while clicking to deselect all other card rarities or \
+                          hold the CTRL-key to only select all other card rarities.";
+
 fn search_filters(
     ui: &mut egui::Ui,
     filter: &mut SearchFilter,
     ready: bool,
-    sets: &[(String, String)],
+    choice: &mut SetChoice,
+    pooled: bool,
     (icons, store): (&mut crate::set_icons::SetIcons, &Store),
-) {
+) -> Option<PoolAction> {
     let title = if filter.narrows() {
         "Filters · on"
     } else {
         "Filters"
     };
+    let mut action = None;
     egui::CollapsingHeader::new(title)
         .id_salt("catalogue-filters")
         .show(ui, |ui| {
-            let chosen = filter.set.as_ref().map_or_else(
-                || "Any set".to_owned(),
-                |code| {
-                    sets.iter()
-                        .find(|(set, _)| set.eq_ignore_ascii_case(code))
-                        .map_or_else(
-                            || code.to_uppercase(),
-                            |(set, name)| format!("{name} ({set})"),
-                        )
-                },
-            );
-            egui::ComboBox::from_id_salt("catalogue-set")
-                .selected_text(chosen)
-                .width(ui.available_width() - 8.0)
-                .height(360.0)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show_ui(ui, |ui| {
-                    // A field to find a set by name or code among the catalogue's thousand.
-                    let id = ui.make_persistent_id("catalogue-set-find");
-                    let mut find: String =
-                        ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut find)
-                            .hint_text("Find a set")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if !field.has_focus() && find.is_empty() {
-                        field.request_focus();
-                    }
-                    let needle = find.trim().to_lowercase();
-                    let before = filter.set.clone();
-                    if needle.is_empty() {
-                        ui.selectable_value(&mut filter.set, None, "Any set");
-                    }
-                    for (code, name) in sets.iter().filter(|(code, name)| {
-                        needle.is_empty()
-                            || code.to_lowercase().contains(&needle)
-                            || name.to_lowercase().contains(&needle)
-                    }) {
-                        let value = Some(code.to_lowercase());
-                        ui.horizontal(|ui| {
-                            icons.show(ui, store, code, None, 16.0);
-                            ui.selectable_value(&mut filter.set, value, format!("{name} ({code})"));
+            let before = choice.picked.clone();
+            // A choice made in the list or the dialog opens the sets anew, with no tab, even
+            // when it names the sets already chosen.
+            let mut chose = false;
+            // Right to left inside one row: the button first, then the list takes the width
+            // left over. (Without the row, the layout takes the panel's whole height and the
+            // filters below fall to its foot.)
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_sized([56.0, 20.0], egui::Button::new("Sets…"))
+                        .on_hover_text("Fast search set or expansion")
+                        .clicked()
+                    {
+                        choice.dialog = Some(SetDialog {
+                            checked: choice.picked.clone(),
+                            find: String::new(),
+                            cursor: 0,
                         });
                     }
-                    if filter.set != before {
-                        find.clear();
-                        ui.close();
-                    }
-                    ui.data_mut(|data| data.insert_temp(id, find));
+                    // The list's own padding and arrow come on top of the width it is given.
+                    let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width;
+                    egui::ComboBox::from_id_salt("catalogue-set")
+                        .selected_text(choice.label())
+                        .width((ui.available_width() - padding).max(40.0))
+                        .height(360.0)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show_ui(ui, |ui| {
+                            // A field to find a set by name or code among the catalogue's thousand.
+                            let id = ui.make_persistent_id("catalogue-set-find");
+                            let mut find: String =
+                                ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
+                            let field = ui.add(
+                                egui::TextEdit::singleline(&mut find)
+                                    .hint_text("Find a set")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if !field.has_focus() && find.is_empty() {
+                                field.request_focus();
+                            }
+                            let mut chosen = None;
+                            if find.trim().is_empty()
+                                && ui
+                                    .selectable_label(
+                                        choice.picked.is_empty(),
+                                        crate::set_groups::ALL_SETS,
+                                    )
+                                    .clicked()
+                            {
+                                chosen = Some(None);
+                            }
+                            for index in choice.matching(&find) {
+                                let entry = &choice.entries[index];
+                                ui.horizontal(|ui| {
+                                    if let Some(code) = &entry.set {
+                                        icons.show(ui, store, code, None, 16.0);
+                                    }
+                                    if ui
+                                        .selectable_label(choice.picked == [index], &entry.label)
+                                        .clicked()
+                                    {
+                                        chosen = Some(Some(index));
+                                    }
+                                });
+                            }
+                            if let Some(chosen) = chosen {
+                                choice.picked = chosen.into_iter().collect();
+                                chose = true;
+                                find.clear();
+                                ui.close();
+                            }
+                            ui.data_mut(|data| data.insert_temp(id, find));
+                        });
                 });
+            });
+            chose |= set_search_dialog(ui.ctx(), choice);
+            if chose || choice.picked != before {
+                choice.tab = None;
+                filter.sets = choice.shown_codes();
+            }
+            // Stock's booster buttons: boosters of the one set chosen, and back to every card.
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Open Booster")
+                    .on_hover_text(
+                        "Generates a booster of the selected set and adds the cards to the card \
+                         selector.",
+                    )
+                    .clicked()
+                {
+                    action = Some(PoolAction::Open);
+                }
+                if ui
+                    .add_enabled(pooled, egui::Button::new("Clear"))
+                    .on_hover_text("Puts the opened boosters away and shows every card again.")
+                    .clicked()
+                {
+                    action = Some(PoolAction::Clear);
+                }
+            });
             if !ready {
                 ui.label(
                     RichText::new(
@@ -2079,41 +2938,7 @@ fn search_filters(
                 return;
             }
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            // Colour symbols, lit when on.
-            ui.horizontal(|ui| {
-                for letter in ['W', 'U', 'B', 'R', 'G', 'C'] {
-                    let on = filter.colours.contains(letter);
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                    crate::mana::paint(ui.painter(), rect.center(), 20.0, &letter.to_string());
-                    if !on {
-                        ui.painter().circle_filled(
-                            rect.center(),
-                            10.5,
-                            Color32::from_black_alpha(150),
-                        );
-                    }
-                    let name = match letter {
-                        'W' => "white",
-                        'U' => "blue",
-                        'B' => "black",
-                        'R' => "red",
-                        'G' => "green",
-                        _ => "colourless",
-                    };
-                    if response
-                        .on_hover_text(format!("Show {name} cards"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        if on {
-                            filter.colours.retain(|c| c != letter);
-                        } else {
-                            filter.colours.push(letter);
-                        }
-                    }
-                }
-            });
+            colour_toggles(ui, &mut filter.colours);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("Mana value")
@@ -2132,41 +2957,9 @@ fn search_filters(
                     }
                 }
             });
+            type_toggles(ui, &mut filter.types);
+            rarity_toggles(ui, &mut filter.rarities);
             ui.horizontal_wrapped(|ui| {
-                for kind in [
-                    "Creature",
-                    "Instant",
-                    "Sorcery",
-                    "Artifact",
-                    "Enchantment",
-                    "Planeswalker",
-                    "Land",
-                    "Battle",
-                ] {
-                    if ui
-                        .selectable_label(filter.types.contains(&kind), kind)
-                        .clicked()
-                    {
-                        toggle(&mut filter.types, kind);
-                    }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                for (rarity, label) in [
-                    ("common", "Common"),
-                    ("uncommon", "Uncommon"),
-                    ("rare", "Rare"),
-                    ("mythic", "Mythic"),
-                ] {
-                    if ui
-                        .selectable_label(filter.rarities.contains(&rarity), label)
-                        .clicked()
-                    {
-                        toggle(&mut filter.rarities, rarity);
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
                 let selected = crate::legality::FORMATS
                     .iter()
                     .find(|format| Some(format.legality) == filter.format)
@@ -2175,7 +2968,11 @@ fn search_filters(
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut filter.format, None, "Any format");
-                        for format in crate::legality::FORMATS {
+                        // The formats the catalogue's legality data covers.
+                        for format in crate::legality::FORMATS
+                            .iter()
+                            .filter(|format| format.searchable())
+                        {
                             ui.selectable_value(
                                 &mut filter.format,
                                 Some(format.legality),
@@ -2183,14 +2980,198 @@ fn search_filters(
                             );
                         }
                     });
+                ui.checkbox(&mut filter.penny, "Penny Dreadful Only")
+                    .on_hover_text("Will only allow Penny Dreadful legal cards to be shown.");
                 if filter.narrows() && ui.button("Reset").clicked() {
                     *filter = SearchFilter {
                         kind: filter.kind,
                         ..SearchFilter::default()
                     };
+                    choice.clear();
                 }
             });
         });
+    action
+}
+
+/// Stock's colour toggles: the six symbols, lit when on, with Alt and Ctrl clicks.
+pub(crate) fn colour_toggles(ui: &mut egui::Ui, colours: &mut String) {
+    const COLOURS: [char; 6] = ['W', 'U', 'B', 'R', 'G', 'C'];
+    ui.horizontal(|ui| {
+        for letter in COLOURS {
+            let on = colours.contains(letter);
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+            crate::mana::paint(ui.painter(), rect.center(), 20.0, &letter.to_string());
+            if !on {
+                ui.painter()
+                    .circle_filled(rect.center(), 10.5, Color32::from_black_alpha(150));
+            }
+            let name = match letter {
+                'W' => "white",
+                'U' => "blue",
+                'B' => "black",
+                'R' => "red",
+                'G' => "green",
+                _ => "colourless",
+            };
+            if response
+                .on_hover_text(format!("Show {name} cards\n{COLOUR_TIP}"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                let mut letters: Vec<char> = colours.chars().collect();
+                toggle_with_modifiers(ui, &mut letters, &COLOURS, letter);
+                *colours = COLOURS
+                    .iter()
+                    .filter(|letter| letters.contains(letter))
+                    .collect();
+            }
+        }
+    });
+}
+
+/// Stock's card type toggles, with Battle, and Alt and Ctrl clicks.
+pub(crate) fn type_toggles(ui: &mut egui::Ui, types: &mut Vec<&'static str>) {
+    const TYPES: [&str; 8] = [
+        "Creature",
+        "Instant",
+        "Sorcery",
+        "Artifact",
+        "Enchantment",
+        "Planeswalker",
+        "Land",
+        "Battle",
+    ];
+    ui.horizontal_wrapped(|ui| {
+        for kind in TYPES {
+            if ui
+                .selectable_label(types.contains(&kind), kind)
+                .on_hover_text(TYPE_TIP)
+                .clicked()
+            {
+                toggle_with_modifiers(ui, types, &TYPES, kind);
+            }
+        }
+    });
+}
+
+/// Stock's rarity toggles, Special taking in Bonus, with Alt and Ctrl clicks.
+pub(crate) fn rarity_toggles(ui: &mut egui::Ui, rarities: &mut Vec<&'static str>) {
+    const RARITIES: [(&str, &str); 5] = [
+        ("common", "Common"),
+        ("uncommon", "Uncommon"),
+        ("rare", "Rare"),
+        ("mythic", "Mythic"),
+        ("special", "Special"),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        let all = RARITIES.map(|(rarity, _)| rarity);
+        for (rarity, label) in RARITIES {
+            if ui
+                .selectable_label(rarities.contains(&rarity), label)
+                .on_hover_text(RARITY_TIP)
+                .clicked()
+            {
+                toggle_with_modifiers(ui, rarities, &all, rarity);
+            }
+        }
+    });
+}
+
+/// Stock's "Select set or expansion" dialog: a search over the sets, formats and blocks with
+/// a check for each; Choose keeps the checks (the one row a search leaves when none is
+/// checked), Clear unchecks all, and Cancel or Escape keeps what was chosen before.
+/// The Sets… dialog; true when Choose was pressed.
+fn set_search_dialog(context: &egui::Context, choice: &mut SetChoice) -> bool {
+    let Some(mut dialog) = choice.dialog.take() else {
+        return false;
+    };
+    let rows = choice.matching(&dialog.find);
+    let mut choose = false;
+    let modal = theme::modal(context, egui::Id::new("catalogue-set-search"), |ui| {
+        ui.set_width(300.0);
+        ui.heading("Select set or expansion");
+        ui.horizontal(|ui| {
+            ui.label("Search:");
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut dialog.find).desired_width(f32::INFINITY));
+            if !field.has_focus() && dialog.find.is_empty() {
+                field.request_focus();
+            }
+            if field.changed() {
+                dialog.cursor = 0;
+            }
+        });
+        let (up, down, enter) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+                input.key_pressed(egui::Key::Enter),
+            )
+        });
+        if down && dialog.cursor + 1 < rows.len() {
+            dialog.cursor += 1;
+        }
+        if up {
+            dialog.cursor = dialog.cursor.saturating_sub(1);
+        }
+        if enter && let Some(index) = rows.get(dialog.cursor) {
+            toggle(&mut dialog.checked, *index);
+        }
+        egui::ScrollArea::vertical()
+            .max_height(400.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (row, index) in rows.iter().enumerate() {
+                    let mut on = dialog.checked.contains(index);
+                    let response = ui.checkbox(&mut on, &choice.entries[*index].label);
+                    if row == dialog.cursor {
+                        ui.painter().rect_stroke(
+                            response.rect.expand(1.0),
+                            2.0,
+                            egui::Stroke::new(1.0_f32, theme::palette().accent),
+                            egui::StrokeKind::Outside,
+                        );
+                        if up || down {
+                            response.scroll_to_me(None);
+                        }
+                    }
+                    if response.changed() {
+                        toggle(&mut dialog.checked, *index);
+                        dialog.cursor = row;
+                    }
+                    if response.double_clicked() {
+                        if !dialog.checked.contains(index) {
+                            dialog.checked.push(*index);
+                        }
+                        choose = true;
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            if ui.button("Choose").clicked() {
+                choose = true;
+            }
+            if ui.button("Clear").clicked() {
+                dialog.checked.clear();
+            }
+            ui.button("Cancel").clicked()
+        })
+        .inner
+    });
+    if choose {
+        if dialog.checked.is_empty()
+            && let [only] = rows.as_slice()
+        {
+            dialog.checked.push(*only);
+        }
+        dialog.checked.sort_unstable();
+        choice.picked = dialog.checked;
+    } else if !modal.inner && !modal.should_close() {
+        choice.dialog = Some(dialog);
+    }
+    choose
 }
 
 fn toggle<T: PartialEq>(values: &mut Vec<T>, value: T) {
@@ -2470,10 +3451,92 @@ fn measure_folders(store: &Store) -> Result<crate::folders_ui::FoldersNow> {
 #[path = "layout_sweep.rs"]
 mod layout_sweep;
 
+/// Whether a result is the card shown in the details: by name, or with one set browsed,
+/// where each printing has its own result, by printing.
+fn same_card(shown: &Printing, result: &Printing, one_set: bool) -> bool {
+    shown.name == result.name && shown.token == result.token && (!one_set || shown.id == result.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::details_width;
     use eframe::egui;
+
+    #[test]
+    fn one_set_marks_the_printing_chosen_not_its_namesakes() {
+        use crate::catalogue::Printing;
+        let plains = |id: &str, number: &str| Printing {
+            id: id.into(),
+            name: "Plains".into(),
+            set_code: "dmu".into(),
+            set_name: "Dominaria United".into(),
+            number: number.into(),
+            token: false,
+        };
+        let (shown, other) = (plains("a", "262"), plains("b", "263"));
+        assert!(super::same_card(&shown, &shown, true));
+        assert!(!super::same_card(&shown, &other, true));
+        assert!(super::same_card(&shown, &other, false), "one row a name");
+    }
+
+    #[test]
+    fn set_tabs_step_round_and_the_choice_is_remembered() {
+        use super::{BookSize, SetChoice};
+        let sets: Vec<(String, String)> = ["neo", "snc", "dmu", "lea"]
+            .iter()
+            .map(|code| ((*code).to_owned(), code.to_uppercase()))
+            .collect();
+        let mut choice = SetChoice::new(&sets);
+        let single = |choice: &SetChoice, code: &str| {
+            choice
+                .entries
+                .iter()
+                .position(|entry| entry.set.as_deref() == Some(code))
+                .unwrap()
+        };
+        // All sets: every catalogue set is a tab, after "All"; Prev from "All" goes round.
+        assert_eq!(choice.tab_sets().len(), 4);
+        choice.step(false);
+        assert_eq!(choice.tab.as_deref(), Some(choice.tab_sets()[3].as_str()));
+        choice.step(true);
+        assert_eq!(choice.tab, None);
+        choice.step(true);
+        assert_eq!(choice.shown_codes(), vec![choice.tab_sets()[0].clone()]);
+        // One set: no tabs; Next goes to the next set in the list, round at the end.
+        choice.picked = vec![single(&choice, "neo")];
+        choice.tab = None;
+        assert!(choice.tab_sets().is_empty());
+        choice.step(true);
+        assert_ne!(choice.picked, vec![single(&choice, "neo")]);
+        choice.step(false);
+        assert_eq!(choice.picked, vec![single(&choice, "neo")]);
+        // Several sets: tabs of those the catalogue has, and the choice kept by its words.
+        choice.picked = vec![single(&choice, "neo"), single(&choice, "lea")];
+        assert_eq!(choice.tab_sets(), ["neo", "lea"]);
+        choice.tab = Some("lea".into());
+        let saved = choice.saved();
+        let mut again = SetChoice::new(&sets);
+        again.restore(&saved);
+        assert_eq!(again.picked, choice.picked);
+        assert_eq!(again.shown_codes(), ["lea"]);
+        // A tab no longer among the sets chosen is dropped.
+        let mut fewer = SetChoice::new(&sets[..1]);
+        fewer.restore(&saved);
+        assert_eq!(fewer.tab, None);
+        // Reset shows every set again, closing a tab opened over all of them (seen on
+        // 2026-12-09: the NAC tab stayed lit over cards of every set).
+        choice.picked.clear();
+        choice.tab = Some("neo".into());
+        choice.clear();
+        assert_eq!(
+            (choice.tab.as_deref(), choice.shown_codes().len()),
+            (None, 0)
+        );
+
+        assert_eq!(BookSize::Three.page_size(), Some(18));
+        assert_eq!(BookSize::Four.page_size(), Some(32));
+        assert_eq!(BookSize::Fit.page_size(), None);
+    }
 
     #[test]
     fn a_long_name_in_the_results_stays_clear_of_the_set_symbol() {

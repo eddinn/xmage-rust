@@ -45,7 +45,7 @@ pub enum Format {
 
 /// Every extension a deck file may have, for the open dialog.
 pub const EXTENSIONS: &[&str] = &[
-    "dck", "txt", "mtga", "dec", "mwdeck", "dek", "cod", "o8d", "json", "draft",
+    "dck", "dck_info", "txt", "mtga", "dec", "mwdeck", "dek", "cod", "o8d", "json", "draft",
 ];
 
 impl Format {
@@ -69,7 +69,9 @@ impl Format {
     pub fn of_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match extension.as_str() {
-            "dck" => Self::Xmage,
+            // Stock writes .dck_info, a .dck with each card's colour, types and mana value
+            // after ";;", but has no reader for it; this client reads it as a .dck.
+            "dck" | "dck_info" => Self::Xmage,
             "txt" => Self::Text,
             "mtga" => Self::Arena,
             "dec" => Self::Dec,
@@ -707,16 +709,19 @@ pub fn resolve(list: DeckList, name: &str, store: &Store) -> Result<Resolved> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
     Xmage,
+    /// Stock's "XMage's deck format with information (*.dck_info)".
+    XmageInfo,
     Mtgo,
     Arena,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 3] = [Self::Arena, Self::Mtgo, Self::Xmage];
+    pub const ALL: [Self; 4] = [Self::Arena, Self::Mtgo, Self::Xmage, Self::XmageInfo];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Xmage => "XMage (.dck)",
+            Self::XmageInfo => "XMage with information (.dck_info)",
             Self::Mtgo => "MTGO text (.txt)",
             Self::Arena => "MTG Arena (.mtga)",
         }
@@ -725,6 +730,7 @@ impl ExportFormat {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Xmage => "dck",
+            Self::XmageInfo => "dck_info",
             Self::Mtgo => "txt",
             Self::Arena => "mtga",
         }
@@ -734,9 +740,15 @@ impl ExportFormat {
 /// The deck as text in a format other programs read. MTGO lists each name once with its total;
 /// Arena lists each printing with its set and number under Deck and Sideboard headings, which
 /// Arena and the stock Arena importer both read. XMage's DOM is Arena's DAR.
-pub fn export(deck: &Deck, format: ExportFormat) -> String {
-    if format == ExportFormat::Xmage {
-        return deck.dck_text();
+pub fn export(
+    deck: &Deck,
+    format: ExportFormat,
+    info: &dyn Fn(&crate::deck::Entry) -> Option<crate::deck::CardInfo>,
+) -> String {
+    match format {
+        ExportFormat::Xmage => return deck.dck_text(),
+        ExportFormat::XmageInfo => return deck.dck_info_text(info),
+        ExportFormat::Mtgo | ExportFormat::Arena => {}
     }
     let mut text = String::new();
     for (zone, heading) in [(Zone::Main, "Deck"), (Zone::Sideboard, "Sideboard")] {
@@ -999,10 +1011,10 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            export(&deck, ExportFormat::Mtgo),
+            export(&deck, ExportFormat::Mtgo, &|_| None),
             "4 Lightning Bolt\n2 Llanowar Elves\n\n2 Negate\n"
         );
-        let arena = export(&deck, ExportFormat::Arena);
+        let arena = export(&deck, ExportFormat::Arena, &|_| None);
         assert_eq!(
             arena,
             "Deck\n3 Lightning Bolt (M10) 146\n1 Lightning Bolt (A25) 141\n2 Llanowar Elves (DAR) 168\n\nSideboard\n2 Negate (M19) 57\n"
@@ -1011,5 +1023,53 @@ mod tests {
         let list = parse(&arena, Format::guess(&arena));
         assert_eq!(list.cards.len(), 4);
         assert_eq!(list.cards[2].set.as_deref(), Some("DOM"));
+        // Stock's .dck_info: the card's colour, types and mana value after the name.
+        let info = |entry: &Entry| {
+            (entry.name != "Negate").then(|| {
+                crate::deck::CardInfo::new(
+                    if entry.name == "Llanowar Elves" {
+                        "G"
+                    } else {
+                        "R"
+                    },
+                    if entry.name == "Llanowar Elves" {
+                        "Creature — Elf Druid"
+                    } else {
+                        "Instant"
+                    },
+                    1.0,
+                )
+            })
+        };
+        let text = export(&deck, ExportFormat::XmageInfo, &info);
+        assert_eq!(
+            text,
+            "NAME:Burn\n3 [M10:146] Lightning Bolt ;; red ;; [Instant] ;; 1 \n\
+             1 [A25:141] Lightning Bolt ;; red ;; [Instant] ;; 1 \n\
+             2 [DOM:168] Llanowar Elves ;; green ;; [Creature] ;; 1 \n\
+             SB: 2 [M19:57] Negate\n"
+        );
+        assert_eq!(
+            Format::of_path(Path::new("burn.dck_info")),
+            Some(Format::Xmage)
+        );
+        let read = Deck::parse(&text, "").unwrap();
+        assert_eq!(
+            read.section(Zone::Main).entries,
+            deck.section(Zone::Main).entries,
+            "the info after the names is left out"
+        );
+        assert_eq!(
+            read.section(Zone::Sideboard).entries,
+            deck.section(Zone::Sideboard).entries
+        );
+        assert_eq!(
+            crate::deck::CardInfo::new("WU", "Artifact Creature — Golem", 4.0).types,
+            "[Artifact, Creature]"
+        );
+        assert_eq!(
+            crate::deck::CardInfo::new("WU", "", 0.0).colour,
+            "multicolored"
+        );
     }
 }

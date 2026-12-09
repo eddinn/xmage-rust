@@ -751,10 +751,23 @@ pub fn tile_grid(
     gap: f32,
     least: usize,
     count: usize,
-    mut add: impl FnMut(&mut egui::Ui, usize, f32),
+    add: impl FnMut(&mut egui::Ui, usize, f32),
 ) {
     // egui gives the contents of an area that scrolls sideways its visible width too.
     let (across, width) = tile_layout(ui.available_width(), width, gap, least);
+    tile_grid_across(ui, across, width, gap, count, add);
+}
+
+/// Tiles `across` to a row, each `width` wide and `gap` apart.
+pub fn tile_grid_across(
+    ui: &mut egui::Ui,
+    across: usize,
+    width: f32,
+    gap: f32,
+    count: usize,
+    mut add: impl FnMut(&mut egui::Ui, usize, f32),
+) {
+    let across = across.max(1);
     // The gap between tiles only; inside a tile, the spacing it was given.
     let inside = ui.spacing().item_spacing;
     ui.scope(|ui| {

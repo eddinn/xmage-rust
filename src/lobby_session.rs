@@ -1755,20 +1755,19 @@ fn deck_view(games: &[ActiveGame], emit: &impl Fn(Event), offer: PoolOffer) {
             .into_iter()
             .map(|card| (String::new(), card.set, card.number))
     });
-    emit(Event::CardList(
-        game.start.game,
-        CardList::new(
-            if own {
-                "Your deck".into()
-            } else {
-                format!("Deck · {}", offer.name)
-            },
-            vec![
-                CardSection::new("Main deck", main),
-                CardSection::new("Sideboard", sideboard),
-            ],
-        ),
-    ));
+    let mut list = CardList::new(
+        if own {
+            "Your deck".into()
+        } else {
+            format!("Deck · {}", offer.name)
+        },
+        vec![
+            CardSection::new("Main deck", main),
+            CardSection::new("Sideboard", sideboard),
+        ],
+    );
+    list.deck_name = Some(format!("{}'s deck", offer.name));
+    emit(Event::CardList(game.start.game, list));
 }
 
 /// Sideboarding: a limited tournament's deck building between rounds, or a match's

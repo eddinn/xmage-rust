@@ -28,7 +28,7 @@ impl PoolCard {
 }
 
 /// The stock generator's mana curves.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Curve {
     Low,
     #[default]
@@ -64,15 +64,24 @@ impl Curve {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// The generator's choices, which the dialog remembers as stock's does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Options {
     /// The colours to build in, as WUBRG letters.
     pub colours: Vec<char>,
+    /// How many more colours to choose at random, as stock's X.
+    pub random_colours: u32,
     pub size: u32,
     pub singleton: bool,
     pub artifacts: bool,
     pub non_basic_lands: bool,
     pub colourless: bool,
+    /// A legendary creature of all the colours as the commander, in the sideboard; it makes
+    /// the deck singleton, as stock's Commander.
+    pub commander: bool,
+    /// Stock's "Customize distribution": off, the curve and the shares are stock's defaults.
+    pub advanced: bool,
     pub curve: Curve,
     /// Percentages of the deck: creatures, other spells and lands, as the stock defaults.
     pub creatures: u32,
@@ -80,15 +89,64 @@ pub struct Options {
     pub lands: u32,
 }
 
+impl Options {
+    /// The options a deck is built with: the random colours chosen from those not chosen, as
+    /// stock's `getRandomColors`; without Customize distribution, stock's curve and shares.
+    pub fn resolved(&self, random: &mut Random) -> Self {
+        let mut options = self.clone();
+        let mut left: Vec<char> = lands::COLOURS
+            .iter()
+            .copied()
+            .filter(|colour| !options.colours.contains(colour))
+            .collect();
+        for _ in 0..self.random_colours {
+            if left.is_empty() {
+                break;
+            }
+            options.colours.push(left.remove(random.below(left.len())));
+        }
+        options.random_colours = 0;
+        if !options.advanced {
+            let defaults = Self::default();
+            options.curve = defaults.curve;
+            options.creatures = defaults.creatures;
+            options.others = defaults.others;
+            options.lands = defaults.lands;
+        }
+        options
+    }
+}
+
+/// Stock's linked sliders (`RatioAdjustingSliderPanel`): when one share moves, the others
+/// give or take the difference one point at a time in turn, so the three still make 100.
+/// `next` is the share the turn starts at, kept between moves as stock keeps it.
+pub fn link_shares(shares: &mut [u32; 3], moved: usize, before: u32, next: &mut usize) {
+    let mut remaining = i64::from(shares[moved]) - i64::from(before);
+    let mut guard = 0;
+    while remaining != 0 && guard < 1000 {
+        guard += 1;
+        let index = *next;
+        if index != moved && (remaining < 0 || shares[index] > 0) {
+            let step = remaining.signum();
+            shares[index] = (i64::from(shares[index]) - step).clamp(0, 100) as u32;
+            remaining -= step;
+        }
+        *next = (*next + 1) % shares.len();
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             colours: vec!['B', 'R'],
+            random_colours: 0,
             size: 60,
             singleton: false,
             artifacts: false,
             non_basic_lands: false,
             colourless: false,
+            commander: false,
+            advanced: false,
             curve: Curve::Default,
             creatures: 38,
             others: 21,
@@ -131,6 +189,8 @@ impl Random {
 pub struct Generated {
     pub cards: Vec<(usize, u16)>,
     pub basics: [u32; 5],
+    /// The commander, by its place in the pool, for the sideboard.
+    pub commander: Option<usize>,
 }
 
 fn fits(card: &PoolCard, options: &Options) -> bool {
@@ -160,10 +220,12 @@ pub fn generate(
     }
     let size = options.size.max(1);
     let share = |percent: u32| (f64::from(size) * f64::from(percent) / 100.0).ceil() as u32;
-    let creature_count = share(options.creatures);
+    let mut creature_count = share(options.creatures);
     let other_count = share(options.others).min(size.saturating_sub(creature_count));
     let land_count = size.saturating_sub(creature_count + other_count);
-    let most = if options.singleton { 1 } else { 4 };
+    // A commander deck is singleton, as stock's.
+    let singleton = options.singleton || options.commander;
+    let most = if singleton { 1 } else { 4 };
 
     let candidates: Vec<usize> = (0..pool.len())
         .filter(|index| {
@@ -181,9 +243,36 @@ pub fn generate(
             })
             .collect()
     };
-    let (creatures, others) = (spells(true), spells(false));
+    let (mut creatures, others) = (spells(true), spells(false));
     if creatures.is_empty() && others.is_empty() {
         return Err("The catalogue has no cards for those colours and that format.".into());
+    }
+    // Stock's commander: a legendary creature of every colour chosen, one of the creatures,
+    // which goes to the sideboard.
+    let mut commander = None;
+    if options.commander {
+        let possible: Vec<usize> = creatures
+            .iter()
+            .copied()
+            .filter(|index| {
+                let card = &pool[*index];
+                card.is("Legendary")
+                    && options
+                        .colours
+                        .iter()
+                        .all(|colour| card.identity.contains(*colour))
+            })
+            .collect();
+        if possible.is_empty() {
+            return Err(
+                "The catalogue has no legendary creature of all those colours to lead the deck."
+                    .into(),
+            );
+        }
+        let chosen = possible[random.below(possible.len())];
+        creatures.retain(|index| *index != chosen);
+        creature_count = creature_count.saturating_sub(1);
+        commander = Some(chosen);
     }
 
     let mut copies: Vec<(usize, u16)> = Vec::new();
@@ -227,7 +316,7 @@ pub fn generate(
             while wanted > 0 && !in_bucket.is_empty() && tries < 200 {
                 tries += 1;
                 let index = in_bucket[random.below(in_bucket.len())];
-                let bunch = if options.singleton {
+                let bunch = if singleton {
                     1
                 } else {
                     2 + random.below(3) as u32
@@ -242,11 +331,7 @@ pub fn generate(
         while left > 0 && tries < 500 {
             tries += 1;
             let index = group[random.below(group.len())];
-            left -= add(
-                index,
-                left.min(if options.singleton { 1 } else { 2 }),
-                &mut copies,
-            );
+            left -= add(index, left.min(if singleton { 1 } else { 2 }), &mut copies);
         }
     }
 
@@ -265,7 +350,7 @@ pub fn generate(
             let index = lands[random.below(lands.len())];
             let added = add(
                 index,
-                wanted.min(if options.singleton { 1 } else { 2 }),
+                wanted.min(if singleton { 1 } else { 2 }),
                 &mut copies,
             );
             wanted -= added;
@@ -304,6 +389,7 @@ pub fn generate(
     Ok(Generated {
         cards: copies,
         basics,
+        commander,
     })
 }
 
@@ -420,6 +506,105 @@ mod tests {
             ..Options::default()
         };
         assert!(generate(&none, &pool, &mut Random::seeded(3)).is_err());
+    }
+
+    #[test]
+    fn commander_random_colours_and_linked_shares_work_as_stock() {
+        let mut pool = pool();
+        // Enough different cards for a singleton deck.
+        for value in 0..40 {
+            pool.push(card(
+                &format!("Rakdos thug {value}"),
+                "{B}{R}",
+                "Creature — Human",
+                f64::from(value % 7),
+                "BR",
+            ));
+            pool.push(card(
+                &format!("Rakdos spell {value}"),
+                "{B}{R}",
+                "Sorcery",
+                f64::from(value % 7),
+                "BR",
+            ));
+        }
+        pool.push(card(
+            "Rakdos Lord",
+            "{2}{B}{R}",
+            "Legendary Creature — Demon",
+            4.0,
+            "BR",
+        ));
+        let options = Options {
+            commander: true,
+            ..Options::default()
+        };
+        let deck = generate(&options, &pool, &mut Random::seeded(5)).unwrap();
+        assert_eq!(
+            deck.commander.map(|index| pool[index].name.as_str()),
+            Some("Rakdos Lord")
+        );
+        assert!(deck.cards.iter().all(|(_, count)| *count == 1), "singleton");
+        assert!(
+            deck.cards
+                .iter()
+                .all(|(index, _)| Some(*index) != deck.commander)
+        );
+        let main: u32 = deck
+            .cards
+            .iter()
+            .map(|(_, count)| u32::from(*count))
+            .sum::<u32>()
+            + deck.basics.iter().sum::<u32>();
+        assert_eq!(main, 59, "the commander leaves the main deck");
+        // No legendary creature of all the colours: stock's generator can't make the deck.
+        let green = Options {
+            colours: vec!['G'],
+            commander: true,
+            ..Options::default()
+        };
+        assert!(generate(&green, &pool, &mut Random::seeded(5)).is_err());
+
+        // X: random colours from those not chosen; without Customize distribution, stock's
+        // curve and shares.
+        let wanted = Options {
+            colours: vec!['W'],
+            random_colours: 2,
+            curve: Curve::High,
+            creatures: 10,
+            ..Options::default()
+        };
+        let resolved = wanted.resolved(&mut Random::seeded(9));
+        assert_eq!(resolved.colours.len(), 3);
+        assert_eq!(resolved.colours[0], 'W');
+        assert!(!resolved.colours[1..].contains(&'W'));
+        assert_ne!(resolved.colours[1], resolved.colours[2]);
+        assert_eq!((resolved.curve, resolved.creatures), (Curve::Default, 38));
+        let advanced = Options {
+            advanced: true,
+            ..wanted.clone()
+        };
+        let kept = advanced.resolved(&mut Random::seeded(9));
+        assert_eq!((kept.curve, kept.creatures), (Curve::High, 10));
+        let all = Options {
+            colours: lands::COLOURS.to_vec(),
+            random_colours: 3,
+            ..Options::default()
+        };
+        assert_eq!(all.resolved(&mut Random::seeded(1)).colours.len(), 5);
+
+        // Stock's linked sliders: the others give way in turn, the sum stays 100.
+        let mut shares = [48, 21, 41];
+        let mut next = 0;
+        link_shares(&mut shares, 0, 38, &mut next);
+        assert_eq!(shares, [48, 16, 36]);
+        assert_eq!(shares.iter().sum::<u32>(), 100);
+        let mut shares = [100, 21, 41];
+        link_shares(&mut shares, 0, 38, &mut next);
+        assert_eq!(shares, [100, 0, 0]);
+        let mut shares = [0, 0, 0];
+        link_shares(&mut shares, 2, 100, &mut next);
+        assert_eq!(shares.iter().sum::<u32>(), 100);
     }
 
     #[test]

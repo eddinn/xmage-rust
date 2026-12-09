@@ -1598,6 +1598,11 @@ fn the_catalogue_decks_and_preferences_fit_every_window() {
     harness.viewer.screen = Screen::Catalogue;
     harness.settle();
     found.extend(harness.sweep("Card catalogue"));
+    // The stock viewer's books of 3×3 and 4×4 cards, then back to cards that fit.
+    for size in ["3x3", "4x4", "Fit"] {
+        harness.click(size);
+        found.extend(harness.sweep(&format!("Card catalogue as {size}")));
+    }
     // Seen on 2026-12-08 on a Mac at the smallest window: the header left out Download
     // pictures… and the count; they go to a row of their own instead.
     for &width in &WIDTHS {
@@ -1670,17 +1675,31 @@ fn the_deck_editor_fits_every_window() {
         "Test hand…",
         "Save as…",
         "Delete deck",
-        "Group by: Mana value",
+        "Sort",
         "Download pictures…",
     ] {
         harness.click(open);
         found.extend(harness.sweep(&format!("Edit deck: {open}")));
+        if open == "Generate…" {
+            // The random generator, with its distribution panel on.
+            harness.click("Random deck");
+            harness.click("Customize distribution");
+            found.extend(harness.sweep("Edit deck: Generate…, Random deck"));
+        }
         harness.close_dialog();
     }
     harness.click("List");
     found.extend(harness.sweep("Edit deck as a list"));
     harness.click("Filters");
     found.extend(harness.sweep("Edit deck, the catalogue's filters"));
+    // The set row sits right under the Filters header (seen on 2026-12-09: a right-to-left
+    // row took the panel's height and dropped the filters to the middle of a tall window).
+    harness.resize(Vec2::new(1920.0, 1080.0));
+    let (header, sets) = (harness.rect_of("Filters"), harness.rect_of("Sets…"));
+    assert!(
+        sets.top() > header.bottom() && sets.top() - header.bottom() < 30.0,
+        "the Filters header at {header:?}, the set row at {sets:?}"
+    );
     harness.click("Filters");
     harness.click("My decks");
     found.extend(harness.sweep("My decks"));

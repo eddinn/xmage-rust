@@ -150,55 +150,58 @@ Stage 2 changes from stock, kept on purpose:
 
 ### Stage 3: deck editor
 
-1. **Deck grid:**
-   - Select cards by click, Shift, a dragged box or a column label.
-   - Drag inside the grid and between deck and sideboard.
-   - Select By (types with counts, Multiples, text).
-   - Hide selected and Show all; invert; select same.
-   - Double-click to delete or move, with Alt.
+Built 2026-12-09 and checked on archvillain, against the stock 1.4.63 server in test mode for the Limited and table items. "Seen" means seen on screen there; the rest rests on unit tests, as the note says.
+
+1. **Seen on archvillain 2026-12-09.** **Deck grid** (`deck_grid.rs`), stock's `DragCardGrid` for the main deck and the sideboard:
+   - Select by click, Shift-click (toggles one card, as stock), a box dragged from empty space (picks the cards it covers), or a stack's label (toggles that column without clearing the rest, as stock). Seen: each.
+   - Drag inside a grid and between the main deck and the sideboard. Seen: a creature dragged into the sideboard (main 59, sideboard 2); a card dragged from the sideboard onto the main deck's Instant stack.
+   - Select By (each type with its count, Multiples, text). Seen: the types with counts; Multiples picked the basics and a Blinged pair.
+   - Visibility: Hide selected and Show all; the card menu's Invert selection and Select same cards. Seen: Select same picked the three copies, Invert flipped it; Hide moved the 13 selected main-deck copies to the sideboard, hidden (main 46), as stock's `DeckArea.hideCards` does, and Show all showed them there.
+   - Double-click deletes a copy, Alt+double-click moves it (in Limited a double-click moves), with stock's "Double click mode" line and tooltip. Seen: main 35 to 34, then main 33 and sideboard 27.
+   - Review round 1 found two gaps. A layout line's size was trusted, so a file with `LAYOUT MAIN:(99999999,99999999)…` could take all memory; a line past 64 rows or 4,096 stacks is now ignored and the deck opens sorted (unit-tested). And moving cards within a grid, resizing it or choosing a sort, all written in the layout lines, didn't mark the deck unsaved; they do now. Seen after the fix: the card size slider gave "Unsaved changes", and New deck asked "Save changes to this deck?".
 
    (D-26..36, D-40, D-41, D-53)
-2. **Sorts:**
-   - All seven stock sorts, plus No Sort.
-   - Colour Identity as its own sort (`deck_editor.rs:278` maps it to colour).
-   - Creatures in a separate first row; the card size slider; the layout saved with the deck.
+2. **Seen on archvillain 2026-12-09.** **Sorts:** Mana Value, Card Type, Color, Color Identity, Rarity and EDH Power Level, plus No Sort; creatures in a first row of their own; a card-size slider on each grid; the layout saved with the deck. Seen: Mana Value with lands under "CMC: 0", as stock; Color Identity piles by symbol with the creatures row; the saved file's `LAYOUT MAIN:` and `LAYOUT SIDEBOARD:` lines with the sort, the creatures row and the card size, and the deck reopening exactly as saved. Live checking found a split card with two sorcery halves labelled "Sorcery, Sorcery" (stock names each type once) and the sideboard without its own slider (stock hides only its label); both fixed. Review round 1 found the sort facts, the format checks and the Commander badges kept from before a catalogue refresh, so a deck opened before the catalogue was there sorted its cards as typeless until a restart; a refresh now reads them again (not seen live, as it needs a catalogue refresh mid-session). Review round 2 found the Limited editor's pool left out of that; it is read again too (unit-tested, not seen live for the same reason). (D-23, D-25, D-49, D-51, I)
+3. **Seen on archvillain 2026-12-09.** **Mana Analyser:** pies of the mana symbols, the basic land types and the mana sources, and a bar per mana value stacked by colour. Live checking found black slices and bars invisible on the dark theme; the charts now sit on a light panel, as stock draws them. (D-42..46)
+4. **Seen on archvillain 2026-12-09.** **Bling and Old versions**, each after stock's question. Seen: Bling added a promo printing with stock's message; with only basics having promo printings it adds nothing and says nothing, as stock (which skips basics). Old versions: "Replaced cards: 36", basics included, as stock. Review round 1 found both picking from every Scryfall printing, where stock picks from XMage's own cards, so a printing the server can't find could come in; they now take only printings XMage has (unit-tested), and cards changed before a failure stay marked unsaved. (D-47, D-48)
+5. **Seen on archvillain 2026-12-09.** **EDH Power Level and Bracket 1–5** badges after the formats (`commander_power.rs`, stock's deck-level `getEdhPowerLevel` and bracket checks, with stock's 1,998 two-card combos); a click selects their cards in the grids. Seen: both tooltips in stock's form. The sums and the bracket rules are unit-tested. (D-101, D-102, I)
+6. **Seen on archvillain 2026-12-09.** **Search:** mana symbols and "quoted" text; Names, Types and Rules; the match count; Sort by and Piles over every match; Clear. Seen: `{U}` narrowed a list to the two cards with {U}; `"lightning bolt"` found 8 cards by name or rules text; Piles headed each group ("Mana value 0 (32)") in the list and the pictures. (F-56, F-57, F-59, F-60, F-71, F-72)
+7. **Seen on archvillain 2026-12-09.** **Filters:**
+   - Alt-click keeps only that choice, Ctrl-click all the others. Seen on the card types.
+   - Rarity Special and Bonus; Penny Dreadful Only. Seen: Penny Dreadful Only cut the results to 104.
+   - Several sets at once (**Sets…**, with a search and Clear); stock's groups (`ConstructedFormats`: - Standard, - Extended, - Frontier, - Pioneer, - Modern, - Vintage / Legacy, - Historic, - Joke Sets, - Custom, and the blocks). Seen: "- Standard" gave a tab per set.
+   - Open Booster and Clear. Seen: a 15-card DMU booster.
 
-   (D-23, D-25, D-49, D-51, I)
-3. **Mana Analyser:** a pie of mana symbols, basic land types, mana sources, and a colour-stacked bar by mana value. (D-42..46)
-4. **Bling and Old version** buttons. (D-47, D-48)
-5. **Commander Bracket 1–5 and EDH Power Level** badges; the EDH power sort. (D-101, D-102, I)
-6. **Search:**
-   - Mana symbols such as `{W}` and exact "quoted" text (`card_search.rs:203-211` strips both).
-   - Names, Types and Rules checkboxes.
-   - Match count; Sort by and Piles for results.
-   - Clear button.
+   Live checking found two bugs: the set row fell to the foot of the panel at 1920 × 1080 (now in a row of its own, with a layout sweep check that fails without the fix), and Reset or the dialog's Clear left the open set tab when nothing had been picked (now `SetChoice::clear`, unit-tested). Seen after the fixes: the row under the Filters header; Reset and Clear then Choose back on "All". (F-47, F-49, F-51..55, B2-32..36)
+8. **Seen on archvillain 2026-12-09.** **Catalogue to deck:** Ctrl-marked rows added together, Alt+double-click to the sideboard, stock's hint. Seen: two marked cards into the main deck (61); "Added Lightning Bolt to the sideboard." (F-61, F-62, F-70)
+9. **Seen on archvillain 2026-12-09**, in a sealed tournament. **Limited:**
+   - Pool filters by colour, type and rarity. Seen: Alt-click on red left 13 cards.
+   - Stock's Add Land dialog (`land_dialog.rs`) in both editors: Random lands, snow basics (free building only, as rule 7.2 allows), Only full art lands, a random printing per copy, the deck's sets. Seen: 20 Mountains and 20 Swamps added.
+   - "Submit in 1 min". Seen: "Submit (55)" counting down, then submitting.
+   - **Save deck** on a viewed deck. Seen: "Your deck" saved as "gamma's deck.dck" with all eight land printings and the sideboard.
 
-   (F-56, F-57, F-59, F-60, F-71, F-72)
-7. **Filters:**
-   - Alt-click (only this) and Ctrl-click (all others).
-   - Rarity Special and Bonus; Penny Dreadful.
-   - Several sets at once, with search and Clear.
-   - Set groups (Extended, Frontier, blocks, Joke, Custom).
-   - Open Booster and Clear.
+   Live checking found two bugs. The client's own check allowed only Dominaria's basics, so lands from any other set were refused ("only the five basic lands may be added to the main deck"); stock's rule 7.2 (`DeckUtil.getDeckHash`, called with `ignoreMainBasicLands` for tournaments) drops every card named Plains, Island, Swamp, Mountain or Forest, any set and art, from main and sideboard. The client now allows the same (unit-tested); seen after the fix: 40 lands from another set taken, no cheating message in the server log, a Mountain moved to the sideboard without error. And Only full art lands on a catalogue from before the full-art marks found nothing; it now says to press **Refresh catalogue** (unit-tested). Seen after the fix: the message on archvillain's old catalogue, then after its refresh (2,537 full-art printings) two full-art Zendikar Rising Mountains added.
 
-   (F-47, F-49, F-51..55, B2-32..36)
-8. **Catalogue to deck:** select several and add them all; the double-click hint. (F-61, F-62, F-70)
-9. **Limited:**
-   - Colour, type and rarity filters on the pool.
-   - Add lands with Random lands, full-art only, snow basics, random printings and the deck's sets.
-   - A delayed "Submit in 1 min".
-   - Save a viewed limited deck.
+   Review round 1 found three more. The dialog took any Scryfall printing of the set's basics, so Seventh Edition gave Forests 328★ to 331★, which XMage doesn't have ("Card not found" at the server); it now takes only printings XMage has. Seen after the fix: 20 Seventh Edition Forests with "XMage has every printing", where the catalogue lists 4 ★ Forests beside XMage's 4. Without a catalogue the Limited basic buttons failed, where before stage 3 they added Dominaria's basics; they do again. And after a restart XMage's offer names no card (its `SimpleCardView` has a set and number only), so Mountains of another set added before it were taken for pool cards and couldn't be taken out; the rejoin check now lets the unnamed cards through and leaves rule 7.2 to the named deck (unit-tested). Review round 2 found the dialog, the generator, Bling and Old versions still taking ★ printings until XMage's card list is fetched (it comes with the catalogue, but its download can fail); until then they take only plain-numbered printings of XMage's sets (unit-tested). (F-67, B2-5..13, F-28, F-137)
+10. **Seen on archvillain 2026-12-09.** **Files:** `.dck_info` written in stock's line form (`DeckEditorPanel.java:1459-1473`), and read back as a `.dck` (stock writes it but has no reader); stock's export dialog with the format choice, **Copy** and **Copy only**; Paste in the import box. Seen: the dialog's `.dck_info` text; Paste. The round trip is unit-tested. (F-6, F-11, F-14, F-16, F-17)
+11. **Seen on archvillain 2026-12-09.** **Generator:** Commander, random colours ("X"), remembered choices, the format/set choice, linked sliders, and Reset of the curve and shares. Seen: Creatures dragged to 100 % took the others to 0; Reset gave 38/21/41 and the average curve; "Generated deck WB", black with a random white, 59 singleton cards and the commander in the sideboard; the choices back on reopening; "- Standard" as the set choice. Writing the docs found stage 2's **Generate deck…** in the table forms still off for Commander and Brawl tables; it now makes their decks with the commander (unit-tested). Seen after the fix: at a Commander table, 99 cards and Mishra, Tamer of Mak Fawa, "Legal in Commander", and "Seat confirmed by XMage". It stays off for Oathbreaker and Tiny Leaders, whose decks the generator can't make. Review round 1 found the basics taken from the newest core set whatever the set choice; they now come as stock's `generateBasicLands` takes them, a random printing from the chosen sets with basics (no snow sets), else their blocks', else one such set at random, Magic 2015's last (unit-tested). Checking it live found "Any format" sending Vintage's legality, so "- Joke Sets" made no deck ("The catalogue has no cards for those colours and that format."); stock filters by the sets alone, and "Any format" now does too (unit-tested). Seen after both fixes: a 60-card "- Joke Sets" deck of Unstable, Unhinged, Unglued and Unfinity cards with their own basics, "XMage has every printing". (F-92..104, I)
+12. **Seen on archvillain 2026-12-09.** **Collection viewer:** Fit, 3x3 and 4x4 pages; a tab per set with Prev and Next; the caption; "N cards of M are available", red when XMage lacks some; collector numbers and draft ratings under the cards; the stock page and tab sounds; size, sets and tab kept for the next start. Seen: 3x3 as a double page of 18; "21 cards of 406 are available" in red on NAU; a Scryfall-only token set captioned without counts, as stock has none for it; 4x4 and the NAC tab back after a restart. Review round 1 found one set browsed one card per name, so a set's other arts never showed; stock's book loads every printing. One set now lists each printing in collector-number order (unit-tested). Seen after the fix: Dominaria United's four Plains, 262, 263, 264 and 277. Review round 2 found three more. The filters and piles still judged a name, so of a set's two Bird tokens of different types both passed a filter only one met; each printing is now judged by itself (unit-tested). Choosing one printing marked all of its name; now the one chosen (seen: Bird TDMU #2 marked, Bird #6 not). And **Tokens** with a set chosen showed nothing, as Scryfall keeps a set's tokens under "T" and its code, where stock's `MageBook.loadTokens` shows the set's own; they now show, without the card count, as stock's `updateCardStats` leaves it out for tokens. Seen: Dominaria United's 26 tokens under "DMU - Dominaria United". (F-120..128, I)
+13. **Seen on archvillain 2026-12-09.** **Legality formats:** 15, as stock: Frontier, Historical Type 2, Penny Dreadful Commander, European Highlander and Canadian Highlander added. The four Scryfall has no data for are checked locally by XMage 1.4.63's validators (set windows, ban lists, Highlander singleton and size, Canadian points), and their tooltips say so; a card with no printing to check is a problem, never a pass. Seen: all 15 badges in one row; Frontier's local label; Frontier refusing Demon of Fate's Design, which exists only in Commander products, as XMage's Frontier excludes them; Brawl green with 60 cards and the commander. The rules are unit-tested. Review round 1 found the local checks looking up a card's sets by its exact catalogue name, so every two-faced, adventure or split card ("Bonecrusher Giant // Stomp" for a deck's Bonecrusher Giant) had no printings to check and failed; they now find it by its front name, and read only the sets XMage has it in, as its validators do (unit-tested). Seen after the fix: Bonecrusher Giant in Frontier with only the deck-size problem. Review round 2 found that lookup unable to use the name index, about 18 ms a card on every deck change; it now takes one index range (a unit test checks the plan; 2 ms against 29 ms on the VM's catalogue). (F-84)
 
-   (F-67, B2-5..13, F-28, F-137)
-10. **Files:**
-    - Write `.dck_info` (stock writes it, `DeckEditorPanel.java:1459-1473`). Whether stock also reads it depends on `DeckImporter`, which is not in the source tree; check before building a reader.
-    - An export preview with a format choice and Copy.
-    - A Paste button on import; dropped plain text.
+Stage 3 changes from stock, kept on purpose:
 
-    (F-6, F-11, F-14, F-16, F-17)
-11. **Generator:** Commander option, random colour "X", remembered choices, linked sliders, and Reset that resets the curve. (F-92..104, I)
-12. **Collection viewer:** 3×3 and 4×4 views, set tabs with next and previous, set caption, "N cards of M are available", numbers under cards, draft rating; natural collector-number order. (F-120..128, I)
-13. **More legality formats:** stock checks 15, Rust 10. Missing: Frontier, Historical Type 2, Penny Dreadful Commander, European Highlander, Canadian Highlander. Label local checks as local; "no data" never means legal. (F-84)
+- The grids start on Mana Value the first time; stock starts on No Sort. Both then keep the last sort chosen.
+- The Lands dialog lists sets newest first; stock lists them by name (a `TreeSet`).
+- Only full art lands reads Scryfall's full-art mark, so a catalogue made before 2026-12-09 needs one **Refresh catalogue**, and the dialog says so.
+- Open Booster deals one of 150 boosters made for each set by XMage 1.4.63's own booster code and kept in the client; stock runs that code each time.
+- The EDH Power Level reads the catalogue's (Scryfall's) rules text where stock reads XMage's own card text; the rule list is stock's.
+- Penny Dreadful Commander uses Scryfall's current season, which can differ from a release's list; the badge says so.
+- The viewer's set tabs start with **All**, and the catalogue and the deck editor share one set choice.
+- `.dck_info` files import as `.dck`; stock writes them but can't read them.
+- The local format checks say on hover that they are local; stock's badges don't.
+- Layouts stay in the deck files; the deck sent to XMage carries none, which XMage accepts.
+- With "- All Sets" chosen, the generator's basics are the newest core set's, one look for the whole deck; stock's take a random printing from every set with basics.
+- The Lands dialog opens at 60 cards in free building, the size of a constructed deck; stock's opens at 40 (`AddLandDialog.DEFAULT_SEALED_DECK_CARD_NUMBER`) in every editor. In Limited both open at 40. **Suggest lands** is stock's `DeckBuildUtils.landCountSuggestion` rule for rule (checked in the source 2026-12-09; unit-tested). (B2-3, B2-4)
 
 ### Stage 4: preferences and files
 
@@ -245,7 +248,6 @@ These rows need a check in code or live before their verdict is final:
 
 - **GrabBag Referer header** for imgur. (H)
 - **Hand drag threshold** (20 px). (G-130)
-- **Free-build deck size** (60 here, 40 in stock) and the land suggestion algorithm. Stock `DeckBuildUtils` is not in the source tree yet. (B2-3, B2-4)
 - **Stock defaults for new tables** (format order, player count by type); deck error and warning texts; bold text in requests. (B1-31, B1-33, B1-50, B1-53, B1-60, B1-83)
 - **Rotated big card** for split and aftermath cards. (D-3)
 - **Token copy pictures:** a token copy (Cackling Counterpart's copy of Wall of Omens) came with the set and number DDK #4 and no picture was found, so it showed as text. Check what the stock client draws for it and from which fields. (H)

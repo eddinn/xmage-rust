@@ -7,9 +7,11 @@ use uuid::Uuid;
 
 use crate::board;
 use crate::card_images::CardImages;
+use crate::card_sort::PileSort;
 use crate::catalogue::{Face, Store};
 use crate::deck::{Deck, Entry, Zone};
 use crate::deck_editor::land_cards;
+use crate::deck_grid::{DeckGrids, GridAction, Outcome};
 use crate::draft_log::DraftLog;
 use crate::lands;
 use crate::lobby_session::Request;
@@ -262,6 +264,17 @@ struct Detail {
 }
 
 impl Detail {
+    /// What the stock sorts read of the card.
+    fn sort_facts(&self) -> crate::card_sort::SortFacts {
+        crate::card_sort::SortFacts::from_faces(
+            &self.name,
+            &self.faces,
+            self.rarity.clone(),
+            Some(self.colours.clone()),
+            Some(self.identity.clone()),
+        )
+    }
+
     /// What the draft reasons need to know about the card.
     fn facts(&self) -> crate::draft_reasons::Facts {
         let face = self.faces.first();
@@ -410,7 +423,7 @@ pub struct DraftScreen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PicksView {
     pictures: bool,
-    sort: PickSort,
+    sort: PileSort,
     piles: bool,
 }
 
@@ -418,7 +431,7 @@ impl Default for PicksView {
     fn default() -> Self {
         Self {
             pictures: false,
-            sort: PickSort::Unsorted,
+            sort: PileSort::Unsorted,
             piles: false,
         }
     }
@@ -426,162 +439,6 @@ impl Default for PicksView {
 
 /// The setting key of the picks view.
 const PICKS_VIEW: &str = "draft-picks-view";
-
-/// The stock Sort by choices of the picks' card view (`Constants.SortBy`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum PickSort {
-    CardType,
-    CastingCost,
-    Colour,
-    ColourIdentity,
-    Name,
-    Rarity,
-    Unsorted,
-    EdhPower,
-}
-
-impl PickSort {
-    const ALL: [Self; 8] = [
-        Self::CardType,
-        Self::CastingCost,
-        Self::Colour,
-        Self::ColourIdentity,
-        Self::Name,
-        Self::Rarity,
-        Self::Unsorted,
-        Self::EdhPower,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::CardType => "Card Type",
-            Self::CastingCost => "Casting Cost",
-            Self::Colour => "Color",
-            Self::ColourIdentity => "Color Identity",
-            Self::Name => "Name",
-            Self::Rarity => "Rarity",
-            Self::Unsorted => "Unsorted",
-            Self::EdhPower => "EDH Power Level",
-        }
-    }
-
-    /// The card's pile under this sort: a key to order by and the pile's name.
-    fn pile(self, detail: &Detail) -> (u32, String) {
-        let face = detail.faces.first();
-        let word = |letter: char| match letter {
-            'W' => "White",
-            'U' => "Blue",
-            'B' => "Black",
-            'R' => "Red",
-            _ => "Green",
-        };
-        // Stock ObjectColor.compareTo: colorless, black, blue, green, red, white, then every
-        // multicolored card in one pile.
-        let colours = |letters: &str| -> (u32, String) {
-            let mut one = letters.chars();
-            match (one.next(), one.next()) {
-                (None, _) => (0, "Colorless".to_owned()),
-                (Some(letter), None) => (
-                    "?BUGRW".find(letter).unwrap_or(6) as u32,
-                    word(letter).to_owned(),
-                ),
-                _ => (7, "Multicolor".to_owned()),
-            }
-        };
-        // Stock CardViewColorIdentityComparator: a pile for each combination, ordered by
-        // ManaUtil.getColorIdentityHash (W, U, B, R, G as base-23 digits).
-        let identity = |letters: &str| -> (u32, String) {
-            let hash = "WUBRG".chars().fold(3, |hash, letter| {
-                23 * hash + u32::from(letters.contains(letter))
-            });
-            let name = "WUBRG"
-                .chars()
-                .filter(|letter| letters.contains(*letter))
-                .map(word)
-                .collect::<Vec<_>>()
-                .join(", ");
-            (
-                hash,
-                if name.is_empty() {
-                    "Colorless".to_owned()
-                } else {
-                    name
-                },
-            )
-        };
-        match self {
-            Self::CardType => {
-                // Stock CardViewCardTypeComparator: every card type, in the card's order, as
-                // one pile name ("Artifact, Creature"); piles in that name's order.
-                const TYPES: [&str; 15] = [
-                    "Artifact",
-                    "Battle",
-                    "Conspiracy",
-                    "Creature",
-                    "Dungeon",
-                    "Enchantment",
-                    "Instant",
-                    "Kindred",
-                    "Land",
-                    "Phenomenon",
-                    "Plane",
-                    "Planeswalker",
-                    "Scheme",
-                    "Sorcery",
-                    "Vanguard",
-                ];
-                let type_line = face.map(|face| face.type_line.as_str()).unwrap_or("");
-                let types: Vec<&str> = type_line
-                    .split('—')
-                    .next()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .map(|word| if word == "Tribal" { "Kindred" } else { word })
-                    .filter(|word| TYPES.contains(word))
-                    .collect();
-                (0, types.join(", "))
-            }
-            Self::CastingCost => {
-                let value = crate::deck_stats::mana_value(
-                    face.map(|face| face.mana_cost.as_str()).unwrap_or(""),
-                );
-                (value, format!("Mana value {value}"))
-            }
-            Self::Colour => colours(&detail.colours),
-            Self::ColourIdentity => identity(&detail.identity),
-            Self::Rarity => {
-                const RARITIES: [&str; 5] = ["common", "uncommon", "rare", "mythic", "special"];
-                let rarity = detail.rarity.to_lowercase();
-                let index = RARITIES
-                    .iter()
-                    .position(|known| *known == rarity)
-                    .unwrap_or(RARITIES.len());
-                let mut name = rarity.clone();
-                if let Some(first) = name.get_mut(0..1) {
-                    first.make_ascii_uppercase();
-                }
-                (index as u32, name)
-            }
-            Self::EdhPower => {
-                let rules: Vec<String> = detail
-                    .faces
-                    .iter()
-                    .flat_map(|face| face.rules.lines().map(str::to_owned))
-                    .collect();
-                let planeswalker = face.is_some_and(|face| {
-                    face.type_line
-                        .split_whitespace()
-                        .any(|word| word == "Planeswalker")
-                });
-                let power = crate::edh_power::power_level(&detail.name, &rules, planeswalker);
-                (power, format!("EDH: {power}"))
-            }
-            // Stock CardViewNameComparator: a pile for each name.
-            Self::Name => (0, detail.name.clone()),
-            Self::Unsorted => (0, "Cards".to_owned()),
-        }
-    }
-}
 
 /// How long the stock draft keeps a new pack's double-clicks from picking.
 pub const PICK_PROTECTION: Duration = Duration::from_millis(1500);
@@ -993,7 +850,7 @@ impl DraftScreen {
                     .truncate()
                     .selected_text(view.sort.label())
                     .show_ui(ui, |ui| {
-                        for sort in PickSort::ALL {
+                        for sort in PileSort::ALL {
                             ui.selectable_value(&mut view.sort, sort, sort.label());
                         }
                     })
@@ -1126,7 +983,11 @@ fn pick_pictures(
         .iter()
         .map(|card| {
             let detail = details.get(&card.printing, store);
-            (*card, view.sort.pile(detail), detail.name.to_lowercase())
+            (
+                *card,
+                view.sort.pile(&detail.sort_facts()),
+                detail.name.to_lowercase(),
+            )
         })
         .collect();
     // By name, then by the sort's key and pile name (in brackets, as stock compares the card
@@ -1362,6 +1223,8 @@ fn suggestion_badge(ui: &egui::Ui, rect: egui::Rect, rank: i64) {
 /// How the Limited editor shows the deck and the pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PoolView {
+    /// The stock editor's grids: the deck above, the pool as its sideboard below.
+    Cards,
     /// Card pictures in columns by mana value, as MTG Arena's Limited deck builder shows them.
     Pictures,
     /// The stock editor's lists.
@@ -1388,6 +1251,14 @@ pub struct LimitedEditor {
     basic_quantity: u16,
     last_edit: Option<Instant>,
     warned: Option<Instant>,
+    /// The deck and the pool in the stock editor's grids.
+    grids: DeckGrids,
+    /// The stock Mana Analyser, while it is open.
+    analysis: Option<Box<crate::mana_analyser::Analysis>>,
+    /// The stock land dialog, while it is open.
+    lands: Option<crate::land_dialog::LandDialog>,
+    /// When stock's "Submit in 1 min" submits the deck, once pressed.
+    submit_at: Option<Instant>,
 }
 
 /// Names the cards of a deck XMage offered by printing alone ("[SET:NUMBER]") from the
@@ -1413,6 +1284,13 @@ pub fn name_printings(deck: &mut Deck, store: &Store) {
 }
 
 impl LimitedEditor {
+    /// After a catalogue refresh the grids' sort facts are read again, as the deck editor's
+    /// are, so a pool opened before the catalogue was there sorts by type and cost.
+    pub fn catalogue_refreshed(&mut self, store: &Store) {
+        self.grids.facts.clear();
+        self.grids.read_facts(&self.deck, store);
+    }
+
     pub fn new(
         table: Uuid,
         deadline: Instant,
@@ -1428,7 +1306,7 @@ impl LimitedEditor {
         };
         Self {
             table,
-            view: PoolView::Pictures,
+            view: PoolView::Cards,
             deadline,
             original,
             deck,
@@ -1438,6 +1316,10 @@ impl LimitedEditor {
             basic_quantity: 1,
             last_edit: None,
             warned: None,
+            grids: DeckGrids::remembered(store),
+            analysis: None,
+            lands: None,
+            submit_at: None,
         }
     }
 
@@ -1480,21 +1362,21 @@ impl LimitedEditor {
                 self.last_edit = Some(Instant::now());
             }
         });
-        let mut added = None;
+        // Quick buttons add basics as the stock land dialog would, from the set it would
+        // choose for this deck; Lands… opens that dialog.
+        let mut quick: Option<[u32; 5]> = None;
         let mut suggest = false;
+        let mut open_lands = false;
         ui.horizontal_wrapped(|ui| {
             theme::together(ui, |ui| {
                 ui.label("Add basic lands");
                 crate::stepper::number(ui, &mut self.basic_quantity, 1..=40, |value| value);
             });
-            for (name, number) in BASICS {
-                if ui.add_enabled(editing, egui::Button::new(name)).clicked() {
-                    added = Some(vec![Entry {
-                        set_code: "DOM".into(),
-                        number: number.into(),
-                        name: name.into(),
-                        quantity: self.basic_quantity,
-                    }]);
+            for (index, (name, _)) in BASICS.iter().enumerate() {
+                if ui.add_enabled(editing, egui::Button::new(*name)).clicked() {
+                    let mut counts = [0; 5];
+                    counts[index] = u32::from(self.basic_quantity);
+                    quick = Some(counts);
                 }
             }
             // As MTG Arena and the stock land dialog suggest them: basics up to 40 cards, by the
@@ -1506,37 +1388,87 @@ impl LimitedEditor {
             {
                 suggest = true;
             }
+            open_lands = ui
+                .add_enabled(editing, egui::Button::new("Lands…"))
+                .on_hover_text("The stock land dialog: set, full art lands and deck size.")
+                .clicked();
         });
         if suggest {
-            let counts = lands::suggest(40, &land_cards(&self.deck, store)?);
-            added = Some(
-                BASICS
-                    .iter()
-                    .zip(counts)
-                    .filter(|(_, count)| *count > 0)
-                    .map(|((name, number), count)| Entry {
-                        set_code: "DOM".into(),
-                        number: (*number).into(),
-                        name: (*name).into(),
-                        quantity: count as u16,
-                    })
-                    .collect(),
-            );
+            quick = Some(lands::suggest(40, &land_cards(&self.deck, store)?));
         }
-        if let Some(lands) = added {
-            for land in lands {
-                self.deck.add_printing(Zone::Main, land)?;
+        if let Some(counts) = quick {
+            match crate::land_dialog::LandDialog::new(store, &self.deck, false, 40) {
+                Ok(mut dialog) => {
+                    dialog.counts = counts;
+                    self.add_lands(&dialog, store)?;
+                }
+                // Without a catalogue's basics yet, Dominaria's, which XMage has.
+                Err(_) => {
+                    for ((name, number), count) in crate::tournament::BASICS.iter().zip(counts) {
+                        if count > 0 {
+                            self.deck.add_printing(
+                                Zone::Main,
+                                Entry {
+                                    set_code: "DOM".into(),
+                                    number: (*number).into(),
+                                    name: (*name).into(),
+                                    quantity: count as u16,
+                                },
+                            )?;
+                        }
+                    }
+                    self.last_edit = Some(Instant::now());
+                }
             }
-            self.last_edit = Some(Instant::now());
         }
+        if open_lands {
+            self.lands = Some(crate::land_dialog::LandDialog::new(
+                store, &self.deck, false, 40,
+            )?);
+        }
+        if let Some(mut dialog) = self.lands.take() {
+            let main = self.deck.section(Zone::Main).total();
+            match dialog.show(ui.ctx(), "limited-lands-dialog", main) {
+                crate::land_dialog::Asked::Close => {}
+                crate::land_dialog::Asked::Suggest => {
+                    dialog.counts =
+                        lands::suggest(dialog.deck_size, &land_cards(&self.deck, store)?);
+                    self.lands = Some(dialog);
+                }
+                crate::land_dialog::Asked::Add => self.add_lands(&dialog, store)?,
+                crate::land_dialog::Asked::Nothing => self.lands = Some(dialog),
+            }
+        }
+        // Stock's colour, type and rarity filters on the pool.
+        let title = if self.grids.pool_filter.narrows() {
+            "Pool filters · on"
+        } else {
+            "Pool filters"
+        };
+        egui::CollapsingHeader::new(title)
+            .id_salt("limited-pool-filters")
+            .show(ui, |ui| {
+                let filter = &mut self.grids.pool_filter;
+                crate::viewer::colour_toggles(ui, &mut filter.colours);
+                crate::viewer::type_toggles(ui, &mut filter.types);
+                crate::viewer::rarity_toggles(ui, &mut filter.rarities);
+                if filter.narrows() && ui.button("Reset").clicked() {
+                    *filter = crate::card_sort::CardFilter::default();
+                }
+            });
+        self.grids.read_facts(&self.deck, store);
         let query = self.query.trim().to_lowercase();
         let mut moved = None;
         let mut removed = None;
         ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.view, PoolView::Cards, "Cards");
             ui.selectable_value(&mut self.view, PoolView::Pictures, "Pictures");
             ui.selectable_value(&mut self.view, PoolView::List, "List");
         });
-        if self.view == PoolView::Pictures {
+        if self.view == PoolView::Cards {
+            self.curve(ui, store, details);
+            self.grid_view(ui, editing, store, images)?;
+        } else if self.view == PoolView::Pictures {
             // As MTG Arena lays it out: the pool on top and the deck below, each in its own
             // area of fixed height, so nothing moves under the pointer while you build.
             self.curve(ui, store, details);
@@ -1598,10 +1530,37 @@ impl LimitedEditor {
         }
         let main = self.deck.section(Zone::Main).total();
         ui.weak(format!("{main} main-deck cards · 40 minimum"));
-        if ui
-            .add_enabled(editing && main >= 40, egui::Button::new("Submit deck"))
-            .clicked()
-        {
+        let mut submit = false;
+        ui.horizontal(|ui| {
+            submit = ui
+                .add_enabled(editing && main >= 40, egui::Button::new("Submit deck"))
+                .clicked();
+            // Stock's delayed submit: a minute after it is pressed, the deck as it is then
+            // goes in, the button counting the seconds down meanwhile.
+            match self.submit_at {
+                None => {
+                    if ui
+                        .add_enabled(editing, egui::Button::new("Submit in 1 min").small())
+                        .on_hover_text("Submit your deck in 60 seconds!")
+                        .clicked()
+                    {
+                        self.submit_at = Some(Instant::now() + Duration::from_secs(60));
+                    }
+                }
+                Some(at) => {
+                    let left = at.saturating_duration_since(Instant::now()).as_secs();
+                    ui.add_enabled(false, egui::Button::new(format!("Submit ({left})")).small())
+                        .on_disabled_hover_text(format!("Submit your deck in {left} seconds!"));
+                    if left == 0 && Instant::now() >= at {
+                        submit = editing;
+                    } else {
+                        ui.ctx().request_repaint_after(Duration::from_millis(250));
+                    }
+                }
+            }
+        });
+        if submit {
+            self.submit_at = None;
             validate_limited_pool(&self.original, &self.deck)?;
             self.last_edit = None;
             return Ok(Some(Request::SubmitLimitedDeck {
@@ -1627,6 +1586,45 @@ impl LimitedEditor {
         Ok(None)
     }
 
+    /// The deck and the pool as the stock editor shows them in Limited: its two grids, where a
+    /// double-click moves a copy between them.
+    fn grid_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        editing: bool,
+        store: &Store,
+        images: &mut CardImages,
+    ) -> Result<()> {
+        self.grids.sync(&self.deck, store);
+        let mut painter = crate::deck_editor::EditorPainter { store, images };
+        let actions = ui
+            .add_enabled_ui(editing, |ui| self.grids.show(ui, false, &mut painter))
+            .inner;
+        for (role, action) in actions {
+            match self.grids.apply(&mut self.deck, role, action)? {
+                Outcome::Changed => self.last_edit = Some(Instant::now()),
+                Outcome::Unchanged => {}
+                Outcome::Other(GridAction::Analyse) => {
+                    self.analysis = Some(Box::new(self.grids.analysis(role)));
+                }
+                Outcome::Other(GridAction::SortChosen) => self.grids.remember_sort(role, store)?,
+                Outcome::Other(_) => {}
+            }
+        }
+        self.grids.sync(&self.deck, store);
+        if let Some(analysis) = self.analysis.take() {
+            let modal = theme::modal(ui.ctx(), egui::Id::new("limited-mana-analyser"), |ui| {
+                theme::dialog_heading(ui, "Mana Analyser");
+                crate::mana_analyser::show(ui, &analysis);
+                ui.button("Close").clicked()
+            });
+            if !modal.inner && !modal.should_close() {
+                self.analysis = Some(analysis);
+            }
+        }
+        Ok(())
+    }
+
     /// How many copies of a printing the pool supplied, how many are in the sideboard now,
     /// and so whether a copy may leave the main deck and whether some were added (basics).
     fn copies(&self, set: &str, number: &str, in_main: u16) -> (bool, bool) {
@@ -1639,6 +1637,42 @@ impl LimitedEditor {
     }
 
     /// The main deck's curve, types and colours.
+    /// Whether an entry shows: its name or printing holds what was typed, and in the pool,
+    /// it passes the colour, type and rarity filters.
+    fn shows(&self, zone: Zone, entry: &Entry, query: &str) -> bool {
+        let printing = PrintingRef {
+            set: entry.set_code.clone(),
+            number: entry.number.clone(),
+        };
+        let typed = entry.name.to_lowercase().contains(query)
+            || printing.label().to_lowercase().contains(query);
+        typed
+            && (zone != Zone::Sideboard
+                || self
+                    .grids
+                    .facts
+                    .get(&crate::deck_grid::printing_key(
+                        &entry.set_code,
+                        &entry.number,
+                    ))
+                    .is_none_or(|facts| self.grids.pool_filter.passes(facts)))
+    }
+
+    /// The land dialog's lands join the main deck; stock's full-art message comes back as
+    /// the error the editor shows.
+    fn add_lands(&mut self, dialog: &crate::land_dialog::LandDialog, store: &Store) -> Result<()> {
+        let mut random = crate::deck_generator::Random::from_clock();
+        let (chosen, messages) = dialog.pick(store, &mut random)?;
+        for (printing, faces) in &chosen {
+            self.deck.add(Zone::Main, printing, faces, 1)?;
+        }
+        if !chosen.is_empty() {
+            self.last_edit = Some(Instant::now());
+        }
+        anyhow::ensure!(messages.is_empty(), "{}", messages.join("\n"));
+        Ok(())
+    }
+
     fn curve(&self, ui: &mut egui::Ui, store: &Store, details: &mut CardDetails) {
         deck_curve(ui, "limited-curve", &self.deck, store, details);
     }
@@ -1669,7 +1703,7 @@ impl LimitedEditor {
             ui,
             ("limited-card", zone),
             &self.deck.section(zone).entries,
-            query,
+            |entry| self.shows(zone, entry, query),
             editing,
             action,
             store,
@@ -1711,9 +1745,7 @@ impl LimitedEditor {
                                 set: entry.set_code.clone(),
                                 number: entry.number.clone(),
                             };
-                            if !entry.name.to_lowercase().contains(query)
-                                && !printing.label().to_lowercase().contains(query)
-                            {
+                            if !self.shows(zone, entry, query) {
                                 continue;
                             }
                             let supplied = self.original.count_printing(
@@ -1847,7 +1879,7 @@ pub(crate) fn picture_columns<T: Copy>(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + Copy,
     entries: &[Entry],
-    query: &str,
+    keep: impl Fn(&Entry) -> bool,
     editing: bool,
     action: impl Fn(&Entry) -> Option<(T, &'static str)>,
     store: &Store,
@@ -1859,13 +1891,7 @@ pub(crate) fn picture_columns<T: Copy>(
     let steps = crate::deck_stats::CURVE_STEPS;
     let mut columns: Vec<Vec<usize>> = vec![Vec::new(); steps + 1];
     for (index, entry) in entries.iter().enumerate() {
-        let printing = PrintingRef {
-            set: entry.set_code.clone(),
-            number: entry.number.clone(),
-        };
-        if !entry.name.to_lowercase().contains(query)
-            && !printing.label().to_lowercase().contains(query)
-        {
+        if !keep(entry) {
             continue;
         }
         let (cost, type_line) = cost_and_type(details, store, entry);
@@ -2039,6 +2065,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_catalogue_refresh_gives_the_pool_its_sort_facts() -> Result<()> {
+        use crate::catalogue::Face;
+        use crate::deck::{Entry, Zone};
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let mut deck = crate::deck::Deck::new("Sealed".into());
+        let giant = Entry {
+            set_code: "ELD".into(),
+            number: "115".into(),
+            name: "Bonecrusher Giant".into(),
+            quantity: 1,
+        };
+        deck.add_printing(Zone::Main, giant)?;
+        let mut editor = LimitedEditor::new(Uuid::nil(), Instant::now(), deck, true, &store);
+        let key = crate::deck_grid::printing_key("ELD", "115");
+        editor.grids.read_facts(&editor.deck, &store);
+        assert_eq!(editor.grids.facts[&key].type_line, "", "no catalogue yet");
+        let face = Face {
+            name: "Bonecrusher Giant".into(),
+            type_line: "Creature — Giant".into(),
+            ..Face::default()
+        };
+        store.insert_test_printing("giant", "Bonecrusher Giant", "ELD", "115", &[face])?;
+        editor.catalogue_refreshed(&store);
+        assert_eq!(editor.grids.facts[&key].type_line, "Creature — Giant");
+        Ok(())
+    }
+
+    #[test]
     fn the_draft_header_says_packs_and_colours_the_clock_as_stock_does() {
         let names = |list: &[&str]| {
             list.iter()
@@ -2071,6 +2126,7 @@ mod tests {
 
     #[test]
     fn picks_fall_into_the_stock_piles() {
+        let pile = |sort: PileSort, detail: &Detail| sort.pile(&detail.sort_facts());
         let detail = |cost: &str, type_line: &str, colours: &str, rarity: &str| Detail {
             name: "Card".into(),
             faces: vec![Face {
@@ -2087,51 +2143,64 @@ mod tests {
         let bear = detail("{1}{G}", "Creature — Bear", "G", "common");
         let charm = detail("{U}{R}", "Instant", "UR", "uncommon");
         let land = detail("", "Land", "", "rare");
-        assert_eq!(PickSort::CardType.pile(&bear), (0, "Creature".into()));
-        assert_eq!(PickSort::CardType.pile(&land).1, "Land");
+        assert_eq!(pile(PileSort::CardType, &bear), (0, "Creature".into()));
+        assert_eq!(pile(PileSort::CardType, &land).1, "Land");
         let golem = detail("{3}", "Legendary Artifact Creature — Golem", "", "rare");
         assert_eq!(
-            PickSort::CardType.pile(&golem).1,
+            pile(PileSort::CardType, &golem).1,
             "Artifact, Creature",
             "every type, supertypes left out, as stock"
         );
-        assert_eq!(PickSort::Name.pile(&bear).1, "Card", "a pile for each name");
         assert_eq!(
-            PickSort::CastingCost.pile(&charm),
+            pile(PileSort::Name, &bear).1,
+            "Card",
+            "a pile for each name"
+        );
+        assert_eq!(
+            pile(PileSort::CastingCost, &charm),
             (2, "Mana value 2".into())
         );
         // Stock's colour order: colorless, black, blue, green, red, white, multicolored.
         let colour =
-            |letters: &str| PickSort::Colour.pile(&detail("", "Instant", letters, "common"));
+            |letters: &str| pile(PileSort::Colour, &detail("", "Instant", letters, "common"));
         let order: Vec<u32> = ["", "B", "U", "G", "R", "W", "UR"]
             .iter()
             .map(|letters| colour(letters).0)
             .collect();
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
-        assert_eq!(PickSort::Colour.pile(&bear).1, "Green");
-        assert_eq!(PickSort::Colour.pile(&charm).1, "Multicolor");
+        assert_eq!(pile(PileSort::Colour, &bear).1, "Green");
+        assert_eq!(pile(PileSort::Colour, &charm).1, "Multicolor");
         assert_eq!(colour("WB"), colour("UR"), "one multicolored pile");
         // Identity: a pile for each combination, in stock's hash order.
-        assert_eq!(PickSort::ColourIdentity.pile(&land).1, "Colorless");
-        assert_eq!(PickSort::ColourIdentity.pile(&charm).1, "Blue, Red");
+        assert_eq!(pile(PileSort::ColourIdentity, &land).1, "Colorless");
+        assert_eq!(pile(PileSort::ColourIdentity, &charm).1, "Blue, Red");
         let identity = |letters: &str| {
-            PickSort::ColourIdentity
-                .pile(&detail("", "Instant", letters, "common"))
-                .0
+            pile(
+                PileSort::ColourIdentity,
+                &detail("", "Instant", letters, "common"),
+            )
+            .0
         };
         assert!(identity("") < identity("G") && identity("G") < identity("R"));
         assert!(identity("RG") < identity("B") && identity("U") < identity("W"));
         assert_ne!(identity("WB"), identity("UR"));
-        assert_eq!(PickSort::Rarity.pile(&land), (2, "Rare".into()));
+        // Stock's Rarity order: Land (the basics), Common … Mythic, Special, Bonus.
+        assert_eq!(pile(PileSort::Rarity, &land), (4, "Rare".into()));
+        let forest = detail("", "Basic Land — Forest", "", "common");
+        assert_eq!(pile(PileSort::Rarity, &forest), (1, "Land".into()));
+        assert_eq!(
+            pile(PileSort::Rarity, &detail("", "Instant", "", "bonus")),
+            (7, "Bonus".into())
+        );
         let mut walker = detail("{2}{W}", "Legendary Planeswalker — Ajani", "W", "mythic");
-        assert_eq!(PickSort::EdhPower.pile(&walker), (6, "EDH: 6".into()));
+        assert_eq!(pile(PileSort::EdhPower, &walker), (6, "EDH: 6".into()));
         walker.faces[0].rules = "+1: You gain 2 life.\nTake an extra turn after this one.".into();
         assert_eq!(
-            PickSort::EdhPower.pile(&walker).0,
+            pile(PileSort::EdhPower, &walker).0,
             7,
             "every rules line counts"
         );
-        assert_eq!(PickSort::EdhPower.pile(&bear), (0, "EDH: 0".into()));
+        assert_eq!(pile(PileSort::EdhPower, &bear), (0, "EDH: 0".into()));
     }
 
     #[test]

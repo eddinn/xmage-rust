@@ -1131,6 +1131,10 @@ pub struct CardList {
     pub title: String,
     pub sections: Vec<CardSection>,
     resolved: bool,
+    /// A deck viewed from the game can be saved, as stock's view mode has SAVE: the name it
+    /// gets, and what saving it said.
+    pub deck_name: Option<String>,
+    pub saved: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1153,7 +1157,32 @@ impl CardList {
             title,
             sections,
             resolved: false,
+            deck_name: None,
+            saved: None,
         }
+    }
+
+    /// The list as a deck: the first section the main deck, the second the sideboard.
+    pub fn deck(&self, name: &str) -> anyhow::Result<crate::deck::Deck> {
+        let mut deck = crate::deck::Deck::new(name.to_owned());
+        for (section, zone) in self
+            .sections
+            .iter()
+            .zip([crate::deck::Zone::Main, crate::deck::Zone::Sideboard])
+        {
+            for card in &section.cards {
+                deck.add_printing(
+                    zone,
+                    crate::deck::Entry {
+                        set_code: card.set.clone(),
+                        number: card.number.clone(),
+                        name: card.name.clone(),
+                        quantity: u16::try_from(card.copies).unwrap_or(u16::MAX),
+                    },
+                )?;
+            }
+        }
+        Ok(deck)
     }
 
     pub fn sideboard(seat: &GamePlayer, local: bool) -> Self {

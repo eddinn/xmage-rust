@@ -36,6 +36,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_card_found_by_its_front_name_uses_the_name_index() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let plan: Vec<String> = store
+            .0
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT id FROM printings WHERE {NAME_OR_FRONT} AND token = 0"
+            ))?
+            .query_map(["Bonecrusher Giant"], |row| row.get(3))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert!(
+            plan.iter().any(|step| step.contains("printings_by_name")),
+            "{plan:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn saved_match_art_matches_the_printing_face_and_token() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
@@ -924,7 +942,7 @@ mod tests {
         }
         let pool = |store: &Store| -> Result<Vec<(String, String)>> {
             let mut cards: Vec<(String, String)> = store
-                .generator_pool("vintage")?
+                .generator_pool(Some("vintage"), &[])?
                 .into_iter()
                 .map(|card| (card.name, card.set.to_ascii_uppercase()))
                 .collect();
@@ -943,6 +961,28 @@ mod tests {
             [("Lightning Bolt".to_owned(), "M11".to_owned())],
             "only XMage's printings, so the server takes the deck"
         );
+        // A joke card, legal in no format: "Any format" takes it from its set, as stock does.
+        store.0.execute(
+            "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text,
+                 faces, type_line, mana_value)
+             VALUES ('joke', 'Joke Card', 'unh', 'Fixture', '1', 0, '', '[]', 'Instant', 1)",
+            [],
+        )?;
+        store.0.execute(
+            "INSERT INTO card_rules (name, rules)
+             VALUES ('Joke Card', '{\"legal\":{\"vintage\":\"not_legal\"}}')",
+            [],
+        )?;
+        let index = "card\tUNH\t1\tJoke Card\thttps://cards.scryfall.io/j.jpg\tjoke\t0\n";
+        store.import_hosted_pictures(Cursor::new(index))?;
+        let unh = ["unh".to_owned()];
+        assert!(store.generator_pool(Some("vintage"), &unh)?.is_empty());
+        let any: Vec<String> = store
+            .generator_pool(None, &unh)?
+            .into_iter()
+            .map(|card| card.name)
+            .collect();
+        assert_eq!(any, ["Joke Card"]);
         Ok(())
     }
 
@@ -1385,7 +1425,7 @@ mod tests {
             "banned and unlisted cards drop out"
         );
         assert_eq!(
-            names(filter(|f| f.set = Some("TST".into())))?,
+            names(filter(|f| f.sets = vec!["TST".into()]))?,
             [
                 "Lightning Bolt",
                 "Mountain",
@@ -1395,7 +1435,7 @@ mod tests {
             ],
             "one set comes in collector-number order"
         );
-        assert!(names(filter(|f| f.set = Some("xyz".into())))?.is_empty());
+        assert!(names(filter(|f| f.sets = vec!["xyz".into()]))?.is_empty());
         assert_eq!(
             store.sets_newest_first()?,
             [("TST".to_owned(), "Test".to_owned())]
@@ -1482,15 +1522,19 @@ pub struct SearchFilter {
     pub colours: String,
     /// Card types, such as "Creature", matched in the type line.
     pub types: Vec<&'static str>,
-    /// Scryfall's rarities: common, uncommon, rare, mythic.
+    /// Scryfall's rarities: common, uncommon, rare, mythic, and special, which takes in
+    /// Scryfall's bonus as the stock Special toggle takes XMage's Bonus.
     pub rarities: Vec<&'static str>,
     /// Mana values, 7 standing for 7 or more.
     pub mana_values: Vec<u8>,
     /// Scryfall's key for a format the card must be legal in.
     pub format: Option<&'static str>,
-    /// One set's code in lower case, as the stock card viewer and MTG Arena's set filter
-    /// browse a set; its cards then come in collector-number order.
-    pub set: Option<String>,
+    /// Only cards legal in Penny Dreadful, as the stock selector's "Penny Dreadful Only".
+    pub penny: bool,
+    /// The sets' codes in lower case, as the stock selector's set, format, block or several
+    /// sets choose; one set's cards come in collector-number order, as the stock card viewer
+    /// and MTG Arena's set filter browse a set.
+    pub sets: Vec<String>,
 }
 
 impl SearchFilter {
@@ -1501,7 +1545,16 @@ impl SearchFilter {
             || !self.rarities.is_empty()
             || !self.mana_values.is_empty()
             || self.format.is_some()
-            || self.set.is_some()
+            || self.penny
+            || !self.sets.is_empty()
+    }
+
+    /// The one set chosen, when only one is.
+    pub fn one_set(&self) -> Option<&str> {
+        match self.sets.as_slice() {
+            [set] => Some(set),
+            _ => None,
+        }
     }
 }
 
@@ -1616,6 +1669,9 @@ struct SourcePrinting {
     cmc: f64,
     #[serde(default)]
     multiverse_ids: Vec<u32>,
+    /// Scryfall's mark for full-art printings, such as the full-art basics of ZEN, UST or HOU.
+    #[serde(default)]
+    full_art: bool,
 }
 
 /// What a card allows in a deck, from Scryfall's legality data and the card's own text. It is
@@ -1635,6 +1691,10 @@ pub struct CardRules {
     /// 2026-12-06 until **Refresh catalogue**, and then no check is made.
     #[serde(default)]
     pub leader: Option<Leader>,
+    /// The sets the card is printed in, by upper-case code, for the formats checked here by
+    /// XMage's set rules; read with the deck's rules, not stored.
+    #[serde(skip)]
+    pub sets: Vec<String>,
 }
 
 /// How a card may lead a Commander or Brawl deck, from its type line and text.
@@ -1731,6 +1791,7 @@ struct PrintingDetails {
     mana_value: f64,
     type_line: String,
     multiverse_id: Option<u32>,
+    full_art: bool,
 }
 
 /// Colour letters in WUBRG order.
@@ -1945,6 +2006,7 @@ impl SourcePrinting {
             mana_value: self.cmc,
             type_line,
             multiverse_id: self.multiverse_ids.first().copied(),
+            full_art: self.full_art,
         };
         let legal = self
             .legalities
@@ -2013,6 +2075,7 @@ impl SourcePrinting {
                         &text,
                         faces.first().map_or("", |face| face.stats.as_str()),
                     )),
+                    sets: Vec::new(),
                 },
             )
         });
@@ -2032,6 +2095,30 @@ pub struct Store(Connection);
 pub struct DeckSummary {
     pub id: String,
     pub name: String,
+}
+
+/// A printing XMage has, by XMage's card list (the hosted picture index) and the set and
+/// number the server looks a card up by. While the index isn't fetched yet, a printing with
+/// a plain number (Scryfall's ★ and lettered variants are mostly not XMage's); the callers
+/// keep XMage's sets with [`in_xmage_sets`].
+const XMAGE_HAS: &str = "(NOT EXISTS (SELECT 1 FROM hosted_pictures WHERE kind = 'card')
+         AND number NOT GLOB '*[^0-9]*'
+     OR EXISTS (SELECT 1 FROM hosted_pictures h WHERE h.kind = 'card'
+                AND h.set_code = upper(printings.set_code) AND h.number = printings.number))";
+
+/// A card by its name or, for a two-faced, split or adventure card, its front name ("Bonecrusher
+/// Giant" for "Bonecrusher Giant // Stomp"). The range keeps it on the name index; the test
+/// inside picks the matches.
+const NAME_OR_FRONT: &str = "name >= ?1 COLLATE NOCASE AND name < ?1 || ' //!' COLLATE NOCASE
+     AND (name = ?1 COLLATE NOCASE OR name LIKE ?1 || ' // %')";
+
+/// Whether a set is one of XMage's (any set, should the bundled list be empty).
+fn in_xmage_sets(set: &str) -> bool {
+    let sets = xmage_sets();
+    sets.is_empty()
+        || sets
+            .iter()
+            .any(|known| known.code.eq_ignore_ascii_case(set))
 }
 
 impl Store {
@@ -2055,6 +2142,24 @@ impl Store {
                 number,
                 serde_json::to_string(faces)?
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Makes a fixture printing a token, for tests elsewhere in the client.
+    #[cfg(test)]
+    pub fn set_test_token(&self, id: &str) -> Result<()> {
+        self.0
+            .execute("UPDATE printings SET token = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// A printing's type line and full-art mark, for tests elsewhere in the client.
+    #[cfg(test)]
+    pub fn set_test_details(&self, id: &str, type_line: &str, full_art: bool) -> Result<()> {
+        self.0.execute(
+            "UPDATE printings SET type_line = ?2, full_art = ?3 WHERE id = ?1",
+            params![id, type_line, full_art],
         )?;
         Ok(())
     }
@@ -2166,6 +2271,8 @@ impl Store {
                 ("type_line", "TEXT NOT NULL DEFAULT ''"),
                 // Gatherer's ID for the printing, for pictures from Wizards' Gatherer.
                 ("multiverse_id", "INTEGER"),
+                // Whether the printing is full art, for the land dialog's full-art basics.
+                ("full_art", "INTEGER NOT NULL DEFAULT 0"),
             ],
         )?;
         attach_pictures(&connection, directory)?;
@@ -2464,7 +2571,7 @@ impl Store {
         let (conditions, values) = filter_conditions(filter, false);
         sql.push_str(&conditions);
         terms.extend(values);
-        if let Some(set) = &filter.set {
+        if let Some(set) = filter.one_set() {
             sql.push_str(" AND set_code = ?");
             terms.push(set.to_lowercase());
             sql.push_str(
@@ -2507,6 +2614,20 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(serde_json::from_str(&json)?)
+    }
+
+    /// What the stock sorts read of one printing, tokens included: its faces, rarity and
+    /// colours.
+    pub fn printing_sort_source(&self, id: &str) -> Result<Option<(Vec<Face>, String, String)>> {
+        let mut statement = self.0.prepare_cached(
+            "SELECT faces, coalesce(rarity, ''), coalesce(colors, '') FROM printings WHERE id = ?",
+        )?;
+        let found: Option<(String, String, String)> = statement
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional()?;
+        found
+            .map(|(faces, rarity, colours)| Ok((serde_json::from_str(&faces)?, rarity, colours)))
+            .transpose()
     }
 
     pub fn card_by_printing(&self, set: &str, number: &str) -> Result<Option<(String, Vec<Face>)>> {
@@ -2568,6 +2689,20 @@ impl Store {
         )
     }
 
+    /// A printing's colour letters, type line and mana value, for `.dck_info`.
+    pub fn printing_info(&self, set: &str, number: &str) -> Result<Option<(String, String, f64)>> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT colors, type_line, mana_value FROM printings
+                 WHERE set_code = lower(?1) AND number = ?2 AND token = 0 ORDER BY id LIMIT 1",
+            )?
+            .query_row(params![set, number], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?)
+    }
+
     /// The printing with this set and collector number.
     pub fn card_by_printing_full(
         &self,
@@ -2619,11 +2754,24 @@ impl Store {
 
     /// Every card legal in a format (a Scryfall legality key such as "modern"), each by its
     /// preferred printing, for the deck generator. Needs the deck rules a refresh stores.
-    pub fn generator_pool(&self, legality: &str) -> Result<Vec<crate::deck_generator::PoolCard>> {
+    /// With sets (lower-case codes), only cards printed in them, each by a printing from
+    /// them, as stock's generator takes cards from the format, block or set chosen.
+    pub fn generator_pool(
+        &self,
+        legality: Option<&str>,
+        sets: &[String],
+    ) -> Result<Vec<crate::deck_generator::PoolCard>> {
         // Like the stock generator, which draws from XMage's own card list: only printings
         // XMage has (the hosted picture index) once that index is here.
         let unchecked = self.hosted_picture_count()? == 0;
-        let mut statement = self.0.prepare(
+        let in_sets = if sets.is_empty() {
+            String::new()
+        } else {
+            // Numbered after the legality (?1) and the picture check (?2).
+            let numbers: Vec<String> = (3..3 + sets.len()).map(|n| format!("?{n}")).collect();
+            format!(" AND set_code IN ({})", numbers.join(", "))
+        };
+        let mut statement = self.0.prepare(&format!(
             "SELECT p.name, p.set_code, p.number, p.type_line, p.mana_value,
                     coalesce(json_extract(p.faces, '$[0].mana_cost'), ''),
                     coalesce(json_extract(r.rules, '$.identity'), '')
@@ -2633,16 +2781,19 @@ impl Store {
                               ORDER BY preference DESC, released DESC, set_code, number
                           ) AS rank
                    FROM printings
-                   WHERE token = 0
+                   WHERE token = 0{in_sets}
                      AND (?2 OR EXISTS (SELECT 1 FROM hosted_pictures h WHERE h.kind = 'card'
                                         AND h.set_code = upper(printings.set_code)
                                         AND h.number = printings.number))) AS p
              JOIN card_rules AS r ON r.name = p.name
              WHERE p.rank = 1
-               AND json_extract(r.rules, '$.legal.' || ?1) IN ('legal', 'restricted')",
-        )?;
+               AND (?1 IS NULL
+                    OR json_extract(r.rules, '$.legal.' || ?1) IN ('legal', 'restricted'))"
+        ))?;
+        let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&legality, &unchecked];
+        parameters.extend(sets.iter().map(|set| set as &dyn rusqlite::ToSql));
         let cards = statement
-            .query_map(params![legality, unchecked], |row| {
+            .query_map(params_from_iter(parameters), |row| {
                 Ok(crate::deck_generator::PoolCard {
                     name: row.get(0)?,
                     set: row.get(1)?,
@@ -2689,18 +2840,110 @@ impl Store {
             })?)
     }
 
-    /// Sets with all five basic lands, newest first, for adding lands to a deck.
-    pub fn basic_land_sets(&self) -> Result<Vec<(String, String)>> {
+    /// Sets with all five basic lands, newest first, for adding lands to a deck: the code in
+    /// upper case, the name, and whether the set has snow-covered basics. A set of only
+    /// snow-covered basics counts when `snow` is on, as stock's land dialog takes them in
+    /// free building; with it off, sets with snow basics are left out, as stock leaves them
+    /// out of limited building.
+    pub fn basic_land_sets(&self, snow: bool) -> Result<Vec<(String, String, bool)>> {
         let mut statement = self.0.prepare(
-            "SELECT upper(set_code), MAX(set_name) FROM printings
-             WHERE token = 0 AND name IN ('Plains', 'Island', 'Swamp', 'Mountain', 'Forest')
-             GROUP BY set_code HAVING COUNT(DISTINCT name) = 5
+            "SELECT upper(set_code), MAX(set_name),
+                    COUNT(DISTINCT CASE WHEN name LIKE 'Snow-Covered %' THEN name END) > 0
+             FROM printings
+             WHERE token = 0 AND name IN ('Plains', 'Island', 'Swamp', 'Mountain', 'Forest',
+                 'Snow-Covered Plains', 'Snow-Covered Island', 'Snow-Covered Swamp',
+                 'Snow-Covered Mountain', 'Snow-Covered Forest')
+               AND type_line LIKE 'Basic %'
+             GROUP BY set_code
+             HAVING COUNT(DISTINCT CASE WHEN name NOT LIKE 'Snow-Covered %' THEN name END) = 5
+                 OR (?1 AND COUNT(DISTINCT CASE WHEN name LIKE 'Snow-Covered %' THEN name END) = 5)
              ORDER BY MAX(released) DESC, MAX(set_name)",
         )?;
-        let sets = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        let sets: Vec<(String, String, bool)> = statement
+            .query_map([snow], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(sets)
+        Ok(sets
+            .into_iter()
+            .filter(|(_, _, has_snow)| snow || !has_snow)
+            .collect())
+    }
+
+    /// Whether any printing is marked full art. A catalogue made before the mark was kept
+    /// has none until its next refresh.
+    pub fn has_full_art_marks(&self) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM printings WHERE full_art = 1)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// A basic land's printings for the land dialog, each with whether it is full art: those
+    /// of one set (with its snow-covered ones too when `snow` is on), or with no set, those of
+    /// every set without snow basics, as stock's "<Random lands>". Only printings XMage has,
+    /// as stock picks from XMage's own cards, so the server finds each one.
+    pub fn basic_printings(
+        &self,
+        name: &str,
+        set: Option<&str>,
+        snow: bool,
+    ) -> Result<Vec<(Printing, bool)>> {
+        let snowy = format!("Snow-Covered {name}");
+        let mut statement = self.0.prepare_cached(&format!(
+            "SELECT id, name, set_code, set_name, number, token, full_art FROM printings
+             WHERE token = 0 AND type_line LIKE 'Basic %'
+               AND (name = ?1 OR (?3 AND name = ?2))
+               AND (?4 IS NULL AND set_code NOT IN (
+                        SELECT set_code FROM printings
+                        WHERE token = 0 AND name LIKE 'Snow-Covered %' AND type_line LIKE 'Basic %')
+                    OR set_code = lower(?4))
+               AND {XMAGE_HAS}
+             ORDER BY set_code, CAST(number AS INTEGER), number"
+        ))?;
+        let printings = statement
+            .query_map(params![name, snowy, snow, set], |row| {
+                Ok((
+                    Printing {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        set_code: row.get(2)?,
+                        set_name: row.get(3)?,
+                        number: row.get(4)?,
+                        token: row.get(5)?,
+                    },
+                    row.get(6)?,
+                ))
+            })?
+            .filter(|row| {
+                row.as_ref()
+                    .map_or(true, |(printing, _): &(Printing, bool)| {
+                        in_xmage_sets(&printing.set_code)
+                    })
+            })
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(printings)
+    }
+
+    /// Every printing the filter lets through, each judged by itself (a set's Bird tokens can
+    /// differ in type), cards before tokens, in collector-number order.
+    pub fn printings_matching(&self, filter: &SearchFilter) -> Result<Vec<Printing>> {
+        let (conditions, terms) = filter_conditions(filter, true);
+        let mut statement = self.0.prepare(&format!(
+            "SELECT id, name, set_code, set_name, number, token FROM printings
+             WHERE 1 = 1{conditions}
+             ORDER BY token, CAST(number AS INTEGER), number"
+        ))?;
+        let rows = statement.query_map(params_from_iter(terms.iter()), |row| {
+            Ok(Printing {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                set_code: row.get(2)?,
+                set_name: row.get(3)?,
+                number: row.get(4)?,
+                token: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Every set in the catalogue, tokens' sets included, newest first as MTG Arena lists
@@ -3991,7 +4234,7 @@ impl Store {
         self.import_hosted_pictures(reader)
     }
 
-    fn import_hosted_pictures(&mut self, reader: impl BufRead) -> Result<usize> {
+    pub(crate) fn import_hosted_pictures(&mut self, reader: impl BufRead) -> Result<usize> {
         let transaction = self.0.transaction()?;
         transaction.execute("DELETE FROM hosted_pictures", [])?;
         let mut count = 0;
@@ -4063,8 +4306,8 @@ impl Store {
             let mut upsert = transaction.prepare(
                 "INSERT INTO printings (id, name, set_code, set_name, number, token, search_text,
                      faces, released, preference, rarity, colors, mana_value, type_line,
-                     multiverse_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     multiverse_id, full_art)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name,
                      set_code = excluded.set_code, set_name = excluded.set_name,
                      number = excluded.number, token = excluded.token,
@@ -4072,7 +4315,7 @@ impl Store {
                      released = excluded.released, preference = excluded.preference,
                      rarity = excluded.rarity, colors = excluded.colors,
                      mana_value = excluded.mana_value, type_line = excluded.type_line,
-                     multiverse_id = excluded.multiverse_id",
+                     multiverse_id = excluded.multiverse_id, full_art = excluded.full_art",
             )?;
             let mut keep_rules = transaction.prepare(
                 "INSERT INTO card_rules (name, rules) VALUES (?, ?)
@@ -4149,6 +4392,7 @@ impl Store {
                     details.mana_value,
                     details.type_line,
                     details.multiverse_id,
+                    details.full_art,
                 ])?;
                 if let Some((name, rules)) = rules {
                     keep_rules.execute(params![name, serde_json::to_string(&rules)?])?;
@@ -4281,6 +4525,12 @@ pub struct XmageSet {
     pub boosters: bool,
     /// XMage's set type, such as CORE, EXPANSION or PROMOTIONAL.
     pub kind: String,
+    /// XMage's block name, empty for none (`ExpansionSet.getBlockName`).
+    pub block: String,
+    /// The stock card viewer's set statistics (MageBook): the card numbers XMage has of the
+    /// set, and those missing between its lowest and highest.
+    pub have: u32,
+    pub missing: u32,
 }
 
 /// XMage's sets, newest first.
@@ -4303,6 +4553,9 @@ pub fn xmage_sets() -> &'static [XmageSet] {
                     wizards,
                     grabbag,
                     boosters,
+                    block,
+                    have,
+                    missing,
                 ] = fields[..]
                 else {
                     return None;
@@ -4318,6 +4571,9 @@ pub fn xmage_sets() -> &'static [XmageSet] {
                     grabbag: grabbag == "1",
                     boosters: boosters == "1",
                     kind: kind.to_owned(),
+                    block: block.to_owned(),
+                    have: have.parse().unwrap_or(0),
+                    missing: missing.parse().unwrap_or(0),
                 })
             })
             .collect()
@@ -4550,7 +4806,11 @@ fn filter_conditions(filter: &SearchFilter, with_set: bool) -> (String, Vec<Stri
     group(&mut sql, types);
     let mut rarities = Vec::new();
     for rarity in &filter.rarities {
-        rarities.push("rarity = ?".to_owned());
+        rarities.push(if *rarity == "special" {
+            "rarity IN (?, 'bonus')".to_owned()
+        } else {
+            "rarity = ?".to_owned()
+        });
         terms.push((*rarity).to_owned());
     }
     group(&mut sql, rarities);
@@ -4564,7 +4824,11 @@ fn filter_conditions(filter: &SearchFilter, with_set: bool) -> (String, Vec<Stri
         }
     }
     group(&mut sql, values);
-    if let Some(format) = filter.format {
+    let formats = filter
+        .format
+        .into_iter()
+        .chain(filter.penny.then_some("penny"));
+    for format in formats {
         // Rules are kept under XMage's name: the whole name, or a two-faced card's front.
         sql.push_str(
             " AND EXISTS (SELECT 1 FROM card_rules WHERE card_rules.name IN (printings.name,
@@ -4573,9 +4837,16 @@ fn filter_conditions(filter: &SearchFilter, with_set: bool) -> (String, Vec<Stri
         );
         terms.push(format!("$.legal.{format}"));
     }
-    if with_set && let Some(set) = &filter.set {
-        sql.push_str(" AND set_code = ?");
-        terms.push(set.to_lowercase());
+    if with_set && !filter.sets.is_empty() {
+        // A set's tokens are Scryfall's "t" set beside it (TDOM for Dominaria); the stock book
+        // shows them under the set's own code.
+        let marks = vec!["?"; filter.sets.len()].join(", ");
+        sql.push_str(&format!(
+            " AND (set_code IN ({marks})
+                   OR token = 1 AND set_code LIKE 't%' AND substr(set_code, 2) IN ({marks}))"
+        ));
+        terms.extend(filter.sets.iter().map(|set| set.to_lowercase()));
+        terms.extend(filter.sets.iter().map(|set| set.to_lowercase()));
     }
     (sql, terms)
 }
@@ -4590,33 +4861,44 @@ pub struct CardName {
     pub printings: usize,
     /// The rules text of the card's faces, for searching by what a card does.
     pub rules: String,
+    /// What the stock sorts read of the card, from its preferred printing.
+    pub faces: Vec<Face>,
+    pub rarity: String,
+    pub colours: String,
+    pub identity: String,
 }
 
 impl Store {
     /// Every card and token name once, for the card search's index.
     pub fn card_name_index(&self) -> Result<Vec<CardName>> {
         let mut statement = self.0.prepare(
-            "SELECT name, token, max(type_line), group_concat(DISTINCT set_code),
-                 group_concat(DISTINCT set_name), count(*), max(faces)
-             FROM printings GROUP BY name, token",
+            // One aggregate picks the row the bare columns come from (SQLite's rule): the
+            // card's preferred printing.
+            "SELECT p.name, p.token, p.type_line, group_concat(DISTINCT p.set_code),
+                 group_concat(DISTINCT p.set_name), count(*), p.faces, max(p.preference),
+                 p.rarity, p.colors, coalesce(json_extract(r.rules, '$.identity'), '')
+             FROM printings p LEFT JOIN card_rules r ON r.name = p.name AND p.token = 0
+             GROUP BY p.name, p.token",
         )?;
         let rows = statement.query_map([], |row| {
             let codes: Option<String> = row.get(3)?;
             let names: Option<String> = row.get(4)?;
             let count: i64 = row.get(5)?;
             let faces: Option<String> = row.get(6)?;
-            let rules = faces
-                .and_then(|faces| serde_json::from_str::<Vec<Face>>(&faces).ok())
-                .map(|faces| {
-                    faces
-                        .iter()
-                        .map(|face| face.rules.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
+            let faces: Vec<Face> = faces
+                .and_then(|faces| serde_json::from_str(&faces).ok())
                 .unwrap_or_default();
+            let rules = faces
+                .iter()
+                .map(|face| face.rules.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             Ok(CardName {
                 rules,
+                faces,
+                rarity: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                colours: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                identity: row.get(10)?,
                 name: row.get(0)?,
                 token: row.get(1)?,
                 type_line: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
@@ -4657,12 +4939,13 @@ impl Store {
     }
 
     /// The printing a search row shows for a card: one in the chosen set when browsing a set,
-    /// otherwise the one a deck gets, the newest core set or expansion first.
+    /// the one a deck gets among the chosen sets, or otherwise, the newest core set or
+    /// expansion first.
     pub fn row_printing(
         &self,
         name: &str,
         token: bool,
-        set: Option<&str>,
+        sets: &[String],
     ) -> Result<Option<Printing>> {
         let row = |row: &rusqlite::Row<'_>| {
             Ok(Printing {
@@ -4674,8 +4957,8 @@ impl Store {
                 token: row.get(5)?,
             })
         };
-        let found = match set {
-            Some(set) => self
+        let found = match sets {
+            [set] => self
                 .0
                 .prepare_cached(
                     "SELECT id, name, set_code, set_name, number, token FROM printings
@@ -4684,7 +4967,7 @@ impl Store {
                 )?
                 .query_row(params![name, token, set.to_lowercase()], row)
                 .optional()?,
-            None => self
+            [] => self
                 .0
                 .prepare_cached(
                     "SELECT id, name, set_code, set_name, number, token FROM printings
@@ -4694,8 +4977,74 @@ impl Store {
                 )?
                 .query_row(params![name, token], row)
                 .optional()?,
+            sets => {
+                let sql = format!(
+                    "SELECT id, name, set_code, set_name, number, token FROM printings
+                     WHERE name = ? COLLATE NOCASE AND name = ? AND token = ?
+                       AND set_code IN ({})
+                     ORDER BY preference DESC, released DESC, set_code,
+                         CAST(number AS INTEGER), number LIMIT 1",
+                    vec!["?"; sets.len()].join(", ")
+                );
+                let lower: Vec<String> = sets.iter().map(|set| set.to_lowercase()).collect();
+                let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&name, &name, &token];
+                parameters.extend(lower.iter().map(|set| set as &dyn rusqlite::ToSql));
+                self.0
+                    .prepare_cached(&sql)?
+                    .query_row(params_from_iter(parameters), row)
+                    .optional()?
+            }
         };
         Ok(found)
+    }
+
+    /// The printing XMage numbers `number` in `set` (its code as XMage writes it), for the
+    /// boosters XMage made: XMage's `+` and `*` variants are Scryfall's † and ★, and a few
+    /// numbers carry a leading zero or a `b` Scryfall leaves off.
+    pub fn booster_printing(&self, set: &str, number: &str) -> Result<Option<Printing>> {
+        let mut tries = vec![number.to_owned()];
+        tries.extend(scryfall_number(number));
+        let trimmed = number.trim_start_matches('0');
+        if !trimmed.is_empty() && trimmed != number {
+            tries.push(trimmed.to_owned());
+        }
+        if let Some(front) = number.strip_suffix('b').filter(|front| !front.is_empty()) {
+            tries.push(front.to_owned());
+        }
+        for number in tries {
+            if let Some((printing, _)) = self.card_by_printing_full(set, &number)? {
+                return Ok(Some(printing));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A card's printings XMage has, the way stock's `OldestNonPromoComparator` orders them:
+    /// printings of the regular sets first (promos and online-only printings after), each
+    /// oldest first, then by number. A two-faced card is found by its front name, as decks
+    /// name it.
+    pub fn printings_oldest_first(&self, name: &str) -> Result<Vec<Printing>> {
+        let mut statement = self.0.prepare_cached(&format!(
+            "SELECT id, name, set_code, set_name, number, token FROM printings
+             WHERE {NAME_OR_FRONT} AND token = 0 AND {XMAGE_HAS}
+             ORDER BY preference = 0, released, CAST(number AS INTEGER), number"
+        ))?;
+        let rows = statement.query_map([name], |row| {
+            Ok(Printing {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                set_code: row.get(2)?,
+                set_name: row.get(3)?,
+                number: row.get(4)?,
+                token: row.get(5)?,
+            })
+        })?;
+        Ok(rows
+            .filter(|row| {
+                row.as_ref()
+                    .map_or(true, |printing| in_xmage_sets(&printing.set_code))
+            })
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Every printing of a card, newest first, for choosing one in the card's details.

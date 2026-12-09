@@ -674,7 +674,7 @@ impl Sideboard {
                             ui,
                             ("match-sideboard-card", zone),
                             &self.deck.section(zone).entries,
-                            "",
+                            |_| true,
                             editing,
                             |_| Some(((), hint)),
                             store,
@@ -943,23 +943,25 @@ impl DeckPicker {
     }
 
     /// The stock player panel's Generate: a random deck of the table's format in the colours
-    /// chosen, saved to your decks and chosen for the table.
+    /// chosen, saved to your decks and chosen for the table. A Commander or Brawl table's deck
+    /// has its commander, in the sideboard as XMage keeps it.
     fn generate_fields(&mut self, ui: &mut egui::Ui, store: &Store, deck_format: &str) {
         let Some(colours) = &mut self.generate else {
-            // A deck these formats take needs a commander, which the generator can't choose
-            // yet (stock's has a Commander box; audit stage 3).
-            let commander = ["Commander", "Brawl", "Oathbreaker", "Tiny Leaders"]
+            // The generator's commander is a legendary creature, as stock's Commander box picks
+            // one; an Oathbreaker deck needs a planeswalker and its signature spell, and a Tiny
+            // Leaders deck 50 cards of mana value 3 or less, which it doesn't make.
+            let unmade = ["Oathbreaker", "Tiny Leaders"]
                 .iter()
                 .any(|kind| deck_format.contains(kind));
             if ui
-                .add_enabled(!commander, egui::Button::new("Generate deck…").small())
+                .add_enabled(!unmade, egui::Button::new("Generate deck…").small())
                 .on_hover_text(
                     "Make a random deck for this table's format, as the stock client's \
                      Generate does; it is saved to your decks.",
                 )
                 .on_disabled_hover_text(
-                    "The generator can't choose a commander yet, so XMage would refuse its deck \
-                     in this format.",
+                    "The generator makes a legendary creature the commander, so XMage would \
+                     refuse its deck in this format.",
                 )
                 .clicked()
             {
@@ -1010,20 +1012,12 @@ impl DeckPicker {
         if !generate {
             return;
         }
+        // A format the catalogue's legality data covers; any other takes cards of every format.
         let legality = crate::legality::FORMATS
             .iter()
-            .find(|format| format.xmage == deck_format)
+            .find(|format| format.xmage == deck_format && format.searchable())
             .map_or("vintage", |format| format.legality);
-        let options = crate::deck_generator::Options {
-            colours: colours.clone(),
-            // A limited table's decks are 40 cards, as stock's generator offers.
-            size: if deck_format.starts_with("Limited") {
-                40
-            } else {
-                60
-            },
-            ..Default::default()
-        };
+        let options = table_generator_options(colours, deck_format);
         let letters: String = crate::lands::COLOURS
             .iter()
             .filter(|colour| options.colours.contains(colour))
@@ -1040,9 +1034,15 @@ impl DeckPicker {
                 base
             }
         };
-        let saved = crate::deck_editor::generate_deck(store, &options, legality, name)
-            .and_then(|deck| store.save_deck(&deck, None))
-            .and_then(|(id, _)| Ok((id, store.decks()?)));
+        let saved = crate::deck_editor::generate_deck(
+            store,
+            &options,
+            (Some(legality), &[]),
+            name,
+            &mut crate::deck_generator::Random::from_clock(),
+        )
+        .and_then(|deck| store.save_deck(&deck, None))
+        .and_then(|(id, _)| Ok((id, store.decks()?)));
         match saved {
             Ok((id, decks)) => {
                 self.decks = decks;
@@ -1254,6 +1254,18 @@ fn deck_choice(ui: &mut egui::Ui, decks: &[DeckSummary], selected: &mut usize) {
 }
 
 impl Lobby {
+    /// After a catalogue refresh, the Limited editor reads what it took from the catalogue
+    /// again.
+    pub fn catalogue_refreshed(&mut self, store: &Store) {
+        if let Some(limited) = self
+            .tournament
+            .as_mut()
+            .and_then(|event| event.limited.as_mut())
+        {
+            limited.catalogue_refreshed(store);
+        }
+    }
+
     pub fn new(store: &Store) -> Result<Self> {
         let profiles = store.server_profiles()?;
         let last = profiles.first();
@@ -6436,6 +6448,47 @@ fn rating_cell(ui: &mut egui::Ui, kind: &str, rating: i64) {
              players start at 800): Bronze, Silver from 1000, Gold from 1200, Platinum from \
              1400, Diamond from 1600, Master from 1800.",
         );
+    }
+}
+
+/// The generator's choices for a table's deck format: 40 cards for Limited, a commander and
+/// 100 cards for a Commander format, a commander and 60 cards for Brawl, else 60.
+fn table_generator_options(colours: &[char], deck_format: &str) -> crate::deck_generator::Options {
+    let brawl = deck_format.contains("Brawl");
+    let commander = brawl || deck_format.contains("Commander");
+    crate::deck_generator::Options {
+        colours: colours.to_vec(),
+        size: if deck_format.starts_with("Limited") {
+            40
+        } else if commander && !brawl {
+            100
+        } else {
+            60
+        },
+        commander,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod generator_tests {
+    use super::table_generator_options;
+
+    #[test]
+    fn a_commander_tables_generated_deck_has_its_commander() {
+        let sized = |format: &str| {
+            let options = table_generator_options(&['B'], format);
+            (options.size, options.commander)
+        };
+        assert_eq!(sized("Limited"), (40, false));
+        assert_eq!(sized("Constructed - Standard"), (60, false));
+        assert_eq!(sized("Variant Magic - Commander"), (100, true));
+        assert_eq!(sized("Variant Magic - Freeform Commander"), (100, true));
+        assert_eq!(
+            sized("Variant Magic - Penny Dreadful Commander"),
+            (100, true)
+        );
+        assert_eq!(sized("Variant Magic - Brawl"), (60, true));
     }
 }
 

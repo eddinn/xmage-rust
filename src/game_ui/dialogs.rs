@@ -969,8 +969,8 @@ impl MatchPanel {
         }
     }
 
-    pub(super) fn show_card_list(&mut self, context: &egui::Context) {
-        let Some(list) = &self.card_list else {
+    pub(super) fn show_card_list(&mut self, context: &egui::Context, store: &Store) {
+        let Some(list) = &mut self.card_list else {
             return;
         };
         let shown = crate::theme::modal(context, egui::Id::new("match-card-list"), |ui| {
@@ -991,6 +991,29 @@ impl MatchPanel {
                         ui.add_space(6.0);
                     }
                 });
+            // A viewed deck saves to your decks, as stock's view mode has SAVE.
+            if let Some(name) = list.deck_name.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("Save deck")
+                        .on_hover_text("Saves this deck to your decks, to open in the deck editor.")
+                        .clicked()
+                    {
+                        list.saved = Some(
+                            match list
+                                .deck(&name)
+                                .and_then(|deck| store.save_deck(&deck, None))
+                            {
+                                Ok(_) => format!("Saved to your decks as \"{name}\"."),
+                                Err(error) => format!("Not saved: {error:#}"),
+                            },
+                        );
+                    }
+                    if let Some(saved) = &list.saved {
+                        ui.weak(saved);
+                    }
+                });
+            }
         });
         if shown.should_close() {
             self.card_list = None;

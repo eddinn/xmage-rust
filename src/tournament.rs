@@ -558,20 +558,51 @@ pub const BASICS: [(&str, &str); 5] = [
     ("Forest", "266"),
 ];
 
+/// The printings in `deck` named Plains, Island, Swamp, Mountain or Forest, of any set: the
+/// cards XMage lets a Limited player add without limit, to the deck or the sideboard (its
+/// `DeckValidator.MAIN_BASIC_LAND_NAMES`, left out of the tournament deck check). A Dominaria
+/// basic still unnamed counts too.
+fn basic_land_printings(deck: &Deck) -> std::collections::BTreeSet<(String, String)> {
+    [Zone::Main, Zone::Sideboard]
+        .into_iter()
+        .flat_map(|zone| &deck.section(zone).entries)
+        .filter(|entry| {
+            crate::lands::BASICS.contains(&entry.name.as_str())
+                || (entry.set_code.eq_ignore_ascii_case("DOM")
+                    && BASICS.iter().any(|(_, number)| *number == entry.number))
+        })
+        .map(|entry| (entry.set_code.to_ascii_uppercase(), entry.number.clone()))
+        .collect()
+}
+
 /// Whether `offer` is `pool` with only basic lands added, as XMage offers the deck as last
-/// saved when a client rejoins deck building.
+/// saved when a client rejoins deck building. XMage's offer names no card (its
+/// `SimpleCardView` has a set and number only), so an unnamed extra can't be told from a
+/// basic land of another set and passes here; the deck itself, named from the catalogue, is
+/// held to XMage's rule by [`validate_limited_pool`].
 pub fn offer_extends_pool(offer: &Deck, pool: &Deck) -> bool {
+    let mut basics = basic_land_printings(offer);
+    basics.extend(
+        [Zone::Main, Zone::Sideboard]
+            .into_iter()
+            .flat_map(|zone| &offer.section(zone).entries)
+            .filter(|entry| entry.name.starts_with('['))
+            .map(|entry| (entry.set_code.to_ascii_uppercase(), entry.number.clone())),
+    );
     let offer = offer.pool();
     let pool = pool.pool();
     pool.iter()
         .all(|(key, count)| offer.get(key).copied().unwrap_or(0) >= *count)
-        && offer.iter().all(|(key @ (set, number), count)| {
-            *count <= pool.get(key).copied().unwrap_or(0)
-                || (set == "DOM" && BASICS.iter().any(|(_, basic)| basic == number))
+        && offer.iter().all(|((set, number), count)| {
+            *count <= pool.get(&(set.clone(), *number)).copied().unwrap_or(0)
+                || basics.contains(&(set.clone(), (*number).to_owned()))
         })
 }
 
+/// Every card of the pool kept, in the deck or the sideboard, with only basic lands added
+/// (any printing, either zone), as XMage's tournament deck check allows.
 pub fn validate_limited_pool(original: &Deck, candidate: &Deck) -> Result<()> {
+    let basics = basic_land_printings(candidate);
     let original = original.pool();
     let candidate_counts = candidate.pool();
     let missing: Vec<String> = original
@@ -591,14 +622,11 @@ pub fn validate_limited_pool(original: &Deck, candidate: &Deck) -> Result<()> {
     );
     for (key @ (set, number), copies) in &candidate_counts {
         let supplied = original.get(key).copied().unwrap_or(0);
-        if *copies > supplied {
-            ensure!(
-                set == "DOM"
-                    && BASICS.iter().any(|(_, basic)| basic == number)
-                    && candidate.count_printing(Zone::Sideboard, set, number) <= supplied,
-                "only the five basic lands may be added to the main deck"
-            );
-        }
+        ensure!(
+            *copies <= supplied || basics.contains(&(set.clone(), (*number).to_owned())),
+            "only Plains, Island, Swamp, Mountain and Forest may be added to a Limited pool; \
+             [{set}:{number}] is not in it"
+        );
     }
     Ok(())
 }
@@ -1124,6 +1152,18 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("missing 1 × [DOM:250]"), "{error}");
+        // XMage's offer names no card: Mountains of another set added before the restart
+        // come back as "[ZNR:280]", and one may still be taken out against the first pool.
+        let unnamed = Deck::parse(
+            "NAME:P\n3 [ZNR:280] [ZNR:280]\nSB: 1 [DOM:143] Siege-Gang Commander\n",
+            "p",
+        )?;
+        assert!(offer_extends_pool(&unnamed, &pool));
+        let fewer = Deck::parse(
+            "NAME:P\n2 [ZNR:280] Mountain\nSB: 1 [DOM:143] Siege-Gang Commander\n",
+            "p",
+        )?;
+        assert!(validate_limited_pool(&pool, &fewer).is_ok());
         Ok(())
     }
 
@@ -1238,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn limited_decks_keep_printing_counts_and_allow_added_main_deck_basics() -> Result<()> {
+    fn limited_decks_keep_printing_counts_and_allow_added_basics() -> Result<()> {
         let mut original = Deck::new("Pool".into());
         let spell = Entry {
             set_code: "DOM".into(),
@@ -1261,9 +1301,37 @@ mod tests {
         let mut extra_spell = legal.clone();
         extra_spell.add_printing(Zone::Main, spell)?;
         assert!(validate_limited_pool(&original, &extra_spell).is_err());
-        let mut extra_sideboard = legal.clone();
-        extra_sideboard.add_printing(Zone::Sideboard, plains)?;
-        assert!(validate_limited_pool(&original, &extra_sideboard).is_err());
+        // Basics of any set and art, in the deck or the sideboard, as the Lands dialog adds them
+        // and XMage takes them (seen on 2026-12-09: 20 DOM Swamps of other arts refused).
+        let mut basics = legal.clone();
+        basics.add_printing(Zone::Sideboard, plains)?;
+        for (set, number, name) in [("DOM", "259", "Swamp"), ("M21", "272", "Mountain")] {
+            basics.add_printing(
+                Zone::Main,
+                Entry {
+                    set_code: set.into(),
+                    number: number.into(),
+                    name: name.into(),
+                    quantity: 20,
+                },
+            )?;
+        }
+        validate_limited_pool(&original, &basics)?;
+        // Not Wastes nor snow basics, as XMage's rule 7.2 note says.
+        let mut snow = legal.clone();
+        snow.add_printing(
+            Zone::Main,
+            Entry {
+                set_code: "KHM".into(),
+                number: "285".into(),
+                name: "Snow-Covered Forest".into(),
+                quantity: 1,
+            },
+        )?;
+        let error = validate_limited_pool(&original, &snow)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[KHM:285]"), "{error}");
         legal.section_mut(Zone::Sideboard).set_quantity(0, 0);
         assert!(validate_limited_pool(&original, &legal).is_err());
         Ok(())

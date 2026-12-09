@@ -9,8 +9,10 @@ In order, stopping at the first problem (exit 1):
    needed, which a person makes).
 2. The XMage version the client speaks (`VERSION` in src/client.rs) from the tag, and
    tools/xmage-release/known.json.
-3. The data built from the release: data/xmage-sets.tsv (DumpXmageSets.java on its jars) and
-   the stock picture tables (extract.py at the release's commit).
+3. The data built from the release: data/xmage-sets.tsv (DumpXmageSets.java on its jars), the
+   stock picture tables (extract.py at the release's commit), data/xmage-boosters.tsv.gz
+   (boosters XMage makes, tools/xmage-boosters) and data/xmage-ratings.tsv.gz (the card
+   viewer's draft ratings, tools/xmage-ratings).
 4. When the client changed (a new XMage version or new data): the client's own version one
    step up (0.1.0-beta to 0.1.1-beta), the XMage version in the README, and release notes in
    docs/releases/.
@@ -75,7 +77,8 @@ def replace(path, old, new, count=1):
 
 
 def regenerate_data(jars, commit, workspace):
-    """data/xmage-sets.tsv and the stock picture tables, from the release."""
+    """data/xmage-sets.tsv, the stock picture tables, the Open Booster boosters and the draft
+    ratings, from the release."""
     classes = workspace / "sets"
     classes.mkdir()
     path = os.pathsep.join(str(jar) for jar in jars)
@@ -88,6 +91,21 @@ def regenerate_data(jars, commit, workspace):
     data = ROOT / "data"
     run(sys.executable, tools / "extract.py", commit, data / "xmage-picture-links.tsv",
         data / "xmage-grabbag-links.tsv", raw, data / "xmage-sets.tsv")
+    # The card selector's Open Booster deals boosters XMage itself made; XMage builds its card
+    # database in the folder it runs in first (about half a minute).
+    boosters = ROOT / "tools" / "xmage-boosters"
+    run(drift.find_tool("javac"), "-cp", path, "-d", classes, boosters / "DumpXmageBoosters.java")
+    raw_boosters = workspace / "xmage-boosters-raw.tsv"
+    run(drift.find_tool("java"), "-cp", os.pathsep.join([str(classes), path]), "DumpXmageBoosters", "150",
+        raw_boosters, cwd=workspace, stdout=subprocess.DEVNULL)
+    run(sys.executable, boosters / "pack.py", raw_boosters, data / "xmage-boosters.tsv.gz", commit)
+    # The card viewer's draft rating under each card, as stock's RateCard gives it.
+    ratings = ROOT / "tools" / "xmage-ratings"
+    run(drift.find_tool("javac"), "-cp", path, "-d", classes, ratings / "DumpXmageRatings.java")
+    raw_ratings = workspace / "xmage-ratings-raw.tsv"
+    run(drift.find_tool("java"), "-cp", os.pathsep.join([str(classes), path]), "DumpXmageRatings",
+        raw_ratings, cwd=workspace, stdout=subprocess.DEVNULL)
+    run(sys.executable, ratings / "pack.py", raw_ratings, data / "xmage-ratings.tsv.gz", commit)
 
 
 def unpack_with_plugins(source, workspace):

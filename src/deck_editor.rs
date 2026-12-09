@@ -8,10 +8,13 @@ use eframe::egui::{self, RichText};
 
 use crate::card_images::CardImages;
 use crate::catalogue::{DeckSummary, Face, Printing, Store};
+use crate::commander_power::{BracketCards, PowerLevel};
 use crate::deck::{Deck, Entry, Zone};
 use crate::deck_generator;
+use crate::deck_grid::{self, DeckGrids, GridAction, GridCard, GridPainter, Outcome, Role};
 use crate::deck_list::{self, ExportFormat, Format};
 use crate::deck_stats::{self, CURVE_STEPS, StatCard, Stats, TYPES};
+use crate::land_dialog::{Asked, LandDialog};
 use crate::lands::{self, LandCard};
 use crate::legality::{self, Check, FORMATS, Verdict};
 use crate::mana;
@@ -21,8 +24,9 @@ use crate::theme;
 
 /// Every deck list format the editor imports, as the stock client does.
 const DECK_LISTS: Filter = ("Deck lists", deck_list::EXTENSIONS);
-const EXPORTS: [Filter; 3] = [
+const EXPORTS: [Filter; 4] = [
     ("XMage deck", &["dck"]),
+    ("XMage's deck files with info", &["dck_info"]),
     ("MTGO text", &["txt"]),
     ("MTG Arena", &["mtga"]),
 ];
@@ -71,7 +75,7 @@ enum Dialog {
     Unsaved(Switch),
     /// A deck list pasted or typed in, as the stock clipboard import takes it.
     List(String),
-    Lands(LandsDialog),
+    Lands(LandDialog),
     Generate(Box<GenerateDialog>),
     TestHand(Box<TestHand>),
     /// A saved deck to delete once asked, by its id and name.
@@ -79,6 +83,17 @@ enum Dialog {
         id: String,
         name: String,
     },
+    /// The stock Mana Analyser's charts.
+    Analyse(Box<crate::mana_analyser::Analysis>),
+    /// Stock's question before blinging the grid's cards, or switching them to their oldest
+    /// printings.
+    Bling(Role),
+    OldVersion(Role),
+    /// What a grid tool did, as stock's message says it.
+    Message(String),
+    /// Stock's "Export to clipboard": the format chosen and the text, which may be edited
+    /// before it is copied.
+    Export(ExportFormat, String),
 }
 
 /// The height the test hand's dialog takes besides its cards: the frame, the heading, the
@@ -155,18 +170,72 @@ struct GenerateDialog {
     options: deck_generator::Options,
     /// The format the cards must be legal in, by its place in [`FORMATS`]; none for any.
     format: Option<usize>,
+    /// Stock's "Choose format/set for your deck": the set groups, blocks and sets, and the one
+    /// chosen; none for all sets.
+    set_entries: Vec<crate::set_groups::SetEntry>,
+    set_pick: Option<usize>,
+    /// The share the linked sliders take from next, as stock keeps it.
+    share_turn: usize,
     error: Option<String>,
 }
 
-/// The stock land dialog: counts of each basic, the deck size to fill, and the set to take
-/// them from.
-struct LandsDialog {
-    counts: [u32; 5],
-    deck_size: u32,
-    /// Sets with all five basics, newest first, as (code, name).
-    sets: Vec<(String, String)>,
-    set: Option<String>,
-    search: String,
+/// The generator's choices as remembered between dialogs, as stock keeps them.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct GeneratorChoices {
+    options: deck_generator::Options,
+    /// The format's name and the set choice's words.
+    format: Option<String>,
+    sets: Option<String>,
+}
+
+const GENERATOR_CHOICES: &str = "deck-generator-choices";
+
+impl GenerateDialog {
+    /// The dialog with the choices last used to generate a deck.
+    fn remembered(store: &Store) -> Self {
+        let choices: GeneratorChoices = store
+            .setting(GENERATOR_CHOICES)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let set_entries = store
+            .sets_newest_first()
+            .map(|sets| crate::set_groups::set_entries(&sets))
+            .unwrap_or_default();
+        let set_pick = choices
+            .sets
+            .as_ref()
+            .and_then(|label| set_entries.iter().position(|entry| entry.label == *label));
+        Self {
+            popular: true,
+            chosen: 0,
+            format_filter: None,
+            format: choices.format.as_ref().and_then(|name| {
+                FORMATS
+                    .iter()
+                    .position(|format| format.name == *name && format.searchable())
+            }),
+            options: choices.options,
+            set_entries,
+            set_pick,
+            share_turn: 0,
+            error: None,
+        }
+    }
+
+    fn remember(&self, store: &Store) -> Result<()> {
+        store.save_setting(
+            GENERATOR_CHOICES,
+            &GeneratorChoices {
+                options: self.options.clone(),
+                format: self.format.map(|index| FORMATS[index].name.to_owned()),
+                sets: self
+                    .set_pick
+                    .map(|index| self.set_entries[index].label.clone()),
+            },
+        )
+    }
 }
 
 pub struct Editor {
@@ -187,6 +256,8 @@ pub struct Editor {
     /// The deck's legality in each format of the badge row, kept until the deck changes.
     checks: Vec<Check>,
     checked: Option<u64>,
+    /// The deck's EDH power level and bracket findings, as of `checked`.
+    commander: Option<Box<(PowerLevel, BracketCards)>>,
     /// The deck's printings XMage's card list lacks, for the deck as it was when checked.
     xmage: Option<(u64, Option<Vec<crate::catalogue::MissingPrinting>>)>,
     /// The format the deck is built for, as an MTG Arena deck has one: its badge is chosen and
@@ -195,7 +266,8 @@ pub struct Editor {
     /// The deck's numbers and each main-deck entry's mana value, kept until the deck changes.
     numbers: Option<Numbers>,
     view: DeckView,
-    group: CardGroup,
+    /// The stock editor's grids of the main deck and the sideboard.
+    grids: DeckGrids,
     list_sort: ListSort,
     /// Whether the deck wall shows instead of the open deck.
     wall: bool,
@@ -231,155 +303,42 @@ impl ListSort {
     }
 }
 
-/// How the Cards view groups the main deck into columns, as the stock deck grid and XMage Nexus
-/// group cards: by mana value (lands last), by card type, by colour, or by rarity. The choice is
-/// kept on this device.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum CardGroup {
-    #[default]
-    ManaValue,
-    Type,
-    Colour,
-    Rarity,
+/// Stock's Bling sets (`DragCardGrid.blingDeck`): promo printings it adds to a deck.
+const BLING_SETS: [&str; 79] = [
+    "PCMP", "MPS", "MP2", "EXP", "CP1", "CP2", "CP3", "JGP", "G99", "G00", "G01", "G02", "G03",
+    "G04", "G05", "G06", "G07", "G08", "G09", "G10", "G11", "J12", "J13", "J14", "J15", "J16",
+    "J17", "J18", "J19", "J20", "PARL", "PAL99", "PAL00", "PAL01", "PAL02", "PAL03", "PAL04",
+    "PAL05", "PAL06", "UGIN", "PALP", "PELP", "FNM", "F01", "F02", "F03", "F04", "F05", "F06",
+    "F07", "F08", "F09", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17", "F18", "MPR",
+    "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P11", "OVNT", "PJSE", "P2HG", "PGTW",
+    "PJAS", "PGPX", "PMEI", "PLS",
+];
+
+/// The grids' pictures and hover text, from the catalogue.
+pub(crate) struct EditorPainter<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) images: &'a mut CardImages,
 }
 
-impl CardGroup {
-    const ALL: [Self; 4] = [Self::ManaValue, Self::Type, Self::Colour, Self::Rarity];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::ManaValue => "Mana value",
-            Self::Type => "Type",
-            Self::Colour => "Colour",
-            Self::Rarity => "Rarity",
-        }
-    }
-}
-
-/// The setting the Cards view's grouping is kept in.
-const DECK_GROUP: &str = "deck-group";
-
-impl CardGroup {
-    /// The stock deck editor's sort for this grouping, as its layout lines name it.
-    fn stock_sort(self) -> &'static str {
-        match self {
-            Self::ManaValue => "CMC",
-            Self::Type => "CARD_TYPE",
-            Self::Colour => "COLOR",
-            Self::Rarity => "RARITY",
-        }
+impl GridPainter for EditorPainter<'_> {
+    fn picture(&mut self, ui: &egui::Ui, rect: egui::Rect, card: &GridCard) {
+        crate::board::printing_picture(
+            ui,
+            rect,
+            &card.name,
+            (&card.set, &card.number, false),
+            self.images,
+        );
     }
 
-    /// The grouping for a stock sort; none for a sort without one (no sort, EDH power level).
-    fn of_stock_sort(sort: &str) -> Option<Self> {
-        match sort {
-            "CMC" => Some(Self::ManaValue),
-            "CARD_TYPE" => Some(Self::Type),
-            "COLOR" | "COLOR_IDENTITY" => Some(Self::Colour),
-            "RARITY" => Some(Self::Rarity),
-            _ => None,
-        }
-    }
-}
-
-/// A stock layout line: one row of stacks, each copy of a card as `[SET:number]`, sorted by
-/// `sort`, as the stock deck editor writes and reads them (`XmageDeckExporter`,
-/// `DckDeckImporter`).
-fn stock_layout(sort: &str, stacks: &[Vec<&Entry>]) -> String {
-    let mut line = format!("(1,{})({sort},false,50)|", stacks.len().max(1));
-    if stacks.is_empty() {
-        line.push_str("()");
-    }
-    for stack in stacks {
-        let copies: Vec<String> = stack
-            .iter()
-            .flat_map(|entry| {
-                std::iter::repeat_n(
-                    format!("[{}:{}]", entry.set_code, entry.number),
-                    usize::from(entry.quantity),
-                )
-            })
-            .collect();
-        line.push('(');
-        line.push_str(&copies.join(","));
-        line.push(')');
-    }
-    line
-}
-
-/// A card's column under a grouping, as an order and a title.
-fn group_of(
-    group: CardGroup,
-    value: Option<u32>,
-    type_line: &str,
-    colours: &str,
-    rarity: &str,
-) -> (u32, String) {
-    match group {
-        CardGroup::ManaValue => match value {
-            None => (u32::MAX, "Lands".into()),
-            Some(value) if value as usize >= CURVE_STEPS - 1 => {
-                (7, format!("{}+", CURVE_STEPS - 1))
-            }
-            Some(value) => (value, value.to_string()),
-        },
-        CardGroup::Type => {
-            // The main card type, in the order deck lists use.
-            const TYPES: [&str; 8] = [
-                "Creature",
-                "Planeswalker",
-                "Battle",
-                "Instant",
-                "Sorcery",
-                "Artifact",
-                "Enchantment",
-                "Land",
-            ];
-            let front = type_line.split(" // ").next().unwrap_or_default();
-            TYPES
-                .iter()
-                .position(|kind| front.split_whitespace().any(|word| word == *kind))
-                .map_or((99, "Other".into()), |index| {
-                    let title = match TYPES[index] {
-                        "Sorcery" => "Sorceries".to_owned(),
-                        kind => format!("{kind}s"),
-                    };
-                    (index as u32, title)
-                })
-        }
-        CardGroup::Colour => {
-            // The card's own colours (WUBRG letters), not its mana cost: Ancestral Vision is
-            // blue without a cost, and a devoid card is colourless with one.
-            let colours: Vec<char> = "WUBRG".chars().filter(|c| colours.contains(*c)).collect();
-            let land = value.is_none();
-            match colours.as_slice() {
-                _ if land => (8, "Lands".into()),
-                [] => (6, "Colourless".into()),
-                [one] => {
-                    let order = "WUBRG".find(*one).unwrap_or(0) as u32;
-                    let name = ["White", "Blue", "Black", "Red", "Green"][order as usize];
-                    (order, name.into())
-                }
-                _ => (5, "Multicolour".into()),
-            }
-        }
-        CardGroup::Rarity => {
-            let order = ["mythic", "rare", "uncommon", "common", "special", "bonus"];
-            let rarity = rarity.to_lowercase();
-            let index = order
-                .iter()
-                .position(|known| *known == rarity)
-                .unwrap_or(order.len());
-            let title = if rarity.is_empty() {
-                "Unknown".to_owned()
-            } else {
-                let mut chars = rarity.chars();
-                chars.next().map_or_else(String::new, |first| {
-                    first.to_uppercase().chain(chars).collect()
-                })
-            };
-            (index as u32, title)
-        }
+    fn preview(&mut self, ui: &mut egui::Ui, card: &GridCard) {
+        let entry = Entry {
+            set_code: card.set.clone(),
+            number: card.number.clone(),
+            name: card.name.clone(),
+            quantity: 1,
+        };
+        entry_preview(ui, &entry, self.store, self.images);
     }
 }
 
@@ -396,10 +355,6 @@ enum DeckView {
 struct Numbers {
     fingerprint: u64,
     stats: Stats,
-    /// Each main-deck entry's mana value, or none for a land.
-    values: Vec<Option<u32>>,
-    /// Each main-deck entry's type line, mana cost and rarity, for grouping.
-    kinds: Vec<(String, String, String)>,
     /// Each entry's mana cost by printing, in both sections, for the list.
     costs: HashMap<(String, String), String>,
 }
@@ -426,11 +381,12 @@ impl Editor {
             problems: Vec::new(),
             checks: Vec::new(),
             checked: None,
+            commander: None,
             xmage: None,
             format,
             numbers: None,
-            view: store.setting(DECK_VIEW)?.unwrap_or_default(),
-            group: store.setting(DECK_GROUP)?.unwrap_or_default(),
+            view: store.setting(DECK_VIEW).ok().flatten().unwrap_or_default(),
+            grids: DeckGrids::remembered(store),
             list_sort: ListSort::Added,
             wall: false,
             sideboard_zone: None,
@@ -460,8 +416,23 @@ impl Editor {
         self.revision.is_some()
     }
 
+    /// The grids were re-sorted, rearranged or resized: what a save writes in the layout
+    /// lines changed, so a deck with cards asks before its changes are lost.
+    fn layout_changed(&mut self) {
+        if self.deck.section(Zone::Main).total() + self.deck.section(Zone::Sideboard).total() > 0 {
+            self.dirty = true;
+        }
+    }
+
+    /// After a catalogue refresh: what was read from the old catalogue is read again, the
+    /// missing printings, the grids' sort facts, and (next frame) the format checks and the
+    /// Commander badges.
     pub fn refresh_catalogue_matches(&mut self, store: &Store) -> Result<()> {
         self.missing_printings = missing_printings(store, &self.deck)?;
+        self.grids.facts.clear();
+        self.grids.read_facts(&self.deck, store);
+        self.checked = None;
+        self.commander = None;
         Ok(())
     }
 
@@ -539,7 +510,7 @@ impl Editor {
             }
             Switch::Imported(deck, notice, problems) => {
                 let missing_printings = missing_printings(store, &deck)?;
-                self.adopt_layout(&deck);
+                self.grids.reload();
                 self.format = deck_format(store, &deck);
                 self.deck = deck;
                 self.revision = None;
@@ -556,7 +527,7 @@ impl Editor {
             }
         };
         let missing_printings = missing_printings(store, &deck)?;
-        self.adopt_layout(&deck);
+        self.grids.reload();
         self.format = deck_format(store, &deck);
         self.deck = deck;
         self.revision = revision;
@@ -601,7 +572,10 @@ impl Editor {
             self.deck_wall(ui, store, images);
             return;
         }
-        self.accept_drop(ui, store);
+        // The grids take what is dropped on them; the list takes it anywhere.
+        if self.view == DeckView::List {
+            self.accept_drop(ui, store);
+        }
         // A deck file dropped on the window imports, as in the stock editor.
         let dropped = ui.ctx().input(|input| {
             input
@@ -654,22 +628,6 @@ impl Editor {
                 && let Err(error) = store.save_setting(DECK_VIEW, &self.view)
             {
                 self.report(error);
-            }
-            if self.view == DeckView::Cards {
-                ui.add_space(10.0);
-                let before = self.group;
-                egui::ComboBox::from_id_salt("deck-card-group")
-                    .selected_text(format!("Group by: {}", self.group.label()))
-                    .show_ui(ui, |ui| {
-                        for group in CardGroup::ALL {
-                            ui.selectable_value(&mut self.group, group, group.label());
-                        }
-                    });
-                if self.group != before
-                    && let Err(error) = store.save_setting(DECK_GROUP, &self.group)
-                {
-                    self.report(error);
-                }
             }
             if self.view == DeckView::List {
                 ui.add_space(10.0);
@@ -1021,12 +979,23 @@ impl Editor {
                     ] {
                         if ui.button(label).clicked() {
                             let deck = self.deck_for_export(store);
-                            ui.ctx().copy_text(deck_list::export(&deck, format));
+                            ui.ctx()
+                                .copy_text(deck_list::export(&deck, format, &card_info(store)));
                             self.notice
                                 .set((format!("Copied the deck as {}.", format.label()), false));
                             self.problems.clear();
                             ui.close();
                         }
+                    }
+                    if ui.button("To clipboard…").clicked() {
+                        let format = ExportFormat::Xmage;
+                        let text = deck_list::export(
+                            &self.deck_for_export(store),
+                            format,
+                            &card_info(store),
+                        );
+                        self.dialog = Some(Dialog::Export(format, text));
+                        ui.close();
                     }
                     if ui.button("To a file…").clicked() {
                         let name = native_file::file_name(&self.deck.name, "dck");
@@ -1076,14 +1045,9 @@ impl Editor {
                 )
                 .clicked()
             {
-                self.dialog = Some(Dialog::Generate(Box::new(GenerateDialog {
-                    popular: true,
-                    chosen: 0,
-                    format_filter: None,
-                    options: deck_generator::Options::default(),
-                    format: None,
-                    error: None,
-                })));
+                self.dialog = Some(Dialog::Generate(Box::new(GenerateDialog::remembered(
+                    store,
+                ))));
             }
             theme::wrap_before_button(ui, "Delete deck");
             let saved = self.revision.is_some();
@@ -1200,6 +1164,112 @@ impl Editor {
     /// only the size is off, red when not legal, grey before the catalogue has legality data.
     /// Hovering lists the problems; a click makes the format the deck's own, as in MTG Arena,
     /// and lists its problems here and on the cards.
+    /// What the EDH power level and the brackets find in the deck, from the cards' facts.
+    fn commander_findings(&self) -> (PowerLevel, BracketCards) {
+        use crate::commander_power::{self, PowerCard};
+        let empty = crate::card_sort::SortFacts::default();
+        let facts = &self.grids.facts;
+        let copies = |zone: Zone| -> Vec<PowerCard> {
+            let mut cards = Vec::new();
+            for entry in &self.deck.section(zone).entries {
+                let card = facts
+                    .get(&deck_grid::printing_key(&entry.set_code, &entry.number))
+                    .unwrap_or(&empty);
+                for _ in 0..entry.quantity {
+                    cards.push(PowerCard {
+                        name: &entry.name,
+                        rules: &card.rules,
+                        mana_cost: &card.mana_cost,
+                        planeswalker: card.has_type("Planeswalker"),
+                    });
+                }
+            }
+            cards
+        };
+        let main = copies(Zone::Main);
+        let side = copies(Zone::Sideboard);
+        let power = commander_power::power_level(&main, &side);
+        let all: Vec<PowerCard> = main.into_iter().chain(side).collect();
+        let found = commander_power::bracket_cards(&all);
+        (power, found)
+    }
+
+    /// Stock's EDH Power Level and Bracket 1 to 5 labels after the formats: each says what it
+    /// found on hover, and a click selects those cards. The names to select, when clicked.
+    fn commander_badges(&mut self, ui: &mut egui::Ui) -> Option<HashSet<String>> {
+        let (power, found) = self.commander.as_deref()?;
+        let palette = theme::palette();
+        let badge = |ui: &mut egui::Ui, text: String, colour: egui::Color32| {
+            ui.add(
+                egui::Button::new(RichText::new(text).small().color(colour))
+                    .fill(colour.gamma_multiply(0.14))
+                    .stroke(egui::Stroke::new(1.0_f32, colour.gamma_multiply(0.6)))
+                    .corner_radius(99),
+            )
+        };
+        let mut select = None;
+        let response = badge(
+            ui,
+            format!("EDH Power Level: {}", power.level),
+            palette.warning,
+        )
+        .on_hover_ui(|ui| {
+            ui.label(format!("EDH Power Level: {}", power.level));
+            ui.strong(format!(
+                "Found {} cards with power levels (click to select it)",
+                power.cards.len()
+            ));
+            for line in power.info.iter().take(25) {
+                ui.label(RichText::new(line).small());
+            }
+            if power.cards.len() > 25 {
+                ui.label(
+                    RichText::new(format!("and {} more cards", power.cards.len() - 25)).small(),
+                );
+            }
+        });
+        if response.clicked() {
+            select = Some(power.cards.iter().cloned().collect());
+        }
+        for level in 1..=5 {
+            let bracket = found.bracket(level);
+            let colour = if bracket.good {
+                palette.accent
+            } else {
+                palette.danger
+            };
+            let response = badge(ui, format!("B{level}"), colour).on_hover_ui(|ui| {
+                if bracket.good {
+                    ui.strong(format!("Deck is GOOD for Bracket {level}"));
+                } else {
+                    ui.strong(format!("Deck is BAD for Bracket {level}"));
+                    ui.label("(click here to select all bad cards)");
+                }
+                for ((group, count, limit), cards) in bracket.groups.iter().zip(&found.groups) {
+                    let limit = limit.map_or("any".to_owned(), |limit| limit.to_string());
+                    let over = limit != "any" && *count > limit.parse().unwrap_or(0);
+                    let heading = RichText::new(format!("{group} ({count} of {limit})")).strong();
+                    ui.add_space(4.0);
+                    ui.label(if over {
+                        heading.color(palette.danger)
+                    } else {
+                        heading
+                    });
+                    if cards.is_empty() {
+                        ui.label(RichText::new("no cards").small());
+                    }
+                    for card in cards {
+                        ui.label(RichText::new(card).small());
+                    }
+                }
+            });
+            if response.clicked() {
+                select = Some(bracket.bad.iter().cloned().collect());
+            }
+        }
+        select
+    }
+
     fn legality(&mut self, ui: &mut egui::Ui, store: &Store) {
         let fingerprint = deck_fingerprint(&self.deck);
         if self.checked != Some(fingerprint) {
@@ -1209,8 +1279,11 @@ impl Editor {
                 .iter()
                 .map(|format| legality::check(&self.deck, format, rules.as_ref()))
                 .collect();
+            self.grids.read_facts(&self.deck, store);
+            self.commander = Some(Box::new(self.commander_findings()));
         }
         let mut chosen = None;
+        let mut select: Option<HashSet<String>> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             ui.label(
@@ -1253,13 +1326,43 @@ impl Editor {
                     if check.problems.len() > 20 {
                         ui.weak(format!("and {} more", check.problems.len() - 20));
                     }
+                    // Where the verdict comes from, when not the catalogue's legality data.
+                    if format.local.is_some() {
+                        ui.weak(
+                            "Checked here by XMage's own rules (its sets, banned and points \
+                             lists): the card catalogue has no data for this format.",
+                        );
+                    } else if format.legality == "penny" {
+                        ui.weak(
+                            "Penny Dreadful's card list is the catalogue's, of the current \
+                             season; XMage's server checks its own older list.",
+                        );
+                    }
                     ui.weak("Click to make it this deck's format.");
                 });
                 if response.clicked() {
                     chosen = Some(format.name);
+                    // And, as stock's labels do, its problem cards are selected.
+                    select = Some(
+                        check
+                            .problems
+                            .iter()
+                            .filter_map(|problem| problem.card.clone())
+                            .collect(),
+                    );
                 }
             }
+            if let Some(names) = self.commander_badges(ui) {
+                select = Some(names);
+            }
         });
+        if let Some(names) = select {
+            for role in [Role::Main, Role::Sideboard] {
+                let grid = self.grids.grid(role);
+                grid.deselect_all();
+                grid.select_named(&names);
+            }
+        }
         // Whether the server will find every printing, as XMage Nexus checks before joining.
         if self
             .xmage
@@ -1382,6 +1485,19 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether the deck's or sideboard's grid has cards chosen.
+    pub fn has_grid_selection(&self, role: Role) -> bool {
+        !self.grids.grid_ref(role).selected().is_empty()
+    }
+
+    /// Stock's "Remove selected cards from deck" (or sideboard) under the card selector.
+    pub fn remove_grid_selection(&mut self, role: Role, store: &Store) {
+        let taken = self.grids.grid(role).take_selected();
+        if !taken.is_empty() {
+            self.grid_actions(vec![(role, GridAction::Delete(taken))], store);
+        }
+    }
+
     fn add_printing(&mut self, ui: &mut egui::Ui, selection: Option<(&Printing, &[Face])>) {
         let Some((printing, faces)) = selection.filter(|(printing, _)| !printing.token) else {
             ui.weak("Select a card printing in the catalogue to add it to this deck.");
@@ -1432,8 +1548,6 @@ impl Editor {
             .is_none_or(|numbers| numbers.fingerprint != fingerprint)
         {
             let mut cards = Vec::new();
-            let mut values = Vec::new();
-            let mut kinds = Vec::new();
             let mut costs = HashMap::new();
             for entry in &self.deck.section(Zone::Sideboard).entries {
                 let cost = store
@@ -1475,21 +1589,6 @@ impl Editor {
                     .first()
                     .map(|face| face.type_line.clone())
                     .unwrap_or_default();
-                let land = type_line.split_whitespace().any(|word| word == "Land");
-                values.push((!land).then(|| deck_stats::mana_value(&cost)));
-                let rarity = store
-                    .rarity_of(&entry.set_code, &entry.number)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                // The card's colours from its printing; from its cost when the catalogue
-                // doesn't know the printing.
-                let colours = store
-                    .colours_of(&entry.set_code, &entry.number)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| crate::autopay::colours_in(&cost).into_iter().collect());
-                kinds.push((type_line.clone(), colours, rarity));
                 costs.insert((entry.set_code.clone(), entry.number.clone()), cost.clone());
                 cards.push(StatCard {
                     cost,
@@ -1500,8 +1599,6 @@ impl Editor {
             self.numbers = Some(Numbers {
                 fingerprint,
                 stats: deck_stats::stats(&cards),
-                values,
-                kinds,
                 costs,
             });
         }
@@ -1565,251 +1662,82 @@ impl Editor {
     /// The main deck as card pictures in columns by mana value, lands last, as MTG Arena's deck
     /// builder shows it. Hover a card to see it whole; right-click it to add, remove or move a
     /// copy.
+    /// The deck as the stock editor's two grids: the main deck's, then the sideboard's, each
+    /// copy a picture in stacks, sorted, selected, dragged and arranged as there.
     fn card_view(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
-        const WIDTH: f32 = 118.0;
-        const STRIP: f32 = 30.0;
-        let group = self.group;
-        let numbers = self.numbers(store);
-        let values = numbers.values.clone();
-        let kinds = numbers.kinds.clone();
-        let entries = self.deck.section(Zone::Main).entries.clone();
-        if entries.is_empty() {
+        self.grids.sync(&self.deck, store);
+        if self.grids.main.is_empty() {
             ui.weak("The main deck is empty; drag a card from the catalogue here to add it.");
-            self.sideboard_cards(ui, store, images);
-            return;
         }
-        // One column per group, in the group's order: by default 0 to 6, 7 and more, then lands.
-        let mut groups: Vec<(u32, String, Vec<usize>)> = Vec::new();
-        for (index, value) in values.iter().enumerate() {
-            let (type_line, colours, rarity) = kinds.get(index).cloned().unwrap_or_default();
-            let (order, title) = group_of(group, *value, &type_line, &colours, &rarity);
-            match groups.iter_mut().find(|(known, _, _)| *known == order) {
-                Some((_, _, members)) => members.push(index),
-                None => groups.push((order, title, vec![index])),
-            }
-        }
-        groups.sort_by_key(|(order, _, _)| *order);
-        let titles: Vec<String> = groups.iter().map(|(_, title, _)| title.clone()).collect();
-        let columns: Vec<Vec<usize>> = groups.into_iter().map(|(_, _, members)| members).collect();
-        let mut edit: Option<(usize, i32)> = None;
-        let mut moved = None;
-        let mut cover = None;
-        // The columns in rows, as many to a row as the width takes and at least four, so the
-        // whole deck shows without scrolling sideways.
-        let shown: Vec<usize> = (0..columns.len())
-            .filter(|column| !columns[*column].is_empty())
-            .collect();
-        theme::tile_grid(
-            ui,
-            WIDTH,
-            6.0,
-            theme::LEAST_ACROSS,
-            shown.len(),
-            |ui, place, width| {
-                let column = shown[place];
-                let indices = &columns[column];
-                let height = width * crate::board::CARD_ASPECT;
-                // The names' strip narrows with the card, never under its count.
-                let strip = (STRIP * width / WIDTH).max(BADGE_ROOM);
-                let count: u32 = indices
-                    .iter()
-                    .map(|index| u32::from(entries[*index].quantity))
-                    .sum();
-                let title = format!("{} · {count}", titles[column]);
-                ui.label(RichText::new(title).small().strong());
-                let stack = egui::vec2(width, strip * (indices.len() - 1) as f32 + height);
-                let (area, _) = ui.allocate_exact_size(stack, egui::Sense::hover());
-                let mut hovered = None;
-                let mut rects = Vec::new();
-                // Cards overlap, so the pointer can be over several: only the
-                // topmost one under it (the last in the column there) shows its
-                // picture and text and takes clicks.
-                let row_rect = |row: usize| {
-                    egui::Rect::from_min_size(
-                        area.min + egui::vec2(0.0, strip * row as f32),
-                        egui::vec2(width, height),
-                    )
-                };
-                let under = ui.input(|input| input.pointer.hover_pos()).and_then(|at| {
-                    (0..indices.len())
-                        .rev()
-                        .find(|row| row_rect(*row).contains(at))
-                });
-                for (row, index) in indices.iter().enumerate() {
-                    let rect = row_rect(row);
-                    let topmost = Some(row) == under;
-                    let response = ui.interact(
-                        rect,
-                        ui.id().with(("deck-card", *index)),
-                        if topmost {
-                            egui::Sense::click()
-                        } else {
-                            egui::Sense::hover()
-                        },
-                    );
-                    if response.hovered() && topmost {
-                        hovered = Some(rects.len());
-                    }
-                    // Hover shows the card whole with its text; a click, left or
-                    // right, opens its menu.
-                    let response = if topmost {
-                        response
-                            .on_hover_ui(|ui| entry_preview(ui, &entries[*index], store, images))
-                    } else {
-                        response
-                    };
-                    card_menu(&response).show(|ui| {
-                        let entry = &entries[*index];
-                        ui.label(RichText::new(&entry.name).strong());
-                        if ui.button("Add a copy").clicked() {
-                            edit = Some((*index, 1));
-                            ui.close();
-                        }
-                        if ui.button("Remove a copy").clicked() {
-                            edit = Some((*index, -1));
-                            ui.close();
-                        }
-                        if ui.button("Move a copy to the sideboard").clicked() {
-                            moved = Some(*index);
-                            ui.close();
-                        }
-                        if ui.button("Remove every copy").clicked() {
-                            edit = Some((*index, -i32::from(entry.quantity)));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui
-                            .button("Use as deck box")
-                            .on_hover_text("Show this card for the deck on My decks.")
-                            .clicked()
-                        {
-                            cover = Some(*index);
-                            ui.close();
-                        }
-                    });
-                    rects.push((rect, *index));
-                }
-                // The hovered card draws last, whole, over the cards below it.
-                let order = (0..rects.len())
-                    .filter(|row| Some(*row) != hovered)
-                    .chain(hovered);
-                for row in order {
-                    let (rect, index) = rects[row];
-                    deck_card(ui, rect, &entries[index], images);
-                }
-            },
-        );
-        if let Some(index) = cover {
-            let entry = &entries[index];
-            let chosen = (
-                entry.set_code.clone(),
-                entry.number.clone(),
-                entry.name.clone(),
-            );
-            match self.set_cover(store, chosen) {
-                Ok(()) => {
-                    self.notice
-                        .set((format!("{} is now the deck box.", entry.name), false));
-                }
-                Err(error) => self.report(error),
-            }
-        }
-        if let Some((index, change)) = edit {
-            let quantity = i32::from(entries[index].quantity) + change;
-            self.deck
-                .section_mut(Zone::Main)
-                .set_quantity(index, quantity.clamp(0, i32::from(u16::MAX)) as u16);
-            self.dirty = true;
-            self.notice.clear();
-        }
-        if let Some(index) = moved {
-            match self.deck.move_copy(Zone::Main, index) {
-                Ok(()) => {
-                    self.dirty = true;
-                    self.notice.clear();
-                }
-                Err(error) => self.report(error),
-            }
-        }
-        self.sideboard_cards(ui, store, images);
+        let mut painter = EditorPainter { store, images };
+        let actions = self.grids.show(ui, true, &mut painter);
+        self.grid_actions(actions, store);
     }
 
-    /// The sideboard as card pictures in a row, each with its copies, as MTG Arena shows it
-    /// beside the deck; a right-click moves a copy to the main deck or removes one.
-    fn sideboard_cards(&mut self, ui: &mut egui::Ui, store: &Store, images: &mut CardImages) {
-        const WIDTH: f32 = 96.0;
-        let entries = self.deck.section(Zone::Sideboard).entries.clone();
-        ui.add_space(10.0);
-        let top = ui.cursor().top();
-        let total: u32 = entries.iter().map(|entry| u32::from(entry.quantity)).sum();
-        ui.label(
-            RichText::new(format!("Sideboard · {total}"))
-                .small()
-                .strong(),
-        );
-        if entries.is_empty() {
-            ui.weak("The sideboard is empty; drag a card from the catalogue here to add it.");
-        }
-        let mut edit: Option<(usize, i32)> = None;
-        let mut moved = None;
-        let count = entries.len();
-        theme::tile_grid(
-            ui,
-            WIDTH,
-            6.0,
-            theme::LEAST_ACROSS,
-            count,
-            |ui, index, width| {
-                let entry = &entries[index];
-                let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(width, width * crate::board::CARD_ASPECT),
-                    egui::Sense::click(),
-                );
-                deck_card(ui, rect, entry, images);
-                let response = response.on_hover_ui(|ui| entry_preview(ui, entry, store, images));
-                card_menu(&response).show(|ui| {
-                    ui.label(RichText::new(&entry.name).strong());
-                    if ui.button("Move a copy to the main deck").clicked() {
-                        moved = Some(index);
-                        ui.close();
-                    }
-                    if ui.button("Add a copy").clicked() {
-                        edit = Some((index, 1));
-                        ui.close();
-                    }
-                    if ui.button("Remove a copy").clicked() {
-                        edit = Some((index, -1));
-                        ui.close();
-                    }
-                    if ui.button("Remove every copy").clicked() {
-                        edit = Some((index, -i32::from(entry.quantity)));
-                        ui.close();
-                    }
-                });
-            },
-        );
-        let used = ui.min_rect();
-        self.sideboard_zone = Some(egui::Rect::from_min_max(
-            egui::pos2(used.left(), top),
-            used.right_bottom(),
-        ));
-        if let Some((index, change)) = edit {
-            let quantity = i32::from(entries[index].quantity) + change;
-            self.deck
-                .section_mut(Zone::Sideboard)
-                .set_quantity(index, quantity.clamp(0, i32::from(u16::MAX)) as u16);
-            self.dirty = true;
-            self.notice.clear();
-        }
-        if let Some(index) = moved {
-            match self.deck.move_copy(Zone::Sideboard, index) {
-                Ok(()) => {
+    /// Does to the deck what the grids asked for.
+    fn grid_actions(&mut self, actions: Vec<(Role, GridAction)>, store: &Store) {
+        for (role, action) in actions {
+            let zone = deck_grid::zone_of(role);
+            let other = match self.grids.apply(&mut self.deck, role, action) {
+                Ok(Outcome::Changed) => {
                     self.dirty = true;
                     self.notice.clear();
+                    continue;
                 }
-                Err(error) => self.report(error),
+                Ok(Outcome::Unchanged) => continue,
+                Ok(Outcome::Other(other)) => other,
+                Err(error) => {
+                    self.report(error);
+                    continue;
+                }
+            };
+            match other {
+                GridAction::AddPrinting { printing, at } => {
+                    let added = store
+                        .faces(&printing.id)
+                        .and_then(|faces| self.add_copy(&printing, &faces, zone));
+                    if let Err(error) = added {
+                        self.report(error);
+                        continue;
+                    }
+                    // Its notice ("Added …") stays; the copy goes where it was dropped.
+                    let entry = self.deck.section(zone).entries.iter().find(|entry| {
+                        entry.set_code.eq_ignore_ascii_case(&printing.set_code)
+                            && entry.number == printing.number
+                    });
+                    if let Some(entry) = entry {
+                        let card = GridCard::new(&entry.set_code, &entry.number, &entry.name);
+                        self.grids.read_facts(&self.deck, store);
+                        self.grids.grid(role).place(vec![card], at, false);
+                    }
+                }
+                GridAction::Analyse => {
+                    self.dialog = Some(Dialog::Analyse(Box::new(self.grids.analysis(role))));
+                }
+                GridAction::Bling => self.dialog = Some(Dialog::Bling(role)),
+                GridAction::OldVersion => self.dialog = Some(Dialog::OldVersion(role)),
+                GridAction::Cover(card) => {
+                    let chosen = (card.set.clone(), card.number.clone(), card.name.clone());
+                    match self.set_cover(store, chosen) {
+                        Ok(()) => self
+                            .notice
+                            .set((format!("{} is now the deck box.", card.name), false)),
+                        Err(error) => self.report(error),
+                    }
+                }
+                GridAction::SortChosen => {
+                    if let Err(error) = self.grids.remember_sort(role, store) {
+                        self.report(error);
+                    }
+                    // The deck's layout lines carry the sort, so a saved deck has changes.
+                    self.layout_changed();
+                }
+                GridAction::Rearranged => self.layout_changed(),
+                _ => {}
             }
         }
+        // The grids catch up with what was done to the deck.
+        self.grids.sync(&self.deck, store);
     }
 
     /// A printing dragged from the catalogue: the editor outlines where it would go, the
@@ -2133,7 +2061,230 @@ impl Editor {
             Dialog::Generate(dialog) => self.show_generate(context, store, *dialog),
             Dialog::TestHand(hand) => self.show_test_hand(context, images, *hand),
             Dialog::Delete { id, name } => self.confirm_delete(context, store, id, name),
+            Dialog::Analyse(analysis) => {
+                let modal = theme::modal(context, egui::Id::new("mana-analyser"), |ui| {
+                    theme::dialog_heading(ui, "Mana Analyser");
+                    crate::mana_analyser::show(ui, &analysis);
+                    ui.button("Close").clicked()
+                });
+                if !modal.inner && !modal.should_close() {
+                    self.dialog = Some(Dialog::Analyse(analysis));
+                }
+            }
+            Dialog::Bling(role) => self.confirm_grid_tool(context, store, role, true),
+            Dialog::OldVersion(role) => self.confirm_grid_tool(context, store, role, false),
+            Dialog::Export(format, text) => self.export_dialog(context, store, format, text),
+            Dialog::Message(text) => {
+                let modal = theme::modal(context, egui::Id::new("grid-tool-message"), |ui| {
+                    ui.label(&text);
+                    ui.button("OK").clicked()
+                });
+                if !modal.inner && !modal.should_close() {
+                    self.dialog = Some(Dialog::Message(text));
+                }
+            }
         }
+    }
+
+    /// Stock's "Export to clipboard": choose a format, see the deck in it, and copy it.
+    fn export_dialog(
+        &mut self,
+        context: &egui::Context,
+        store: &Store,
+        mut format: ExportFormat,
+        mut text: String,
+    ) {
+        let before = format;
+        let modal = theme::modal(context, egui::Id::new("deck-export-clipboard"), |ui| {
+            ui.set_width(theme::dialog_width(ui, 520.0));
+            theme::dialog_heading(ui, "Export to clipboard");
+            ui.horizontal(|ui| {
+                ui.label("Choose deck format:");
+                egui::ComboBox::from_id_salt("deck-export-format")
+                    .selected_text(format.label())
+                    .show_ui(ui, |ui| {
+                        for choice in ExportFormat::ALL {
+                            ui.selectable_value(&mut format, choice, choice.label());
+                        }
+                    });
+            });
+            theme::dialog_scroll_area(ui, "deck-export-text")
+                .max_height(340.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .code_editor()
+                            .desired_rows(14)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            ui.horizontal(|ui| {
+                let copy_close = ui
+                    .add(theme::primary("Copy"))
+                    .on_hover_text("Copy the text to the clipboard and close.")
+                    .clicked();
+                let copy = ui
+                    .button("Copy only")
+                    .on_hover_text("Copy current text to clipboard")
+                    .clicked();
+                if copy_close || copy {
+                    ui.ctx().copy_text(text.clone());
+                }
+                (copy_close, ui.button("Close").clicked())
+            })
+            .inner
+        });
+        let (done, close) = modal.inner;
+        if done {
+            self.notice
+                .set((format!("Copied the deck as {}.", format.label()), false));
+            self.problems.clear();
+            return;
+        }
+        if close || modal.should_close() {
+            return;
+        }
+        if format != before {
+            text = deck_list::export(&self.deck_for_export(store), format, &card_info(store));
+        }
+        self.dialog = Some(Dialog::Export(format, text));
+    }
+
+    /// Stock's question before Bling or Old versions, then the tool and its message.
+    fn confirm_grid_tool(
+        &mut self,
+        context: &egui::Context,
+        store: &Store,
+        role: Role,
+        bling: bool,
+    ) {
+        let question = if bling {
+            "Are you sure you want to bling your deck?  This process will add cards!"
+        } else {
+            "Are you sure you want to switch your card versions to the oldest ones?"
+        };
+        let modal = theme::modal(context, egui::Id::new("grid-tool-question"), |ui| {
+            theme::dialog_heading(ui, "WARNING");
+            ui.label(question);
+            ui.horizontal(|ui| (ui.button("Yes").clicked(), ui.button("No").clicked()))
+                .inner
+        });
+        let (yes, no) = modal.inner;
+        if no || modal.should_close() {
+            return;
+        }
+        if !yes {
+            self.dialog = Some(if bling {
+                Dialog::Bling(role)
+            } else {
+                Dialog::OldVersion(role)
+            });
+            return;
+        }
+        let done = if bling {
+            self.bling(store, role)
+        } else {
+            self.old_versions(store, role)
+        };
+        match done {
+            Ok(Some(message)) => self.dialog = Some(Dialog::Message(message)),
+            Ok(None) => {}
+            Err(error) => self.report(error),
+        }
+    }
+
+    /// Stock's Bling: a promo printing from stock's list of promo sets is added beside each
+    /// card that isn't a basic land or already such a promo, when the card has one.
+    fn bling(&mut self, store: &Store, role: Role) -> Result<Option<String>> {
+        let zone = deck_grid::zone_of(role);
+        let cards: Vec<GridCard> = self.grids.grid_ref(role).cards().cloned().collect();
+        let mut random = deck_generator::Random::from_clock();
+        let mut added = 0;
+        // Cards added before a failure stay added, shown and marked unsaved.
+        let done = (|| -> Result<()> {
+            for card in cards {
+                let basic = self
+                    .grids
+                    .facts
+                    .get(&card.key())
+                    .is_some_and(|facts| facts.is_basic());
+                if basic
+                    || BLING_SETS
+                        .iter()
+                        .any(|set| set.eq_ignore_ascii_case(&card.set))
+                {
+                    continue;
+                }
+                let promos: Vec<Printing> = store
+                    .printings_oldest_first(&card.name)?
+                    .into_iter()
+                    .filter(|printing| {
+                        BLING_SETS
+                            .iter()
+                            .any(|set| set.eq_ignore_ascii_case(&printing.set_code))
+                    })
+                    .collect();
+                if promos.is_empty() {
+                    continue;
+                }
+                let printing = &promos[random.below(promos.len())];
+                let faces = store.faces(&printing.id)?;
+                self.deck.add(zone, printing, &faces, 1)?;
+                added += 1;
+            }
+            Ok(())
+        })();
+        if added > 0 {
+            self.dirty = true;
+            self.grids.sync(&self.deck, store);
+        }
+        done?;
+        if added == 0 {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "Added {added} cards.  You can select them and the originals by choosing 'Multiples'"
+        )))
+    }
+
+    /// Stock's Old versions: each copy becomes the card's oldest printing outside the promo
+    /// sets, lowest number first, in the same place.
+    fn old_versions(&mut self, store: &Store, role: Role) -> Result<Option<String>> {
+        let zone = deck_grid::zone_of(role);
+        self.grids.grid(role).deselect_all();
+        let cards: Vec<GridCard> = self.grids.grid_ref(role).cards().cloned().collect();
+        let mut replaced = 0;
+        // Cards replaced before a failure stay replaced, shown and marked unsaved.
+        let done = (|| -> Result<()> {
+            for card in cards {
+                let Some(oldest) = store.printings_oldest_first(&card.name)?.into_iter().next()
+                else {
+                    continue;
+                };
+                if oldest.set_code.eq_ignore_ascii_case(&card.set) && oldest.number == card.number {
+                    continue;
+                }
+                let faces = store.faces(&oldest.id)?;
+                self.deck.add(zone, &oldest, &faces, 1)?;
+                deck_grid::change_copies(&mut self.deck, zone, &card, -1);
+                let Some(entry) = self.deck.section(zone).entries.iter().find(|entry| {
+                    entry.set_code.eq_ignore_ascii_case(&oldest.set_code)
+                        && entry.number == oldest.number
+                }) else {
+                    continue;
+                };
+                let swapped = GridCard::new(&entry.set_code, &entry.number, &entry.name);
+                self.grids.grid(role).replace(card.id, swapped);
+                replaced += 1;
+            }
+            Ok(())
+        })();
+        if replaced > 0 {
+            self.dirty = true;
+        }
+        self.grids.sync(&self.deck, store);
+        done?;
+        Ok(Some(format!("Replaced cards: {replaced}")))
     }
 
     /// The sample hand as card pictures, with a new hand, a card drawn, or a mulligan.
@@ -2299,7 +2450,7 @@ impl Editor {
                 .spacing([14.0, 8.0])
                 .show(ui, |ui| {
                     ui.label("Colours");
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for colour in lands::COLOURS {
                             let on = options.colours.contains(&colour);
                             let response = ui.add(
@@ -2321,6 +2472,21 @@ impl Editor {
                                 }
                             }
                         }
+                        // Stock's X: more colours, chosen at random from the others.
+                        let most = 5 - options.colours.len().min(5) as u32;
+                        options.random_colours = options.random_colours.min(most);
+                        theme::together(ui, |ui| {
+                            ui.label("+ random").on_hover_text(
+                                "X = random color: this many more colours, chosen at random \
+                                 from those not chosen.",
+                            );
+                            crate::stepper::number(
+                                ui,
+                                &mut options.random_colours,
+                                0..=most,
+                                |value| value,
+                            );
+                        });
                     });
                     ui.end_row();
                     ui.label("Deck size");
@@ -2329,6 +2495,34 @@ impl Editor {
                             ui.selectable_value(&mut options.size, size, size.to_string());
                         }
                     });
+                    ui.end_row();
+                    ui.label("Format/set");
+                    let label = dialog
+                        .set_pick
+                        .map_or(crate::set_groups::ALL_SETS, |index| {
+                            dialog.set_entries[index].label.as_str()
+                        });
+                    egui::ComboBox::from_id_salt("generator-sets")
+                        .selected_text(label)
+                        .height(320.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut dialog.set_pick,
+                                None,
+                                crate::set_groups::ALL_SETS,
+                            );
+                            for (index, entry) in dialog.set_entries.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut dialog.set_pick,
+                                    Some(index),
+                                    &entry.label,
+                                );
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Choose format/set for your deck: its cards come from these sets.",
+                        );
                     ui.end_row();
                     ui.label("Legal in");
                     egui::ComboBox::from_id_salt("generator-format")
@@ -2339,17 +2533,15 @@ impl Editor {
                         )
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut dialog.format, None, "Any format");
-                            for (index, format) in FORMATS.iter().enumerate() {
+                            // The formats the catalogue's legality data covers.
+                            for (index, format) in FORMATS
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, format)| format.searchable())
+                            {
                                 ui.selectable_value(&mut dialog.format, Some(index), format.name);
                             }
                         });
-                    ui.end_row();
-                    ui.label("Mana curve");
-                    ui.horizontal(|ui| {
-                        for curve in deck_generator::Curve::ALL {
-                            ui.selectable_value(&mut options.curve, curve, curve.label());
-                        }
-                    });
                     ui.end_row();
                 });
             ui.horizontal_wrapped(|ui| {
@@ -2361,29 +2553,54 @@ impl Editor {
                     .on_hover_text("Use lands of your colours besides basics.");
                 ui.checkbox(&mut options.colourless, "Colourless cards")
                     .on_hover_text("Allow cards with no colour.");
+                ui.checkbox(&mut options.commander, "Commander")
+                    .on_hover_text(
+                        "Add legendary creature as commander: one of all the colours chosen, in \
+                         the sideboard. The deck is then singleton.",
+                    );
+                ui.checkbox(&mut options.advanced, "Customize distribution")
+                    .on_hover_text("Customize cards distribution due mana values and types");
             });
-            egui::CollapsingHeader::new("Card types").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, share) in [
-                        ("Creatures", &mut options.creatures),
-                        ("Other spells", &mut options.others),
-                        ("Lands", &mut options.lands),
-                    ] {
-                        theme::together(ui, |ui| {
-                            ui.label(label);
-                            crate::stepper::number(ui, share, 0..=100, |value| value.suffix(" %"));
-                        });
+            // Stock's advanced panel: the curve and the three linked shares, or stock's.
+            ui.add_enabled_ui(options.advanced, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Mana curve");
+                    for curve in deck_generator::Curve::ALL {
+                        ui.selectable_value(&mut options.curve, curve, curve.label());
                     }
                 });
-                let total = options.creatures + options.others + options.lands;
-                if total != 100 {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("These add up to {total} %; lands fill what's left."),
-                    );
+                let mut shares = [options.creatures, options.others, options.lands];
+                for (index, label) in ["Creatures", "Non-creatures", "Lands"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let before = shares[index];
+                    ui.horizontal(|ui| {
+                        ui.add_sized([100.0, 18.0], egui::Label::new(label));
+                        let slider = ui
+                            .add(egui::Slider::new(&mut shares[index], 0..=100).suffix("%"))
+                            .on_hover_text(format!(
+                                "Percentage of {} in the generated deck.",
+                                label.to_lowercase()
+                            ));
+                        if slider.changed() {
+                            deck_generator::link_shares(
+                                &mut shares,
+                                index,
+                                before,
+                                &mut dialog.share_turn,
+                            );
+                        }
+                    });
                 }
-                if ui.button("Stock shares").clicked() {
+                [options.creatures, options.others, options.lands] = shares;
+                if ui
+                    .button("Reset")
+                    .on_hover_text("Reset custom cards distribution to default values")
+                    .clicked()
+                {
                     let defaults = deck_generator::Options::default();
+                    options.curve = defaults.curve;
                     options.creatures = defaults.creatures;
                     options.others = defaults.others;
                     options.lands = defaults.lands;
@@ -2395,7 +2612,10 @@ impl Editor {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 generate = ui
-                    .add_enabled(!options.colours.is_empty(), theme::primary("Generate"))
+                    .add_enabled(
+                        !options.colours.is_empty() || options.random_colours > 0,
+                        theme::primary("Generate"),
+                    )
                     .clicked();
                 ui.button("Cancel").clicked()
             })
@@ -2405,6 +2625,9 @@ impl Editor {
             return;
         }
         if generate {
+            if let Err(error) = dialog.remember(store) {
+                self.report(error);
+            }
             match self.generated_deck(store, &dialog) {
                 Ok(deck) => {
                     self.open_generated(deck, store, context);
@@ -2479,44 +2702,30 @@ impl Editor {
     }
 
     fn generated_deck(&self, store: &Store, dialog: &GenerateDialog) -> Result<Deck> {
-        let legality = dialog
-            .format
-            .map_or("vintage", |index| FORMATS[index].legality);
+        // "Any format" draws from the chosen sets alone, as stock's generator does, so a
+        // joke set's cards (legal nowhere) can make a deck too.
+        let legality = dialog.format.map(|index| FORMATS[index].legality);
+        let mut random = deck_generator::Random::from_clock();
+        let options = dialog.options.resolved(&mut random);
         let colours: String = lands::COLOURS
             .iter()
-            .filter(|colour| dialog.options.colours.contains(colour))
+            .filter(|colour| options.colours.contains(colour))
             .collect();
+        let sets = dialog
+            .set_pick
+            .map(|index| dialog.set_entries[index].codes.clone())
+            .unwrap_or_default();
         generate_deck(
             store,
-            &dialog.options,
-            legality,
+            &options,
+            (legality, &sets),
             self.unused_name(&format!("Generated deck {colours}")),
+            &mut random,
         )
     }
 
-    fn lands_dialog(&self, store: &Store) -> Result<LandsDialog> {
-        let sets = store.basic_land_sets()?;
-        ensure!(
-            !sets.is_empty(),
-            "the card catalogue has no basic lands; download it first"
-        );
-        // The basics the deck already has decide the set, otherwise the newest.
-        let used = self
-            .deck
-            .section(Zone::Main)
-            .entries
-            .iter()
-            .find(|entry| lands::BASICS.contains(&entry.name.as_str()))
-            .map(|entry| entry.set_code.to_ascii_uppercase())
-            .filter(|code| sets.iter().any(|(set, _)| set == code));
-        let set = used.or_else(|| sets.first().map(|(code, _)| code.clone()));
-        Ok(LandsDialog {
-            counts: [0; 5],
-            deck_size: 60,
-            sets,
-            set,
-            search: String::new(),
-        })
+    fn lands_dialog(&self, store: &Store) -> Result<LandDialog> {
+        LandDialog::new(store, &self.deck, true, 60)
     }
 
     /// The deck's main cards for the land suggestion, one per copy.
@@ -2524,125 +2733,37 @@ impl Editor {
         land_cards(&self.deck, store)
     }
 
-    fn show_lands(&mut self, context: &egui::Context, store: &Store, mut lands: LandsDialog) {
+    fn show_lands(&mut self, context: &egui::Context, store: &Store, mut lands: LandDialog) {
         let main = self.deck.section(Zone::Main).total();
-        let mut suggest = false;
-        let modal = crate::theme::modal(context, egui::Id::new("deck-lands-dialog"), |ui| {
-            ui.set_width(crate::theme::dialog_width(ui, 420.0));
-            crate::theme::dialog_heading(ui, "Add basic lands");
-            ui.weak(format!("The main deck has {main} cards."));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Deck size");
-                crate::stepper::number(ui, &mut lands.deck_size, 1..=250, |value| value);
-                suggest = ui
-                    .button("Suggest lands")
-                    .on_hover_text(
-                        "Basic lands to fill the deck to this size, split by the coloured mana \
-                         symbols of your spells, less what your other lands make.",
-                    )
-                    .clicked();
-            });
-            ui.add_space(4.0);
-            egui::Grid::new("deck-lands-counts")
-                .min_col_width(110.0)
-                .show(ui, |ui| {
-                    for (index, name) in lands::BASICS.iter().enumerate() {
-                        mana::label(
-                            ui,
-                            &format!("{{{}}} {name}", lands::COLOURS[index]),
-                            |text| RichText::new(text),
-                        );
-                        crate::stepper::number(ui, &mut lands.counts[index], 0..=99, |value| value);
-                        ui.end_row();
-                    }
-                });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("From set");
-                let selected = lands
-                    .set
-                    .as_ref()
-                    .and_then(|code| lands.sets.iter().find(|(set, _)| set == code))
-                    .map_or_else(String::new, |(code, name)| format!("{name} ({code})"));
-                egui::ComboBox::from_id_salt("deck-lands-set")
-                    .selected_text(selected)
-                    .width(260.0)
-                    .show_ui(ui, |ui| {
-                        let field = ui.add(
-                            egui::TextEdit::singleline(&mut lands.search).hint_text("Find a set"),
-                        );
-                        field.request_focus();
-                        let query = lands.search.to_lowercase();
-                        crate::theme::dialog_scroll_area(ui, "lands-sets")
-                            .max_height(260.0)
-                            .show(ui, |ui| {
-                                for (code, name) in &lands.sets {
-                                    let label = format!("{name} ({code})");
-                                    if !query.is_empty() && !label.to_lowercase().contains(&query) {
-                                        continue;
-                                    }
-                                    if ui
-                                        .selectable_label(lands.set.as_ref() == Some(code), label)
-                                        .clicked()
-                                    {
-                                        lands.set = Some(code.clone());
-                                    }
-                                }
-                            });
-                    });
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let total: u32 = lands.counts.iter().sum();
-                let ready = total > 0 && lands.set.is_some();
-                (
-                    ui.add_enabled(ready, crate::theme::primary(&format!("Add {total} lands")))
-                        .clicked(),
-                    ui.button("Cancel").clicked(),
-                )
-            })
-            .inner
-        });
-        if suggest {
-            match self.land_cards(store) {
+        match lands.show(context, "deck-lands-dialog", main) {
+            Asked::Close => return,
+            Asked::Suggest => match self.land_cards(store) {
                 Ok(cards) => lands.counts = lands::suggest(lands.deck_size, &cards),
                 Err(error) => self.report(error),
-            }
-        }
-        let (add, cancel) = modal.inner;
-        if cancel || modal.should_close() {
-            return;
-        }
-        if add {
-            match self.add_lands(&lands, store) {
+            },
+            Asked::Add => match self.add_lands(&lands, store) {
                 Ok(()) => return,
                 Err(error) => self.report(error),
-            }
+            },
+            Asked::Nothing => {}
         }
         self.dialog = Some(Dialog::Lands(lands));
     }
 
-    fn add_lands(&mut self, lands: &LandsDialog, store: &Store) -> Result<()> {
-        let set = lands.set.as_deref().unwrap_or_default();
-        let mut added = 0;
-        for (index, count) in lands.counts.iter().enumerate() {
-            if *count == 0 {
-                continue;
-            }
-            let name = lands::BASICS[index];
-            let (printing, faces) = store
-                .printing_in_set(name, set)?
-                .ok_or_else(|| anyhow::anyhow!("{set} has no {name}"))?;
-            self.deck
-                .add(Zone::Main, &printing, &faces, *count as u16)?;
-            added += count;
+    fn add_lands(&mut self, lands: &LandDialog, store: &Store) -> Result<()> {
+        let mut random = deck_generator::Random::from_clock();
+        let (chosen, messages) = lands.pick(store, &mut random)?;
+        for (printing, faces) in &chosen {
+            self.deck.add(Zone::Main, printing, faces, 1)?;
         }
         self.missing_printings = missing_printings(store, &self.deck)?;
         self.dirty = true;
         self.notice
-            .set((format!("Added {added} basic lands from {set}."), false));
+            .set((format!("Added {} basic lands.", chosen.len()), false));
         self.problems.clear();
+        if !messages.is_empty() {
+            self.dialog = Some(Dialog::Message(messages.join("\n\n")));
+        }
         Ok(())
     }
 
@@ -2684,6 +2805,17 @@ impl Editor {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
+            }
+            // Stock's Paste: the clipboard's text in place of the box's.
+            if ui
+                .button("Paste")
+                .on_hover_text("Paste text from clipboard")
+                .clicked()
+            {
+                text.clear();
+                field.request_focus();
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
             if !text.trim().is_empty() {
                 ui.weak(format!("Read as {}.", Format::guess(&text).label()));
@@ -2862,63 +2994,13 @@ impl Editor {
 
     /// Groups the Cards view as a deck's stock layout sorts it, as the stock editor opens a deck
     /// sorted as it was saved.
-    fn adopt_layout(&mut self, deck: &Deck) {
-        if let Some(group) = deck
-            .section(Zone::Main)
-            .layout_sort()
-            .and_then(CardGroup::of_stock_sort)
-        {
-            self.group = group;
-        }
-    }
-
-    /// The deck to write out, with the stock deck editor's layout of the Cards view: a stack for
-    /// each column of its grouping, and the sideboard as one stack, so the stock editor opens it
-    /// sorted the same way. A layout read from a file and unchanged since stays as it came,
-    /// unless the Cards view is grouped another way now: arranged by hand, or by a sort this
-    /// view lacks, it is kept.
+    /// The deck to write out, with the stock editor's layout lines from the grids, as the
+    /// stock editor writes them.
     fn deck_for_export(&mut self, store: &Store) -> Deck {
+        let (main, side) = self.grids.layouts(&self.deck, store);
         let mut deck = self.deck.clone();
-        let main = deck.section(Zone::Main);
-        if main.layout().is_some()
-            && main
-                .layout_sort()
-                .and_then(CardGroup::of_stock_sort)
-                .is_none_or(|group| group == self.group)
-        {
-            return deck;
-        }
-        let group = self.group;
-        let (values, kinds) = {
-            let numbers = self.numbers(store);
-            (numbers.values.clone(), numbers.kinds.clone())
-        };
-        let main = &self.deck.section(Zone::Main).entries;
-        let mut columns: Vec<(u32, Vec<&Entry>)> = Vec::new();
-        for (index, entry) in main.iter().enumerate() {
-            let value = values.get(index).copied().flatten();
-            let (type_line, colours, rarity) = kinds.get(index).cloned().unwrap_or_default();
-            let (order, _) = group_of(group, value, &type_line, &colours, &rarity);
-            match columns.iter_mut().find(|(known, _)| *known == order) {
-                Some((_, stack)) => stack.push(entry),
-                None => columns.push((order, vec![entry])),
-            }
-        }
-        columns.sort_by_key(|(order, _)| *order);
-        let stacks: Vec<Vec<&Entry>> = columns.into_iter().map(|(_, stack)| stack).collect();
-        let main_layout = stock_layout(group.stock_sort(), &stacks);
-        let sideboard: Vec<&Entry> = self.deck.section(Zone::Sideboard).entries.iter().collect();
-        let sideboard_layout = stock_layout(
-            "NONE",
-            &if sideboard.is_empty() {
-                Vec::new()
-            } else {
-                vec![sideboard]
-            },
-        );
-        deck.section_mut(Zone::Main).set_layout(Some(main_layout));
-        deck.section_mut(Zone::Sideboard)
-            .set_layout(Some(sideboard_layout));
+        deck.section_mut(Zone::Main).set_layout(Some(main));
+        deck.section_mut(Zone::Sideboard).set_layout(Some(side));
         deck
     }
 
@@ -2964,9 +3046,13 @@ impl Editor {
         let format = ExportFormat::ALL
             .into_iter()
             .find(|format| format.extension() == extension)
-            .ok_or_else(|| anyhow::anyhow!("choose a .dck, .txt or .mtga file name"))?;
+            .ok_or_else(|| anyhow::anyhow!("choose a .dck, .dck_info, .txt or .mtga file name"))?;
         let deck = self.deck_for_export(store);
-        deck.export_text(&path, &deck_list::export(&deck, format), replace)?;
+        deck.export_text(
+            &path,
+            &deck_list::export(&deck, format, &card_info(store)),
+            replace,
+        )?;
         self.notice
             .set((format!("Exported {}.", path.display()), false));
         self.problems.clear();
@@ -3513,7 +3599,12 @@ pub(crate) fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
 }
 
 /// A deck entry's picture beside its text from the catalogue, for hover.
-fn entry_preview(ui: &mut egui::Ui, entry: &Entry, store: &Store, images: &mut CardImages) {
+pub(crate) fn entry_preview(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    store: &Store,
+    images: &mut CardImages,
+) {
     card_preview(
         ui,
         (&entry.name, &entry.set_code, &entry.number, false),
@@ -3617,6 +3708,21 @@ pub(crate) fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: 
 
 /// The main deck as the land suggestion sees it: each card's cost, whether it is a land or a
 /// basic, and the colours a non-basic land makes.
+/// Each card's colour, types and mana value from the catalogue, for `.dck_info`; none for a
+/// printing the catalogue lacks or knows no details of.
+fn card_info(store: &Store) -> impl Fn(&Entry) -> Option<crate::deck::CardInfo> + '_ {
+    move |entry| {
+        store
+            .printing_info(&entry.set_code, &entry.number)
+            .ok()
+            .flatten()
+            .filter(|(_, type_line, _)| !type_line.is_empty())
+            .map(|(colours, type_line, mana_value)| {
+                crate::deck::CardInfo::new(&colours, &type_line, mana_value)
+            })
+    }
+}
+
 pub fn land_cards(deck: &Deck, store: &Store) -> Result<Vec<LandCard>> {
     let mut cards = Vec::new();
     for entry in &deck.section(Zone::Main).entries {
@@ -3758,19 +3864,25 @@ fn new_deck() -> Deck {
 pub fn generate_deck(
     store: &Store,
     options: &deck_generator::Options,
-    legality: &str,
+    (legality, sets): (Option<&str>, &[String]),
     name: String,
+    random: &mut deck_generator::Random,
 ) -> Result<Deck> {
-    let pool = store.generator_pool(legality)?;
+    let pool = store.generator_pool(legality, sets)?;
     ensure!(
         !pool.is_empty(),
-        "the catalogue has no format data yet; choose Refresh catalogue first"
+        "the catalogue has no cards for that format and set choice; with no format data yet, \
+         choose Refresh catalogue first"
     );
-    let generated =
-        deck_generator::generate(options, &pool, &mut deck_generator::Random::from_clock())
-            .map_err(anyhow::Error::msg)?;
+    let generated = deck_generator::generate(options, &pool, random).map_err(anyhow::Error::msg)?;
     let mut deck = new_deck();
     deck.name = name;
+    if let Some(index) = generated.commander {
+        let card = &pool[index];
+        if let Some((printing, faces)) = store.card_by_printing_full(&card.set, &card.number)? {
+            deck.add(Zone::Sideboard, &printing, &faces, 1)?;
+        }
+    }
     for (index, copies) in &generated.cards {
         let card = &pool[*index];
         let found = match store.card_by_printing_full(&card.set, &card.number)? {
@@ -3781,14 +3893,84 @@ pub fn generate_deck(
             deck.add(Zone::Main, &printing, &faces, *copies)?;
         }
     }
+    // With sets chosen, the basics come from them as stock's `generateBasicLands` takes
+    // them, a random printing each; with every set, the preferred printing.
+    let land_sets = generator_land_sets(store, sets, random)?;
     for (count, name) in generated.basics.iter().zip(lands::BASICS) {
-        if *count > 0
-            && let Some((printing, faces)) = store.preferred_printing(name)?
-        {
-            deck.add(Zone::Main, &printing, &faces, *count as u16)?;
+        if *count == 0 {
+            continue;
+        }
+        let mut printings = Vec::new();
+        for set in &land_sets {
+            printings.extend(store.basic_printings(name, Some(set), false)?);
+        }
+        if printings.is_empty() && !land_sets.is_empty() {
+            // As stock, Magic 2015's when the sets have none.
+            printings = store.basic_printings(name, Some("m15"), false)?;
+        }
+        if printings.is_empty() {
+            if let Some((printing, faces)) = store.preferred_printing(name)? {
+                deck.add(Zone::Main, &printing, &faces, *count as u16)?;
+            }
+            continue;
+        }
+        for _ in 0..*count {
+            let (printing, _) = &printings[random.below(printings.len())];
+            let faces = store.faces(&printing.id)?;
+            deck.add(Zone::Main, printing, &faces, 1)?;
         }
     }
     Ok(deck)
+}
+
+/// Stock `TournamentUtil.getLandSetCodeForDeckSets`: the chosen sets with basic lands and no
+/// snow basics, else those of their blocks, else one such set at random. None for every set.
+fn generator_land_sets(
+    store: &Store,
+    sets: &[String],
+    random: &mut deck_generator::Random,
+) -> Result<Vec<String>> {
+    if sets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let with_basics: Vec<String> = store
+        .basic_land_sets(false)?
+        .into_iter()
+        .map(|(code, _, _)| code.to_ascii_lowercase())
+        .collect();
+    let chosen: Vec<String> = sets
+        .iter()
+        .map(|set| set.to_ascii_lowercase())
+        .filter(|set| with_basics.contains(set))
+        .collect();
+    if !chosen.is_empty() {
+        return Ok(chosen);
+    }
+    let xmage = crate::catalogue::xmage_sets();
+    let blocks: HashSet<&str> = sets
+        .iter()
+        .filter_map(|set| {
+            xmage
+                .iter()
+                .find(|known| known.code.eq_ignore_ascii_case(set))
+        })
+        .map(|set| set.block.as_str())
+        .filter(|block| !block.is_empty())
+        .collect();
+    let in_blocks: Vec<String> = xmage
+        .iter()
+        .filter(|set| blocks.contains(set.block.as_str()))
+        .map(|set| set.code.to_ascii_lowercase())
+        .filter(|set| with_basics.contains(set))
+        .collect();
+    if !in_blocks.is_empty() {
+        return Ok(in_blocks);
+    }
+    Ok(if with_basics.is_empty() {
+        Vec::new()
+    } else {
+        vec![with_basics[random.below(with_basics.len())].clone()]
+    })
 }
 
 fn printing_key(entry: &Entry) -> (String, String, String) {
@@ -3852,6 +4034,39 @@ mod tests {
                 .collect()
         });
         (screen, rects, context)
+    }
+
+    #[test]
+    fn generated_basics_come_from_the_chosen_sets_as_in_stock() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        for (set, first) in [("M10", 230), ("KTK", 250)] {
+            for (offset, name) in lands::BASICS.iter().enumerate() {
+                let id = format!("{set}-{name}");
+                let face = Face {
+                    name: (*name).into(),
+                    ..Face::default()
+                };
+                store.insert_test_printing(
+                    &id,
+                    name,
+                    set,
+                    &(first + offset).to_string(),
+                    &[face],
+                )?;
+                store.set_test_details(&id, &format!("Basic Land — {name}"), false)?;
+            }
+        }
+        let mut random = deck_generator::Random::seeded(3);
+        assert_eq!(
+            generator_land_sets(&store, &["ktk".into()], &mut random)?,
+            ["ktk"]
+        );
+        assert!(generator_land_sets(&store, &[], &mut random)?.is_empty());
+        // A set without basics and no block with them: one set with basics at random.
+        let picked = generator_land_sets(&store, &["zzz".into()], &mut random)?;
+        assert!(picked == ["m10"] || picked == ["ktk"], "{picked:?}");
+        Ok(())
     }
 
     #[test]
@@ -4739,95 +4954,55 @@ mod tests {
     }
 
     #[test]
-    fn layouts_are_written_and_read_as_the_stock_editor_does() -> Result<()> {
-        let entry = |set: &str, number: &str, quantity| Entry {
-            set_code: set.to_owned(),
-            number: number.to_owned(),
-            name: String::new(),
-            quantity,
-        };
-        let (bolt, giant, forest) = (
-            entry("M10", "146", 2),
-            entry("ELD", "115", 1),
-            entry("M10", "246", 3),
-        );
-        let line = stock_layout("CMC", &[vec![&bolt, &giant], vec![&forest]]);
-        assert_eq!(
-            line,
-            "(1,2)(CMC,false,50)|([M10:146],[M10:146],[ELD:115])([M10:246],[M10:246],[M10:246])"
-        );
-        assert_eq!(stock_layout("NONE", &[]), "(1,1)(NONE,false,50)|()");
+    fn a_decks_layout_opens_in_the_grids_and_is_written_back() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let context = egui::Context::default();
+        let mut editor = Editor::new(&store)?;
+        // As the stock editor writes it: the bolts after the forests, the card size 70.
+        let main = "(1,2)(NONE,false,70)|([M10:246],[M10:246])([M10:146],[M10:146])";
         let deck = Deck::parse(
-            &format!("2 [M10:146] Lightning Bolt\nLAYOUT MAIN:{line}\n"),
+            &format!(
+                "2 [M10:146] Lightning Bolt\n2 [M10:246] Forest\nSB: 1 [ELD:115] Giant\n\
+                 LAYOUT MAIN:{main}\nLAYOUT SIDEBOARD:(1,1)(NONE,false,50)|([ELD:115])\n"
+            ),
             "",
         )?;
-        let sort = deck.section(Zone::Main).layout_sort();
-        assert_eq!(sort, Some("CMC"));
-        assert_eq!(
-            sort.and_then(CardGroup::of_stock_sort),
-            Some(CardGroup::ManaValue)
+        editor.switch(
+            Switch::Imported(deck, (String::new(), false), Vec::new()),
+            &store,
+            &context,
         );
-        for group in CardGroup::ALL {
-            assert_eq!(CardGroup::of_stock_sort(group.stock_sort()), Some(group));
-        }
-        assert_eq!(CardGroup::of_stock_sort("NONE"), None);
+        let written = editor.deck_for_export(&store);
+        assert_eq!(written.section(Zone::Main).layout(), Some(main));
+        assert_eq!(editor.grids.main.sort, deck_grid::GridSort::None);
+        assert_eq!(editor.grids.main.card_size, 70);
+        // A copy moved to the sideboard and one hidden there still go in the file's layout.
+        let first = editor.grids.main.cards().next().map(|card| card.id);
+        let moved = editor
+            .grids
+            .main
+            .take(&first.into_iter().collect::<Vec<_>>());
+        editor.grid_actions(vec![(Role::Main, GridAction::Move(moved))], &store);
+        let taken: Vec<u64> = editor
+            .grids
+            .side
+            .cards()
+            .take(1)
+            .map(|card| card.id)
+            .collect();
+        let hidden = editor.grids.side.take(&taken);
+        editor.grid_actions(vec![(Role::Sideboard, GridAction::Hide(hidden))], &store);
+        assert_eq!(editor.grids.side.len(), 1, "one copy hidden");
+        let written = editor.deck_for_export(&store);
+        assert_eq!(written.section(Zone::Main).total(), 3);
+        assert_eq!(written.section(Zone::Sideboard).total(), 2);
+        let side = written
+            .section(Zone::Sideboard)
+            .layout()
+            .unwrap_or_default();
+        assert_eq!(side.matches('[').count(), 2, "{side}");
         Ok(())
-    }
-
-    #[test]
-    fn cards_group_by_value_type_colour_and_rarity() {
-        let group = |by, value, type_line: &str, colours: &str, rarity: &str| {
-            group_of(by, value, type_line, colours, rarity).1
-        };
-        assert_eq!(
-            group(CardGroup::ManaValue, Some(3), "Creature", "{2}{G}", ""),
-            "3"
-        );
-        assert_eq!(
-            group(CardGroup::ManaValue, Some(9), "Creature", "", ""),
-            "7+"
-        );
-        assert_eq!(group(CardGroup::ManaValue, None, "Land", "", ""), "Lands");
-        assert_eq!(
-            group(
-                CardGroup::Type,
-                Some(1),
-                "Artifact Creature — Golem",
-                "",
-                ""
-            ),
-            "Creatures"
-        );
-        assert_eq!(
-            group(CardGroup::Type, Some(1), "Instant // Sorcery", "", ""),
-            "Instants"
-        );
-        assert_eq!(
-            group(CardGroup::Type, Some(1), "Sorcery", "", ""),
-            "Sorceries"
-        );
-        assert_eq!(
-            group(CardGroup::Colour, Some(2), "Creature", "R", ""),
-            "Red"
-        );
-        assert_eq!(
-            group(CardGroup::Colour, Some(2), "Creature", "WU", ""),
-            "Multicolour"
-        );
-        assert_eq!(
-            group(CardGroup::Colour, Some(2), "Artifact", "", ""),
-            "Colourless"
-        );
-        assert_eq!(group(CardGroup::Colour, None, "Land", "", ""), "Lands");
-        assert_eq!(
-            group(CardGroup::Rarity, Some(2), "Creature", "", "mythic"),
-            "Mythic"
-        );
-        assert!(
-            group_of(CardGroup::Rarity, Some(1), "", "", "mythic").0
-                < group_of(CardGroup::Rarity, Some(1), "", "", "common").0,
-            "mythics first"
-        );
     }
 
     #[test]
