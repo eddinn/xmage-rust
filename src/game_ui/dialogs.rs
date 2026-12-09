@@ -1,6 +1,7 @@
 //! Windows over the table: list choices, ability menus, the inspector, chat and the game's
 //! dialogs.
 use super::*;
+use crate::theme::CardPopup;
 
 /// The inspector's pictures shown at most: the card and three that go with it.
 const INSPECTOR_PICTURES: usize = 4;
@@ -199,7 +200,7 @@ impl MatchPanel {
                                                 .clone(),
                                         };
                                         match card {
-                                            Some(card) => row.on_hover_ui(|ui| {
+                                            Some(card) => row.card_popup(|ui| {
                                                 card_preview(ui, &card, images);
                                             }),
                                             None => row,
@@ -209,7 +210,7 @@ impl MatchPanel {
                                         match find_card(view, None, &self.hands, *object)
                                             .or_else(|| self.seen.object(*object))
                                         {
-                                            Some(card) => row.on_hover_ui(|ui| {
+                                            Some(card) => row.card_popup(|ui| {
                                                 card_preview(ui, card, images);
                                             }),
                                             None => row,
@@ -570,13 +571,10 @@ impl MatchPanel {
             // the keyboard stays in the box while you type.
             let input = ui.add(
                 egui::TextEdit::singleline(&mut self.chat_input)
-                    .id(egui::Id::new("match-chat-input"))
+                    .id(egui::Id::new(CHAT_INPUT))
                     .char_limit(500)
                     .hint_text("Message"),
             );
-            if ui.input(|state| state.key_pressed(Key::F12)) {
-                input.request_focus();
-            }
             // Send, and MTG Arena's emotes (sent as ordinary chat so every client shows them)
             // with its mute for this match, beside it.
             let send = ui
@@ -641,6 +639,7 @@ impl MatchPanel {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                crate::sizes::use_chat_font(ui);
                 for entry in entries {
                     if muted && muted_line(entry, me.as_deref())
                         || !self.log_selected && muted_player(entry, &self.muted_players)
@@ -782,10 +781,11 @@ impl MatchPanel {
             }
         } else if let Some(error) = &self.error {
             let response = crate::theme::modal(context, egui::Id::new("game-error"), |ui| {
-                crate::theme::dialog_heading(ui, "XMage reported a game error");
+                crate::theme::dialog_heading(ui, GAME_ERROR_TYPE);
+                // Stock's note: a game error is the server's, so XMage's own issues take it.
                 ui.label(
-                    "The server hit an error while running this game. \
-                     Copy the report to send it to the server's operators.",
+                    "The server hit an error while running this game. You can report bugs and \
+                     create new feature requests at github: https://github.com/magefree/mage/issues",
                 );
                 crate::theme::dialog_scroll_area(ui, "game-error")
                     .max_height(320.0)
@@ -793,15 +793,17 @@ impl MatchPanel {
                         ui.add(egui::Label::new(RichText::new(error).monospace()).selectable(true));
                     });
                 ui.horizontal(|ui| {
-                    (
-                        ui.button("Copy report").clicked(),
-                        ui.button("Close").clicked(),
-                    )
+                    let copy = ui.button("Copy error to clipboard").clicked();
+                    ui.hyperlink_to(
+                        "Open github and create bug report",
+                        bug_report_link(GAME_ERROR_TYPE, error),
+                    );
+                    (copy, ui.button("Close").clicked())
                 })
                 .inner
             });
             if response.inner.0 {
-                context.copy_text(self.error_report(error));
+                context.copy_text(error.clone());
             }
             if response.inner.1 || response.should_close() {
                 self.error = None;
@@ -1060,7 +1062,6 @@ pub(super) fn shortcut_rows(keymap: &Keymap) -> Vec<(String, String)> {
                 "Mouse wheel down over it (up goes back)",
             ),
             ("Inspect a card, or the table's menu", "Right-click"),
-            ("Write in the chat", "F12"),
             ("Interface size", "Ctrl and + or −, Ctrl+0"),
             ("This list", "F1"),
         ]
@@ -1084,4 +1085,30 @@ pub(super) fn chat_start_message(keymap: &Keymap) -> String {
          \nA card name in double square brackets - the card, shown on hover, as [[Lightning Bolt]]",
     );
     text
+}
+
+/// Stock's link for a bug report on XMage's issues: labelled a bug, titled with the error and
+/// holding the whole report.
+pub(super) fn bug_report_link(title: &str, report: &str) -> String {
+    format!(
+        "https://github.com/magefree/mage/issues/new?labels=bug&title={}&body={}",
+        form_encoded(title),
+        form_encoded(report)
+    )
+}
+
+/// Text encoded as Java's `URLEncoder` encodes it: letters, digits and `.-*_` stay, a space
+/// becomes `+`, and every other byte of its UTF-8 is `%XX`.
+fn form_encoded(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push('+'),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }

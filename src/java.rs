@@ -201,6 +201,159 @@ impl Value {
     }
 }
 
+impl Value {
+    /// The value as Gson writes it, as the stock client's JSON game logs do: objects with the
+    /// fields `keep` takes, a class's own before a parent's of the same name, nulls left out
+    /// (the keys come out in name order: Java's stream doesn't keep the order Gson writes); lists, sets and
+    /// arrays as arrays; maps as objects keyed by their keys' text; UUIDs and enums as text;
+    /// boxed numbers and booleans as themselves. `None` for what Gson would leave out.
+    pub fn to_gson(&self, keep: &dyn Fn(&str) -> bool) -> Option<serde_json::Value> {
+        self.gson(keep, 0)
+    }
+
+    fn gson(&self, keep: &dyn Fn(&str) -> bool, depth: usize) -> Option<serde_json::Value> {
+        use serde_json::Value as Json;
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let inner = |value: &Value| value.gson(keep, depth + 1);
+        match self {
+            Self::Null | Self::Opaque | Self::Block(_) => None,
+            Self::Integer(number) => Some(Json::from(*number)),
+            Self::Text(text) | Self::Enum(text) => Some(Json::from(text.as_str())),
+            Self::Bytes(bytes) => Some(Json::from(
+                bytes.iter().map(|byte| *byte as i8).collect::<Vec<_>>(),
+            )),
+            Self::Array(items) => Some(Json::Array(
+                items
+                    .iter()
+                    .map(|item| inner(item).unwrap_or(Json::Null))
+                    .collect(),
+            )),
+            Self::Object { class, fields, .. } => {
+                let name = class.name.as_str();
+                let unboxed = |field: &str| self.field(field).ok();
+                match name {
+                    "java.util.UUID" => {
+                        return crate::wire::read_uuid(self)
+                            .ok()
+                            .map(|id| Json::from(id.to_string()));
+                    }
+                    "java.lang.Boolean" => {
+                        return unboxed("value")?
+                            .integer()
+                            .ok()
+                            .map(|value| Json::from(value != 0));
+                    }
+                    "java.lang.Integer" | "java.lang.Long" | "java.lang.Short"
+                    | "java.lang.Byte" => return unboxed("value")?.integer().ok().map(Json::from),
+                    "java.lang.Float" => {
+                        let bits = unboxed("value")?.integer().ok()? as u32;
+                        return serde_json::Number::from_f64(f64::from(f32::from_bits(bits)))
+                            .map(Json::Number);
+                    }
+                    "java.lang.Double" => {
+                        let bits = unboxed("value")?.integer().ok()? as u64;
+                        return serde_json::Number::from_f64(f64::from_bits(bits))
+                            .map(Json::Number);
+                    }
+                    "java.util.Date" => return self.date_millis().ok().map(Json::from),
+                    "java.util.EnumSet$SerializationProxy" => {
+                        return unboxed("elements").and_then(inner);
+                    }
+                    _ => {}
+                }
+                if let Ok(items) = self.list_items() {
+                    return Some(Json::Array(
+                        items
+                            .map(|item| inner(item).unwrap_or(Json::Null))
+                            .collect(),
+                    ));
+                }
+                if let Ok(items) = self.set_items() {
+                    return Some(Json::Array(
+                        items
+                            .map(|item| inner(item).unwrap_or(Json::Null))
+                            .collect(),
+                    ));
+                }
+                if let Ok(entries) = self.map_entries() {
+                    let mut map = serde_json::Map::new();
+                    for (key, value) in entries {
+                        let key = match inner(key) {
+                            Some(Json::String(text)) => text,
+                            Some(other) => other.to_string(),
+                            None => "null".to_owned(),
+                        };
+                        if let Some(value) = inner(value) {
+                            map.insert(key, value);
+                        }
+                    }
+                    return Some(Json::Object(map));
+                }
+                // The JDK's wrappers hold their collection in a field.
+                if name.starts_with("java.util.Collections$") {
+                    for field in ["c", "list", "m", "s"] {
+                        if let Ok(wrapped) = self.field(field) {
+                            return inner(wrapped);
+                        }
+                    }
+                    return Some(Json::Array(Vec::new()));
+                }
+                // The field types, in the order Java wrote the fields: a parent's first.
+                let mut chain = Vec::new();
+                let mut base = Some(class.as_ref());
+                while let Some(descriptor) = base {
+                    chain.push(descriptor);
+                    base = descriptor.parent.as_deref();
+                }
+                // Each field's type and its class's place in the chain, 0 for the class itself;
+                // fields without a descriptor, as in tests, count as the class's own objects.
+                let kinds = chain
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .flat_map(|(level, descriptor)| {
+                        descriptor
+                            .fields
+                            .iter()
+                            .map(move |(kind, _)| (*kind, level))
+                    })
+                    .chain(std::iter::repeat((b'L', 0)));
+                let mut by_class: Vec<Vec<(&str, Json)>> = vec![Vec::new(); chain.len()];
+                for ((field, value), (kind, level)) in fields.iter().zip(kinds) {
+                    if !keep(field) {
+                        continue;
+                    }
+                    let json = match (kind, value.as_ref()) {
+                        (b'Z', Self::Integer(number)) => Some(Json::from(*number != 0)),
+                        (b'F', Self::Integer(bits)) => {
+                            serde_json::Number::from_f64(f64::from(f32::from_bits(*bits as u32)))
+                                .map(Json::Number)
+                        }
+                        (b'D', Self::Integer(bits)) => {
+                            serde_json::Number::from_f64(f64::from_bits(*bits as u64))
+                                .map(Json::Number)
+                        }
+                        (b'C', Self::Integer(unit)) => char::from_u32(*unit as u32)
+                            .map(|character| Json::from(character.to_string())),
+                        (_, value) => inner(value),
+                    };
+                    if let Some(json) = json {
+                        by_class[level].push((field.as_str(), json));
+                    }
+                }
+                // A class's own field before a parent's of the same name.
+                let mut object = serde_json::Map::new();
+                for (field, json) in by_class.into_iter().flatten() {
+                    object.entry(field.to_owned()).or_insert(json);
+                }
+                Some(Json::Object(object))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 impl Value {
     /// An object of `class`, under `parent` when given, with fields and custom data, for tests

@@ -28,7 +28,11 @@ impl TableLayout {
             egui::pos2(column.left() - LAYOUT_GAP, area.bottom()),
         );
         let dock = playing.then(|| {
-            let height = (table.height() * 0.24).clamp(150.0, 250.0);
+            // The hand's size grows or shrinks the dock, as stock's hand card size does.
+            let hand = crate::sizes::factor(crate::sizes::Area::HandAndStack);
+            let height = (table.height() * 0.24 * hand)
+                .clamp(150.0 * hand, 250.0 * hand)
+                .min(table.height() * 0.45);
             egui::Rect::from_min_max(egui::pos2(table.left(), table.bottom() - height), table.max)
         });
         let seats_area = dock.map_or(table, |dock| {
@@ -583,22 +587,24 @@ impl MatchPanel {
                 positions,
                 motion: &mut self.motion,
             };
-            // A fixed window in the middle of the table, as the stock ShowCardsDialog: the
-            // cards wrap into rows and scroll, however many there are (a whole library).
+            // A window in the middle of the table, as the stock ShowCardsDialog: the cards wrap
+            // into rows and scroll, however many there are (a whole library). As stock's, it
+            // can be dragged aside; each new question starts it in the middle. Its size stays
+            // fitted to the table.
             let stacked = match &prompt.kind {
                 GamePrompt::Target { cards, .. } => super::prompt::stacked(cards),
                 _ => false,
             };
             let (width, height) = card_window_size(seats_area, prompt.cards().len(), stacked);
             egui::Window::new("Choose")
-                .id(egui::Id::new("prompt-cards"))
-                .fixed_rect(egui::Rect::from_center_size(
-                    seats_area.center(),
-                    egui::vec2(width, height),
-                ))
+                .id(egui::Id::new(("prompt-cards", prompt.id)))
+                .default_pos(seats_area.center())
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_size(egui::vec2(width, height))
+                .constrain_to(seats_area)
                 .title_bar(false)
                 .resizable(false)
-                .movable(false)
+                .movable(true)
                 .show(ui.ctx(), |ui| {
                     ui.label(RichText::new(message).strong());
                     ui.add_space(4.0);
@@ -617,7 +623,7 @@ impl MatchPanel {
                                         answer,
                                         action,
                                         &mut draw,
-                                        CHOICE_CARD_WIDTH,
+                                        choice_card_width(),
                                     );
                                 });
                         });
@@ -1286,6 +1292,10 @@ impl MatchPanel {
                 self.keymap.chord_released(&mut self.chord, input),
             )
         });
+        // A modifier chord bound to the chat works while typing too, as the chat key does.
+        if chord == Some(Command::Chat) {
+            self.toggle_chat(ui.ctx());
+        }
         let free = frame.enabled
             && action.is_none()
             && !self.typing
@@ -2129,6 +2139,11 @@ impl MatchPanel {
 /// How wide a card is in the window of cards to choose from.
 const CHOICE_CARD_WIDTH: f32 = 130.0;
 
+/// The width of a card a choice shows, with the other zones' size applied.
+fn choice_card_width() -> f32 {
+    CHOICE_CARD_WIDTH * crate::sizes::factor(crate::sizes::Area::OtherZones)
+}
+
 /// The size of the window of cards to choose from, within the table: as wide as the table
 /// allows up to ten cards a row, and as tall as its rows need up to most of the table's
 /// height, past which it scrolls.
@@ -2143,25 +2158,25 @@ pub(super) fn card_window_size(table: egui::Rect, cards: usize, stacked: bool) -
     let tallest = (table.height() * 0.85).max(200.0);
     if stacked {
         // Columns of titles, the last card of each whole, scrolling past the table.
-        let height = CHOICE_CARD_WIDTH * board::CARD_ASPECT;
+        let height = choice_card_width() * board::CARD_ASPECT;
         let step = (height * prompt::NAME_STRIP).round();
         let columns = cards.div_ceil(prompt::COLUMN_CARDS);
         let rows = cards.min(prompt::COLUMN_CARDS);
-        let width = (columns as f32 * (CHOICE_CARD_WIDTH + prompt::COLUMN_GAP) + 24.0 + RINGS)
+        let width = (columns as f32 * (choice_card_width() + prompt::COLUMN_GAP) + 24.0 + RINGS)
             .max(280.0)
             .min(most);
         let height = (HEADER + 20.0 + RINGS + height + (rows - 1) as f32 * step).min(tallest);
         return (width, height);
     }
-    let per_row = (((most - 24.0 - RINGS + GAP) / (CHOICE_CARD_WIDTH + GAP)).floor() as usize)
+    let per_row = (((most - 24.0 - RINGS + GAP) / (choice_card_width() + GAP)).floor() as usize)
         .clamp(1, 10)
         .min(cards.max(1));
     // At least wide enough for the message, never wider than the table.
-    let width = (per_row as f32 * (CHOICE_CARD_WIDTH + GAP) + 24.0 + RINGS)
+    let width = (per_row as f32 * (choice_card_width() + GAP) + 24.0 + RINGS)
         .max(280.0)
         .min(most);
     let rows = cards.max(1).div_ceil(per_row);
-    let row = CHOICE_CARD_WIDTH * board::CARD_ASPECT + GAP + EXTRA;
+    let row = choice_card_width() * board::CARD_ASPECT + GAP + EXTRA;
     let height = (HEADER + RINGS + rows as f32 * row).min(tallest);
     (width, height)
 }

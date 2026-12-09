@@ -1056,6 +1056,9 @@ pub struct GameResult {
     pub match_times: Option<(i64, i64)>,
     /// The server's match score (`MatchView.getResult`).
     pub score: String,
+    /// The match's game type and how many games it has had, for the saved log's name.
+    pub game_type: String,
+    pub games_in_match: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1108,6 +1111,13 @@ impl GameResult {
         let score = match_view
             .map(|view| plain_text(field_text(view, "result")).trim().to_owned())
             .unwrap_or_default();
+        let game_type = match_view
+            .map(|view| field_text(view, "gameType").to_owned())
+            .unwrap_or_default();
+        let games_in_match = match_view
+            .and_then(|view| view.field("games").ok())
+            .and_then(|games| games.list_items().ok())
+            .map_or(0, Iterator::count);
         Ok(Self {
             game,
             won: field_bool(value, "won"),
@@ -1121,6 +1131,8 @@ impl GameResult {
             game_times: time("startTime").zip(time("endTime")),
             match_times,
             score,
+            game_type,
+            games_in_match,
         })
     }
 }
@@ -1135,6 +1147,9 @@ pub struct CardList {
     /// gets, and what saving it said.
     pub deck_name: Option<String>,
     pub saved: Option<String>,
+    /// For a sideboard XMage lets you see, its player: shown on their seat as pictures,
+    /// as stock's sideboard window, not as a list.
+    pub sideboard_of: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -1158,6 +1173,7 @@ impl CardList {
             sections,
             resolved: false,
             deck_name: None,
+            sideboard_of: None,
             saved: None,
         }
     }
@@ -1191,14 +1207,16 @@ impl CardList {
             .sideboard
             .iter()
             .map(|card| (card.name.clone(), card.set.clone(), card.number.clone()));
-        Self::new(
+        let mut list = Self::new(
             if local {
                 format!("{owner} sideboard")
             } else {
                 format!("{owner} · sideboard")
             },
             vec![CardSection::new("Sideboard", cards)],
-        )
+        );
+        list.sideboard_of = Some(seat.id);
+        list
     }
 
     /// Fills names the server left out from the local catalogue, once, then sorts by name.

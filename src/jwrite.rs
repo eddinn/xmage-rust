@@ -777,6 +777,7 @@ fn match_options_record(options: &MatchOptions, use_seats: bool, single_game: bo
     let limited = options.deck_format.starts_with("Limited")
         || options.deck_format == "Variant Magic - Freeform Unlimited Commander";
     let rules = &options.rules;
+    let (free_mulligans, start_life, start_hand) = rules.in_stock_ranges();
     let clock = protocol_choice(&CLOCK_MINUTES, rules.clock_minutes, "MIN__25");
     let buffer = protocol_choice(&CLOCK_BUFFER, rules.buffer_seconds, "NONE");
     let skill = protocol_choice(&SKILL_LEVELS, rules.skill, "CASUAL");
@@ -789,18 +790,12 @@ fn match_options_record(options: &MatchOptions, use_seats: bool, single_game: bo
     record(
         &MATCH_OPTIONS,
         vec![
-            (
-                "customStartHandSize",
-                Int(rules.start_hand.unwrap_or_default()),
-            ),
-            (
-                "customStartHandSizeEnabled",
-                Bool(rules.start_hand.is_some()),
-            ),
-            ("customStartLife", Int(rules.start_life.unwrap_or_default())),
-            ("customStartLifeEnabled", Bool(rules.start_life.is_some())),
+            ("customStartHandSize", Int(start_hand.unwrap_or_default())),
+            ("customStartHandSizeEnabled", Bool(start_hand.is_some())),
+            ("customStartLife", Int(start_life.unwrap_or_default())),
+            ("customStartLifeEnabled", Bool(start_life.is_some())),
             ("edhPowerLevel", Int(rules.commander_power)),
-            ("freeMulligans", Int(rules.free_mulligans)),
+            ("freeMulligans", Int(free_mulligans)),
             ("limited", Bool(limited)),
             ("minimumRating", Int(rules.minimum_rating)),
             ("multiPlayer", Bool(single_game)),

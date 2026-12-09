@@ -1,3 +1,4 @@
+use crate::theme::CardPopup;
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -336,7 +337,8 @@ impl CardDetails {
     ) {
         let name = self.get(printing, store).name.clone();
         ui.horizontal_top(|ui| {
-            let width = 220.0;
+            let popup = crate::sizes::factor(crate::sizes::Area::Popup);
+            let width = 220.0 * popup;
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(width, width * board::CARD_ASPECT),
                 egui::Sense::hover(),
@@ -349,7 +351,7 @@ impl CardDetails {
                 images,
             );
             ui.vertical(|ui| {
-                ui.set_max_width(260.0);
+                ui.set_max_width(260.0 * popup);
                 self.show(ui, printing, store);
             });
         });
@@ -729,7 +731,7 @@ impl DraftScreen {
                 let count = self.booster.len();
                 theme::tile_grid(
                     ui,
-                    146.0,
+                    146.0 * crate::sizes::factor(crate::sizes::Area::EditorCards),
                     10.0,
                     theme::LEAST_ACROSS,
                     count,
@@ -793,7 +795,7 @@ impl DraftScreen {
                             // which takes it if time runs out.
                             self.mark = Some(card.id);
                         }
-                        response.on_hover_ui(|ui| {
+                        response.card_popup(|ui| {
                             // The server's suggestions above the card, in one tooltip.
                             for suggestion in &suggested {
                                 ui.colored_label(
@@ -976,9 +978,11 @@ fn pick_pictures(
     details: &mut CardDetails,
     images: &mut CardImages,
 ) -> Option<Uuid> {
-    const WIDTH: f32 = 92.0;
-    const OVERLAP: f32 = 20.0;
-    let height = WIDTH * board::CARD_ASPECT;
+    // The editor and draft card size applies, as stock's draft panels take it.
+    let card_size = crate::sizes::factor(crate::sizes::Area::EditorCards);
+    let width = 92.0 * card_size;
+    let overlap = 20.0 * card_size;
+    let height = width * board::CARD_ASPECT;
     let mut cards: Vec<(&DraftCard, (u32, String), String)> = shown
         .iter()
         .map(|card| {
@@ -1027,7 +1031,7 @@ fn pick_pictures(
                 ui.close();
             }
         });
-        response.on_hover_ui(|ui| details.show_card(ui, &card.printing, store, images));
+        response.card_popup(|ui| details.show_card(ui, &card.printing, store, images));
     };
     egui::ScrollArea::both()
         .scroll_source(crate::theme::SCROLL)
@@ -1038,7 +1042,7 @@ fn pick_pictures(
                 ui.horizontal_top(|ui| {
                     for (group, name) in groups.iter().zip(&names) {
                         ui.vertical(|ui| {
-                            ui.set_width(WIDTH);
+                            ui.set_width(width);
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(format!("{} {name}", group.len())).small(),
@@ -1047,15 +1051,15 @@ fn pick_pictures(
                             );
                             let (column, _) = ui.allocate_exact_size(
                                 egui::vec2(
-                                    WIDTH,
-                                    height + OVERLAP * group.len().saturating_sub(1) as f32,
+                                    width,
+                                    height + overlap * group.len().saturating_sub(1) as f32,
                                 ),
                                 egui::Sense::hover(),
                             );
                             for (index, card) in group.iter().enumerate() {
                                 let rect = egui::Rect::from_min_size(
-                                    column.min + egui::vec2(0.0, OVERLAP * index as f32),
-                                    egui::vec2(WIDTH, height),
+                                    column.min + egui::vec2(0.0, overlap * index as f32),
+                                    egui::vec2(width, height),
                                 );
                                 card_picture(ui, rect, card);
                             }
@@ -1064,7 +1068,7 @@ fn pick_pictures(
                 });
             } else {
                 let cards = &groups[0];
-                theme::tile_grid(ui, WIDTH, 6.0, 1, cards.len(), |ui, index, width| {
+                theme::tile_grid(ui, width, 6.0, 1, cards.len(), |ui, index, width| {
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(width, width * board::CARD_ASPECT),
                         egui::Sense::hover(),
@@ -1161,7 +1165,7 @@ fn pick_row(
             });
         })
         .response;
-    response.on_hover_ui(|ui| details.show_card(ui, &card.printing, store, images))
+    response.card_popup(|ui| details.show_card(ui, &card.printing, store, images))
 }
 
 /// A pack card's first reason on a dark strip along its foot, with "+n" for the others.
@@ -1768,7 +1772,7 @@ impl LimitedEditor {
                             ui.push_id(index, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(format!("{} × {}", entry.quantity, entry.name))
-                                        .on_hover_ui(|ui| {
+                                        .card_popup(|ui| {
                                             details.show_card(ui, &printing, store, images);
                                         });
                                     if ui
@@ -1886,8 +1890,9 @@ pub(crate) fn picture_columns<T: Copy>(
     details: &mut CardDetails,
     images: &mut CardImages,
 ) -> Option<(usize, T)> {
-    const WIDTH: f32 = 112.0;
-    const STRIP: f32 = 28.0;
+    let card_size = crate::sizes::factor(crate::sizes::Area::EditorCards);
+    let base_width = 112.0 * card_size;
+    let strip_room = 28.0 * card_size;
     let steps = crate::deck_stats::CURVE_STEPS;
     let mut columns: Vec<Vec<usize>> = vec![Vec::new(); steps + 1];
     for (index, entry) in entries.iter().enumerate() {
@@ -1917,7 +1922,7 @@ pub(crate) fn picture_columns<T: Copy>(
         .collect();
     theme::tile_grid(
         ui,
-        WIDTH,
+        base_width,
         6.0,
         theme::LEAST_ACROSS,
         shown.len(),
@@ -1926,7 +1931,7 @@ pub(crate) fn picture_columns<T: Copy>(
             let indices = &columns[column];
             let height = width * board::CARD_ASPECT;
             // The names' strip narrows with the card, never under its count.
-            let strip = (STRIP * width / WIDTH).max(crate::deck_editor::BADGE_ROOM);
+            let strip = (strip_room * width / base_width).max(crate::deck_editor::BADGE_ROOM);
             let count: u32 = indices
                 .iter()
                 .map(|index| u32::from(entries[*index].quantity))
@@ -1978,7 +1983,7 @@ pub(crate) fn picture_columns<T: Copy>(
                     number: entry.number.clone(),
                 };
                 let response = if topmost {
-                    response.on_hover_ui(|ui| {
+                    response.card_popup(|ui| {
                         if let Some((_, hint)) = choice {
                             ui.colored_label(theme::palette().accent, hint);
                         }

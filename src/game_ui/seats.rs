@@ -153,8 +153,14 @@ impl BoardInteraction<'_> {
             let top = index != bottom;
             glass(ui.painter(), *region, seat.active);
             let inner = region.shrink(board::SEAT_MARGIN);
-            let sidebar =
-                egui::Rect::from_min_size(inner.min, egui::vec2(SIDEBAR_WIDTH, inner.height()));
+            let panel = crate::sizes::factor(crate::sizes::Area::PlayerPanel);
+            let sidebar = egui::Rect::from_min_size(
+                inner.min,
+                egui::vec2(
+                    (SIDEBAR_WIDTH * panel).min(inner.width() * 0.45),
+                    inner.height(),
+                ),
+            );
             let field = egui::Rect::from_min_max(
                 egui::pos2(sidebar.right() + board::SEAT_MARGIN + 1.0, inner.top()),
                 inner.max,
@@ -173,6 +179,9 @@ impl BoardInteraction<'_> {
             // Labels in the seat don't take clicks for text selection, so a click on a name or
             // a status line still chooses the player.
             side_ui.style_mut().interaction.selectable_labels = false;
+            // The player panel size scales its text and avatar, as stock's panel scale does.
+            side_ui.style_mut().text_styles =
+                crate::sizes::text_styles(crate::sizes::factor(crate::sizes::Area::Text) * panel);
             // A player you may choose, as a target or otherwise, is chosen by a click on their
             // seat, as on the avatar in the stock client. The seat's own buttons sit above this
             // and keep their clicks.
@@ -226,9 +235,11 @@ impl BoardInteraction<'_> {
                 .iter()
                 .map(|(_, cards)| cards.len())
                 .collect();
-            let width = board::fit_width(field.size(), |width, inner| {
-                board::seat_height(width, inner, seat, top, &open, &role)
-            });
+            let width = board::fit_width_within(
+                field.size(),
+                board::battlefield_widths(),
+                |width, inner| board::seat_height(width, inner, seat, top, &open, &role),
+            );
             smallest = smallest.min(width);
             self.width = width;
             // Lands sit at each player's own edge of the table.
@@ -318,7 +329,8 @@ impl BoardInteraction<'_> {
                 ),
             &grid_counts,
             34.0,
-            150.0,
+            // Revealed, looked-at and shown hands' cards; the stack is the pile above.
+            150.0 * crate::sizes::factor(crate::sizes::Area::OtherZones),
         )
         .max(STACK_MIN_WIDTH);
         egui::ScrollArea::vertical()
@@ -728,13 +740,18 @@ impl BoardInteraction<'_> {
     /// seat reads down and the bottom seat reads up, so creatures meet in the middle.
     pub(super) fn battlefield(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, top: bool) {
         for (label, cards) in self.open_zones(ui.ctx(), seat) {
+            let label = if cards.is_empty() {
+                format!("{label} · no cards")
+            } else {
+                label.to_owned()
+            };
             ui.label(
                 RichText::new(label.to_uppercase())
                     .small()
                     .strong()
                     .color(theme::MUTED),
             );
-            let width = self.width * board::ZONE_SCALE;
+            let width = self.width * board::zone_scale();
             self.cards(ui, cards, false, width);
         }
         self.permanents(ui, seat, top);
@@ -751,7 +768,8 @@ impl BoardInteraction<'_> {
         } else {
             egui::vec2(6.0, 6.0)
         };
-        let avatar = if compact { 30.0 } else { 38.0 };
+        let avatar = if compact { 30.0 } else { 38.0 }
+            * crate::sizes::factor(crate::sizes::Area::PlayerPanel);
         let ring = if self.legal(seat.id) {
             theme::ACCENT
         } else if seat.priority {
@@ -765,8 +783,11 @@ impl BoardInteraction<'_> {
             .horizontal(|ui| {
                 // The player's avatar in a disc, as MTG Arena shows portraits, ringed for the
                 // turn or priority; their initial when the picture can't be drawn.
-                let (disc, _) =
+                let (disc, disc_response) =
                     ui.allocate_exact_size(egui::vec2(avatar, avatar), egui::Sense::hover());
+                let look = board::seat_look();
+                // As stock's: the name always, or only while the pointer is on the avatar.
+                let show_name = look.names_always || disc_response.hovered();
                 let radius = avatar * 0.45;
                 if seat.active || seat.priority {
                     ui.painter().circle_filled(
@@ -796,18 +817,22 @@ impl BoardInteraction<'_> {
                 }
                 ui.painter()
                     .circle_stroke(disc.center(), radius, egui::Stroke::new(2.0_f32, ring));
+                if look.life_on_avatar {
+                    self.life_on_avatar(ui, seat, disc, disc_response.hovered());
+                }
                 if compact {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.life_total(ui, seat, egui::vec2(46.0, 30.0), 24.0);
+                        let panel = panel_text_factor();
+                        self.life_total(ui, seat, egui::vec2(46.0, 30.0) * panel, 24.0 * panel);
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            identity_text(ui, seat, local, self.clock_elapsed);
+                            identity_text(ui, seat, local, self.clock_elapsed, show_name);
                         });
                     });
                     return;
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    identity_text(ui, seat, local, self.clock_elapsed);
+                    identity_text(ui, seat, local, self.clock_elapsed, show_name);
                 });
             })
             .response
@@ -818,7 +843,8 @@ impl BoardInteraction<'_> {
             identity
         } else {
             ui.horizontal(|ui| {
-                self.life_total(ui, seat, egui::vec2(74.0, 34.0), 30.0);
+                let panel = panel_text_factor();
+                self.life_total(ui, seat, egui::vec2(74.0, 34.0) * panel, 30.0 * panel);
                 // XMage sends only the count of another player's hand.
                 if !local {
                     hand_backs(ui, self.draw.images, seat.hand_count);
@@ -924,6 +950,50 @@ impl BoardInteraction<'_> {
     }
 
     /// The life total, which glows red or green when it changes and shows the change rising.
+    /// The life total over the avatar, as stock's "Display life on avatar image": bold and
+    /// outlined in black, yellow-green, yellow under the pointer, and for five seconds after
+    /// a change fading from blue (a gain) or red (a loss), in stock's colours.
+    fn life_on_avatar(&self, ui: &egui::Ui, seat: &GamePlayer, disc: egui::Rect, hovered: bool) {
+        let mark = self.life.get(&seat.id).copied();
+        let elapsed = mark.map_or(f64::INFINITY, |mark| self.now - mark.at);
+        let shown = match mark {
+            Some(mark) if elapsed < 0.0 => mark.value - mark.change,
+            _ => seat.life,
+        };
+        let colour = avatar_life_colour(mark.map_or(0, |mark| mark.change), elapsed, hovered);
+        if (0.0..AVATAR_LIFE_FADE).contains(&elapsed) {
+            ui.ctx().request_repaint();
+        }
+        // Stock's 40 on an 80-point avatar, smaller for long totals.
+        let digits = shown.unsigned_abs().to_string().len();
+        let size = disc.width()
+            * match digits {
+                0..=2 => 0.5,
+                3 => 0.425,
+                4 => 0.35,
+                _ => 0.3,
+            };
+        let font = egui::FontId::proportional(size);
+        let text = shown.to_string();
+        let painter = ui.painter();
+        for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            painter.text(
+                disc.center() + egui::vec2(x, y),
+                egui::Align2::CENTER_CENTER,
+                &text,
+                font.clone(),
+                Color32::BLACK,
+            );
+        }
+        painter.text(
+            disc.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font,
+            colour,
+        );
+    }
+
     pub(super) fn life_total(
         &self,
         ui: &mut egui::Ui,
@@ -1273,9 +1343,20 @@ impl BoardInteraction<'_> {
         }
     }
 
-    pub(super) fn zones(seat: &GamePlayer) -> Vec<(&'static str, &[GameCard])> {
+    pub(super) fn zones<'seat>(
+        context: &egui::Context,
+        seat: &'seat GamePlayer,
+    ) -> Vec<(&'static str, &'seat [GameCard])> {
         let mut zones: Vec<(&'static str, &[GameCard])> =
             vec![("Graveyard", &seat.graveyard), ("Exile", &seat.exile)];
+        // Only once asked for from the seat's menu, as stock opens it only by that command.
+        let sideboard_open = context.data(|data| {
+            data.get_temp::<bool>(zone_id(seat.id, SIDEBOARD))
+                .unwrap_or(false)
+        });
+        if sideboard_open {
+            zones.push((SIDEBOARD, &seat.sideboard));
+        }
         if !seat.command.is_empty() {
             zones.push(("Command", &seat.command));
         }
@@ -1293,14 +1374,16 @@ impl BoardInteraction<'_> {
         context: &egui::Context,
         seat: &'seat GamePlayer,
     ) -> Vec<(&'static str, &'seat [GameCard])> {
-        Self::zones(seat)
+        Self::zones(context, seat)
             .into_iter()
             .filter(|(label, cards)| {
                 let opened = context.data(|data| {
                     data.get_temp::<bool>(zone_id(seat.id, label))
                         .unwrap_or(false)
                 });
-                !cards.is_empty() && (opened || cards.iter().any(|card| self.legal(card.id)))
+                // An empty sideboard opens too, saying so, as stock's empty window.
+                (!cards.is_empty() || *label == SIDEBOARD)
+                    && (opened || cards.iter().any(|card| self.legal(card.id)))
             })
             .collect()
     }
@@ -1314,13 +1397,13 @@ impl BoardInteraction<'_> {
 
     /// The graveyard, exile and command buttons that open those zones on the seat.
     pub(super) fn zone_buttons(&mut self, ui: &mut egui::Ui, seat: &GamePlayer) {
-        for (label, cards) in Self::zones(seat) {
+        for (label, cards) in Self::zones(ui.ctx(), seat) {
             let id = zone_id(seat.id, label);
             let opened = ui
                 .ctx()
                 .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
             let mut toggle = ui.add_enabled(
-                !cards.is_empty(),
+                !cards.is_empty() || label == SIDEBOARD,
                 egui::Button::new(RichText::new(format!("{label} {}", cards.len())).small())
                     .selected(opened)
                     .corner_radius(99),
@@ -1339,6 +1422,9 @@ impl BoardInteraction<'_> {
         }
     }
 }
+
+/// The zone a sideboard XMage lets you see opens as.
+pub(super) const SIDEBOARD: &str = "Sideboard";
 
 pub(super) fn zone_id(seat: Uuid, label: &str) -> egui::Id {
     egui::Id::new(("seat-zone", seat, label))
@@ -1465,4 +1551,64 @@ fn menu_item(ui: &mut egui::Ui, label: &str, off: Option<&str>) -> bool {
         None => button,
     }
     .clicked()
+}
+
+/// How long the life over an avatar keeps the colour of a change: stock's 100 steps of 50 ms.
+const AVATAR_LIFE_FADE: f64 = 5.0;
+
+/// The colour of the life over an avatar, as stock's `HoverButton`: (200, 210, 0, 200), yellow
+/// under the pointer, and after a change, stock's fade over 100 steps from blue for a gain or
+/// red for a loss.
+fn avatar_life_colour(change: i64, elapsed: f64, hovered: bool) -> Color32 {
+    if change != 0 && (0.0..AVATAR_LIFE_FADE).contains(&elapsed) {
+        let x = (elapsed / AVATAR_LIFE_FADE * 100.0) as i32;
+        let alpha = (250 - x).max(200) as u8;
+        return if change > 0 {
+            Color32::from_rgba_unmultiplied((2 * x) as u8, 210, 255, alpha)
+        } else {
+            Color32::from_rgba_unmultiplied((250 - x / 2) as u8, (130 + x) as u8, 0, alpha)
+        };
+    }
+    if hovered {
+        Color32::YELLOW
+    } else {
+        Color32::from_rgba_unmultiplied(200, 210, 0, 200)
+    }
+}
+
+/// The player panel's text size against the client's own: the dialog font and the panel size.
+fn panel_text_factor() -> f32 {
+    crate::sizes::factor(crate::sizes::Area::Text)
+        * crate::sizes::factor(crate::sizes::Area::PlayerPanel)
+}
+
+#[cfg(test)]
+mod avatar_life_tests {
+    use super::*;
+
+    #[test]
+    fn the_life_over_an_avatar_takes_stocks_colours() {
+        let base = Color32::from_rgba_unmultiplied(200, 210, 0, 200);
+        assert_eq!(avatar_life_colour(0, f64::INFINITY, false), base);
+        assert_eq!(avatar_life_colour(0, f64::INFINITY, true), Color32::YELLOW);
+        // Stock's first step: a gain is (0, 210, 255, 250), a loss (250, 130, 0, 250).
+        assert_eq!(
+            avatar_life_colour(3, 0.0, false),
+            Color32::from_rgba_unmultiplied(0, 210, 255, 250)
+        );
+        assert_eq!(
+            avatar_life_colour(-3, 0.0, true),
+            Color32::from_rgba_unmultiplied(250, 130, 0, 250)
+        );
+        // Halfway (step 50): (100, 210, 255, 200) and (225, 180, 0, 200); after 5 s, back.
+        assert_eq!(
+            avatar_life_colour(3, 2.5, false),
+            Color32::from_rgba_unmultiplied(100, 210, 255, 200)
+        );
+        assert_eq!(
+            avatar_life_colour(-3, 2.5, false),
+            Color32::from_rgba_unmultiplied(225, 180, 0, 200)
+        );
+        assert_eq!(avatar_life_colour(-3, 5.0, false), base);
+    }
 }

@@ -24,6 +24,11 @@ use crate::theme;
 pub const CARD_ASPECT: f32 = 680.0 / 488.0;
 /// The width of a card's picture when the pointer rests on it.
 const ENLARGED_WIDTH: f32 = 240.0;
+
+/// The enlarged card's width with the card pop-up size applied.
+fn enlarged_width() -> f32 {
+    ENLARGED_WIDTH * crate::sizes::factor(crate::sizes::Area::Popup)
+}
 /// A printed card's corner radius as a share of its width.
 pub const CORNER_RADIUS: f32 = 0.045;
 const PILE_LIMIT: usize = 5;
@@ -603,7 +608,8 @@ impl CardDraw<'_> {
         ui.ctx()
             .data_mut(|data| data.insert_temp(held_id, (held, released_at)));
         if hovered && !self.positions.no_preview {
-            let delay = ui.style().interaction.tooltip_delay;
+            // None while card pop-ups are off; Alt+E and Alt+S still show the card.
+            let delay = crate::theme::card_delay();
             let still = ui.input(|input| input.pointer.time_since_last_movement());
             // The enlarged picture has a copy of its own, made for its pixels and asked for
             // from the moment the pointer is on the card, so it is ready when it shows: the
@@ -645,7 +651,7 @@ impl CardDraw<'_> {
             };
             // Your own face-down card shows the card it really is; another's, the card back.
             let picture = if texture.is_some() {
-                let pixels = ENLARGED_WIDTH * ui.ctx().pixels_per_point();
+                let pixels = enlarged_width() * ui.ctx().pixels_per_point();
                 let pictured = shown
                     .other_face
                     .as_deref()
@@ -655,7 +661,7 @@ impl CardDraw<'_> {
             } else {
                 None
             };
-            if still >= delay || enlarge || alternate {
+            if delay.is_some_and(|delay| still >= delay) || enlarge || alternate {
                 // Missing at the enlarged size or, when the table's own copy couldn't be had
                 // (so no enlarged copy was asked for), at the table's.
                 let pictured = shown
@@ -666,7 +672,7 @@ impl CardDraw<'_> {
                 let missing = picture.is_none()
                     && (self
                         .images
-                        .missing(pictured, ENLARGED_WIDTH * ui.ctx().pixels_per_point())
+                        .missing(pictured, enlarged_width() * ui.ctx().pixels_per_point())
                         || self.images.missing(pictured, table_pixels));
                 show_preview(
                     ui.ctx(),
@@ -680,7 +686,7 @@ impl CardDraw<'_> {
                     },
                     &mut self.images.icons,
                 );
-            } else {
+            } else if let Some(delay) = delay {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs_f32(delay - still));
             }
@@ -780,13 +786,13 @@ pub fn seat_height(
             section_flow_rects(inner, &sizes, &sections, ROW_GAP).1 + ROW_CHROME
         })
         .sum();
-    if too_wide || slot_size(width * ZONE_SCALE, false).x > inner + 0.5 {
+    if too_wide || slot_size(width * zone_scale(), false).x > inner + 0.5 {
         return f32::INFINITY;
     }
     let zones: f32 = open_zones
         .iter()
         .map(|count| {
-            let sizes = vec![slot_size(width * ZONE_SCALE, false); *count];
+            let sizes = vec![slot_size(width * zone_scale(), false); *count];
             ZONE_CHROME + flow_rects(inner, &sizes, Vec2::new(8.0, 10.0)).1
         })
         .sum();
@@ -795,11 +801,34 @@ pub fn seat_height(
 
 /// The largest card width, in steps of two points, whose content fits `available`.
 pub fn fit_width(available: Vec2, measure: impl Fn(f32, f32) -> f32) -> f32 {
-    let mut width = *FIT_WIDTHS.end();
-    while width > *FIT_WIDTHS.start() && measure(width, available.x) > available.y {
+    fit_width_within(available, FIT_WIDTHS, measure)
+}
+
+/// The largest card width within `widths`, in steps of two points, whose content fits
+/// `available`.
+pub fn fit_width_within(
+    available: Vec2,
+    widths: std::ops::RangeInclusive<f32>,
+    measure: impl Fn(f32, f32) -> f32,
+) -> f32 {
+    let mut width = *widths.end();
+    while width > *widths.start() && measure(width, available.x) > available.y {
         width -= 2.0;
     }
     width
+}
+
+/// The widths permanents fit within, with the battlefield size applied: stock's slider sets
+/// the size its cards grow to and shrink from.
+pub fn battlefield_widths() -> std::ops::RangeInclusive<f32> {
+    let factor = crate::sizes::factor(crate::sizes::Area::Battlefield);
+    (*FIT_WIDTHS.start() * factor).max(16.0)..=*FIT_WIDTHS.end() * factor
+}
+
+/// How large an opened graveyard or exile shows beside the permanents, with the other zones'
+/// size applied.
+pub fn zone_scale() -> f32 {
+    ZONE_SCALE * crate::sizes::factor(crate::sizes::Area::OtherZones)
 }
 
 /// The stack as a pile of `count` cards in an area: the cards' width and how far each older card
@@ -809,10 +838,11 @@ pub fn pile_layout(area: Vec2, count: usize) -> (f32, f32) {
     let behind = count.saturating_sub(1) as f32;
     let width_for = |peek: f32| area.y / (CARD_ASPECT * (1.0 + peek * behind));
     let mut peek = STACK_PEEK;
-    let mut width = width_for(peek).min(area.x).min(STACK_TOP_WIDTH);
+    let largest = STACK_TOP_WIDTH * crate::sizes::factor(crate::sizes::Area::HandAndStack);
+    let mut width = width_for(peek).min(area.x).min(largest);
     if width < STACK_MIN_PILE_WIDTH && behind > 0.0 {
         peek = STACK_PEEK_TIGHT;
-        width = width_for(peek).min(area.x).min(STACK_TOP_WIDTH);
+        width = width_for(peek).min(area.x).min(largest);
     }
     let width = width.max(STACK_MIN_PILE_WIDTH.min(area.x));
     (width, width * CARD_ASPECT * peek)
@@ -1406,7 +1436,7 @@ fn show_preview(
         missing_image(ui, card, missing);
     };
     let width = if picture.is_some() {
-        ENLARGED_WIDTH + 300.0
+        enlarged_width() + 300.0
     } else {
         320.0
     };
@@ -1426,7 +1456,8 @@ fn show_preview(
             egui::Frame::popup(ui.style()).show(ui, |ui| match picture {
                 Some(texture) => {
                     ui.horizontal_top(|ui| {
-                        let size = vec2(ENLARGED_WIDTH, ENLARGED_WIDTH * CARD_ASPECT);
+                        let width = enlarged_width();
+                        let size = vec2(width, width * CARD_ASPECT);
                         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                         paint_picture(ui.painter(), rect, texture);
                         ui.vertical(|ui| {
@@ -1806,6 +1837,35 @@ fn on_texels(part: Rect, size: [usize; 2], drawn: Vec2) -> Rect {
 }
 
 /// Sets whether battlefield cards are drawn compact, as their art with the name.
+/// How seats show their players and permanents, from Preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatLook {
+    pub nonland_same_row: bool,
+    pub names_always: bool,
+    pub life_on_avatar: bool,
+}
+
+static NONLAND_SAME_ROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static NAMES_ALWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static LIFE_ON_AVATAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_seat_look(look: SeatLook) {
+    use std::sync::atomic::Ordering::Relaxed;
+    NONLAND_SAME_ROW.store(look.nonland_same_row, Relaxed);
+    NAMES_ALWAYS.store(look.names_always, Relaxed);
+    LIFE_ON_AVATAR.store(look.life_on_avatar, Relaxed);
+}
+
+/// The seat look in use.
+pub fn seat_look() -> SeatLook {
+    use std::sync::atomic::Ordering::Relaxed;
+    SeatLook {
+        nonland_same_row: NONLAND_SAME_ROW.load(Relaxed),
+        names_always: NAMES_ALWAYS.load(Relaxed),
+        life_on_avatar: LIFE_ON_AVATAR.load(Relaxed),
+    }
+}
+
 pub fn set_compact(on: bool) {
     COMPACT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -2296,6 +2356,19 @@ pub struct Slot<'a> {
 /// battles, then artifacts, enchantments and the rest (the owner's layout, 2026-11-30/12-01). Seats drawn above the
 /// local player are mirrored. `role` tells piles apart by their part in combat.
 pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> Vec<Vec<Slot<'a>>> {
+    rows_with(seat, top, role, seat_look().nonland_same_row)
+}
+
+/// The rows with non-land permanents in the creatures' row (`same_row`), or in their own: as
+/// stock lays them, creatures, lands, then the others for the bottom seat, and lands, the
+/// others, then creatures for a top one. Planeswalkers and battles go with the others then; a
+/// creature commander stays with the creatures.
+pub fn rows_with<'a>(
+    seat: &'a GamePlayer,
+    top: bool,
+    role: impl Fn(Uuid) -> u8,
+    same_row: bool,
+) -> Vec<Vec<Slot<'a>>> {
     let by_id: HashMap<Uuid, &GameCard> = seat
         .battlefield
         .iter()
@@ -2329,7 +2402,7 @@ pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> V
         .iter()
         .filter(|card| !tucked.contains(&card.id))
     {
-        let row = if card.commander || card.is_attackable() {
+        let row = if (card.commander || card.is_attackable()) && (same_row || !card.is_creature()) {
             &mut leaders
         } else if card.is_creature() {
             &mut creatures
@@ -2350,6 +2423,16 @@ pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> V
     }
     for slot in &mut others {
         slot.section = 2;
+    }
+    if !same_row {
+        let mut own = leaders;
+        own.extend(others);
+        let rows = if top {
+            [lands, own, creatures]
+        } else {
+            [creatures, lands, own]
+        };
+        return rows.into_iter().filter(|row| !row.is_empty()).collect();
     }
     creatures.extend(leaders);
     creatures.extend(others);
@@ -3137,6 +3220,25 @@ mod tests {
         );
         let top = rows(&seat, true, |_| 0);
         assert_eq!(top[0][0].pile[0].name, "Forest");
+        // With stock's box off, the others take a row of their own, in stock's order:
+        // creatures, lands, others at the bottom; lands, others, creatures at the top.
+        let own = rows_with(&seat, false, |_| 0, false);
+        assert_eq!(
+            names(&own),
+            vec![
+                vec![
+                    vec!["Bear", "Bear"],
+                    vec!["Bear"],
+                    vec!["Aura", "Bear"],
+                    vec!["Dryad Arbor"],
+                ],
+                vec![vec!["Forest", "Forest"]],
+                vec![vec!["Relic"]],
+            ]
+        );
+        let own_top = rows_with(&seat, true, |_| 0, false);
+        assert_eq!(own_top[1][0].pile[0].name, "Relic");
+        assert_eq!(own_top[2][0].pile[0].name, "Bear");
         // Attackers never share a pile with creatures that stay home.
         let split = rows(&seat, false, |id| u8::from(id == Uuid::from_u64_pair(0, 2)));
         assert_eq!(split[0][0].pile.len(), 1);

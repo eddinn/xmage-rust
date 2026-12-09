@@ -438,6 +438,8 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
     };
     if is_game_view {
         let game = read_uuid(callback.field("objectId")?)?;
+        // Stock's JSON game log, when it is on.
+        crate::auto_saves::log_server_event(method, game, payload);
         let message_id = callback.field("messageId")?.integer()?;
         let event = match GameEvent::decode(method, game, message_id, payload) {
             Ok(view) => {

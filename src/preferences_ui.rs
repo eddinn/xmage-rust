@@ -23,6 +23,7 @@ pub enum Change {
     Keymap(Keymap),
     Sounds(SoundSettings),
     DraftLog(bool),
+    AutoSaves(crate::auto_saves::AutoSaves),
     AutoTap(bool),
     SmartStops(bool),
     TurnRecap(bool),
@@ -67,6 +68,7 @@ pub struct Current<'a> {
     pub keymap: &'a Keymap,
     pub sounds: &'a SoundSettings,
     pub draft_log: bool,
+    pub auto_saves: crate::auto_saves::AutoSaves,
     pub auto_tap: bool,
     pub smart_stops: bool,
     pub turn_recap: bool,
@@ -96,6 +98,8 @@ enum Tab {
     #[default]
     Main,
     Game,
+    /// The stock client's size sliders, each area's own.
+    Sizes,
     Keys,
     Sounds,
     /// Card pictures and the catalogue, and every folder.
@@ -120,6 +124,14 @@ pub struct PreferencesScreen {
     client_notice_ended: Option<u64>,
     folder: Option<Pending>,
     folders: crate::folders_ui::FoldersState,
+    /// The music folder being chosen.
+    music_folder: Option<Pending>,
+    /// The music folder's track count and when it was counted, so a big or slow folder isn't
+    /// read on every frame.
+    music_tracks: Option<(PathBuf, std::time::Instant, usize)>,
+    /// Sizes being dragged: applied when the button is let go, since a text size applied
+    /// mid-drag moves the slider under the pointer.
+    dragged_sizes: Option<crate::sizes::Sizes>,
 }
 
 /// Interface sizes offered as steps, as percentages.
@@ -137,6 +149,7 @@ impl PreferencesScreen {
             for (tab, label) in [
                 (Tab::Main, "Main"),
                 (Tab::Game, "Game"),
+                (Tab::Sizes, "Sizes"),
                 (Tab::Keys, "Keys"),
                 (Tab::Sounds, "Sounds"),
                 (Tab::Folders, "Cards and folders"),
@@ -232,6 +245,28 @@ impl PreferencesScreen {
                     "MTGO-style .draft files listing each pack with your pick marked. Draft \
                      review sites read them, and Import reads one back as a deck.",
                 );
+                // Stock's three boxes for the files it saves by itself.
+                let mut auto_saves = current.auto_saves;
+                ui.checkbox(&mut auto_saves.game_logs, "Save game logs")
+                    .on_hover_text(
+                        "The logs of all your games will be saved to the logs folder if this \
+                         option is switched on: each game's log as an HTML page when it ends.",
+                    );
+                ui.checkbox(&mut auto_saves.json_logs, "Save JSON game logs")
+                    .on_hover_text(
+                        "The JSON logs of all your games will be saved to the json folder in \
+                         the logs folder if this option is switched on: every game update, \
+                         question and answer as a line of JSON, as the stock client writes them. \
+                         They grow by megabytes a game.",
+                    );
+                ui.checkbox(
+                    &mut auto_saves.limited_decks,
+                    "Save limited decks on submit",
+                )
+                .on_hover_text(
+                    "A .dck file for each limited tournament will be saved to the logs \
+                         folder if this option is switched on.",
+                );
                 if let Some(folder) = &current.draft_logs {
                     ui.label(
                         RichText::new(format!("Saved in {}", folder.display()))
@@ -298,10 +333,13 @@ impl PreferencesScreen {
                     Some(Change::Profanity(profanity))
                 } else if draft_log != current.draft_log {
                     Some(Change::DraftLog(draft_log))
+                } else if auto_saves != current.auto_saves {
+                    Some(Change::AutoSaves(auto_saves))
                 } else {
                     (game != current.game).then_some(Change::Game(game))
                 }
             }
+            Tab::Sizes => self.sizes(ui, current.appearance),
             Tab::Keys => self.keys(ui, current.keymap, current.auto_pass_buttons),
             Tab::Sounds => self.sounds(ui, current.sounds),
             Tab::Folders => {
@@ -326,6 +364,47 @@ impl PreferencesScreen {
             return Some(Change::NoticeOver);
         }
         change
+    }
+
+    /// The stock client's GUI size sliders, each apart from the interface size.
+    fn sizes(&mut self, ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
+        use crate::sizes::{Area, RANGE};
+        let mut appearance = current;
+        if let Some(dragged) = self.dragged_sizes {
+            appearance.sizes = dragged;
+        }
+        ui.label(
+            "Each area's size apart from the interface size, which scales everything, as the stock \
+         client's GUI size sliders. 100 % is the client's own size.",
+        );
+        ui.add_space(6.0);
+        egui::Grid::new("sizes")
+            .num_columns(2)
+            .spacing([18.0, 10.0])
+            .show(ui, |ui| {
+                for area in Area::ALL {
+                    ui.label(area.label()).on_hover_text(area.detail());
+                    crate::stepper::slider(ui, appearance.sizes.slot_mut(area), RANGE, 5.0, " %")
+                        .on_hover_text(area.detail());
+                    ui.end_row();
+                }
+            });
+        ui.add_space(6.0);
+        if ui
+            .add_enabled(
+                appearance.sizes != crate::sizes::Sizes::default(),
+                egui::Button::new("All to 100 %"),
+            )
+            .clicked()
+        {
+            appearance.sizes = crate::sizes::Sizes::default();
+        }
+        if ui.input(|input| input.pointer.any_down()) {
+            self.dragged_sizes = (appearance != current).then_some(appearance.sizes);
+            return None;
+        }
+        self.dragged_sizes = None;
+        (appearance != current).then_some(Change::Appearance(appearance))
     }
 
     fn keys(
@@ -492,6 +571,80 @@ impl PreferencesScreen {
                     .set(("The sound couldn't be played.".into(), true));
             }
         });
+        // Stock's Music box: on, and the folder to play from.
+        ui.separator();
+        ui.label(RichText::new("Music").strong());
+        ui.checkbox(&mut settings.music, "Play music during match")
+            .on_hover_text(
+                "While a game is on screen, a random MP3 or WAV file from the folder plays, then \
+                 another, until you leave the game, as in the stock client.",
+            );
+        ui.add_enabled_ui(settings.music, |ui| {
+            let folder = settings.music_folder();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Playing from folder");
+                let shown = folder.as_ref().map_or_else(
+                    || "Not chosen".to_owned(),
+                    |folder| folder.display().to_string(),
+                );
+                ui.label(RichText::new(shown).monospace());
+                if ui
+                    .add_enabled(self.music_folder.is_none(), egui::Button::new("Browse…"))
+                    .clicked()
+                {
+                    self.music_folder = Some(native_file::folder(
+                        ui.ctx(),
+                        "Choose the folder to play music from",
+                    ));
+                }
+                if settings.music_folder.is_some()
+                    && ui
+                        .button("Default")
+                        .on_hover_text("The music folder in the client's data folder.")
+                        .clicked()
+                {
+                    settings.music_folder = None;
+                }
+            });
+            // Counted again every few seconds, for files added meanwhile.
+            let count = match folder.as_deref() {
+                None => 0,
+                Some(folder) => match &self.music_tracks {
+                    Some((counted, at, count))
+                        if counted == folder
+                            && at.elapsed() < std::time::Duration::from_secs(3) =>
+                    {
+                        *count
+                    }
+                    _ => {
+                        let count = crate::music::tracks(folder).len();
+                        self.music_tracks =
+                            Some((folder.to_path_buf(), std::time::Instant::now(), count));
+                        count
+                    }
+                },
+            };
+            let (text, colour) = match count {
+                0 => (
+                    "No MP3 or WAV files there.".to_owned(),
+                    theme::palette().warning,
+                ),
+                1 => ("1 track.".to_owned(), theme::palette().muted),
+                count => (format!("{count} tracks."), theme::palette().muted),
+            };
+            ui.label(RichText::new(text).small().color(colour));
+        });
+        if let Some(pending) = &self.music_folder {
+            match pending.answer() {
+                Answer::Waiting => {}
+                Answer::Cancelled => self.music_folder = None,
+                Answer::Chosen(folder) => {
+                    self.music_folder = None;
+                    settings.music_folder = Some(folder);
+                    settings.music = true;
+                }
+            }
+        }
         if let Some(pending) = &self.folder {
             match pending.answer() {
                 Answer::Waiting => {}
@@ -829,8 +982,25 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             });
             ui.end_row();
 
-            ui.label("Card text appears after");
-            crate::stepper::slider(ui, &mut appearance.tooltip_delay, 0.0..=2.0, 0.1, " s");
+            ui.label("Card pop-up after");
+            ui.vertical(|ui| {
+                // In milliseconds, as stock's slider; 0 turns card pop-ups off.
+                let mut millis = (appearance.tooltip_delay * 1000.0).round() as u32;
+                let longest = (theme::LONGEST_CARD_DELAY * 1000.0) as u32;
+                crate::stepper::slider(ui, &mut millis, 0..=longest, 100.0, " ms");
+                appearance.tooltip_delay = millis as f32 / 1000.0;
+                ui.label(
+                    RichText::new(if millis == 0 {
+                        "0 turns card pop-ups off, as in the stock client; Alt+E still shows the \
+                         card under the pointer, and a card named in chat opens on a click."
+                    } else {
+                        "How long the pointer rests on a card before its picture and text show; \
+                         0 turns card pop-ups off."
+                    })
+                    .small()
+                    .color(theme::palette().muted),
+                );
+            });
             ui.end_row();
 
             ui.label("Animations");
@@ -870,6 +1040,36 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                     crate::stepper::slider(ui, &mut appearance.effects_speed, 50..=150, 1.0, " %");
                 },
             );
+            ui.end_row();
+
+            ui.label("Permanents");
+            ui.checkbox(
+                &mut appearance.nonland_same_row,
+                "Put non-land permanents in the same row as creatures",
+            )
+            .on_hover_text(
+                "As the stock client's box: on, artifacts, enchantments, planeswalkers and battles \
+                 follow the creatures in their row; off, they take a row of their own, beside \
+                 the lands.",
+            );
+            ui.end_row();
+
+            ui.label("Players");
+            ui.vertical(|ui| {
+                ui.checkbox(
+                    &mut appearance.player_names_always,
+                    "Show player names on the avatar permanently",
+                )
+                .on_hover_text(
+                    "Off, a player's name shows only while the pointer is on their avatar, as \
+                     in the stock client.",
+                );
+                ui.checkbox(&mut appearance.life_on_avatar, "Display life on the avatar")
+                    .on_hover_text(
+                        "The player's life over their avatar, as the stock client draws it; the \
+                         life total beside it stays.",
+                    );
+            });
             ui.end_row();
 
             ui.label("Battlefield cards");

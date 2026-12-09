@@ -18,6 +18,7 @@ use crate::picture_download::{self, Download, DownloadDialog};
 use crate::preferences_ui::{Change, Current, PreferencesScreen};
 use crate::set_groups::SetEntry;
 use crate::sounds::{self, SoundSettings};
+use crate::theme::CardPopup;
 use crate::theme::{self, Appearance};
 
 pub const USAGE: &str = "xmage-rust catalogue [--data-dir DIRECTORY] [--sync | --import FILE]";
@@ -300,6 +301,11 @@ impl eframe::App for Shell {
             }
         }
     }
+
+    /// The match music stops with the window, its player with it.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::music::shut_down();
+    }
 }
 
 fn run(start: Start, start_in_lobby: bool, invite: Option<crate::invite::Invite>) -> Result<()> {
@@ -334,6 +340,14 @@ fn run(start: Start, start_in_lobby: bool, invite: Option<crate::invite::Invite>
         },
     };
     let mut invite = invite;
+    // Stops the match music on the way out, a panic included, where `on_exit` isn't reached.
+    struct MusicStops;
+    impl Drop for MusicStops {
+        fn drop(&mut self) {
+            crate::music::shut_down();
+        }
+    }
+    let _music_stops = MusicStops;
     eframe::run_native(
         "XMage Rust",
         options,
@@ -464,6 +478,7 @@ struct Viewer {
     /// Whether the chosen card's details show, in a popup over the catalogue's pictures.
     details_open: bool,
     draft_log: bool,
+    auto_saves: crate::auto_saves::AutoSaves,
     picture_source: PictureSource,
     /// Where Refresh catalogue reads the catalogue from; empty for Scryfall.
     catalogue_address: String,
@@ -570,10 +585,15 @@ impl Viewer {
         let filters_ready = store.has_card_rules()?;
         let lobby = Lobby::new(&store)?;
         let appearance: Appearance = store
-            .setting(theme::APPEARANCE_SETTING)?
+            .setting::<Appearance>(theme::APPEARANCE_SETTING)?
+            .map(Appearance::upgraded)
             .unwrap_or_default();
         let sounds: SoundSettings = store.setting(sounds::SETTING)?.unwrap_or_default();
         let draft_log = store.setting(crate::draft_log::SETTING)?.unwrap_or(true);
+        let auto_saves: crate::auto_saves::AutoSaves = store
+            .setting(crate::auto_saves::SETTING)?
+            .unwrap_or_default();
+        crate::auto_saves::configure(auto_saves);
         let picture_source: PictureSource = store.setting(PICTURE_SOURCE)?.unwrap_or_default();
         let catalogue_address: String = store.setting(CATALOGUE_ADDRESS)?.unwrap_or_default();
         let picture_language: String = store
@@ -630,6 +650,7 @@ impl Viewer {
             preferences: PreferencesScreen::default(),
             details_open: false,
             draft_log,
+            auto_saves,
             picture_source,
             catalogue_address,
             picture_language,
@@ -770,6 +791,11 @@ impl Viewer {
             Change::DraftLog(on) => {
                 self.draft_log = on;
                 self.store.save_setting(crate::draft_log::SETTING, &on)
+            }
+            Change::AutoSaves(saves) => {
+                crate::auto_saves::configure(saves);
+                self.auto_saves = saves;
+                self.store.save_setting(crate::auto_saves::SETTING, &saves)
             }
             Change::Sounds(settings) => {
                 sounds::configure(&settings);
@@ -1881,7 +1907,7 @@ impl Viewer {
                             let response = shown.response;
                             // Pointing at a row shows the card, picture and text, as the deck
                             // editor's rows do.
-                            let response = response.on_hover_ui(|ui| {
+                            let response = response.card_popup(|ui| {
                                 crate::deck_editor::printing_preview(
                                     ui,
                                     printing,
@@ -2111,7 +2137,7 @@ impl Viewer {
                     );
                 }
                 let clicked = response.clicked();
-                response.on_hover_ui(|ui| {
+                response.card_popup(|ui| {
                     crate::deck_editor::printing_preview(
                         ui,
                         printing,
@@ -3217,11 +3243,14 @@ impl eframe::App for Viewer {
             }
         }
         // Fit to window follows the window as it is resized, and a game keeps its room.
-        theme::set_zoom(
-            context,
-            &self.appearance,
-            self.screen == Screen::Lobby && self.lobby.in_game(),
-        );
+        let game_shown = self.screen == Screen::Lobby && self.lobby.in_game();
+        theme::set_zoom(context, &self.appearance, game_shown);
+        // Music while a game is on screen, as stock plays it while a game is the active tab.
+        let music = self
+            .sounds
+            .music_folder()
+            .filter(|_| self.sounds.music && game_shown);
+        crate::music::follow(music.as_deref());
         // egui sizes the window in the points of the zoom it has when it does so, after this
         // frame: on a frame that changes the zoom, as Fit to window does on the first ones, the
         // window came out a seventh of its size.
@@ -3338,6 +3367,7 @@ impl eframe::App for Viewer {
                                     keymap: self.lobby.keymap(),
                                     sounds: &self.sounds,
                                     draft_log: self.draft_log,
+                                    auto_saves: self.auto_saves,
                                     auto_tap: self.lobby.auto_tap(),
                                     smart_stops: self.lobby.smart_stops(),
                                     turn_recap: self.lobby.turn_recap(),

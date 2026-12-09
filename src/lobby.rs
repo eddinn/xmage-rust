@@ -313,6 +313,19 @@ pub struct MatchRules {
     pub banned: Vec<String>,
 }
 
+impl MatchRules {
+    /// The free mulligans, starting life and starting hand inside the stock dialog's ranges
+    /// (`CustomOptionsDialog`: 0 to 5, 1 to 100, 0 to 20), as a setting saved before the
+    /// ranges were kept may hold more.
+    pub fn in_stock_ranges(&self) -> (i32, Option<i32>, Option<i32>) {
+        (
+            self.free_mulligans.clamp(0, 5),
+            self.start_life.map(|life| life.clamp(1, 100)),
+            self.start_hand.map(|hand| hand.clamp(0, 20)),
+        )
+    }
+}
+
 impl Default for MatchRules {
     fn default() -> Self {
         Self {

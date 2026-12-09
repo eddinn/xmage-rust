@@ -140,6 +140,8 @@ pub enum Request {
     /// Leave a match you play in, or stop watching a game.
     QuitMatch(Uuid),
     Reconnect,
+    /// Stock's feedback form, to the server's operators.
+    Feedback(crate::feedback::Feedback),
     /// End the connection. With `keep_games`, the stock "Wait for me": your tables, games
     /// and tournament stay as they are, and XMage keeps your session a few minutes for a
     /// reconnect, from this run or the next (CLIENT_EXIT_KEEP_GAMES).
@@ -158,6 +160,8 @@ pub enum Event {
     LobbyChatReady(bool),
     LobbyChat(ChatEvent),
     LobbyChatSent,
+    /// Whether the feedback form's message reached the server.
+    FeedbackSent(bool),
     /// A line in the waiting room chat of one of your tables.
     TableChat(Uuid, ChatEvent),
     TableChatSent(Uuid),
@@ -511,7 +515,12 @@ impl RunningTournament {
                 deck.section(crate::deck::Zone::Main).total() >= 40,
                 "a Limited deck needs at least 40 cards in its main deck"
             );
-            client.submit_deck(table, &deck)?;
+            let sent = client.submit_deck(table, &deck);
+            // Stock saves the deck once it is sent, whatever the server answers.
+            if let Some(Err(error)) = crate::auto_saves::save_limited_deck(&deck) {
+                eprintln!("The submitted deck wasn't saved: {error}");
+            }
+            sent?;
             self.deck = Some(deck);
             self.building = None;
             emit(Event::LimitedSubmitted(table));
@@ -1893,6 +1902,13 @@ fn handle_request(
         Request::Refresh => {}
         Request::RefreshPlayers => emit(Event::Players(client.lobby_roster()?)),
         Request::RefreshHistory => emit(Event::History(client.match_history()?)),
+        Request::Feedback(feedback) => {
+            let sent = client.send_feedback(guest, &feedback);
+            if let Err(error) = &sent {
+                eprintln!("Feedback wasn't sent: {error:#}");
+            }
+            emit(Event::FeedbackSent(sent.is_ok()));
+        }
         Request::LobbyChat(message) => {
             // Beside your tournament too, as the stock lobby chat stays open.
             ensure!(

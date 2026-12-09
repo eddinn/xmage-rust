@@ -1,3 +1,4 @@
+use crate::theme::CardPopup;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -1899,7 +1900,7 @@ impl Editor {
                         );
                         // As in the card view: hover shows the card, a click opens its menu.
                         let response =
-                            response.on_hover_ui(|ui| entry_preview(ui, entry, store, images));
+                            response.card_popup(|ui| entry_preview(ui, entry, store, images));
                         card_menu(&response).show(|ui| {
                             ui.label(RichText::new(&entry.name).strong());
                             if ui.button("Add a copy").clicked() {
@@ -1950,7 +1951,7 @@ impl Editor {
                                                     })
                                                     .truncate(),
                                                 )
-                                                .on_hover_ui(|ui| {
+                                                .card_popup(|ui| {
                                                     entry_preview(ui, entry, store, images);
                                                 });
                                             },
@@ -3642,14 +3643,15 @@ fn card_preview(
     images: &mut CardImages,
 ) {
     ui.horizontal_top(|ui| {
-        let width = 220.0;
+        let popup = crate::sizes::factor(crate::sizes::Area::Popup);
+        let width = 220.0 * popup;
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(width, width * crate::board::CARD_ASPECT),
             egui::Sense::hover(),
         );
         crate::board::printing_picture(ui, rect, name, (set_code, number, token), images);
         ui.vertical(|ui| {
-            ui.set_max_width(260.0);
+            ui.set_max_width(260.0 * popup);
             ui.strong(name);
             let faces = store
                 .card_by_printing(set_code, number)

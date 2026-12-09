@@ -722,6 +722,8 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
         game_times: None,
         match_times: None,
         score: String::new(),
+        game_type: String::new(),
+        games_in_match: 1,
         players: [("You", mine, true), ("test1", theirs, false)]
             .into_iter()
             .map(|(name, wins, local)| crate::game::ResultPlayer {
@@ -1607,4 +1609,56 @@ fn requests_wait_in_turn_and_none_replaces_another() {
     assert_eq!(titles(&panel), ["Rollback"]);
     panel.request_replied(2);
     assert!(panel.requests.is_empty());
+}
+
+#[test]
+fn a_game_error_is_reported_as_stocks_error_dialog() {
+    let link = super::dialogs::bug_report_link("SERVER - game error", "a b\nä&");
+    assert_eq!(
+        link,
+        "https://github.com/magefree/mage/issues/new?labels=bug\
+         &title=SERVER+-+game+error&body=a+b%0A%C3%A4%26"
+    );
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: None,
+        },
+        "Duel".into(),
+        false,
+    );
+    for id in 0..25 {
+        panel.receive_chat(ChatEvent {
+            room: Uuid::nil(),
+            message_id: id,
+            kind: "GAME".into(),
+            sender: String::new(),
+            message: format!("line {id}"),
+            time: (id == 24).then(|| "14:05".to_owned()),
+            turn: (id == 24).then(|| "T2.M1".to_owned()),
+            colour: None,
+            sound: None,
+        });
+    }
+    panel.receive_error("Boom".into());
+    let report = panel.error.clone().unwrap();
+    assert!(report.starts_with("Error type: SERVER - game error\n\nClient version: xmage-rust "));
+    assert!(
+        report.contains("\nSystem: ") && report.contains("\nTime: 20"),
+        "{report}"
+    );
+    assert!(
+        report.contains("\n\nBoom\nLast game logs:\nline 5\n"),
+        "{report}"
+    );
+    assert!(
+        report.ends_with("\nline 23\n14:05, T2.M1: line 24"),
+        "{report}"
+    );
+    assert!(
+        !report.ends_with('\n') && !report.contains("line 4\n"),
+        "{report}"
+    );
 }

@@ -1,6 +1,7 @@
 //! Painted pieces of the game screen (banners, the phase strip, clocks, card terms) and the
 //! game preferences form.
 use super::*;
+use crate::theme::CardPopup;
 
 /// A new turn across the middle of the table, as MTG Arena announces it: "Your turn" in the
 /// accent colour or "Computer 1's turn", with the turn's number above, centred on `centre`.
@@ -891,7 +892,7 @@ pub(super) fn linked_text(
                         egui::Label::new(style(&shown).color(theme::palette().accent))
                             .sense(egui::Sense::hover()),
                     );
-                    response.on_hover_ui(|ui| {
+                    response.card_popup(|ui| {
                         match named_card(game, *id, alternative.as_deref().unwrap_or(&shown), store)
                         {
                             Some((card, _)) => card_preview(ui, &card, images),
@@ -946,7 +947,7 @@ pub(super) fn log_line(
                         egui::Label::new(RichText::new(name).color(theme::palette().accent))
                             .sense(egui::Sense::hover()),
                     );
-                    response.on_hover_ui(|ui| {
+                    response.card_popup(|ui| {
                         let card =
                             named_card(game, *id, alternative.as_deref().unwrap_or(name), store);
                         match card {
@@ -962,13 +963,19 @@ pub(super) fn log_line(
     });
 }
 
-/// The most a card preview takes across: its picture, or its text where it has none.
+/// The most a card preview takes across at the card pop-up's own size: its picture, or its
+/// text where it has none.
 pub(crate) const PREVIEW_WIDTH: f32 = 260.0;
+
+/// The most a card preview takes across, with the card pop-up size applied.
+pub(crate) fn preview_width() -> f32 {
+    PREVIEW_WIDTH * crate::sizes::factor(crate::sizes::Area::Popup)
+}
 
 /// A card's picture with its text beside the pointer, for hints.
 pub(crate) fn card_preview(ui: &mut egui::Ui, card: &GameCard, images: &mut CardImages) {
-    ui.set_max_width(PREVIEW_WIDTH);
-    let width = 240.0;
+    ui.set_max_width(preview_width());
+    let width = 240.0 * crate::sizes::factor(crate::sizes::Area::Popup);
     let pixels = width * ui.ctx().pixels_per_point();
     let texture = images.texture_fixed(card, pixels);
     let missing = texture.is_none() && images.missing(card, pixels);
@@ -1240,7 +1247,13 @@ pub(super) fn clock(seat: &GamePlayer, elapsed: f64) -> Option<(i64, bool)> {
 }
 
 /// A player's name and state line: priority, active turn, waiting, a computer, or left.
-pub(super) fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, elapsed: f64) {
+pub(super) fn identity_text(
+    ui: &mut egui::Ui,
+    seat: &GamePlayer,
+    local: bool,
+    elapsed: f64,
+    show_name: bool,
+) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         // The flag placed first at the right, so a long name is cut to the room left of it.
@@ -1249,12 +1262,21 @@ pub(super) fn identity_text(ui: &mut egui::Ui, seat: &GamePlayer, local: bool, e
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 crate::flags::show(ui, &seat.flag);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // Hidden until the pointer is on the avatar when names aren't always
+                    // shown; the line keeps its height.
+                    let size = 14.5
+                        * crate::sizes::factor(crate::sizes::Area::Text)
+                        * crate::sizes::factor(crate::sizes::Area::PlayerPanel);
+                    let name = if !show_name {
+                        ""
+                    } else if local {
+                        "You"
+                    } else {
+                        &seat.name
+                    };
                     ui.add(
                         egui::Label::new(
-                            RichText::new(if local { "You" } else { &seat.name })
-                                .strong()
-                                .size(14.5)
-                                .color(theme::TEXT),
+                            RichText::new(name).strong().size(size).color(theme::TEXT),
                         )
                         .truncate(),
                     )

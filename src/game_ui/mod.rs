@@ -22,6 +22,10 @@ use crate::theme;
 use crate::wire::{ChatEvent, UserRequest};
 
 const ERROR_REPORT_LOG_LINES: usize = 20;
+/// A game error's type and title, as stock's error dialog names it.
+const GAME_ERROR_TYPE: &str = "SERVER - game error";
+/// The game chat's box, which keeps the keyboard under this id whatever else changes.
+const CHAT_INPUT: &str = "match-chat-input";
 const DEFAULT_CARD_WIDTH: f32 = 140.0;
 /// The right column's width and the gap between the table, its seats and the column.
 const COLUMN_WIDTH: f32 = 300.0;
@@ -59,7 +63,7 @@ use changes::*;
 use seats::*;
 pub use widgets::game_preferences_form;
 use widgets::*;
-pub(crate) use widgets::{PREVIEW_WIDTH, card_preview, catalogue_card};
+pub(crate) use widgets::{card_preview, catalogue_card, preview_width};
 
 /// Whether Arena's mute hides a chat line: talk from another player. Your own lines, server
 /// notices and whispers stay.
@@ -155,6 +159,8 @@ pub struct MatchPanel {
     chat_in_flight: Option<String>,
     chat: VecDeque<ChatEvent>,
     log: VecDeque<ChatEvent>,
+    /// The whole game log as the server worded it, for the log saved at the game's end.
+    saved_log: Vec<crate::auto_saves::LogLine>,
     /// Whether the chat has its start message, the keys and chat commands, as the stock
     /// client's: written before the first line the server sends, once the keymap is known.
     chat_started: bool,
@@ -564,6 +570,7 @@ impl MatchPanel {
             chat_in_flight: None,
             chat: VecDeque::new(),
             log: VecDeque::new(),
+            saved_log: Vec::new(),
             log_selected: false,
             muted: false,
             muted_players: HashSet::new(),
@@ -994,8 +1001,13 @@ impl MatchPanel {
         })
     }
 
+    /// A game error from the server, kept as stock's error report: the header, the server's
+    /// text and the latest game log lines.
     pub fn receive_error(&mut self, message: String) {
-        self.error = Some(message);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        self.error = Some(self.error_report(&message, now));
     }
 
     pub fn receive_result(&mut self, result: GameResult) {
@@ -1024,16 +1036,35 @@ impl MatchPanel {
         self.card_list = Some(list);
     }
 
-    /// The server's error text plus the latest game log lines, as the stock client reports it.
-    fn error_report(&self, error: &str) -> String {
-        let mut report = error.trim_end().to_owned();
+    /// The report of a game error, as stock's error dialog words it: the error's type, the
+    /// client's version, the system and the time, then the server's text and the latest game
+    /// log lines.
+    fn error_report(&self, error: &str, now_millis: i64) -> String {
+        let time = crate::clock::local(now_millis, "%Y-%m-%dT%H:%M:%S").unwrap_or_default();
+        let mut report = format!(
+            "Error type: {GAME_ERROR_TYPE}\n\nClient version: xmage-rust {} (XMage {})\n\
+             System: {} {}\nTime: {time}\n\n{}",
+            env!("CARGO_PKG_VERSION"),
+            crate::client::VERSION,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            error.trim_end()
+        );
         let recent = self.log.len().saturating_sub(ERROR_REPORT_LOG_LINES);
         if recent < self.log.len() {
-            report.push_str("\n\nLast game log entries:\n");
-            for entry in self.log.iter().skip(recent) {
-                report.push_str(&entry.message);
-                report.push('\n');
-            }
+            report.push_str("\nLast game logs:\n");
+            // Each line with its time and turn, as stock reads them off the log pane, one to a
+            // line with none after the last.
+            let lines: Vec<String> = self
+                .log
+                .iter()
+                .skip(recent)
+                .map(|entry| {
+                    crate::auto_saves::line_stamp(entry.time.as_deref(), entry.turn.as_deref())
+                        + &entry.message
+                })
+                .collect();
+            report.push_str(&lines.join("\n"));
         }
         report
     }
@@ -1238,6 +1269,56 @@ impl MatchPanel {
         }
     }
 
+    /// The chat key (stock F12): into the chat's box, opening the chat, unless a window of
+    /// choices waits for an answer; out of it when the box has the keyboard. It works while
+    /// typing, as stock's does.
+    fn chat_key(&mut self, context: &egui::Context) {
+        if context.input(|input| self.keymap.pressed(input) == Some(Command::Chat)) {
+            self.toggle_chat(context);
+        }
+    }
+
+    /// Into the chat's box or out of it, for the chat key or a chord bound to it.
+    pub(super) fn toggle_chat(&mut self, context: &egui::Context) {
+        let input = egui::Id::new(CHAT_INPUT);
+        if context.memory(|memory| memory.has_focus(input)) {
+            context.memory_mut(|memory| memory.surrender_focus(input));
+        } else if self.chat_enabled
+            && !self.prompt.as_ref().is_some_and(Prompt::opens_window)
+            && !egui::Popup::is_any_open(context)
+        {
+            // The Chat tab, as its click chooses it.
+            self.chat_open = true;
+            self.log_selected = false;
+            self.library_open = false;
+            self.mechanics_open = false;
+            context.memory_mut(|memory| memory.request_focus(input));
+        }
+    }
+
+    /// Saves the game's log as the stock client does when a game ends, when that is on; what
+    /// went wrong, if anything.
+    pub fn save_log(&self, result: &crate::game::GameResult) -> Option<String> {
+        if self.replay {
+            return None;
+        }
+        let start = result.game_times.map_or_else(
+            || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis() as i64)
+            },
+            |(start, _)| start,
+        );
+        crate::auto_saves::save_game_log(
+            &self.saved_log,
+            start,
+            &result.game_type,
+            result.games_in_match,
+        )?
+        .err()
+    }
+
     pub fn receive_chat(&mut self, mut event: ChatEvent) {
         let game = event.kind == "GAME";
         let known = if game { &self.log } else { &self.chat };
@@ -1278,6 +1359,14 @@ impl MatchPanel {
             && let Some(old) = entries.pop_front()
         {
             self.log_links.remove(&old.message_id);
+        }
+        if game {
+            self.saved_log.push(crate::auto_saves::LogLine {
+                time: event.time.clone(),
+                turn: event.turn.clone(),
+                html: event.message.clone(),
+                colour: event.colour.clone(),
+            });
         }
         event.message = plain_text(&event.message);
         if game {
@@ -1321,6 +1410,17 @@ impl MatchPanel {
             self.keymap = keymap.clone();
         }
         self.start_chat();
+        self.chat_key(ui.ctx());
+        // A sideboard XMage lets you see opens on its seat as pictures, as stock's window of
+        // them; asked again, it closes.
+        if let Some(player) = self.card_list.as_ref().and_then(|list| list.sideboard_of) {
+            self.card_list = None;
+            let id = seats::zone_id(player, seats::SIDEBOARD);
+            ui.ctx().data_mut(|data| {
+                let open = data.get_temp::<bool>(id).unwrap_or(false);
+                data.insert_temp(id, !open);
+            });
+        }
         self.typing = ui.ctx().wants_keyboard_input();
         let mut action = None;
         self.modes

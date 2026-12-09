@@ -18,6 +18,11 @@ pub fn local_date_time(millis: i64) -> Option<String> {
     local(millis, "%Y-%m-%d %H:%M")
 }
 
+/// The local date and time as stock stamps file names, "20261209_140512".
+pub fn file_stamp(millis: i64) -> Option<String> {
+    local(millis, "%Y%m%d_%H%M%S")
+}
+
 /// A length of time as the stock client writes it (`Format.getDuration`): hours, then
 /// minutes and seconds of two digits, "1:02:05".
 pub fn duration(seconds: u64) -> String {
@@ -29,7 +34,8 @@ pub fn duration(seconds: u64) -> String {
     )
 }
 
-fn local(millis: i64, format: &str) -> Option<String> {
+/// A moment in local time, in SQLite's `strftime` format.
+pub fn local(millis: i64, format: &str) -> Option<String> {
     CLOCK.with(|clock| {
         let mut clock = clock.borrow_mut();
         if clock.is_none() {

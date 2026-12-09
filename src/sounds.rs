@@ -25,6 +25,10 @@ pub struct SoundSettings {
     pub skip: bool,
     pub draft: bool,
     pub other: bool,
+    /// Music while a game is on screen, as stock's "Play music during match".
+    pub music: bool,
+    /// The folder the music comes from; none for the `music` folder in the data folder.
+    pub music_folder: Option<PathBuf>,
 }
 
 impl Default for SoundSettings {
@@ -36,11 +40,21 @@ impl Default for SoundSettings {
             skip: true,
             draft: true,
             other: true,
+            music: false,
+            music_folder: None,
         }
     }
 }
 
 impl SoundSettings {
+    /// The folder match music comes from: the one chosen, else `music` in the data folder, as
+    /// stock's is `music` beside the client.
+    pub fn music_folder(&self) -> Option<PathBuf> {
+        self.music_folder
+            .clone()
+            .or_else(|| crate::locations::home().map(|home| home.join("music")))
+    }
+
     /// Whether the folder holds the stock sounds, judged by one every version has.
     pub fn folder_ready(&self) -> bool {
         self.folder

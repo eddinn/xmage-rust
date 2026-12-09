@@ -150,6 +150,8 @@ pub struct Lobby {
     server_messages: std::collections::VecDeque<(String, String)>,
     busy: bool,
     disconnecting: bool,
+    /// Stock's feedback form, while open.
+    feedback: Option<crate::feedback::Form>,
     close_after_disconnect: bool,
     /// Disconnect once the matches and tournament you quit are left, staying open.
     disconnect_after_quit: bool,
@@ -476,6 +478,7 @@ impl RoomChat {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                crate::sizes::use_chat_font(ui);
                 for entry in self
                     .messages
                     .iter()
@@ -1320,6 +1323,7 @@ impl Lobby {
             server_messages: std::collections::VecDeque::new(),
             busy: false,
             disconnecting: false,
+            feedback: None,
             close_after_disconnect: false,
             disconnect_after_quit: false,
             leaving: None,
@@ -1960,6 +1964,16 @@ impl Lobby {
                 self.busy = false;
                 self.lobby_chat.sent();
             }
+            Event::FeedbackSent(sent) => {
+                if sent {
+                    self.feedback = None;
+                    self.notice
+                        .set(("Feedback was sent. Thank you!".into(), false));
+                } else if let Some(form) = &mut self.feedback {
+                    form.sending = false;
+                    form.warning = Some("Couldn't send feedback.".into());
+                }
+            }
             Event::TableChat(table, event) => {
                 if self.heard(store, &event)
                     && let Some(waiting) = self.waiting_at(table)
@@ -2406,7 +2420,12 @@ impl Lobby {
                 if let Some(panel) = self.panel(result.game) {
                     // Every game you play is kept for your record on this device.
                     let record = panel.game_record(&result);
+                    // The game's log, saved as stock saves it when the game ends.
+                    let log_error = panel.save_log(&result);
                     panel.receive_result(result);
+                    if let Some(error) = log_error {
+                        self.report(anyhow::anyhow!(error));
+                    }
                     if let Some(record) = record
                         && let Err(error) = store.record_game(&record)
                     {
@@ -3039,6 +3058,13 @@ impl Lobby {
             disconnect = ui
                 .add_enabled(!self.busy, egui::Button::new("Disconnect"))
                 .clicked();
+            if ui
+                .add_enabled(self.feedback.is_none(), egui::Button::new("Feedback"))
+                .on_hover_text("Send some feedback to the developers.")
+                .clicked()
+            {
+                self.feedback = Some(crate::feedback::Form::default());
+            }
             self.replay_button(ui);
             if self.busy {
                 ui.spinner();
@@ -3048,6 +3074,26 @@ impl Lobby {
         if disconnect {
             self.ask_leave(ui.ctx(), Leaving::Disconnect);
             return;
+        }
+        if let Some(form) = &mut self.feedback {
+            match form.show(ui.ctx()) {
+                Some(crate::feedback::Outcome::Send(feedback)) => {
+                    match self.request(Request::Feedback(feedback)) {
+                        Ok(()) => {
+                            if let Some(form) = &mut self.feedback {
+                                form.sending = true;
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(form) = &mut self.feedback {
+                                form.warning = Some(format!("{error:#}"));
+                            }
+                        }
+                    }
+                }
+                Some(crate::feedback::Outcome::Cancel) => self.feedback = None,
+                None => {}
+            }
         }
         ui.add_space(15.0);
         if let Some(index) = self.shown_waiting() {
@@ -4796,7 +4842,7 @@ impl Lobby {
                             } else if options.mode.jumpstart {
                                 "Choose the Jumpstart packs file first."
                             } else if options.mode.pool.is_some() {
-                                "Choose at least one set for the pool."
+                                "At least one set must be selected"
                             } else {
                                 "Choose a set for every pack."
                             })
@@ -5675,7 +5721,12 @@ fn tournament_fields(
     }
     tournament_computer_fields(ui, snapshot, options);
     password_field(ui, "Table password (optional)", &mut options.password);
-    egui::CollapsingHeader::new("Pairing options").show(ui, |ui| {
+    egui::CollapsingHeader::new(with_custom_count(
+        "Pairing options",
+        &options.match_rules.rules,
+    ))
+    .id_salt("pairing-options")
+    .show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Wins required").on_hover_text(TIP_WINS);
             crate::stepper::number(ui, &mut options.match_rules.wins, 1..=5, |value| value);
@@ -5830,22 +5881,24 @@ fn create_fields(
         }
     }
     password_field(ui, "Table password (optional)", &mut options.password);
-    egui::CollapsingHeader::new("Match options").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Wins required").on_hover_text(TIP_WINS);
-            crate::stepper::number(ui, &mut options.wins, 1..=5, |value| value);
+    egui::CollapsingHeader::new(with_custom_count("Match options", &options.rules))
+        .id_salt("match-options")
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Wins required").on_hover_text(TIP_WINS);
+                crate::stepper::number(ui, &mut options.wins, 1..=5, |value| value);
+            });
+            ui.checkbox(&mut options.spectators, "Allow spectators")
+                .on_hover_text(TIP_SPECTATORS);
+            ui.checkbox(&mut options.rollbacks, "Allow rollbacks by agreement")
+                .on_hover_text(TIP_ROLLBACKS);
+            match_rule_fields(
+                ui,
+                &mut options.rules,
+                options.game_mode.contains("Commander"),
+            );
+            emblem_fields(ui, &mut options.rules, saved);
         });
-        ui.checkbox(&mut options.spectators, "Allow spectators")
-            .on_hover_text(TIP_SPECTATORS);
-        ui.checkbox(&mut options.rollbacks, "Allow rollbacks by agreement")
-            .on_hover_text(TIP_ROLLBACKS);
-        match_rule_fields(
-            ui,
-            &mut options.rules,
-            options.game_mode.contains("Commander"),
-        );
-        emblem_fields(ui, &mut options.rules, saved);
-    });
 }
 
 /// The stock custom options' "Emblem Cards (Experimental)": saved decks whose main cards XMage
@@ -5988,6 +6041,9 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
             format!("{value} s")
         }
     };
+    // Settings saved before the stock ranges were kept come back inside them.
+    // (A match is also sent inside them, the section opened or not.)
+    (rules.free_mulligans, rules.start_life, rules.start_hand) = rules.in_stock_ranges();
     egui::Grid::new("match-rule-options").show(ui, |ui| {
         ui.label("Clock per player").on_hover_text(TIP_TIME_LIMIT);
         egui::ComboBox::from_id_salt("clock")
@@ -6014,7 +6070,12 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
                 SKILL_LEVELS.as_slice(),
                 TIP_SKILL,
             ),
-            ("Mulligan", &mut rules.mulligan, MULLIGANS.as_slice(), ""),
+            (
+                "Mulligan",
+                &mut rules.mulligan,
+                MULLIGANS.as_slice(),
+                "The type of mulligan for the games.",
+            ),
         ] {
             let label_response = ui.label(label);
             if !tip.is_empty() {
@@ -6030,7 +6091,13 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
             ui.end_row();
         }
         for (label, value, range, tip) in [
-            ("Free mulligans", &mut rules.free_mulligans, 0..=20, ""),
+            (
+                "Free mulligans",
+                &mut rules.free_mulligans,
+                0..=5,
+                "How many mulligans each player takes without a card fewer, 0 to 5 as in the \
+                 stock client.",
+            ),
             (
                 "Maximum quit ratio (%)",
                 &mut rules.maximum_quit_ratio,
@@ -6060,13 +6127,30 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
     if !commander {
         rules.commander_power = 0;
     }
-    for (label, selection, default, range) in [
-        ("Custom starting life", &mut rules.start_life, 20, 1..=1000),
-        ("Custom starting hand", &mut rules.start_hand, 7, 0..=40),
+    // Stock's ranges: life 1 to 100, a hand of 0 to 20.
+    for (label, selection, default, range, tip) in [
+        (
+            "Custom starting life",
+            &mut rules.start_life,
+            20,
+            1..=100,
+            "Check to use a specific starting life total",
+        ),
+        (
+            "Custom starting hand",
+            &mut rules.start_hand,
+            7,
+            0..=20,
+            "Check to use a specific starting hand size",
+        ),
     ] {
         ui.horizontal(|ui| {
             let mut enabled = selection.is_some();
-            if ui.checkbox(&mut enabled, label).changed() {
+            if ui
+                .checkbox(&mut enabled, label)
+                .on_hover_text(tip)
+                .changed()
+            {
                 *selection = enabled.then_some(default);
             }
             if let Some(value) = selection {
@@ -6076,7 +6160,41 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
     }
     ui.checkbox(&mut rules.rated, "Rated match")
         .on_hover_text(TIP_RATED);
-    ui.checkbox(&mut rules.planechase, "Planechase");
+    ui.checkbox(&mut rules.planechase, "Planechase")
+        .on_hover_text("Use the PlaneChase variant for your game.");
+    ui.label(
+        RichText::new(
+            "Shared planar deck of all implemented planes.\n\
+             Uses a 9-sided planar die with 2 planeswalk sides and 2 chaos sides.\n\
+             Some ability text may be incorrect.\n\
+             Some rules details (such as who controls plane abilities) may be incorrect.",
+        )
+        .small()
+        .color(theme::palette().muted),
+    );
+}
+
+/// A section's title with stock's count of custom options in use, as its "Custom Options (N)"
+/// button: free mulligans, a custom life or hand, a mulligan type, Planechase and emblems.
+fn with_custom_count(title: &str, rules: &MatchRules) -> String {
+    match custom_count(rules) {
+        0 => title.to_owned(),
+        count => format!("{title} ({count} custom)"),
+    }
+}
+
+fn custom_count(rules: &MatchRules) -> usize {
+    [
+        rules.free_mulligans > 0,
+        rules.start_life.is_some(),
+        rules.start_hand.is_some(),
+        rules.mulligan != MULLIGANS[0].0,
+        rules.planechase,
+        rules.emblem_decks.iter().any(|deck| !deck.is_empty()),
+    ]
+    .into_iter()
+    .filter(|on| *on)
+    .count()
 }
 
 /// The stock pool selector of a random booster draft: XMage's sets with boosters, newest first,
@@ -6089,6 +6207,12 @@ fn pool_fields(
 ) {
     let all = crate::tournament::pool_sets();
     let mut chosen: std::collections::HashSet<String> = options.pool.iter().cloned().collect();
+    // Stock's selector window's title for each kind of draft.
+    ui.strong(match pool {
+        crate::tournament::Pool::Random => "Random Booster Draft Packs Selector",
+        crate::tournament::Pool::RichMan => "Rich Man Booster Draft Packs Selector",
+        crate::tournament::Pool::Reshuffled => "Chaos Reshuffled Draft Set Selector",
+    });
     ui.label(format!(
         "Sets in the pool: {} of {}",
         chosen.len(),

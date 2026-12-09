@@ -95,6 +95,19 @@ fn succeeded(result: &Value) -> Result<bool> {
     Ok(result.field("value")?.integer()? != 0)
 }
 
+/// An answer in stock's JSON game log: its type and the value sent.
+fn log_answer(game: Uuid, answer: &Answer) {
+    let (kind, value): (&str, Option<serde_json::Value>) = match answer {
+        Answer::Choose(id) => ("SEND_PLAYER_UUID", Some(id.to_string().into())),
+        Answer::Refresh => ("SEND_PLAYER_UUID", None),
+        Answer::Boolean(value) => ("SEND_PLAYER_BOOLEAN", Some((*value).into())),
+        Answer::Integer(value) => ("SEND_PLAYER_INTEGER", Some((*value).into())),
+        Answer::Text(value) => ("SEND_PLAYER_STRING", value.clone().map(Into::into)),
+        Answer::Mana(color) => ("SEND_PLAYER_MANA_TYPE", Some(color.name().into())),
+    };
+    crate::auto_saves::log_client_event(kind, game, value);
+}
+
 impl Remote {
     fn new(wire: Wire) -> Self {
         let id = || Uuid::new_v4().to_string();
@@ -363,6 +376,7 @@ impl Client {
         };
         let renew_interval = Duration::from_millis((rpc.lease_period / 2).clamp(50, 2500) as u64);
         let now = Instant::now();
+        crate::auto_saves::set_session(&rpc.session_id);
         Ok(Self {
             rpc,
             callback,
@@ -433,6 +447,28 @@ impl Client {
             vec![(UUID, jwrite::uuid(self.room))],
         )?;
         FinishedMatch::decode(&value)
+    }
+
+    /// Stock's feedback form (`serverAddFeedbackMessage`), from this user to the server's
+    /// operators.
+    pub fn send_feedback(
+        &mut self,
+        guest: &str,
+        feedback: &crate::feedback::Feedback,
+    ) -> Result<()> {
+        let session = self.rpc.session_id.clone();
+        self.rpc.call(
+            "serverAddFeedbackMessage",
+            vec![
+                (STRING, Out::Text(&session)),
+                (STRING, Out::Text(guest)),
+                (STRING, Out::Text(&feedback.title)),
+                (STRING, Out::Text(&feedback.kind)),
+                (STRING, Out::Text(&feedback.message)),
+                (STRING, Out::Text(&feedback.email)),
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn send_lobby_chat(&mut self, guest: &str, message: &str) -> Result<()> {
@@ -649,6 +685,7 @@ impl Client {
             eprintln!("[trace] out {answer:?}");
         }
         let session = self.rpc.session_id.clone();
+        log_answer(game, &answer);
         let game = (UUID, jwrite::uuid(game));
         if let Answer::Mana(color) = answer {
             self.rpc.call(
@@ -714,6 +751,17 @@ impl Client {
             | PlayerAction::TriggerLast(player) => jwrite::uuid(player),
             _ => Out::Null,
         };
+        let logged = match action {
+            PlayerAction::Rollback(turns) => format!("{} {turns}", action.name()),
+            PlayerAction::ViewDeck(player)
+            | PlayerAction::ViewSideboard(player)
+            | PlayerAction::RequestHand(player)
+            | PlayerAction::AllowHand(player)
+            | PlayerAction::TriggerFirst(player)
+            | PlayerAction::TriggerLast(player) => format!("{} {player}", action.name()),
+            _ => action.name().to_owned(),
+        };
+        crate::auto_saves::log_client_event("SEND_PLAYER_ACTION", game, Some(logged.into()));
         self.rpc.call(
             "sendPlayerAction",
             vec![
@@ -729,6 +777,11 @@ impl Client {
     /// A player action whose data is text, such as a remembered answer.
     pub fn game_text_action(&mut self, game: Uuid, action: TextAction, text: &str) -> Result<()> {
         let session = self.rpc.session_id.clone();
+        crate::auto_saves::log_client_event(
+            "SEND_PLAYER_ACTION",
+            game,
+            Some(format!("{} {text}", action.name()).into()),
+        );
         self.rpc.call(
             "sendPlayerAction",
             vec![

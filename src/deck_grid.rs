@@ -4,6 +4,7 @@
 //! stack's count label, dragged to another place, stack or column, or onto the other grid, and
 //! the arrangement is written to the deck file as the stock `LAYOUT` lines.
 
+use crate::theme::CardPopup;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -284,7 +285,7 @@ struct Geometry {
 impl Geometry {
     fn of(card_size: u8) -> Self {
         let scale = 2f32.powf((f32::from(card_size.min(100)) - 50.0) / 50.0);
-        let width = BASE_WIDTH * scale;
+        let width = BASE_WIDTH * scale * crate::sizes::factor(crate::sizes::Area::EditorCards);
         Self {
             width,
             height: width * crate::board::CARD_ASPECT,
@@ -944,7 +945,7 @@ impl Grid {
                     && let Some(id) = self.hit(geometry, Pos2::ZERO + (at - area.min))
                     && let Some(card) = self.cards().find(|card| card.id == id).cloned()
                 {
-                    response.on_hover_ui_at_pointer(|ui| painter.preview(ui, &card));
+                    response.card_popup_at_pointer(|ui| painter.preview(ui, &card));
                 }
             });
         // The dragged copy follows the pointer, with how many go, as stock's glass pane.

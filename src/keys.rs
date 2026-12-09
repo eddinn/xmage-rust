@@ -24,10 +24,12 @@ pub enum Command {
     BeforeOwnTurn,
     Undo,
     FullControl,
+    /// Into the game chat's box, or out of it (stock F12, "Go in/out to chat").
+    Chat,
 }
 
 impl Command {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Confirm,
         Self::CancelSkip,
         Self::NextTurn,
@@ -39,6 +41,7 @@ impl Command {
         Self::BeforeOwnTurn,
         Self::Undo,
         Self::FullControl,
+        Self::Chat,
     ];
 
     pub fn label(self) -> &'static str {
@@ -54,6 +57,7 @@ impl Command {
             Self::BeforeOwnTurn => "Pass until the end step before your turn",
             Self::Undo => "Undo",
             Self::FullControl => "Full control on or off",
+            Self::Chat => "Go in or out of the chat",
         }
     }
 
@@ -74,6 +78,7 @@ impl Command {
             Self::BeforeOwnTurn => vec![plain(Key::F11)],
             Self::Undo => vec![plain(Key::Z)],
             Self::FullControl => vec![Binding::chord(Modifiers::COMMAND | Modifiers::SHIFT)],
+            Self::Chat => vec![plain(Key::F12)],
         }
     }
 }
@@ -178,11 +183,23 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    /// A command's keys. One missing from a saved map, as a command added since it was saved,
+    /// gets its defaults back, but not a key the map gives another command, so a key you
+    /// chose keeps doing what you chose.
     pub fn bindings(&self, command: Command) -> Vec<Binding> {
-        self.bindings
-            .get(&command)
-            .cloned()
-            .unwrap_or_else(|| command.defaults())
+        if let Some(bindings) = self.bindings.get(&command) {
+            return bindings.clone();
+        }
+        command
+            .defaults()
+            .into_iter()
+            .filter(|default| {
+                !self
+                    .bindings
+                    .iter()
+                    .any(|(other, keys)| *other != command && keys.contains(default))
+            })
+            .collect()
     }
 
     /// The keys of a command for a menu, such as "F4 · Enter".
@@ -278,6 +295,25 @@ mod tests {
         };
         raw.modifiers = modifiers;
         egui::InputState::default().begin_pass(raw, false, 1.0, egui::InputOptions::default())
+    }
+
+    #[test]
+    fn a_command_added_later_leaves_a_key_you_chose_alone() {
+        let mut keymap = Keymap::default();
+        keymap.bindings.remove(&Command::Chat);
+        let f12 = Binding::key(Key::F12, Modifiers::NONE);
+        assert_eq!(keymap.bindings(Command::Chat), vec![f12]);
+        keymap
+            .bindings
+            .get_mut(&Command::EndStep)
+            .unwrap()
+            .push(f12);
+        assert!(keymap.bindings(Command::Chat).is_empty());
+        let pressed = keymap.pressed(&input(
+            vec![key_event(Key::F12, Modifiers::NONE)],
+            Modifiers::NONE,
+        ));
+        assert_eq!(pressed, Some(Command::EndStep));
     }
 
     #[test]

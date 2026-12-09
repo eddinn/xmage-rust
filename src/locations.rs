@@ -79,10 +79,39 @@ impl Place {
         match self {
             Self::Pictures => false,
             Self::Decks => crate::deck_list::Format::of_path(file).is_some(),
-            Self::Logs => extension().as_deref() == Some(crate::draft_log::EXTENSION),
+            // Draft logs, and the game logs and Limited decks saved by themselves, by the
+            // names the client gives them, so a logs folder shared with other files (decks,
+            // a stock client's folder) gives up only those.
+            Self::Logs => {
+                let name = file
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                let in_json = file
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|folder| folder == crate::auto_saves::JSON_FOLDER);
+                match extension().as_deref() {
+                    Some(crate::draft_log::EXTENSION) => true,
+                    Some("html") => stamped(name),
+                    Some("dck") => stamped(name) && name.ends_with("_limited.dck"),
+                    Some("json") => in_json && name.starts_with("game-"),
+                    _ => false,
+                }
+            }
             Self::Replays => extension().as_deref() == Some(crate::replay::EXTENSION),
         }
     }
+}
+
+/// Whether a file name starts as the client stamps its saves, `yyyyMMdd_HHmmss_`.
+fn stamped(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 16
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'_'
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'_'
 }
 
 /// What the pointer file holds.
@@ -862,6 +891,15 @@ mod tests {
         assert!(!Place::Replays.holds(Path::new("a.dck")));
         assert!(Place::Logs.holds(Path::new("Draft_1.DRAFT")));
         assert!(!Place::Logs.holds(Path::new("server.log")));
+        assert!(Place::Logs.holds(Path::new("20261209_140512_Two Player Duel_1.html")));
+        assert!(Place::Logs.holds(Path::new("json/game-1.json")));
+        assert!(Place::Logs.holds(Path::new("20261209_142247_limited.dck")));
+        // A shared folder's other files stay.
+        assert!(!Place::Logs.holds(Path::new("My deck.dck")));
+        assert!(!Place::Logs.holds(Path::new("20261209_142247_mine.dck")));
+        assert!(!Place::Logs.holds(Path::new("index.html")));
+        assert!(!Place::Logs.holds(Path::new("settings.json")));
+        assert!(!Place::Logs.holds(Path::new("json/notes.json")));
         Ok(())
     }
 

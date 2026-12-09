@@ -1,12 +1,11 @@
 //! The desktop client's look: layered dark and light themes with an emerald accent, a type
 //! scale, the interface size, and small building blocks shared by every screen (pills, raised
 //! cards, the battlefield felt).
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Margin, Mesh, RichText, Shadow, Stroke,
-    TextStyle, Vec2, pos2, style::WidgetVisuals,
+    self, Color32, CornerRadius, Margin, Mesh, RichText, Shadow, Stroke, Vec2, pos2,
+    style::WidgetVisuals,
 };
 use serde::{Deserialize, Serialize};
 
@@ -225,6 +224,20 @@ pub struct Appearance {
     /// window shows the same, smaller and still sharp, down to the size the standard window
     /// shows it at; the interface size applies on top.
     pub fit_window: bool,
+    /// The stock client's size sliders, each area's own.
+    pub sizes: crate::sizes::Sizes,
+    /// Non-land permanents in the creatures' row, as stock's "Put non-land permanents in same
+    /// row as creatures"; off, they take a row of their own.
+    pub nonland_same_row: bool,
+    /// Players' names always beside their avatars; off, only while the pointer is on the
+    /// avatar, as stock's "Show player names on avatar permanently".
+    pub player_names_always: bool,
+    /// The life total drawn over each avatar too, as stock's "Display life on avatar image".
+    pub life_on_avatar: bool,
+    /// Whether a card delay of 0 means off, as since 0.2.0-rc.12; before, 0 meant at once.
+    /// Missing from older saves, which read it as false.
+    #[serde(default)]
+    pub zero_delay_is_off: bool,
 }
 
 /// Window sizes offered in Preferences: the client's own size, half again as big, and the
@@ -386,7 +399,7 @@ impl Default for Appearance {
         Self {
             theme: ThemeChoice::Dark,
             scale: 1.0,
-            tooltip_delay: 0.7,
+            tooltip_delay: DEFAULT_CARD_DELAY,
             table: TableColour::Emerald,
             download_pictures: true,
             show_missing_pictures: false,
@@ -395,7 +408,71 @@ impl Default for Appearance {
             compact_cards: false,
             window: WindowSize::Standard,
             fit_window: false,
+            sizes: crate::sizes::Sizes::default(),
+            nonland_same_row: true,
+            player_names_always: true,
+            life_on_avatar: true,
+            zero_delay_is_off: true,
         }
+    }
+}
+
+/// The shortest card delay above 0, which a 0 saved before 0 meant off becomes.
+pub const SHORTEST_CARD_DELAY: f32 = 0.01;
+
+impl Appearance {
+    /// A saved appearance as this version reads it: a card delay of 0 saved when 0 meant "at
+    /// once" stays at once rather than turning the card pop-ups off.
+    pub fn upgraded(mut self) -> Self {
+        if !self.zero_delay_is_off {
+            if self.tooltip_delay <= 0.0 {
+                self.tooltip_delay = SHORTEST_CARD_DELAY;
+            }
+            self.zero_delay_is_off = true;
+        }
+        self
+    }
+}
+
+/// The card pop-up delay new players start with, as stock's 300 ms.
+pub const DEFAULT_CARD_DELAY: f32 = 0.3;
+
+/// The longest card pop-up delay, as stock's 5,000 ms.
+pub const LONGEST_CARD_DELAY: f32 = 5.0;
+
+/// The card pop-up delay in use, in milliseconds; 0 when card pop-ups are off.
+static CARD_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(300);
+
+/// A card's pop-up on a response, after the card delay, and none while card pop-ups are off.
+pub trait CardPopup {
+    fn card_popup(self, add_contents: impl FnOnce(&mut egui::Ui)) -> Self;
+    fn card_popup_at_pointer(self, add_contents: impl FnOnce(&mut egui::Ui)) -> Self;
+}
+
+impl CardPopup for egui::Response {
+    fn card_popup(self, add_contents: impl FnOnce(&mut egui::Ui)) -> Self {
+        if card_delay().is_some() {
+            self.on_hover_ui(add_contents)
+        } else {
+            self
+        }
+    }
+
+    fn card_popup_at_pointer(self, add_contents: impl FnOnce(&mut egui::Ui)) -> Self {
+        if card_delay().is_some() {
+            self.on_hover_ui_at_pointer(add_contents)
+        } else {
+            self
+        }
+    }
+}
+
+/// How long the pointer rests on a card before its pop-up shows, or `None` when pop-ups are
+/// off: a delay of 0, as in stock, where 0 turns card tooltips off.
+pub fn card_delay() -> Option<f32> {
+    match CARD_DELAY_MS.load(Ordering::Relaxed) {
+        0 => None,
+        millis => Some(millis as f32 / 1000.0),
     }
 }
 
@@ -513,27 +590,15 @@ fn style(palette: &Palette, appearance: &Appearance) -> egui::Style {
         ..egui::style::ScrollStyle::floating()
     };
     style.animation_time = 0.18;
-    // Card text shows after the pointer rests a moment, so tooltips don't flicker over the board.
-    style.interaction.tooltip_delay = appearance.tooltip_delay.clamp(0.0, 3.0);
-    style.text_styles = BTreeMap::from([
-        (
-            TextStyle::Heading,
-            FontId::new(24.0, FontFamily::Proportional),
-        ),
-        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
-        (
-            TextStyle::Button,
-            FontId::new(14.5, FontFamily::Proportional),
-        ),
-        (
-            TextStyle::Small,
-            FontId::new(12.0, FontFamily::Proportional),
-        ),
-        (
-            TextStyle::Monospace,
-            FontId::new(13.0, FontFamily::Monospace),
-        ),
-    ]);
+    // Tooltips show after the card delay, so they don't flicker over the board; with card
+    // pop-ups off, the other tooltips keep the delay new players start with.
+    let delay = appearance.tooltip_delay.clamp(0.0, LONGEST_CARD_DELAY);
+    style.interaction.tooltip_delay = if delay > 0.0 {
+        delay
+    } else {
+        DEFAULT_CARD_DELAY
+    };
+    style.text_styles = crate::sizes::text_styles(crate::sizes::factor(crate::sizes::Area::Text));
     style
 }
 
@@ -542,6 +607,14 @@ pub fn apply(context: &egui::Context, appearance: &Appearance) {
     TABLE_COLOUR.store(appearance.table.index(), Ordering::Relaxed);
     crate::effects::set(appearance.effects, appearance.effects_speed);
     crate::board::set_compact(appearance.compact_cards);
+    crate::board::set_seat_look(crate::board::SeatLook {
+        nonland_same_row: appearance.nonland_same_row,
+        names_always: appearance.player_names_always,
+        life_on_avatar: appearance.life_on_avatar,
+    });
+    crate::sizes::set(&appearance.sizes);
+    let delay = appearance.tooltip_delay.clamp(0.0, LONGEST_CARD_DELAY);
+    CARD_DELAY_MS.store((delay * 1000.0).round() as u32, Ordering::Relaxed);
     context.set_style_of(egui::Theme::Dark, style(&DARK, appearance));
     context.set_style_of(egui::Theme::Light, style(&LIGHT, appearance));
     context.set_theme(match appearance.theme {
@@ -1214,6 +1287,25 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_delay_of_0_saved_before_it_meant_off_stays_at_once() {
+        let old: Appearance = serde_json::from_str(r#"{"tooltip_delay":0.0}"#).unwrap();
+        assert!(!old.zero_delay_is_off);
+        let upgraded = old.upgraded();
+        assert_eq!(upgraded.tooltip_delay, SHORTEST_CARD_DELAY);
+        assert!(upgraded.zero_delay_is_off);
+        // A delay chosen since, 0 included, stays as it is.
+        let off = Appearance {
+            tooltip_delay: 0.0,
+            ..Appearance::default()
+        };
+        let saved: Appearance =
+            serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert_eq!(saved.upgraded().tooltip_delay, 0.0);
+        let old: Appearance = serde_json::from_str(r#"{"tooltip_delay":0.7}"#).unwrap();
+        assert_eq!(old.upgraded().tooltip_delay, 0.7);
+    }
 
     #[test]
     fn tiles_fill_a_row_and_shrink_rather_than_fall_below_four() {

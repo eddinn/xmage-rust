@@ -3,6 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod announce;
+mod auto_saves;
 mod autopay;
 mod avatars;
 mod board;
@@ -25,6 +26,7 @@ mod draft_log;
 mod draft_reasons;
 mod edh_power;
 mod effects;
+mod feedback;
 mod flags;
 mod folders_ui;
 mod frame_probe;
@@ -49,6 +51,7 @@ mod mana;
 mod mana_analyser;
 mod match_stats;
 mod motion;
+mod music;
 mod native_file;
 mod notice;
 mod picture_download;
@@ -61,6 +64,7 @@ mod replay;
 mod set_groups;
 mod set_icons;
 mod setup_ui;
+mod sizes;
 mod sounds;
 mod stepper;
 mod stock_pictures;

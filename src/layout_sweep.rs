@@ -966,7 +966,7 @@ fn card_stays_shown_while_hovered(card: &str) {
             "{card}, frame {frame}: the card {shown:?} is over the pointer at {at:?}"
         );
         assert!(
-            (crate::game_ui::PREVIEW_WIDTH..=crate::game_ui::PREVIEW_WIDTH + 30.0)
+            (crate::game_ui::preview_width()..=crate::game_ui::preview_width() + 30.0)
                 .contains(&shown.width()),
             "{card}, frame {frame}: the card {shown:?} isn't a preview's width"
         );
@@ -1409,6 +1409,8 @@ fn a_game_fits_every_window() {
         game_times: Some((1_765_000_000_000, 1_765_001_800_000)),
         match_times: Some((1_765_000_000_000, 1_765_003_600_000)),
         score: format!("You with a rather long name: 1 - {LONG_NAME}: 1"),
+        game_type: "Two Player Duel".into(),
+        games_in_match: 2,
         players: vec![
             crate::game::ResultPlayer {
                 name: "You with a rather long name".into(),

@@ -305,7 +305,11 @@ fn act(
             // pointer (a small window on a Mac, 2026-12-08) took the hover from the name every
             // other frame and showed faint. Once shown it stays while the pointer is on the
             // name, moving or not, as a tooltip does.
-            let delay = ui.style().interaction.tooltip_delay;
+            // Not while card pop-ups are off, as stock's hyperlink tooltips; a click still
+            // opens the card.
+            let Some(delay) = crate::theme::card_delay() else {
+                return;
+            };
             let still = ui.input(|input| input.pointer.time_since_last_movement());
             let shown_id = response.id.with("chat-card-shown");
             let pass = ui.ctx().cumulative_pass_nr();
@@ -322,9 +326,11 @@ fn act(
     }
 }
 
-/// The room the card shown for a name takes across: [`crate::game_ui::PREVIEW_WIDTH`] and the
+/// The room the card shown for a name takes across: [`crate::game_ui::preview_width`] and the
 /// popup frame's margins.
-const SHOWN_WIDTH: f32 = crate::game_ui::PREVIEW_WIDTH + 30.0;
+fn shown_width() -> f32 {
+    crate::game_ui::preview_width() + 30.0
+}
 
 /// A chat card's picture and text beside `pointer`: to its right, or to its left where the
 /// window has no room, or under or over the line where neither side has. Beside it, it is never
@@ -333,7 +339,7 @@ const SHOWN_WIDTH: f32 = crate::game_ui::PREVIEW_WIDTH + 30.0;
 /// area in its hit test, even one that takes no input, so a card over the pointer took the
 /// hover from the name, and on its first frame an area is as large as egui's default until
 /// measured. So the card is pinned by its edge nearest the pointer and grows away from it, at
-/// most [`SHOWN_WIDTH`] across.
+/// most [`shown_width`] across.
 fn show_beside(
     context: &egui::Context,
     id: egui::Id,
@@ -343,12 +349,12 @@ fn show_beside(
 ) {
     let screen = context.content_rect();
     let gap = 18.0;
-    let (pivot, at) = if pointer.x + gap + SHOWN_WIDTH <= screen.right() {
+    let (pivot, at) = if pointer.x + gap + shown_width() <= screen.right() {
         (
             egui::Align2::LEFT_TOP,
             egui::pos2(pointer.x + gap, pointer.y - 60.0),
         )
-    } else if pointer.x - gap - SHOWN_WIDTH >= screen.left() {
+    } else if pointer.x - gap - shown_width() >= screen.left() {
         (
             egui::Align2::RIGHT_TOP,
             egui::pos2(pointer.x - gap, pointer.y - 60.0),
@@ -369,14 +375,14 @@ fn show_beside(
         .interactable(false)
         .pivot(pivot)
         .fixed_pos(at)
-        .default_size(egui::vec2(SHOWN_WIDTH, 200.0))
+        .default_size(egui::vec2(shown_width(), 200.0))
         .constrain(true)
         .show(context, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 // Always as wide as with its picture: one that came after the card first
                 // showed as text alone would widen it from the place laid out for the narrower
                 // card, across the gap and over the pointer, for a frame.
-                ui.set_width(crate::game_ui::PREVIEW_WIDTH);
+                ui.set_width(crate::game_ui::preview_width());
                 crate::game_ui::card_preview(ui, card, images);
                 ui.weak("Click to keep it open.");
             });
