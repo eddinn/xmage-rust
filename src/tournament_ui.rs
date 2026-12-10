@@ -65,6 +65,18 @@ impl TournamentScreen {
         self.draft.is_some() || self.limited.is_some()
     }
 
+    /// The page on screen, each with its own scroll offset: stock opens the draft, the deck
+    /// building and the standings as separate panels, each at its top.
+    pub fn page(&self) -> &'static str {
+        if self.draft.is_some() {
+            "tournament-draft"
+        } else if self.limited.is_some() {
+            "tournament-deck"
+        } else {
+            "tournament-screen"
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -709,7 +721,10 @@ impl DraftScreen {
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - picks_width - between).max(300.0));
                 ui.horizontal(|ui| {
-                    ui.strong(format!("Pack · {} cards", self.booster.len()));
+                    ui.strong(format!(
+                        "Pack · {}",
+                        crate::theme::counted(self.booster.len() as u64, "card", "cards")
+                    ));
                     let chosen = self
                         .booster
                         .iter()
@@ -853,7 +868,7 @@ impl DraftScreen {
         });
         ui.horizontal(|ui| {
             ui.add_enabled_ui(view.pictures, |ui| {
-                egui::ComboBox::from_id_salt("draft-picks-sort")
+                crate::combo_box::ComboBox::from_id_salt("draft-picks-sort")
                     .width((ui.available_width() - 80.0).clamp(80.0, 130.0))
                     .truncate()
                     .selected_text(view.sort.label())
@@ -1560,7 +1575,10 @@ impl LimitedEditor {
                 Some(at) => {
                     let left = at.saturating_duration_since(Instant::now()).as_secs();
                     ui.add_enabled(false, egui::Button::new(format!("Submit ({left})")).small())
-                        .on_disabled_hover_text(format!("Submit your deck in {left} seconds!"));
+                        .on_disabled_hover_text(format!(
+                            "Submit your deck in {}!",
+                            crate::theme::counted(left, "second", "seconds")
+                        ));
                     if left == 0 && Instant::now() >= at {
                         submit = editing;
                     } else {
@@ -1873,8 +1891,11 @@ pub(crate) fn deck_curve(
                         crate::mana::label(ui, &pips.join("   "), |text| egui::RichText::new(text));
                     }
                     ui.weak(format!(
-                        "{} creatures · {} spells · {} lands · average {:.2}",
-                        stats.types[0], stats.spells, stats.lands, stats.average
+                        "{} · {} · {} · average {:.2}",
+                        crate::theme::counted(stats.types[0].into(), "creature", "creatures"),
+                        crate::theme::counted(stats.spells.into(), "spell", "spells"),
+                        crate::theme::counted(stats.lands.into(), "land", "lands"),
+                        stats.average
                     ));
                 });
             });

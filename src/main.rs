@@ -15,6 +15,7 @@ mod catalogue;
 mod chat_text;
 mod client;
 mod clock;
+mod combo_box;
 mod commander_power;
 mod deck;
 mod deck_editor;

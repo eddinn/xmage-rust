@@ -89,7 +89,10 @@ impl LandDialog {
         let modal = crate::theme::modal(context, egui::Id::new(id), |ui| {
             ui.set_width(crate::theme::dialog_width(ui, 420.0));
             crate::theme::dialog_heading(ui, "Add basic lands");
-            ui.weak(format!("The main deck has {main} cards."));
+            ui.weak(format!(
+                "The main deck has {}.",
+                crate::theme::counted(main, "card", "cards")
+            ));
             ui.add_space(6.0);
             let mut asked = Asked::Nothing;
             ui.horizontal(|ui| {
@@ -131,7 +134,7 @@ impl LandDialog {
                         .find(|(set, _)| set == code)
                         .map_or_else(String::new, |(code, name)| format!("{name} ({code})")),
                 };
-                egui::ComboBox::from_id_salt(("land-set", id))
+                crate::combo_box::ComboBox::from_id_salt(("land-set", id))
                     .selected_text(selected)
                     .width(260.0)
                     .show_ui(ui, |ui| {
@@ -179,7 +182,10 @@ impl LandDialog {
                 if ui
                     .add_enabled(
                         total > 0,
-                        crate::theme::primary(&format!("Add {total} lands")),
+                        crate::theme::primary(&format!(
+                            "Add {}",
+                            crate::theme::counted(total.into(), "land", "lands")
+                        )),
                     )
                     .on_hover_text("Add the selected number of basic lands to the deck.")
                     .clicked()

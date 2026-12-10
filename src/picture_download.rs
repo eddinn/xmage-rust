@@ -757,7 +757,7 @@ pub fn show(
             .spacing([14.0, 8.0])
             .show(ui, |ui| {
                 ui.label("Images source to download:");
-                egui::ComboBox::from_id_salt("download-source")
+                crate::combo_box::ComboBox::from_id_salt("download-source")
                     .selected_text(dialog.source.label())
                     .width(380.0)
                     .height(1_000.0)
@@ -789,7 +789,7 @@ pub fn show(
                 let languages = dialog.source.is_scryfall();
                 ui.add_enabled(languages, egui::Label::new("Language:"));
                 ui.add_enabled_ui(languages, |ui| {
-                    egui::ComboBox::from_id_salt("download-language")
+                    crate::combo_box::ComboBox::from_id_salt("download-language")
                         .selected_text(if languages {
                             catalogue::language_name(&dialog.language)
                         } else {
@@ -813,7 +813,7 @@ pub fn show(
                 // A field to find a set, as the stock dialog's search button does; what was
                 // typed is forgotten when the list closes.
                 let find_id = egui::Id::new("download-list-find");
-                let list = egui::ComboBox::from_id_salt("download-list")
+                let list = crate::combo_box::ComboBox::from_id_salt("download-list")
                     .selected_text(chosen)
                     .width(380.0)
                     .height(360.0)
@@ -861,7 +861,7 @@ pub fn show(
                 });
                 let before = *threads;
                 // All ten choices without scrolling, as the stock list's.
-                egui::ComboBox::from_id_salt("download-threads")
+                crate::combo_box::ComboBox::from_id_salt("download-threads")
                     .selected_text(threads.to_string())
                     .width(110.0)
                     .height(1_000.0)
@@ -978,19 +978,24 @@ pub fn show(
                     }
                     Some(Some(Ok(queue))) => {
                         ui.label(format!(
-                            "Missing: {} card images / {} token images",
+                            "Missing: {} card {} / {} token {}",
                             grouped(queue.missing_cards),
-                            grouped(queue.missing_tokens)
+                            crate::theme::noun(queue.missing_cards as u64, "image", "images"),
+                            grouped(queue.missing_tokens),
+                            crate::theme::noun(queue.missing_tokens as u64, "image", "images")
                         ));
                         let images = queue.cards + queue.tokens;
                         if images == 0 {
                             ui.label("0 of 0: you have all images.");
                         } else {
                             ui.label(format!(
-                                "{} images ({} cards and {} tokens), about {}.",
+                                "{} {} ({} {} and {} {}), about {}.",
                                 grouped(images),
+                                crate::theme::noun(images as u64, "image", "images"),
                                 grouped(queue.cards),
+                                crate::theme::noun(queue.cards as u64, "card", "cards"),
                                 grouped(queue.tokens),
+                                crate::theme::noun(queue.tokens as u64, "token", "tokens"),
                                 size_text(
                                     (images as f64 * f64::from(dialog.source.average_kb()) * 1000.0)
                                         as u64
@@ -1010,11 +1015,13 @@ pub fn show(
                                 } else {
                                     ("One at a time".to_owned(), 0.25)
                                 };
+                                let minutes = (images as f64 * seconds / 60.0).ceil() as usize;
                                 ui.weak(format!(
-                                    "{how}, that takes about {} minutes, depending on your \
+                                    "{how}, that takes about {} {}, depending on your \
                                      connection; you can go on using the client, and stop it \
                                      whenever you like.",
-                                    grouped((images as f64 * seconds / 60.0).ceil() as usize)
+                                    grouped(minutes),
+                                    crate::theme::noun(minutes as u64, "minute", "minutes")
                                 ));
                             }
                         }

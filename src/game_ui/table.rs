@@ -186,7 +186,14 @@ impl MatchPanel {
         if enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
         }
-        self.choice_window(ui.ctx(), seats_area, store, images, enabled, &mut answer);
+        self.choice_window(
+            ui.ctx(),
+            (seats_area, layout.table),
+            store,
+            images,
+            enabled,
+            &mut answer,
+        );
         // A right-click opens the inspector, which follows the card's state until it is closed.
         let inspected = positions
             .inspected
@@ -370,11 +377,18 @@ impl MatchPanel {
         images: &mut CardImages,
     ) {
         let stack_card = if self.chat_open {
+            // Room for the tabs, the message box and a few lines of chat even in the game's
+            // least room, where 45 % left the messages a sliver under the controls (seen on
+            // Windows, 2026-12-09); the stack keeps its own least height below.
+            let room = column.height() - LAYOUT_GAP;
             let chat_card = egui::Rect::from_min_size(
                 column.min,
                 egui::vec2(
                     column.width(),
-                    ((column.height() - LAYOUT_GAP) * 0.45).max(150.0),
+                    (room * 0.45)
+                        .max(CHAT_LEAST)
+                        .min(room - STACK_LEAST)
+                        .max(150.0),
                 ),
             );
             column_card(ui.painter(), chat_card);
@@ -606,7 +620,14 @@ impl MatchPanel {
                 .resizable(false)
                 .movable(true)
                 .show(ui.ctx(), |ui| {
-                    ui.label(RichText::new(message).strong());
+                    // A long message scrolls in at most a third of the window, so it never
+                    // pushes the cards out past the table.
+                    egui::ScrollArea::vertical()
+                        .id_salt("message")
+                        .scroll_source(crate::theme::SCROLL)
+                        .max_height((height / 3.0).max(40.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| ui.label(RichText::new(message).strong()));
                     ui.add_space(4.0);
                     egui::ScrollArea::both()
                         .scroll_source(crate::theme::SCROLL)
@@ -1650,7 +1671,9 @@ impl MatchPanel {
             .sum();
         ui.label(
             RichText::new(format!(
-                "{library} cards in your library · about {lands} lands"
+                "{} in your library · about {}",
+                theme::counted(library, "card", "cards"),
+                theme::counted(lands, "land", "lands")
             ))
             .strong(),
         );
@@ -2135,6 +2158,12 @@ impl MatchPanel {
         });
     }
 }
+
+/// The chat card's least height: its tabs on two lines, the message box, Send and the hint,
+/// and about four lines of chat.
+const CHAT_LEAST: f32 = 260.0;
+/// The least height the stack card keeps under the chat.
+const STACK_LEAST: f32 = 150.0;
 
 /// How wide a card is in the window of cards to choose from.
 const CHOICE_CARD_WIDTH: f32 = 130.0;

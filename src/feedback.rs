@@ -98,7 +98,7 @@ impl Form {
                     ui.end_row();
                     ui.label("Category");
                     ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("feedback-category")
+                        crate::combo_box::ComboBox::from_id_salt("feedback-category")
                             .selected_text(CATEGORIES[self.category.min(4)].0)
                             .width(280.0)
                             .show_ui(ui, |ui| {
@@ -131,13 +131,16 @@ impl Form {
                 });
             let left = MESSAGE_LIMIT as i64 - self.message.trim().chars().count() as i64;
             ui.label(
-                RichText::new(format!("{left} characters left in the description"))
-                    .small()
-                    .color(if left < 0 {
-                        crate::theme::palette().danger
-                    } else {
-                        crate::theme::palette().muted
-                    }),
+                RichText::new(format!(
+                    "{left} {} left in the description",
+                    crate::theme::noun(u64::from(left == 1), "character", "characters")
+                ))
+                .small()
+                .color(if left < 0 {
+                    crate::theme::palette().danger
+                } else {
+                    crate::theme::palette().muted
+                }),
             );
             if let Some(warning) = &self.warning {
                 ui.colored_label(crate::theme::palette().warning, warning);

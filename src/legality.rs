@@ -842,7 +842,8 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
             if total != wanted {
                 problems.push(deck_problem(
                     format!(
-                        "The deck needs {wanted} cards with its {}; it has {total}.",
+                        "The deck needs {} with its {}; it has {total}.",
+                        crate::theme::counted(wanted, "card", "cards"),
                         leader_word(format.kind)
                     ),
                     total < wanted,

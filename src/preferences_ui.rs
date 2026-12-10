@@ -278,7 +278,7 @@ impl PreferencesScreen {
                 let mut profanity = current.profanity;
                 ui.horizontal(|ui| {
                     ui.label("Chat filter");
-                    egui::ComboBox::from_id_salt("profanity-filter")
+                    crate::combo_box::ComboBox::from_id_salt("profanity-filter")
                         .selected_text(profanity.label())
                         .width(260.0)
                         .show_ui(ui, |ui| {
@@ -423,7 +423,7 @@ impl PreferencesScreen {
         let mut shown = auto_pass_buttons;
         ui.horizontal(|ui| {
             ui.label("Auto-pass choices");
-            egui::ComboBox::from_id_salt("auto-pass-shown")
+            crate::combo_box::ComboBox::from_id_salt("auto-pass-shown")
                 .selected_text(auto_pass_label(shown))
                 .width(260.0)
                 .show_ui(ui, |ui| {
@@ -688,7 +688,7 @@ fn card_sources(
         .show(ui, |ui| {
             ui.label("Pictures from");
             let mut chosen = source.clone();
-            egui::ComboBox::from_id_salt("picture-source")
+            crate::combo_box::ComboBox::from_id_salt("picture-source")
                 .selected_text(chosen.label())
                 .width(330.0)
                 .show_ui(ui, |ui| {
@@ -727,7 +727,7 @@ fn card_sources(
             // The stock "Preferred language" for card pictures.
             ui.label("Picture language");
             let mut picked = language.to_owned();
-            egui::ComboBox::from_id_salt("picture-language")
+            crate::combo_box::ComboBox::from_id_salt("picture-language")
                 .selected_text(crate::catalogue::language_name(&picked))
                 .width(180.0)
                 .show_ui(ui, |ui| {
@@ -825,7 +825,7 @@ fn picture_cache(ui: &mut egui::Ui, current: &Current<'_>) -> Option<Change> {
             }
         };
         let mut chosen = limit;
-        egui::ComboBox::from_id_salt("picture-cache-limit")
+        crate::combo_box::ComboBox::from_id_salt("picture-cache-limit")
             .selected_text(label(chosen))
             .show_ui(ui, |ui| {
                 for option in PICTURE_LIMITS {
@@ -1262,7 +1262,7 @@ fn flag_choice(ui: &mut egui::Ui, flag: &mut crate::flags::Flag) {
     ui.horizontal(|ui| {
         ui.label("Your flag");
         let _ = crate::flags::picture_ui(ui, flag.code());
-        egui::ComboBox::from_id_salt("preferences-flag")
+        crate::combo_box::ComboBox::from_id_salt("preferences-flag")
             .selected_text(flag.name())
             .height(320.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

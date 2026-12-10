@@ -204,7 +204,11 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
         Launch::Sync => store.sync()?,
         Launch::Import(path) => store.import_file(&path)?,
     };
-    println!("Imported {imported} printings into {}", directory.display());
+    println!(
+        "Imported {} into {}",
+        crate::theme::counted(imported as u64, "printing", "printings"),
+        directory.display()
+    );
     Ok(())
 }
 
@@ -305,6 +309,69 @@ impl eframe::App for Shell {
     /// The match music stops with the window, its player with it.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::music::shut_down();
+    }
+
+    /// Windows tells the window the pointer left when Alt and a letter go down together, as
+    /// Alt+E and Alt+S do, though the pointer stays on the card: egui then forgot the card
+    /// under it until the pointer moved, and the keys showed nothing.
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, _context: &egui::Context, input: &mut egui::RawInput) {
+        let alt = input.modifiers.alt;
+        keep_pointer_still_over_window(&mut input.events, alt, pointer_over_own_window);
+    }
+}
+
+/// Drops the "pointer gone" events that come while Alt is held and the pointer is still over
+/// the window, so egui keeps the place it last had; asks `still_over` only when there is one.
+/// Without Alt a "gone" is real: a touch cancelled, or the pointer onto the title bar or a
+/// dialog. Only Windows needs it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn keep_pointer_still_over_window(
+    events: &mut Vec<egui::Event>,
+    alt: bool,
+    still_over: impl FnOnce() -> bool,
+) {
+    if alt && events.contains(&egui::Event::PointerGone) && still_over() {
+        events.retain(|event| *event != egui::Event::PointerGone);
+    }
+}
+
+/// Whether the pointer is inside the client area (not the title bar or the border) of this
+/// program's window in front.
+#[cfg(windows)]
+fn pointer_over_own_window() -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowInfo,
+        GetWindowThreadProcessId, WINDOWINFO, WindowFromPoint,
+    };
+    let mut point = POINT { x: 0, y: 0 };
+    // SAFETY: GetCursorPos writes one POINT to a live local, GetWindowThreadProcessId one u32
+    // and GetWindowInfo one WINDOWINFO whose size is set first; the other calls read only
+    // their arguments, and a null window is checked before use.
+    unsafe {
+        if GetCursorPos(&mut point) == 0 {
+            return false;
+        }
+        let under = WindowFromPoint(point);
+        if under.is_null() {
+            return false;
+        }
+        let window = GetAncestor(under, GA_ROOT);
+        let mut process = 0u32;
+        GetWindowThreadProcessId(window, &mut process);
+        if window != GetForegroundWindow() || process != std::process::id() {
+            return false;
+        }
+        let mut info: WINDOWINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<WINDOWINFO>() as u32;
+        if GetWindowInfo(window, &mut info) == 0 {
+            return false;
+        }
+        // In screen pixels, as the cursor's position.
+        let client = info.rcClient;
+        (client.left..client.right).contains(&point.x)
+            && (client.top..client.bottom).contains(&point.y)
     }
 }
 
@@ -1157,6 +1224,7 @@ impl Viewer {
                 "Downloaded"
             };
             let any_failed = failed > 0;
+            let pictures = theme::noun(done as u64, "picture", "pictures");
             let (done, failed) = (
                 picture_download::grouped(done),
                 picture_download::grouped(failed),
@@ -1172,16 +1240,21 @@ impl Viewer {
                 ),
                 (None, Some(why)) => (
                     format!(
-                        "Stopped by itself: {why}. Downloaded {done} pictures; {failed} could \
+                        "Stopped by itself: {why}. Downloaded {done} {pictures}; {failed} could \
                          not be downloaded.{details}"
                     ),
                     theme::palette().danger,
                 ),
                 (None, None) if any_failed => (
-                    format!("{ended} {done} pictures; {failed} could not be downloaded.{details}"),
+                    format!(
+                        "{ended} {done} {pictures}; {failed} could not be downloaded.{details}"
+                    ),
                     theme::palette().warning,
                 ),
-                (None, None) => (format!("{ended} {done} pictures."), theme::palette().accent),
+                (None, None) => (
+                    format!("{ended} {done} {pictures}."),
+                    theme::palette().accent,
+                ),
             };
             if let Some(dialog) = &mut self.download_dialog {
                 dialog.finished(summary.clone(), colour);
@@ -1222,16 +1295,18 @@ impl Viewer {
                 self.notice.set(match hosted {
                     Ok(pictures) => (
                         format!(
-                            "Imported {imported} printings, and the picture index of \
-                             {pictures} XMage cards and tokens from mtg.eddinn.net."
+                            "Imported {}, and the picture index of {pictures} XMage cards and \
+                             tokens from mtg.eddinn.net.",
+                            theme::counted(imported as u64, "printing", "printings")
                         ),
                         theme::palette().accent,
                         false,
                     ),
                     Err(error) => (
                         format!(
-                            "Imported {imported} printings. The picture index from \
-                             mtg.eddinn.net couldn't be fetched: {error}"
+                            "Imported {}. The picture index from mtg.eddinn.net couldn't be \
+                             fetched: {error}",
+                            theme::counted(imported as u64, "printing", "printings")
                         ),
                         theme::palette().warning,
                         true,
@@ -1736,6 +1811,7 @@ impl Viewer {
                 }
                 if let Some(text) = self.selector_message.take() {
                     let modal = theme::modal(ui.ctx(), egui::Id::new("catalogue-message"), |ui| {
+                        theme::dialog_heading(ui, "Message");
                         ui.label(&text);
                         ui.button("OK").clicked()
                     });
@@ -1746,7 +1822,7 @@ impl Viewer {
                 // Stock's Sort by and Piles for the results.
                 let (sort_before, piles_before) = (self.result_sort, self.piles);
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("catalogue-result-sort")
+                    crate::combo_box::ComboBox::from_id_salt("catalogue-result-sort")
                         .selected_text(format!(
                             "Sort by: {}",
                             self.result_sort.map_or("Best match", PileSort::label)
@@ -2188,7 +2264,20 @@ impl Viewer {
                 for text in std::iter::once(printing.number.clone())
                     .chain(rating.map(|rating| format!("draft rating: {rating}")))
                 {
-                    let galley = ui.painter().layout(text, font.clone(), colour, width);
+                    // One line each, smaller where the card is narrow: wrapped, "draft rating"
+                    // under a small 4x4 card took three lines and ran past the room for two
+                    // (seen on Windows, 2026-12-09).
+                    let mut galley =
+                        ui.painter()
+                            .layout_no_wrap(text.clone(), font.clone(), colour);
+                    if galley.size().x > width {
+                        let size = (font.size * width / galley.size().x).max(6.0);
+                        galley = ui.painter().layout_no_wrap(
+                            text,
+                            egui::FontId::new(size, font.family.clone()),
+                            colour,
+                        );
+                    }
                     ui.painter().galley(
                         egui::pos2(at.x - galley.size().x / 2.0, at.y),
                         galley,
@@ -2343,9 +2432,10 @@ impl Viewer {
                     };
                     ui.label(
                         RichText::new(format!(
-                            "{} cards of {} are available",
-                            set.have,
-                            set.have + set.missing
+                            "{} of {} {} available",
+                            theme::counted(set.have.into(), "card", "cards"),
+                            set.have + set.missing,
+                            theme::noun(set.have.into(), "is", "are")
                         ))
                         .color(colour),
                     )
@@ -2436,10 +2526,14 @@ impl Viewer {
         if card.printings.len() > 1 {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("{} printings", card.printings.len()))
-                        .color(theme::palette().muted),
+                    RichText::new(theme::counted(
+                        card.printings.len() as u64,
+                        "printing",
+                        "printings",
+                    ))
+                    .color(theme::palette().muted),
                 );
-                egui::ComboBox::from_id_salt("card-printing")
+                crate::combo_box::ComboBox::from_id_salt("card-printing")
                     .selected_text(format!(
                         "{} ({}) #{}",
                         card.printing.set_name,
@@ -2900,7 +2994,7 @@ fn search_filters(
                     }
                     // The list's own padding and arrow come on top of the width it is given.
                     let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width;
-                    egui::ComboBox::from_id_salt("catalogue-set")
+                    crate::combo_box::ComboBox::from_id_salt("catalogue-set")
                         .selected_text(choice.label())
                         .width((ui.available_width() - padding).max(40.0))
                         .height(360.0)
@@ -3015,7 +3109,7 @@ fn search_filters(
                     .iter()
                     .find(|format| Some(format.legality) == filter.format)
                     .map_or("Any format", |format| format.name);
-                egui::ComboBox::from_id_salt("catalogue-format")
+                crate::combo_box::ComboBox::from_id_salt("catalogue-format")
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut filter.format, None, "Any format");
@@ -3434,7 +3528,7 @@ impl eframe::App for Viewer {
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt(match self.screen {
                         Screen::Lobby if self.lobby.waiting() => "waiting-room",
-                        Screen::Lobby if self.lobby.in_tournament() => "tournament-screen",
+                        Screen::Lobby if self.lobby.in_tournament() => self.lobby.tournament_page(),
                         Screen::Lobby => "desktop-lobby",
                         Screen::Catalogue => "card-preview",
                         Screen::Decks => "deck-editor",
@@ -3516,6 +3610,41 @@ fn same_card(shown: &Printing, result: &Printing, one_set: bool) -> bool {
 mod tests {
     use super::details_width;
     use eframe::egui;
+
+    #[test]
+    fn a_pointer_gone_while_it_is_over_the_window_is_dropped() {
+        let pos = egui::pos2(10.0, 20.0);
+        let alt_e = || {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerGone,
+                egui::Event::Text("e".into()),
+                egui::Event::PointerGone,
+            ]
+        };
+        let mut events = alt_e();
+        super::keep_pointer_still_over_window(&mut events, true, || true);
+        assert_eq!(
+            events,
+            [
+                egui::Event::PointerMoved(pos),
+                egui::Event::Text("e".into())
+            ]
+        );
+        // Off the window it is gone indeed.
+        let mut events = alt_e();
+        super::keep_pointer_still_over_window(&mut events, true, || false);
+        assert_eq!(events, alt_e());
+        // Without Alt it is gone indeed, and the window isn't asked: the pointer onto the title
+        // bar, or a touch cancelled.
+        let mut events = alt_e();
+        super::keep_pointer_still_over_window(&mut events, false, || unreachable!());
+        assert_eq!(events, alt_e());
+        // Without a "gone" the window isn't asked.
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        super::keep_pointer_still_over_window(&mut events, true, || unreachable!());
+        assert_eq!(events, [egui::Event::PointerMoved(pos)]);
+    }
 
     #[test]
     fn one_set_marks_the_printing_chosen_not_its_namesakes() {

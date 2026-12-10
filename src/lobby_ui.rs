@@ -600,7 +600,10 @@ impl Sideboard {
         } else {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
             let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-            ui.label(format!("{seconds} seconds remaining"));
+            ui.label(format!(
+                "{} remaining",
+                crate::theme::counted(seconds, "second", "seconds")
+            ));
         }
         let action = ui
             .horizontal_wrapped(|ui| {
@@ -1207,7 +1210,7 @@ const PLAY_DECK: &str = "play-deck";
 
 /// A deck format list with a search field, since servers offer dozens of formats.
 fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[String]) {
-    egui::ComboBox::from_id_salt(id)
+    crate::combo_box::ComboBox::from_id_salt(id)
         .selected_text(selected.as_str())
         .width(300.0)
         .height(340.0)
@@ -1246,7 +1249,7 @@ fn deck_choice(ui: &mut egui::Ui, decks: &[DeckSummary], selected: &mut usize) {
     let name = decks
         .get(*selected)
         .map_or("No saved decks", |deck| &deck.name);
-    egui::ComboBox::from_id_salt("lobby-deck")
+    crate::combo_box::ComboBox::from_id_salt("lobby-deck")
         .selected_text(name)
         .width(235.0)
         .show_ui(ui, |ui| {
@@ -2772,6 +2775,16 @@ impl Lobby {
         self.tournament.is_some()
     }
 
+    /// The tournament page on screen, for its own scroll offset: the tournament's draft, deck
+    /// building or standings, or a match's sideboarding in front of them.
+    pub fn tournament_page(&self) -> &'static str {
+        match &self.tournament {
+            Some(event) if self.tournament_in_front() => event.page(),
+            Some(_) if self.sideboard.is_some() => "tournament-sideboard",
+            _ => "tournament-screen",
+        }
+    }
+
     fn run_action(&mut self, request: Request) -> bool {
         self.remember_deck(&request);
         match self.request(request) {
@@ -3288,7 +3301,11 @@ impl Lobby {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.weak(format!("{} players", roster.players.len()));
+            ui.weak(theme::counted(
+                roster.players.len() as u64,
+                "player",
+                "players",
+            ));
             // The stock Games header: active games, game threads when they differ, and
             // the server's limit.
             ui.weak(format!(
@@ -3611,7 +3628,7 @@ impl Lobby {
         const INPUT_WIDTH: f32 = 320.0;
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             if !self.profiles.is_empty() {
-                egui::ComboBox::from_id_salt("recent-servers")
+                crate::combo_box::ComboBox::from_id_salt("recent-servers")
                     .selected_text("Recent servers")
                     .width(INPUT_WIDTH)
                     .show_ui(ui, |ui| {
@@ -4033,7 +4050,7 @@ impl Lobby {
             ui.toggle_value(&mut self.filters_open, label);
             let sorted = (self.table_sort, self.table_sort_reversed);
             theme::together(ui, |ui| {
-                egui::ComboBox::from_id_salt("table-sort")
+                crate::combo_box::ComboBox::from_id_salt("table-sort")
                     .selected_text(format!("Sort: {}", self.table_sort.label()))
                     .show_ui(ui, |ui| {
                         for sort in TableSort::ALL {
@@ -5143,8 +5160,8 @@ fn play_deck_choice(
     // Whether its list was open before this pass, so it reads the decks folder
     // as it opens, however it was closed. (ComboBox keeps its salt as an Id.)
     let combo = ui.make_persistent_id(egui::Id::new("play-deck"));
-    let was_open = egui::ComboBox::is_open(ui.ctx(), combo);
-    egui::ComboBox::from_id_salt("play-deck")
+    let was_open = crate::combo_box::ComboBox::is_open(ui.ctx(), combo);
+    crate::combo_box::ComboBox::from_id_salt("play-deck")
         .selected_text(chosen)
         .width(170.0)
         .show_ui(ui, |ui| {
@@ -5432,7 +5449,7 @@ fn message_link(word: &str) -> Option<String> {
 /// A sort as the stock lists' column headers give it: a column, and either way.
 fn sort_choice(ui: &mut egui::Ui, id: &str, columns: &[&str], sort: &mut (usize, bool)) {
     theme::together(ui, |ui| {
-        egui::ComboBox::from_id_salt(id)
+        crate::combo_box::ComboBox::from_id_salt(id)
             .selected_text(format!("Sort: {}", columns[sort.0.min(columns.len() - 1)]))
             .show_ui(ui, |ui| {
                 for (index, column) in columns.iter().enumerate() {
@@ -5522,7 +5539,7 @@ fn tournament_fields(
             .char_limit(80),
     );
     ui.label("Tournament type");
-    egui::ComboBox::from_id_salt("tournament-type")
+    crate::combo_box::ComboBox::from_id_salt("tournament-type")
         .width(300.0)
         .selected_text(&options.mode.name)
         .show_ui(ui, |ui| {
@@ -5589,7 +5606,7 @@ fn tournament_fields(
             if options.mode.draft {
                 theme::together(ui, |ui| {
                     ui.label("Pick timer");
-                    egui::ComboBox::from_id_salt("draft-timing")
+                    crate::combo_box::ComboBox::from_id_salt("draft-timing")
                         .selected_text(options.timing.label())
                         .show_ui(ui, |ui| {
                             for option in DraftTiming::ALL {
@@ -5602,7 +5619,7 @@ fn tournament_fields(
         if options.mode.cube {
             options.packs.clear();
             ui.label("Cube");
-            egui::ComboBox::from_id_salt("tournament-cube")
+            crate::combo_box::ComboBox::from_id_salt("tournament-cube")
                 .selected_text(&options.cube)
                 .width(300.0)
                 .show_ui(ui, |ui| {
@@ -5640,7 +5657,10 @@ fn tournament_fields(
                     &mut options.jumpstart_packs,
                     |path| {
                         let packs = JumpstartPacks::read(path)?;
-                        let status = format!("{} packs loaded", packs.count);
+                        let status = format!(
+                            "{} loaded",
+                            crate::theme::counted(packs.count as u64, "pack", "packs")
+                        );
                         Ok((packs, status))
                     },
                 );
@@ -5694,7 +5714,7 @@ fn tournament_fields(
         }
     } else {
         ui.label("Game mode");
-        egui::ComboBox::from_id_salt("tournament-mode")
+        crate::combo_box::ComboBox::from_id_salt("tournament-mode")
             .selected_text(&options.match_rules.game_mode)
             .show_ui(ui, |ui| {
                 for mode in snapshot
@@ -5780,7 +5800,7 @@ fn tournament_computer_fields(
                 ui.horizontal_wrapped(|ui| {
                     theme::together(ui, |ui| {
                         ui.label(format!("Computer {}", index + 1));
-                        egui::ComboBox::from_id_salt("kind")
+                        crate::combo_box::ComboBox::from_id_salt("kind")
                             .selected_text(seat.kind.label())
                             .show_ui(ui, |ui| {
                                 for &kind in &kinds {
@@ -5816,7 +5836,7 @@ fn create_fields(
             .desired_width(330.0),
     );
     ui.label("Game mode");
-    egui::ComboBox::from_id_salt("match-mode")
+    crate::combo_box::ComboBox::from_id_salt("match-mode")
         .selected_text(&options.game_mode)
         .width(300.0)
         .show_ui(ui, |ui| {
@@ -5858,7 +5878,7 @@ fn create_fields(
         if mode.use_attack {
             ui.horizontal(|ui| {
                 ui.label("Attack").on_hover_text(TIP_ATTACK);
-                egui::ComboBox::from_id_salt("match-attack")
+                crate::combo_box::ComboBox::from_id_salt("match-attack")
                     .selected_text(options.attack.label())
                     .show_ui(ui, |ui| {
                         for attack in Attack::ALL {
@@ -5872,7 +5892,7 @@ fn create_fields(
         if mode.use_range {
             ui.horizontal(|ui| {
                 ui.label("Range of influence").on_hover_text(TIP_RANGE);
-                egui::ComboBox::from_id_salt("match-range")
+                crate::combo_box::ComboBox::from_id_salt("match-range")
                     .selected_text(options.range.label())
                     .show_ui(ui, |ui| {
                         for range in Range::ALL {
@@ -5937,7 +5957,7 @@ fn emblem_fields(ui: &mut egui::Ui, rules: &mut MatchRules, saved: &[DeckSummary
             {
                 ui.label(label);
                 let chosen = &mut rules.emblem_decks[index];
-                egui::ComboBox::from_id_salt(("emblem-deck", index))
+                crate::combo_box::ComboBox::from_id_salt(("emblem-deck", index))
                     .selected_text(if chosen.is_empty() {
                         "No emblems"
                     } else {
@@ -5990,7 +6010,7 @@ fn computer_fields(
             ui.push_id(("computer-seat", index), |ui| {
                 ui.strong(format!("Computer {}", index + 1));
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("kind")
+                    crate::combo_box::ComboBox::from_id_salt("kind")
                         .selected_text(computer.kind.label())
                         .show_ui(ui, |ui| {
                             for kind in &snapshot.computer_kinds {
@@ -6050,7 +6070,7 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
     (rules.free_mulligans, rules.start_life, rules.start_hand) = rules.in_stock_ranges();
     egui::Grid::new("match-rule-options").show(ui, |ui| {
         ui.label("Clock per player").on_hover_text(TIP_TIME_LIMIT);
-        egui::ComboBox::from_id_salt("clock")
+        crate::combo_box::ComboBox::from_id_salt("clock")
             .selected_text(clock_label(rules.clock_minutes))
             .show_ui(ui, |ui| {
                 for (value, _) in CLOCK_MINUTES {
@@ -6059,7 +6079,7 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
             });
         ui.end_row();
         ui.label("Priority buffer").on_hover_text(TIP_BUFFER);
-        egui::ComboBox::from_id_salt("clock-buffer")
+        crate::combo_box::ComboBox::from_id_salt("clock-buffer")
             .selected_text(buffer_label(rules.buffer_seconds))
             .show_ui(ui, |ui| {
                 for (value, _) in CLOCK_BUFFER {
@@ -6085,7 +6105,7 @@ fn match_rule_fields(ui: &mut egui::Ui, rules: &mut MatchRules, commander: bool)
             if !tip.is_empty() {
                 label_response.on_hover_text(tip);
             }
-            egui::ComboBox::from_id_salt(label)
+            crate::combo_box::ComboBox::from_id_salt(label)
                 .selected_text(*selection)
                 .show_ui(ui, |ui| {
                     for (value, _) in choices {

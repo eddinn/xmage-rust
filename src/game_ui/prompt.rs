@@ -338,7 +338,11 @@ impl Prompt {
                     ui.push_id(index, |ui| {
                         respond(
                             ui,
-                            format!("Pile {} · {} cards", index + 1, cards.len()),
+                            format!(
+                                "Pile {} · {}",
+                                index + 1,
+                                crate::theme::counted(cards.len() as u64, "card", "cards")
+                            ),
                             Answer::Boolean(index == 0),
                             answer,
                         );
@@ -435,8 +439,12 @@ impl Prompt {
         };
         ui.add_enabled_ui(enabled, |ui| match &self.kind {
             GamePrompt::StartingPlayer(targets) => {
+                // Your own seat's button first, so "Play first" keeps its place from game to
+                // game whatever order the server lists the seats in.
+                let mut seats: Vec<_> = self.view.players.iter().collect();
+                seats.sort_by_key(|seat| seat.id != player);
                 ui.horizontal_wrapped(|ui| {
-                    for seat in &self.view.players {
+                    for seat in seats {
                         if targets.contains(&seat.id) {
                             let label = if seat.id == player {
                                 "Play first".to_owned()

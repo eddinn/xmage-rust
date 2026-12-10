@@ -710,7 +710,11 @@ pub struct TournamentPlayer {
 impl TournamentPlayer {
     /// The stock State, Points and Results columns on one line, leaving out empty ones.
     pub fn summary(&self) -> String {
-        let points = format!("{} points", self.points);
+        let points = format!(
+            "{} {}",
+            self.points,
+            crate::theme::noun(u64::from(self.points == 1), "point", "points")
+        );
         [self.state.as_str(), points.as_str(), self.record.as_str()]
             .into_iter()
             .filter(|part| !part.trim().is_empty())

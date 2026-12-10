@@ -11,11 +11,12 @@ impl MatchPanel {
     /// A click selects an item and a double-click or **Choose** confirms it; Up and Down move
     /// the selection, Enter chooses, and Escape cancels when the choice allows it. The search
     /// field filters as you type. Hovering an item shows its hint: a card or dungeon by name, an
-    /// object in the game, or text.
+    /// object in the game, or text. It opens in the middle of the table and is kept within the
+    /// table and your dock below it, which it covers when the table alone is too small.
     pub(super) fn choice_window(
         &mut self,
         context: &egui::Context,
-        table: egui::Rect,
+        (table, room): (egui::Rect, egui::Rect),
         store: &Store,
         images: &mut CardImages,
         enabled: bool,
@@ -106,9 +107,20 @@ impl MatchPanel {
         }
 
         let width = (table.width() * 0.5).clamp(320.0, 560.0);
+        // The whole window fits its room: the list takes what the window's other parts
+        // (measured the frame before) leave of it, and at most 55 % of the table's height; a
+        // long message scrolls in a fifth of it.
+        let rest_id = egui::Id::new("prompt-choice-rest");
+        let rest = context
+            .data(|data| data.get_temp::<f32>(rest_id))
+            .unwrap_or(160.0);
+        let list_height = (room.height() - rest - 4.0)
+            .min(table.height() * 0.55)
+            .max(40.0);
+        let (mut list_shown, mut list_lacking) = (0.0, 0.0);
         let mut chosen: Option<Answer> = None;
         let fresh = context.memory(|memory| memory.data.get_temp::<i64>(search_id) != Some(*id));
-        egui::Window::new("Choose")
+        let window = egui::Window::new("Choose")
             .id(egui::Id::new("prompt-choice"))
             .default_pos(table.center())
             .pivot(egui::Align2::CENTER_CENTER)
@@ -116,22 +128,29 @@ impl MatchPanel {
             .max_width(width)
             .collapsible(false)
             .resizable(false)
-            .constrain_to(table)
+            .constrain_to(room)
             .show(context, |ui| {
                 ui.set_max_width(width);
                 ui.add_enabled_ui(enabled, |ui| {
-                    linked_text(
-                        ui,
-                        (&choice.message, &choice.message_links),
-                        (view, None, &self.hands, &self.seen),
-                        (store, images),
-                        |text| RichText::new(text).strong(),
-                    );
-                    if !choice.sub_message.is_empty() {
-                        mana::label(ui, &choice.sub_message, |text| {
-                            RichText::new(text).color(theme::MUTED)
+                    egui::ScrollArea::vertical()
+                        .id_salt("message")
+                        .scroll_source(crate::theme::SCROLL)
+                        .max_height((table.height() * 0.2).max(40.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            linked_text(
+                                ui,
+                                (&choice.message, &choice.message_links),
+                                (view, None, &self.hands, &self.seen),
+                                (store, images),
+                                |text| RichText::new(text).strong(),
+                            );
+                            if !choice.sub_message.is_empty() {
+                                mana::label(ui, &choice.sub_message, |text| {
+                                    RichText::new(text).color(theme::MUTED)
+                                });
+                            }
                         });
-                    }
                     if choice.search {
                         let field = ui.add(
                             egui::TextEdit::singleline(search)
@@ -146,9 +165,9 @@ impl MatchPanel {
                         }
                     }
                     ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
+                    let list = egui::ScrollArea::vertical()
                         .scroll_source(crate::theme::SCROLL)
-                        .max_height(table.height() * 0.55)
+                        .max_height(list_height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             let mut heading = None;
@@ -228,6 +247,16 @@ impl MatchPanel {
                                 ui.weak("Nothing matches.");
                             }
                         });
+                    list_shown = list.inner_rect.height();
+                    // egui keeps a window within the size it had the frame before, so a list
+                    // with more room now (a larger window, a shorter message) grows a step a
+                    // frame; the room it lacks, taken now, sizes the window whole next frame.
+                    let lacking = list.content_size.y.min(list_height) - list_shown;
+                    if lacking > 0.5 {
+                        ui.allocate_space(egui::vec2(0.0, lacking));
+                        ui.ctx().request_repaint();
+                        list_lacking = lacking;
+                    }
                     if let Some(box_) = &choice.special {
                         let tick = ui.checkbox(special, &box_.text);
                         if !box_.hint.is_empty() {
@@ -249,6 +278,13 @@ impl MatchPanel {
                     });
                 });
             });
+        if let Some(window) = window {
+            let measured = window.response.rect.height() - list_shown - list_lacking;
+            if (measured - rest).abs() > 0.5 {
+                context.data_mut(|data| data.insert_temp(rest_id, measured));
+                context.request_repaint();
+            }
+        }
         context.memory_mut(|memory| memory.data.insert_temp(search_id, *id));
         if chosen.is_some() {
             *answer = chosen;
@@ -322,6 +358,7 @@ impl MatchPanel {
             .ability_highlight
             .filter(|(shown, _)| *shown == prompt.id)
             .map(|(_, index)| index.min(entries.len().saturating_sub(1)));
+        let lit_before = lit;
         // Keys go to a text field that has focus, such as the chat.
         if !context.wants_keyboard_input() {
             const NUMBERS: [Key; 9] = [
@@ -387,6 +424,8 @@ impl MatchPanel {
                 entries.len(),
             ));
         }
+        // An entry lit by a key or the wheel scrolls into view in a menu taller than the table.
+        let moved = lit != lit_before;
         self.ability_highlight = lit.map(|index| (prompt.id, index));
         // Beside the pointer, moved back inside the table by the size the menu took last
         // frame: egui doesn't move an area placed at a fixed spot (one ran off the table's
@@ -401,29 +440,44 @@ impl MatchPanel {
             .fixed_pos(at)
             .constrain_to(table)
             .show(context, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                let frame = egui::Frame::popup(ui.style());
+                // A menu taller than the table scrolls by its bar; the wheel moves the lit
+                // entry, as above.
+                let room = (table.height() - frame.total_margin().sum().y - 2.0).max(60.0);
+                frame.show(ui, |ui| {
                     ui.set_min_width(200.0);
                     ui.set_max_width(340.0);
-                    mana::label(ui, &crate::announce::without_object_tags(message), |text| {
-                        RichText::new(text).small().color(theme::MUTED)
-                    });
-                    // What was chosen for the card, as its text shows it.
-                    for note in &notes {
-                        mana::label(ui, note, |text| {
-                            RichText::new(text).small().color(theme::INFO)
+                    egui::ScrollArea::vertical()
+                        .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
+                        .max_height(room)
+                        .show(ui, |ui| {
+                            mana::label(
+                                ui,
+                                &crate::announce::without_object_tags(message),
+                                |text| RichText::new(text).small().color(theme::MUTED),
+                            );
+                            // What was chosen for the card, as its text shows it.
+                            for note in &notes {
+                                mana::label(ui, note, |text| {
+                                    RichText::new(text).small().color(theme::INFO)
+                                });
+                            }
+                            ui.add_space(4.0);
+                            // The server's own Done and Cancel, for the modes of a modal spell,
+                            // come last under a line.
+                            for (index, (entry, label)) in entries.iter().enumerate() {
+                                if index == own_count {
+                                    ui.separator();
+                                }
+                                let row = mana::list_item(ui, label, lit == Some(index));
+                                if moved && lit == Some(index) {
+                                    row.scroll_to_me(None);
+                                }
+                                if row.clicked() {
+                                    *answer = Some(entry.clone());
+                                }
+                            }
                         });
-                    }
-                    ui.add_space(4.0);
-                    // The server's own Done and Cancel, for the modes of a modal spell, come
-                    // last under a line.
-                    for (index, (entry, label)) in entries.iter().enumerate() {
-                        if index == own_count {
-                            ui.separator();
-                        }
-                        if mana::list_item(ui, label, lit == Some(index)).clicked() {
-                            *answer = Some(entry.clone());
-                        }
-                    }
                 });
             });
     }
@@ -760,7 +814,8 @@ impl MatchPanel {
                             "Ask the table to return to the start of the current turn?".into()
                         }
                         PlayerAction::Rollback(turns) => format!(
-                            "Ask the table to return to the start of the turn {turns} turns ago?"
+                            "Ask the table to return to the start of the turn {} ago?",
+                            crate::theme::counted(u64::from(turns.unsigned_abs()), "turn", "turns")
                         ),
                         _ => "XMage will record this game as a loss.".into(),
                     };

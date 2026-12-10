@@ -35,6 +35,49 @@ pub const PAGE_SIZE: usize = 60;
 mod tests {
     use super::*;
 
+    /// Stock's `findCards` finds a card by any part of its name; a game log names a split
+    /// card's half, an adventure spell or a back face on its own.
+    #[test]
+    fn a_card_is_found_by_any_part_of_its_name() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        for (id, name) in [
+            ("split", "Fire // Ice"),
+            ("adventure", "Bonecrusher Giant // Stomp"),
+            (
+                "omen",
+                "Bloomvine Regent // Claim Territory // Bloomvine Regent",
+            ),
+            ("odd", "100% Pure_Ice"),
+        ] {
+            store.insert_test_printing(id, name, "tst", id, &[])?;
+        }
+        let found = |name: &str| -> Result<Option<String>> {
+            Ok(store
+                .preferred_printing_by_any_name(name)?
+                .map(|(printing, _)| printing.name))
+        };
+        assert_eq!(found("Fire // Ice")?.as_deref(), Some("Fire // Ice"));
+        assert_eq!(found("fire")?.as_deref(), Some("Fire // Ice"));
+        assert_eq!(found("Ice")?.as_deref(), Some("Fire // Ice"));
+        assert_eq!(
+            found("Stomp")?.as_deref(),
+            Some("Bonecrusher Giant // Stomp")
+        );
+        assert_eq!(
+            found("Claim Territory")?.as_deref(),
+            Some("Bloomvine Regent // Claim Territory // Bloomvine Regent")
+        );
+        // A part is a whole part, and LIKE's wildcards in a name are plain letters.
+        assert_eq!(found("ce")?, None);
+        assert_eq!(found("Fire // %")?, None);
+        assert_eq!(found("I_e")?, None);
+        // Kept for a while: asked again, the answer is the same.
+        assert_eq!(found("Ice")?.as_deref(), Some("Fire // Ice"));
+        assert_eq!(found("I_e")?, None);
+        Ok(())
+    }
+
     #[test]
     fn a_card_found_by_its_front_name_uses_the_name_index() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -1611,7 +1654,7 @@ pub struct Printing {
     pub token: bool,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Face {
     pub name: String,
     pub type_line: String,
@@ -2163,7 +2206,29 @@ impl SourcePrinting {
     }
 }
 
-pub struct Store(Connection);
+pub struct Store(Connection, PartNames);
+
+/// Cards found by a later part of their name ("Ice" for Fire // Ice), each with when it was
+/// looked up, misses too: that search reads every name, too slow to run on each frame a card
+/// link's pop-up draws.
+#[derive(Default)]
+struct PartNames(std::cell::RefCell<HashMap<String, (std::time::Instant, FoundCard)>>);
+
+/// A printing and its faces, or none.
+type FoundCard = Option<(Printing, Vec<Face>)>;
+
+/// How long a card found by a part of its name is kept: a catalogue updated meanwhile shows
+/// within it.
+const PART_NAMES_FOR: Duration = Duration::from_secs(60);
+
+/// The order a card's printings are preferred in when none is asked for: one XMage has (by its
+/// card list, the hosted picture index), so the server finds it; then, like XMage, the newest
+/// core set or expansion, then other paper sets, then anything.
+const PREFERRED_ORDER: &str =
+    "ORDER BY EXISTS (SELECT 1 FROM hosted_pictures h WHERE h.kind = 'card'
+                              AND h.set_code = upper(printings.set_code)
+                              AND h.number = printings.number) DESC,
+                 preference DESC, released DESC, set_code, number";
 
 pub struct DeckSummary {
     pub id: String,
@@ -2349,7 +2414,7 @@ impl Store {
             ],
         )?;
         attach_pictures(&connection, directory)?;
-        let store = Self(connection);
+        let store = Self(connection, PartNames::default());
         // Decks kept by earlier versions become files before anything reads the deck settings.
         if let Err(error) = store.write_out_decks() {
             eprintln!("Writing out the saved decks: {error:#}");
@@ -2753,13 +2818,55 @@ impl Store {
     /// or expansion, then other paper sets, then anything.
     pub fn preferred_printing(&self, name: &str) -> Result<Option<(Printing, Vec<Face>)>> {
         self.printing_where(
-            "name = ?1 COLLATE NOCASE AND token = 0
-             ORDER BY EXISTS (SELECT 1 FROM hosted_pictures h WHERE h.kind = 'card'
-                              AND h.set_code = upper(printings.set_code)
-                              AND h.number = printings.number) DESC,
-                 preference DESC, released DESC, set_code, number",
+            &format!("name = ?1 COLLATE NOCASE AND token = 0 {PREFERRED_ORDER}"),
             params![name],
         )
+    }
+
+    /// The preferred printing (see [`Self::preferred_printing`]) of the card with this name or,
+    /// as stock's `CardRepository.findCards` finds a card, with it as a part of its name: a
+    /// split card's half, an adventure or omen spell, a flip card's flipped side or a
+    /// double-faced card's back ("Ice", "Stomp" and "Valakut Stoneforge" find their cards).
+    pub fn preferred_printing_by_any_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<(Printing, Vec<Face>)>> {
+        if let Some(card) = self.preferred_printing(name)? {
+            return Ok(Some(card));
+        }
+        if let Some(card) = self.printing_where(
+            &format!("{NAME_OR_FRONT} AND token = 0 {PREFERRED_ORDER}"),
+            params![name],
+        )? {
+            return Ok(Some(card));
+        }
+        let key = name.to_lowercase();
+        let now = std::time::Instant::now();
+        if let Some((_, card)) = (self.1)
+            .0
+            .borrow()
+            .get(&key)
+            .filter(|(when, _)| now.duration_since(*when) < PART_NAMES_FOR)
+        {
+            return Ok(card.clone());
+        }
+        // A later part: after the first " // ", at the end or before another one.
+        let escaped = name
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let card = self.printing_where(
+            &format!(
+                "(name LIKE '% // ' || ?1 ESCAPE '\\'
+                  OR name LIKE '% // ' || ?1 || ' // %' ESCAPE '\\')
+                 AND token = 0 {PREFERRED_ORDER}"
+            ),
+            params![escaped],
+        )?;
+        let mut kept = (self.1).0.borrow_mut();
+        kept.retain(|_, (when, _)| now.duration_since(*when) < PART_NAMES_FOR);
+        kept.insert(key, (now, card.clone()));
+        Ok(card)
     }
 
     /// A printing's colour letters, type line and mana value, for `.dck_info`.

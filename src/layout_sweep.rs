@@ -382,7 +382,27 @@ impl Harness {
             .map(|(label, _, id, _)| (id, label))
             .collect();
         self.context.viewport(|viewport| {
-            for (_, layer) in viewport.prev_pass.widgets.layers() {
+            for (layer_id, layer) in viewport.prev_pass.widgets.layers() {
+                // A window or pop-up larger than the room it is kept in, which egui cuts at
+                // that room's edges: its area's own widget shows only the part within it.
+                let area = layer_id.id.with("move");
+                for widget in layer.iter().filter(|widget| widget.id == area) {
+                    let (whole, kept) = (widget.rect, widget.interact_rect);
+                    if kept.height() < whole.height() - 1.0 || kept.width() < whole.width() - 1.0 {
+                        let label = texts
+                            .iter()
+                            .find(|(place, _)| whole.contains_rect(*place))
+                            .map_or_else(|| format!("{layer_id:?}"), |(_, text)| text.clone());
+                        let label: String = label.chars().take(60).collect();
+                        problems.push(format!(
+                            "a window cut by its room: {label:?} is {:.0} × {:.0}, {:.0} × {:.0} shown",
+                            whole.width(),
+                            whole.height(),
+                            kept.width(),
+                            kept.height()
+                        ));
+                    }
+                }
                 for widget in layer {
                     let rect = widget.rect;
                     if !rect.is_finite() || rect.width() <= 0.5 || rect.height() <= 0.5 {
@@ -412,6 +432,48 @@ impl Harness {
                 }
             }
         });
+        // Text under a dialog's close X: a dialog without a heading ran its first line under
+        // it (the Bling message, seen on macOS). The X is a click target of its size, alone in
+        // a layer over the dialog.
+        let crosses: Vec<Rect> = self.context.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .filter(|(layer, _)| layer.order == egui::Order::Tooltip)
+                .flat_map(|(_, layer)| layer.iter())
+                .filter(|widget| {
+                    widget.sense.senses_click()
+                        && (widget.rect.size() - Vec2::splat(crate::theme::CLOSE_SIZE)).length()
+                            < 0.5
+                })
+                .map(|widget| widget.rect.shrink(4.0))
+                .collect()
+        });
+        // The dialog's own text: what is painted after its dimmed backdrop, a rect over the
+        // whole window; the text behind the dialog is hidden by it.
+        let backdrop = output.shapes.iter().rposition(|clipped| {
+            matches!(&clipped.shape, Shape::Rect(rect) if rect.rect.contains_rect(screen.shrink(1.0)))
+        });
+        let mut over = Vec::new();
+        for clipped in output
+            .shapes
+            .iter()
+            .skip(backdrop.map_or(0, |index| index + 1))
+        {
+            collect_text(&clipped.shape, &mut over);
+        }
+        for cross in &crosses {
+            for (rect, text) in &over {
+                if rect.intersects(*cross) && !text.trim().is_empty() {
+                    let shown: String = text.chars().take(60).collect();
+                    problems.push(format!(
+                        "text under a dialog's close X: {shown:?} at {:.0}..{:.0}, {:.0}",
+                        rect.min.x, rect.max.x, rect.min.y
+                    ));
+                }
+            }
+        }
         // A field's label left at the end of a row, its field begun on the next.
         let widgets: Vec<Rect> = self.context.viewport(|viewport| {
             viewport
@@ -1517,6 +1579,9 @@ fn a_tournament_fits_every_window() {
         }));
     }
     found.extend(harness.sweep("tournament standings"));
+    // Seen on 2026-12-09 on a Mac: the standings opened scrolled to the foot of the deck
+    // building before them. Stock opens each as a panel of its own, at its top.
+    assert_eq!(harness.viewer.lobby.tournament_page(), "tournament-screen");
     harness.click("Close window");
     found.extend(harness.sweep("lobby beside a closed tournament"));
     harness.click("🏆 Tournament");
@@ -1555,6 +1620,7 @@ fn a_tournament_fits_every_window() {
         deadline: None,
     });
     found.extend(harness.sweep("draft"));
+    assert_eq!(harness.viewer.lobby.tournament_page(), "tournament-draft");
     harness.resize(egui::vec2(
         WIDTHS[WIDTHS.len() - 1],
         HEIGHTS[HEIGHTS.len() - 1],
@@ -1587,6 +1653,7 @@ fn a_tournament_fits_every_window() {
         sideboarding: false,
     });
     found.extend(harness.sweep("deck building"));
+    assert_eq!(harness.viewer.lobby.tournament_page(), "tournament-deck");
     harness.click("List");
     found.extend(harness.sweep("deck building as a list"));
     report(found);
@@ -1690,10 +1757,22 @@ fn the_deck_editor_fits_every_window() {
         }
         harness.close_dialog();
     }
+    // Old versions asks first and then tells what it replaced, in stock's message box.
+    harness.click("Old versions");
+    found.extend(harness.sweep("Edit deck: Old versions"));
+    harness.click("Yes");
+    assert!(harness.shows("Message"), "the message box's heading");
+    found.extend(harness.sweep("Edit deck: Old versions' message"));
+    harness.close_dialog();
     harness.click("List");
     found.extend(harness.sweep("Edit deck as a list"));
     harness.click("Filters");
     found.extend(harness.sweep("Edit deck, the catalogue's filters"));
+    // Open Booster with no one set chosen: stock's message box.
+    harness.click("Open Booster");
+    assert!(harness.shows("Message"), "the message box's heading");
+    found.extend(harness.sweep("Edit deck: Open Booster's message"));
+    harness.close_dialog();
     // The set row sits right under the Filters header (seen on 2026-12-09: a right-to-left
     // row took the panel's height and dropped the filters to the middle of a tall window).
     harness.resize(Vec2::new(1920.0, 1080.0));
@@ -1735,6 +1814,67 @@ fn the_first_start_fits_every_window() {
     harness.settle();
     found.extend(harness.sweep("first start"));
     report(found);
+}
+
+#[test]
+fn play_first_keeps_its_place_whatever_order_the_seats_come_in() {
+    use crate::game::{GameEvent, GamePlayer, GamePrompt, GameUpdate, GameView};
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
+    for players in [[other, me], [me, other]] {
+        let mut harness = Harness::new();
+        harness.settle();
+        harness.sign_in();
+        harness.send(Event::OpenGame {
+            start: crate::game::StartedGame {
+                table: Uuid::from_u128(1000),
+                parent_table: None,
+                game,
+                player: Some(me),
+            },
+            chat_enabled: true,
+            title: Some("Table 0".into()),
+        });
+        let view = std::sync::Arc::new(GameView {
+            player: Some(me),
+            players: players
+                .map(|id| GamePlayer {
+                    id,
+                    name: if id == me { "You" } else { "Them" }.into(),
+                    human: true,
+                    life: 20,
+                    ..GamePlayer::default()
+                })
+                .to_vec(),
+            ..GameView::default()
+        });
+        for (message_id, kind) in [
+            (1, GameUpdate::Init),
+            (
+                2,
+                GameUpdate::Prompt(GamePrompt::StartingPlayer(players.to_vec())),
+            ),
+        ] {
+            harness.send(Event::Game(GameEvent {
+                game,
+                message_id,
+                view: view.clone(),
+                kind,
+                links: Vec::new(),
+            }));
+            harness.settle();
+        }
+        let place = |label: &str| {
+            drawn_texts(&harness)
+                .into_iter()
+                .find(|(_, text)| text == label)
+                .unwrap_or_else(|| panic!("{label} shown"))
+                .0
+        };
+        assert!(
+            place("Play first").left() < place("Draw first").left(),
+            "Play first comes first with the seats as {players:?}"
+        );
+    }
 }
 
 #[test]
@@ -1861,6 +2001,321 @@ fn holding_alt_e_or_alt_s_shows_the_card_under_the_pointer_at_once() {
 }
 
 #[test]
+fn the_hand_card_under_the_pointer_is_the_one_previewed() {
+    use crate::game::{GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: Some("Table 0".into()),
+    });
+    let card = |index: u128| GameCard {
+        id: Uuid::from_u128(500 + index),
+        name: format!("Hand card {index}"),
+        art_name: format!("Hand card {index}"),
+        types: "LAND".into(),
+        type_line: "Land".into(),
+        rules: format!("The rules of hand card {index}."),
+        controller: "You".into(),
+        ..GameCard::default()
+    };
+    let player = |id, name: &str| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        ..GamePlayer::default()
+    };
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 1,
+        view: std::sync::Arc::new(GameView {
+            player: Some(me),
+            turn: 1,
+            step: "PRECOMBAT_MAIN".into(),
+            hand: (0..11).map(card).collect(),
+            players: vec![player(me, "You"), player(other, "Them")],
+            ..GameView::default()
+        }),
+        kind: GameUpdate::Init,
+        links: Vec::new(),
+    }));
+    harness.settle();
+    let previewed = |harness: &Harness| -> Vec<String> {
+        drawn_texts(harness)
+            .into_iter()
+            .filter_map(|(_, text)| {
+                text.strip_prefix("The rules of hand card ")
+                    .map(|rest| rest.trim_end_matches('.').to_owned())
+            })
+            .collect()
+    };
+    // Each card's own place in the hand, as laid out at rest: where its name is drawn.
+    let places: Vec<Rect> = (0..11)
+        .map(|index| {
+            drawn_texts(&harness)
+                .into_iter()
+                .find(|(_, text)| *text == format!("Hand card {index}"))
+                .unwrap_or_else(|| panic!("hand card {index} drawn"))
+                .0
+        })
+        .collect();
+    let away = harness.size / harness.context.zoom_factor() * 0.5 - egui::vec2(0.0, 200.0);
+    // Seen on 2026-12-09 on Windows: a hand card pops up out of the foot of its place, and the
+    // pointer left there was over the card before it, which then showed (and would have been
+    // played by a click) while the popped card looked chosen. From the top of each card's
+    // place to below its foot, the pointer previews that card or none.
+    let mut seen_foot = false;
+    for index in [1, 5, 10] {
+        let mut previews = 0;
+        for step in 0..30 {
+            let at = egui::pos2(
+                places[index].left() + 4.0,
+                places[index].top() + 2.0 + step as f32 * 6.0,
+            );
+            harness.run(vec![egui::Event::PointerMoved(away.to_pos2())]);
+            harness.run_after(5.0, Vec::new());
+            harness.run(Vec::new());
+            harness.run(vec![egui::Event::PointerMoved(at)]);
+            for _ in 0..10 {
+                harness.run(Vec::new());
+            }
+            harness.run_after(5.0, Vec::new());
+            harness.run(Vec::new());
+            let shown = previewed(&harness);
+            if shown.is_empty() {
+                seen_foot |= previews > 0;
+                continue;
+            }
+            previews += 1;
+            assert_eq!(
+                shown,
+                [index.to_string()],
+                "the pointer at {at:?} on hand card {index}"
+            );
+        }
+        assert!(previews > 0, "hand card {index} previewed somewhere");
+    }
+    assert!(seen_foot, "the probe reached below the cards");
+    // The place a popped card rose from is its own only up to the next card: from card 5,
+    // popped, slid sideways onto card 6's strip, top to bottom, card 5 shows while its popped
+    // picture is over the pointer, then card 6 at its foot below that, then none (the review
+    // of 2026-12-10: the whole place kept card 5 over card 6's foot).
+    let mut sixes = 0;
+    let mut past_five = false;
+    for step in 0..30 {
+        let y = places[5].top() + 2.0 + step as f32 * 6.0;
+        harness.run(vec![egui::Event::PointerMoved(away.to_pos2())]);
+        harness.run_after(5.0, Vec::new());
+        harness.run(Vec::new());
+        harness.run(vec![egui::Event::PointerMoved(egui::pos2(
+            places[5].left() + 4.0,
+            y,
+        ))]);
+        for _ in 0..10 {
+            harness.run(Vec::new());
+        }
+        let at = egui::pos2(places[6].left() + 4.0, y);
+        harness.run(vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..10 {
+            harness.run(Vec::new());
+        }
+        harness.run_after(5.0, Vec::new());
+        harness.run(Vec::new());
+        let shown = previewed(&harness);
+        past_five |= shown != ["5"];
+        assert!(
+            if past_five {
+                shown.is_empty() || shown == ["6"]
+            } else {
+                shown == ["5"]
+            },
+            "from card 5 to {at:?} on card 6's strip: {shown:?}"
+        );
+        sixes += usize::from(shown == ["6"]);
+    }
+    assert!(sixes > 0, "card 6 previewed on its strip");
+    // A drag begun at the popped card's foot, below its picture, moves that card along the
+    // hand: the foot is a widget of its own, and the drag passes to the card.
+    let name_x = |harness: &Harness, index: usize| {
+        drawn_texts(harness)
+            .into_iter()
+            .find(|(_, text)| *text == format!("Hand card {index}"))
+            .unwrap_or_else(|| panic!("hand card {index} drawn"))
+            .0
+            .left()
+    };
+    let foot = egui::pos2(places[5].left() + 4.0, places[5].top() + 2.0 + 14.0 * 6.0);
+    harness.run(vec![egui::Event::PointerMoved(foot)]);
+    for _ in 0..10 {
+        harness.run(Vec::new());
+    }
+    assert_eq!(
+        previewed(&harness),
+        ["5"],
+        "card 5 popped, the pointer at its foot"
+    );
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.run(vec![button(foot, true)]);
+    let mut at = foot;
+    for _ in 0..20 {
+        at += egui::vec2(10.0, 0.0);
+        harness.run(vec![egui::Event::PointerMoved(at)]);
+    }
+    harness.run(vec![button(at, false)]);
+    harness.settle();
+    assert!(
+        name_x(&harness, 5) > name_x(&harness, 7),
+        "card 5 moved past card 7: {} against {}",
+        name_x(&harness, 5),
+        name_x(&harness, 7)
+    );
+}
+
+#[test]
+fn a_card_turned_by_its_face_button_shows_that_face_enlarged() {
+    use crate::game::{GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: Some("Table 0".into()),
+    });
+    let back = GameCard {
+        id: Uuid::from_u128(501),
+        name: "Insectile Aberration".into(),
+        art_name: "Insectile Aberration".into(),
+        types: "CREATURE".into(),
+        type_line: "Creature — Human Insect".into(),
+        rules: "Flying, the back face.".into(),
+        stats: "3/2".into(),
+        ..GameCard::default()
+    };
+    let delver = GameCard {
+        id: Uuid::from_u128(500),
+        name: "Delver of Secrets".into(),
+        art_name: "Delver of Secrets".into(),
+        types: "CREATURE".into(),
+        type_line: "Creature — Human Wizard".into(),
+        rules: "The front face.".into(),
+        stats: "1/1".into(),
+        controller: "You".into(),
+        other_face: Some(Box::new(back)),
+        ..GameCard::default()
+    };
+    let player = |id, name: &str, battlefield| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        battlefield,
+        ..GamePlayer::default()
+    };
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 1,
+        view: std::sync::Arc::new(GameView {
+            player: Some(me),
+            turn: 1,
+            step: "PRECOMBAT_MAIN".into(),
+            players: vec![
+                player(me, "You", vec![delver]),
+                player(other, "Them", Vec::new()),
+            ],
+            ..GameView::default()
+        }),
+        kind: GameUpdate::Init,
+        links: Vec::new(),
+    }));
+    harness.settle();
+    let shows = |harness: &Harness, rules: &str| {
+        drawn_texts(harness)
+            .iter()
+            .any(|(_, text)| text.contains(rules))
+    };
+    let enlarged = |harness: &mut Harness, key: egui::Key, place: Rect| {
+        harness.run(vec![egui::Event::PointerMoved(place.center())]);
+        harness.modifiers = egui::Modifiers::ALT;
+        harness.run(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        }]);
+        harness.run(Vec::new());
+        let seen = (
+            shows(harness, "The front face."),
+            shows(harness, "Flying, the back face."),
+        );
+        harness.run(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        }]);
+        harness.modifiers = egui::Modifiers::NONE;
+        harness.run(vec![egui::Event::PointerGone]);
+        harness.settle();
+        seen
+    };
+    let place = |harness: &Harness, name: &str| {
+        drawn_texts(harness)
+            .into_iter()
+            .find(|(_, text)| text == name)
+            .unwrap_or_else(|| panic!("{name} on the table"))
+            .0
+    };
+    let front = place(&harness, "Delver of Secrets");
+    assert_eq!(
+        enlarged(&mut harness, egui::Key::E, front),
+        (true, false),
+        "as it lies, the card shows its front"
+    );
+    harness.click("Turn to the other face");
+    let turned = place(&harness, "Insectile Aberration");
+    assert_eq!(
+        enlarged(&mut harness, egui::Key::E, turned),
+        (false, true),
+        "turned, the enlarged card is the face it was turned to, as in stock"
+    );
+    assert_eq!(
+        enlarged(&mut harness, egui::Key::S, turned),
+        (true, false),
+        "and Alt+S shows the face it really lies on"
+    );
+    harness.click("Turn to the other face");
+    let back_again = place(&harness, "Delver of Secrets");
+    assert_eq!(
+        enlarged(&mut harness, egui::Key::E, back_again),
+        (true, false),
+        "turned back, the front again"
+    );
+}
+
+#[test]
 fn the_card_hints_helper_opens_up_to_five_and_fits_every_window() {
     use crate::game::{GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
     let mut harness = Harness::new();
@@ -1928,4 +2383,516 @@ fn the_card_hints_helper_opens_up_to_five_and_fits_every_window() {
         );
     }
     report(harness.sweep_game("game: the card hints helper"));
+}
+
+/// The catalogue's pictures show their card while the pointer rests on one, as the rows do
+/// (checked on Windows on 2026-12-09, at its window's size).
+#[test]
+fn a_catalogue_picture_shows_its_card_while_hovered() {
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.viewer.screen = Screen::Catalogue;
+    harness.resize(egui::vec2(1104.0, 751.0));
+    harness.settle();
+    let rules = "Asmoranomardicadaistinaculdacar the 0th";
+    let count = |harness: &Harness| {
+        drawn_texts(harness)
+            .into_iter()
+            .filter(|(_, text)| text == rules)
+            .count()
+    };
+    let number = drawn_texts(&harness)
+        .into_iter()
+        .find(|(_, text)| text == "0")
+        .unwrap_or_else(|| panic!("no number: {:?}", drawn_texts(&harness)))
+        .0;
+    let before = count(&harness);
+    let at = egui::pos2(number.center().x, number.top() - 60.0);
+    harness.run(vec![egui::Event::PointerMoved(at)]);
+    for _ in 0..10 {
+        harness.run(Vec::new());
+    }
+    harness.run_after(5.0, Vec::new());
+    harness.run(Vec::new());
+    assert!(
+        count(&harness) > before,
+        "no pop-up over the picture at {at:?}: {:?}",
+        drawn_texts(&harness)
+    );
+}
+
+#[test]
+fn the_catalogue_labels_stay_on_one_line() {
+    // Seen on 2026-12-09 on Windows: under the small cards of a 4x4 book "draft rating: 80"
+    // wrapped to two lines, three with the number, past the room left for two.
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.viewer.screen = Screen::Catalogue;
+    harness.settle();
+    // Magic 2010's tab: its Lightning Bolt has a draft rating.
+    harness.click("      M10");
+    harness.click("4x4");
+    let mut seen = 0;
+    for &width in &WIDTHS {
+        for &height in &HEIGHTS {
+            harness.resize(egui::vec2(width, height));
+            for (rect, text) in drawn_texts(&harness) {
+                if text.starts_with("draft rating") {
+                    seen += 1;
+                    assert!(
+                        rect.height() < 16.0,
+                        "{text:?} at {width}x{height} takes {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "no draft ratings drawn");
+}
+
+/// A double-click on a card of the pack picks it, its two clicks in frames of their own or, as
+/// on a slow computer that draws a frame while both come in, in one frame together.
+#[test]
+fn a_double_click_picks_a_draft_card() {
+    use crate::tournament::{
+        DraftCard, DraftPick, DraftProgress, DraftStart, PrintingRef, TournamentStart,
+    };
+    for together in [false, true] {
+        let mut harness = Harness::new();
+        harness.settle();
+        harness.sign_in();
+        let (id, table) = (Uuid::from_u128(900), Uuid::from_u128(901));
+        harness.send(Event::OpenTournament {
+            start: TournamentStart {
+                table,
+                id,
+                player: Some(Uuid::from_u128(1)),
+            },
+            chat_enabled: true,
+        });
+        harness.send(Event::OpenDraft(DraftStart {
+            table,
+            id,
+            player: Uuid::from_u128(1),
+        }));
+        let printing = |index: u32| DraftCard {
+            id: Uuid::from_u128(7000 + u128::from(index)),
+            printing: PrintingRef {
+                set: "MH2".into(),
+                number: index.to_string(),
+            },
+        };
+        harness.send(Event::DraftProgress {
+            view: DraftProgress {
+                id,
+                position: (1, 1),
+                packs: vec!["MH2 - Modern Horizons 2".into(); 3],
+                players: vec!["You".into(), "Computer".into()],
+                pick: Some(DraftPick {
+                    booster: (0..3).map(printing).collect(),
+                    picks: Vec::new(),
+                    seconds: 60,
+                    picking: true,
+                    suggestions: Vec::new(),
+                }),
+            },
+            deadline: None,
+        });
+        harness.settle();
+        // Past the new pack's guard, which runs on the clock.
+        std::thread::sleep(crate::tournament_ui::PICK_PROTECTION);
+        let card = drawn_texts(&harness)
+            .into_iter()
+            .find(|(_, text)| text == "Asmoranomardicadaistinaculdacar the 1th")
+            .unwrap_or_else(|| panic!("the card drawn: {:?}", drawn_texts(&harness)))
+            .0;
+        let at = card.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        harness.run(vec![egui::Event::PointerMoved(at)]);
+        harness.run(Vec::new());
+        if together {
+            harness.run(vec![
+                button(true),
+                button(false),
+                button(true),
+                button(false),
+            ]);
+        } else {
+            harness.run(vec![button(true)]);
+            harness.run_after(0.05, vec![button(false)]);
+            harness.run_after(0.1, vec![button(true)]);
+            harness.run_after(0.05, vec![button(false)]);
+        }
+        harness.settle();
+        let requests: Vec<Request> = harness
+            ._requests
+            .as_ref()
+            .expect("signed in")
+            .try_iter()
+            .collect();
+        assert!(
+            requests.iter().any(|request| matches!(
+                request,
+                Request::PickDraft { card, .. } if *card == Uuid::from_u128(7001)
+            )),
+            "together {together}: {} requests, no pick",
+            requests.len()
+        );
+    }
+}
+
+/// In the game's least room the chat keeps room for its lines under the tabs, the message box
+/// and the hint: seen on Windows on 2026-12-09, a greeting showed as half a line.
+#[test]
+fn the_match_chat_shows_its_lines_in_the_least_room() {
+    use crate::game::{GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    harness.resize(theme::GAME_ROOM);
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: Some("Table 0".into()),
+    });
+    let player = |id, name: &str| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        ..GamePlayer::default()
+    };
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 1,
+        view: std::sync::Arc::new(GameView {
+            player: Some(me),
+            turn: 1,
+            step: "PRECOMBAT_MAIN".into(),
+            players: vec![player(me, "You"), player(other, "Them")],
+            ..GameView::default()
+        }),
+        kind: GameUpdate::Init,
+        links: Vec::new(),
+    }));
+    for (index, line) in ["Good luck, have fun.", "And to you."]
+        .into_iter()
+        .enumerate()
+    {
+        harness.send(Event::GameChat(
+            game,
+            ChatEvent {
+                room: Uuid::nil(),
+                message_id: index as i64,
+                kind: "TALK".into(),
+                sender: "Them".into(),
+                message: line.into(),
+                time: None,
+                turn: None,
+                colour: None,
+                sound: None,
+            },
+        ));
+    }
+    harness.settle();
+    for line in ["Good luck, have fun.", "And to you."] {
+        let mut found = false;
+        for clipped in &harness.output.as_ref().expect("a frame").shapes {
+            let mut texts = Vec::new();
+            collect_text(&clipped.shape, &mut texts);
+            for (rect, text) in texts {
+                if text.contains(line) {
+                    found = true;
+                    assert!(
+                        clipped.clip_rect.contains_rect(rect),
+                        "{line:?} at {rect:?} is cut by {:?}",
+                        clipped.clip_rect
+                    );
+                }
+            }
+        }
+        assert!(found, "{line:?} drawn");
+    }
+}
+
+/// A press on a hand card that Escape or another button cancels plays nothing when the left
+/// button is let go; a plain click plays it. Seen on 2026-12-09 on Windows: Escape mid-press
+/// on Fire // Ice, and the release still cast it (egui's own click ignored the Escape).
+#[test]
+fn a_cancelled_press_on_a_hand_card_plays_nothing() {
+    use crate::game::{Answer, GameCard, GameEvent, GamePlayer, GamePrompt, GameUpdate, GameView};
+    use crate::lobby_session::Request;
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: Some("Table 0".into()),
+    });
+    let card = |index: u128| GameCard {
+        id: Uuid::from_u128(500 + index),
+        name: format!("Hand card {index}"),
+        art_name: format!("Hand card {index}"),
+        types: "INSTANT".into(),
+        type_line: "Instant".into(),
+        controller: "You".into(),
+        ..GameCard::default()
+    };
+    let player = |id, name: &str| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        ..GamePlayer::default()
+    };
+    let view = std::sync::Arc::new(GameView {
+        player: Some(me),
+        turn: 1,
+        step: "PRECOMBAT_MAIN".into(),
+        hand: (0..5).map(card).collect(),
+        playable: (0..5).map(|index| Uuid::from_u128(500 + index)).collect(),
+        players: vec![player(me, "You"), player(other, "Them")],
+        ..GameView::default()
+    });
+    for (message_id, kind) in [
+        (1, GameUpdate::Init),
+        (
+            2,
+            GameUpdate::Prompt(GamePrompt::Select {
+                message: "Play spells and abilities".into(),
+                combat: None,
+                special: None,
+            }),
+        ),
+    ] {
+        harness.send(Event::Game(GameEvent {
+            game,
+            message_id,
+            view: view.clone(),
+            kind,
+            links: Vec::new(),
+        }));
+    }
+    harness.settle();
+    let at = drawn_texts(&harness)
+        .into_iter()
+        .find(|(_, text)| text == "Hand card 2")
+        .expect("hand card 2 drawn")
+        .0
+        .center();
+    let button_at = |pos, button, pressed| egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let button = |button, pressed| button_at(at, button, pressed);
+    let escape = |pressed| egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let played = |harness: &Harness| {
+        harness
+            ._requests
+            .as_ref()
+            .expect("signed in")
+            .try_iter()
+            .filter(|request| {
+                matches!(request, Request::Answer { answer: Answer::Choose(id), .. }
+                    if *id == Uuid::from_u128(502))
+            })
+            .count()
+    };
+    harness.run(vec![egui::Event::PointerMoved(at)]);
+    harness.settle();
+    played(&harness);
+    // Escape while the button is held.
+    harness.run(vec![button(egui::PointerButton::Primary, true)]);
+    harness.run(Vec::new());
+    // Quick enough for egui to count the press and release as a click (under 0.8 s).
+    harness.run(vec![escape(true)]);
+    harness.run(vec![escape(false)]);
+    harness.run(vec![button(egui::PointerButton::Primary, false)]);
+    harness.settle();
+    assert_eq!(played(&harness), 0, "Escape mid-press");
+    // The right button pressed while the left is held.
+    harness.run(vec![button(egui::PointerButton::Primary, true)]);
+    harness.run(Vec::new());
+    harness.run(vec![button(egui::PointerButton::Secondary, true)]);
+    harness.run(vec![button(egui::PointerButton::Secondary, false)]);
+    harness.run(vec![button(egui::PointerButton::Primary, false)]);
+    harness.settle();
+    assert_eq!(played(&harness), 0, "right button mid-press");
+    // The right-click opened the card's inspector; closed, a plain click plays the card.
+    harness.key(egui::Key::Escape);
+    harness.run(vec![button(egui::PointerButton::Primary, true)]);
+    harness.run(vec![button(egui::PointerButton::Primary, false)]);
+    harness.settle();
+    assert_eq!(played(&harness), 1, "a click in two frames");
+    // The popped card's risen part, above the place it rose from: Escape mid-press there plays
+    // nothing either, and a plain click there plays it.
+    // The answer sent, XMage asks again, as it does after the spell is cast.
+    harness.send(Event::Answered(game, 2));
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 3,
+        view: view.clone(),
+        kind: GameUpdate::Prompt(GamePrompt::Select {
+            message: "Play spells and abilities".into(),
+            combat: None,
+            special: None,
+        }),
+        links: Vec::new(),
+    }));
+    harness.settle();
+    let high = at - egui::vec2(0.0, 30.0);
+    harness.run(vec![egui::Event::PointerMoved(high)]);
+    harness.settle();
+    harness.run(vec![button_at(high, egui::PointerButton::Primary, true)]);
+    harness.run(Vec::new());
+    harness.run(vec![escape(true)]);
+    harness.run(vec![escape(false)]);
+    harness.run(vec![button_at(high, egui::PointerButton::Primary, false)]);
+    harness.settle();
+    assert_eq!(played(&harness), 0, "Escape mid-press on the risen part");
+    harness.run(vec![button_at(high, egui::PointerButton::Primary, true)]);
+    harness.run(vec![button_at(high, egui::PointerButton::Primary, false)]);
+    harness.settle();
+    assert_eq!(played(&harness), 1, "a click on the risen part");
+}
+
+/// A game log link to a split card's half shows its card, on the stack and after it has
+/// resolved. (On Windows on 2026-12-09 the card seemed not to show; it was the test kit: each
+/// scheduled task it starts flashes a window that can take the pointer from the client.)
+#[test]
+fn a_log_link_to_a_split_half_shows_its_card() {
+    let rules = "Fire deals 2 damage divided as you choose among one or two targets.";
+    assert_eq!(log_link_card_shows(rules), [true, true]);
+}
+
+/// Whether hovering "Fire" in the game log shows its card while Fire is on the stack, and then
+/// after it has resolved, with `rules` as Fire's rules.
+fn log_link_card_shows(rules: &str) -> [bool; 2] {
+    use crate::game::{GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    harness.resize(theme::GAME_ROOM);
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: Some("Table 0".into()),
+    });
+    let player = |id, name: &str| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        ..GamePlayer::default()
+    };
+    let fire = GameCard {
+        id: Uuid::from_u128(0xc92),
+        name: "Fire".into(),
+        art_name: "Fire // Ice".into(),
+        types: "INSTANT".into(),
+        type_line: "Instant".into(),
+        rules: rules.into(),
+        controller: "You".into(),
+        rotate: true,
+        set: "WC01".into(),
+        ..GameCard::default()
+    };
+    let view = |stack: Vec<GameCard>, message_id| GameEvent {
+        game,
+        message_id,
+        view: std::sync::Arc::new(GameView {
+            player: Some(me),
+            turn: 1,
+            step: "PRECOMBAT_MAIN".into(),
+            stack,
+            players: vec![player(me, "You"), player(other, "Them")],
+            ..GameView::default()
+        }),
+        kind: if message_id == 1 {
+            GameUpdate::Init
+        } else {
+            GameUpdate::View
+        },
+        links: Vec::new(),
+    };
+    harness.send(Event::Game(view(vec![fire.clone()], 1)));
+    harness.send(Event::GameChat(
+        game,
+        ChatEvent {
+            room: Uuid::nil(),
+            message_id: 1,
+            kind: "GAME".into(),
+            sender: String::new(),
+            message: "Them loses 2 life from <font color='#FF9933' \
+                      object_id='00000000-0000-0000-0000-000000000c92'>Fire</font> [c92]"
+                .into(),
+            time: None,
+            turn: None,
+            colour: None,
+            sound: None,
+        },
+    ));
+    harness.settle();
+    harness.click("Game log");
+    let shown = |harness: &mut Harness| {
+        let at = drawn_texts(harness)
+            .into_iter()
+            .filter(|(_, text)| text == "Fire")
+            .map(|(rect, _)| rect)
+            .find(|rect| rect.left() > harness.size.x / harness.context.zoom_factor() * 0.6)
+            .unwrap_or_else(|| panic!("the log's Fire: {:?}", drawn_texts(harness)))
+            .center();
+        harness.run(vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..5 {
+            harness.run(Vec::new());
+        }
+        harness.run_after(2.0, Vec::new());
+        // Shown, and still shown a few frames on with the pointer resting on the name.
+        let mut found = true;
+        for _ in 0..4 {
+            harness.run(Vec::new());
+            found &= drawn_texts(harness)
+                .iter()
+                .any(|(_, text)| text.contains("Fire deals 2 damage"));
+        }
+        harness.run(vec![egui::Event::PointerGone]);
+        harness.settle();
+        found
+    };
+    let on_stack = shown(&mut harness);
+    harness.send(Event::Game(view(Vec::new(), 2)));
+    harness.settle();
+    [on_stack, shown(&mut harness)]
 }

@@ -408,7 +408,7 @@ pub fn game_preferences_form(ui: &mut egui::Ui, settings: &mut GamePreferences) 
     );
     ui.horizontal(|ui| {
         ui.label("Choose targets for you when only one choice fits");
-        egui::ComboBox::from_id_salt("auto-target-level")
+        crate::combo_box::ComboBox::from_id_salt("auto-target-level")
             .selected_text(AUTO_TARGET[usize::from(settings.auto_target_level.min(2))].0)
             .show_ui(ui, |ui| {
                 for (level, (label, help)) in AUTO_TARGET.iter().enumerate() {
@@ -1212,7 +1212,7 @@ pub(super) fn named_card(
         .map(|card| (card.clone(), Found::Game))
         .or_else(|| {
             store
-                .preferred_printing(name)
+                .preferred_printing_by_any_name(name)
                 .ok()
                 .flatten()
                 .map(|(printing, faces)| (catalogue_card(&printing, &faces), Found::Catalogue))

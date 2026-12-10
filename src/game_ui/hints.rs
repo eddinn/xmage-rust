@@ -295,7 +295,7 @@ impl HintsWindow {
         let shown = window.show(context, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let everyone = "All players";
-                egui::ComboBox::from_id_salt(("card-hints-player", self.number))
+                crate::combo_box::ComboBox::from_id_salt(("card-hints-player", self.number))
                     .selected_text(self.player.as_deref().unwrap_or(everyone))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.player, None, everyone);
@@ -303,7 +303,7 @@ impl HintsWindow {
                             ui.selectable_value(&mut self.player, Some(name.clone()), name);
                         }
                     });
-                egui::ComboBox::from_id_salt(("card-hints-group", self.number))
+                crate::combo_box::ComboBox::from_id_salt(("card-hints-group", self.number))
                     .selected_text(self.group.label())
                     .show_ui(ui, |ui| {
                         for group in [Group::Hints, Group::Cards] {

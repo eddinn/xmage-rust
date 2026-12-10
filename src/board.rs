@@ -115,18 +115,59 @@ pub struct Look {
     pub table: bool,
     /// Drawn faintly: a hand card being dragged, in the place it would drop into.
     pub ghost: bool,
+    /// A hand card: the part of the place it lies in that no later card covers. Popped, the
+    /// card still holds it, so the pointer left at its foot stays on it rather than on the
+    /// card before it that the rise uncovered; the rest of the place is the next card's.
+    pub own_place: Option<Rect>,
 }
 
 /// How much a popped hand card grows, and how far it rises, as parts of its size.
 pub const POP_GROW: f32 = 0.22;
 pub const POP_RISE: f32 = 0.28;
 
-/// A hand card's rectangle popped out by `pop` (0 to 1): larger, standing on its bottom centre
-/// and lifted.
 /// How far a card's rings reach outside it: the outer ring of a choice, its margin and stroke.
 /// Whatever holds cards leaves this much room around them, so no ring is cut off.
 pub const RING_REACH: f32 = 12.0;
 
+/// Whether the left press in progress, or the one just let go, was cancelled while held: by
+/// Escape, by another button's press or by the pointer leaving (a cancelled touch). egui counts
+/// a press and release within 0.8 s as a click whatever happens between, so a card would be
+/// played on the release (seen on Windows, 2026-12-09: Escape mid-press, and Fire // Ice was
+/// cast). It holds until the next left press. Every card asks, each frame; the answer is the
+/// same however often it is asked.
+pub(crate) fn press_cancelled(context: &egui::Context) -> bool {
+    let id = egui::Id::new("left-press-cancelled");
+    let (down, pressed, released, cancel) = context.input(|input| {
+        let pointer = &input.pointer;
+        let pressed = pointer.primary_pressed();
+        (
+            pointer.button_down(egui::PointerButton::Primary),
+            pressed,
+            pointer.primary_released(),
+            input.key_pressed(egui::Key::Escape)
+                || pointer.latest_pos().is_none()
+                || (pointer.any_pressed() && !pressed),
+        )
+    });
+    let was = context
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(false);
+    let cancelled = if pressed {
+        false
+    } else if down && cancel {
+        true
+    } else {
+        // Kept through the release's frame, where egui reports the click.
+        was && (down || released)
+    };
+    if cancelled != was {
+        context.data_mut(|data| data.insert_temp(id, cancelled));
+    }
+    cancelled
+}
+
+/// A hand card's rectangle popped out by `pop` (0 to 1): larger, standing on its bottom centre
+/// and lifted.
 pub fn popped(rect: Rect, pop: f32) -> Rect {
     if pop <= 0.0 {
         return rect;
@@ -192,6 +233,17 @@ enum CardButton {
     Night,
     Copy,
     Mutate,
+}
+
+impl CardButton {
+    /// What the button is called to a screen reader.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Day | Self::Night => "Turn to the other face",
+            Self::Copy => "See the card itself",
+            Self::Mutate => "See the mutate stack",
+        }
+    }
 }
 
 /// Where a card is drawn: its upright rectangle, turned about a pivot. XMage turns a tapped card
@@ -368,6 +420,9 @@ impl CardDraw<'_> {
                     Sense::click_and_drag(),
                 )
                 .on_hover_text(hint);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, what.label())
+            });
             let centre = place.center();
             let radius = size / 2.0;
             let fill = if response.hovered() {
@@ -506,7 +561,25 @@ impl CardDraw<'_> {
         // Every card takes clicks: a left click chooses a legal choice, and a right-click opens
         // the inspector.
         let id = ui.id().with(("card", card.id));
+        // A popped hand card still holds the place it rose from: the pointer left at its foot
+        // is on it, not on the card before it that the rise uncovered, which then showed its
+        // preview and took the click while this one looked chosen (seen on Windows, 2026-12-09).
+        // Its own part of that place is a widget of its own: a rectangle holding both the
+        // popped card and that part would also hold the foot of the next card, which is drawn
+        // there (the review of 2026-12-10).
         let response = ui.interact(rect, id, sense);
+        let response = match look.own_place {
+            Some(place) if look.pop > 0.0 => {
+                let foot = ui.interact(place, id.with("foot"), sense);
+                // A drag begun at the foot is the card's, so it carries on as the card pops in
+                // and out and the foot goes.
+                if foot.drag_started() {
+                    ui.ctx().set_dragged_id(id);
+                }
+                response.union(foot)
+            }
+            _ => response,
+        };
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, look.selectable, &card.name)
         });
@@ -574,7 +647,9 @@ impl CardDraw<'_> {
                 self.card_buttons(ui, &painter, rect, card, turned);
             }
         }
-        let chosen = look.selectable && response.clicked();
+        // Asked on every frame, so it sees the Escape or other press while the button is held.
+        let cancelled = press_cancelled(ui.ctx());
+        let chosen = look.selectable && response.clicked() && !cancelled;
         // Only a right-click opens the inspector (the operator, 2026-11-28): a left click is
         // for playing, so a click that XMage doesn't take does nothing rather than open a window.
         if response.secondary_clicked() {
@@ -620,7 +695,15 @@ impl CardDraw<'_> {
             // client's wheel does: down to a double-faced card's other face, a face-down
             // card's real card, the card a copy is, the cards a mutated creature is merged
             // with; up back to the card.
-            let related = card.related();
+            // A card turned by its face button shows that face enlarged and its own face one
+            // turn of the wheel down (or with Alt+S), as the stock client's day and night
+            // button changes the card its pop-up reads (`CardPanel.toggleTransformed`).
+            let mut related = card.related();
+            if turned_face.is_some()
+                && let Some(first) = related.first_mut()
+            {
+                *first = ("Other face", card);
+            }
             let mut page = ui
                 .ctx()
                 .data(|data| data.get_temp::<(Uuid, usize)>(page_id))
@@ -649,7 +732,7 @@ impl CardDraw<'_> {
             };
             let (what, shown) = match page.checked_sub(1).and_then(|index| related.get(index)) {
                 Some((what, other)) => (Some(*what), *other),
-                None => (None, card),
+                None => (None, viewed),
             };
             // Your own face-down card shows the card it really is; another's, the card back.
             let picture = if texture.is_some() {
@@ -1464,19 +1547,33 @@ fn show_preview(
     } else {
         320.0
     };
-    let screen = context.content_rect();
-    let beside = card_rect.right() + 10.0;
-    let x = if beside + width <= screen.right() {
-        beside
-    } else {
-        (card_rect.left() - 10.0 - width).max(screen.left())
-    };
-    egui::Area::new(id.with("preview"))
+    // Its height as last shown, or as its picture makes it before it first shows.
+    let area_id = id.with("preview");
+    let height = context
+        .memory(|memory| memory.area_rect(area_id))
+        .map_or_else(
+            || match picture {
+                Some(_) if turned => enlarged_width() + 16.0,
+                Some(_) => enlarged_width() * CARD_ASPECT + 16.0,
+                None => 200.0,
+            },
+            |rect| rect.height(),
+        );
+    let (at, scale) = preview_place(card_rect, vec2(width, height), context.content_rect());
+    // Shrunk about its top left corner, where it is placed.
+    let transform = egui::emath::TSTransform::new(at.to_vec2() * (1.0 - scale), scale);
+    context.set_transform_layer(egui::LayerId::new(egui::Order::Tooltip, area_id), transform);
+    // The window in the preview's own points: egui clips an area to the screen in those, and
+    // the scale would shrink that clip with the rest, cutting off the preview's far edges.
+    let clip = transform.inverse() * context.content_rect();
+    egui::Area::new(area_id)
         .order(egui::Order::Tooltip)
         .interactable(false)
-        .fixed_pos(pos2(x, card_rect.top()))
-        .constrain(true)
+        .fixed_pos(at)
+        // Kept on the window as placed; shrunk, its own size would push it off its place.
+        .constrain(scale >= 1.0)
         .show(context, |ui| {
+            ui.set_clip_rect(clip);
             egui::Frame::popup(ui.style()).show(ui, |ui| match picture {
                 Some(texture) => {
                     ui.horizontal_top(|ui| {
@@ -1502,6 +1599,66 @@ fn show_preview(
                 }
             });
         });
+}
+
+/// The room left between a card and its preview.
+const PREVIEW_GAP: f32 = 10.0;
+
+/// Where a card's enlarged preview of `size` goes, and the scale it is drawn at: beside the
+/// card at its top, right or left; when neither side has room (a sideways card's wide preview
+/// in a narrow window), above the card or below it; when none has, shrunk to fit where it can
+/// be largest. Never over the card: over it, the preview took the pointer's hover from the card
+/// and so came and went every frame (Fire // Ice in the hand of a 1120-point window, seen on
+/// macOS), whatever it holds, as egui looks no further than a layer covering the pointer.
+fn preview_place(card: Rect, size: Vec2, screen: Rect) -> (Pos2, f32) {
+    if let Some(at) = preview_room(card, size, screen) {
+        return (at, 1.0);
+    }
+    // The largest scale that fits beside the card, or above or below it, a point short of it.
+    let beside =
+        ((screen.right() - card.right()).max(card.left() - screen.left()) - PREVIEW_GAP - 1.0)
+            / size.x;
+    let beside = beside.min(screen.height() / size.y);
+    let over_under =
+        ((card.top() - screen.top()).max(screen.bottom() - card.bottom()) - PREVIEW_GAP - 1.0)
+            / size.y;
+    let over_under = over_under.min((screen.width() - 1.0) / size.x);
+    let scale = beside.max(over_under).clamp(0.1, 1.0);
+    if let Some(at) = preview_room(card, size * scale, screen) {
+        return (at, scale);
+    }
+    // A window too small even for that: on the side with more room.
+    let small = size * scale;
+    let x = if screen.right() - card.right() >= card.left() - screen.left() {
+        (card.right() + PREVIEW_GAP).min(screen.right() - small.x)
+    } else {
+        card.left() - PREVIEW_GAP - small.x
+    };
+    let top = card.top().min(screen.bottom() - small.y).max(screen.top());
+    (pos2(x.max(screen.left()), top), scale)
+}
+
+/// Where a preview of `size` fits beside a card at its top, right or left, else above or
+/// below it; `None` when it fits nowhere.
+fn preview_room(card: Rect, size: Vec2, screen: Rect) -> Option<Pos2> {
+    const GAP: f32 = PREVIEW_GAP;
+    let top = card.top().min(screen.bottom() - size.y).max(screen.top());
+    if card.right() + GAP + size.x <= screen.right() {
+        return Some(pos2(card.right() + GAP, top));
+    }
+    if card.left() - GAP - size.x >= screen.left() {
+        return Some(pos2(card.left() - GAP - size.x, top));
+    }
+    let x = (card.center().x - size.x / 2.0)
+        .min(screen.right() - size.x)
+        .max(screen.left());
+    if card.top() - GAP - size.y >= screen.top() {
+        return Some(pos2(x, card.top() - GAP - size.y));
+    }
+    if card.bottom() + GAP + size.y <= screen.bottom() {
+        return Some(pos2(x, card.bottom() + GAP));
+    }
+    None
 }
 
 /// "M20 #12", or "M20" alone for a card without a collector number, as a token can be.
@@ -2778,6 +2935,112 @@ fn enlarge_keys(ui: &egui::Ui) -> (bool, bool) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_preview_too_wide_for_either_side_goes_above_the_card_not_over_it() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1120.0, 790.0));
+        // Fire // Ice lifted in the hand, its sideways preview 720 wide.
+        let card = Rect::from_min_size(pos2(575.0, 615.0), vec2(75.0, 110.0));
+        let size = vec2(720.0, 320.0);
+        let (at, scale) = preview_place(card, size, screen);
+        assert_eq!(scale, 1.0);
+        let shown = Rect::from_min_size(at, size);
+        assert!(!shown.intersects(card), "{shown:?} over {card:?}");
+        assert!(screen.contains_rect(shown), "{shown:?} on the window");
+        assert!(shown.bottom() <= card.top(), "above the card: {shown:?}");
+        // An upright preview with room beside the card stays beside it, at its top.
+        let narrow = vec2(600.0, 420.0);
+        let card = Rect::from_min_size(pos2(330.0, 300.0), vec2(75.0, 110.0));
+        assert_eq!(
+            preview_place(card, narrow, screen),
+            (pos2(415.0, 300.0), 1.0)
+        );
+        let card = Rect::from_min_size(pos2(1000.0, 300.0), vec2(75.0, 110.0));
+        assert_eq!(
+            preview_place(card, narrow, screen),
+            (pos2(390.0, 300.0), 1.0)
+        );
+        // Room on no side: shrunk to fit beside the card, where it is largest, not over it.
+        let card = Rect::from_min_size(pos2(500.0, 300.0), vec2(75.0, 110.0));
+        let large = vec2(720.0, 700.0);
+        let (at, scale) = preview_place(card, large, screen);
+        let shown = Rect::from_min_size(at, large * scale);
+        assert!(scale < 1.0 && scale > 0.6, "{scale}");
+        assert!(!shown.intersects(card), "{shown:?} over {card:?}");
+        assert!(screen.contains_rect(shown), "{shown:?} on the window");
+    }
+
+    /// Where no side of the card has room for its preview, the preview is shrunk to fit beside
+    /// it, not laid over it: the card stays hovered, so the preview stays (the review of
+    /// 2026-12-10; over the card it took the card's hover, every frame).
+    #[test]
+    fn a_preview_over_its_card_leaves_the_card_hovered() {
+        let context = egui::Context::default();
+        let card = GameCard {
+            name: "Fire // Ice".into(),
+            rules: "A sentence that wraps the rules onto many lines. ".repeat(10),
+            ..GameCard::default()
+        };
+        let card_rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(100.0, 140.0));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+        let mut icons = SetIcons::new(std::path::PathBuf::new());
+        let mut hovered = Vec::new();
+        let mut shown = None;
+        let mut clips = Vec::new();
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(f64::from(frame) * 0.05),
+                events: vec![egui::Event::PointerMoved(pos2(150.0, 170.0))],
+                ..Default::default()
+            };
+            let output = context.run(input, |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    let response = ui.interact(card_rect, egui::Id::new("card"), Sense::click());
+                    hovered.push(response.hovered());
+                });
+                let preview = Preview {
+                    card: &card,
+                    what: None,
+                    picture: None,
+                    missing: false,
+                };
+                show_preview(
+                    context,
+                    egui::Id::new("card"),
+                    card_rect,
+                    preview,
+                    &mut icons,
+                );
+            });
+            let layer =
+                egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("card").with("preview"));
+            shown = context
+                .memory(|memory| memory.area_rect(layer.id))
+                .map(|rect| context.layer_transform_to_global(layer).unwrap_or_default() * rect);
+            clips = output
+                .shapes
+                .iter()
+                .map(|shape| (shape.clip_rect, shape.shape.visual_bounding_rect()))
+                .collect();
+        }
+        let shown = shown.expect("the preview shown");
+        assert!(!shown.intersects(card_rect), "{shown:?} over the card");
+        assert!(screen.contains_rect(shown), "{shown:?} on the window");
+        // Shrunk, none of it is cut off: the clip of all it paints holds the whole of it (the
+        // review of 2026-12-10: egui clips an area to the screen in the layer's own points,
+        // which the scale shrank too).
+        for (clip, bounds) in clips {
+            if bounds.intersects(shown.shrink(1.0)) {
+                assert!(
+                    clip.expand(0.5).contains_rect(shown),
+                    "{shown:?} cut by {clip:?}"
+                );
+            }
+        }
+        // egui finds what is under the pointer among the last frame's widgets: from the second.
+        assert_eq!(hovered[1..], [true; 5], "the card hovered in every frame");
+    }
+
     #[test]
     fn a_printing_without_a_number_shows_its_set_alone() {
         let card = |number: &str| GameCard {

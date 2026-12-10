@@ -859,6 +859,17 @@ pub fn tile_grid_across(
     });
 }
 
+/// A count and its noun, singular for one: "1 card", "2 cards".
+pub fn counted(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", noun(count, one, many))
+}
+
+/// The noun for a count: singular for one. For counts written some other way, as with
+/// thousands grouped.
+pub fn noun<'a>(count: u64, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 { one } else { many }
+}
+
 /// How many tiles go to a row of `room`, and how wide each is: as many as fit at `width`,
 /// `gap` apart, and never fewer than `least`, narrowed to fit.
 pub fn tile_layout(room: f32, width: f32, gap: f32, least: usize) -> (usize, f32) {
@@ -1220,7 +1231,7 @@ pub fn dialog_scroll_area(ui: &egui::Ui, salt: impl std::hash::Hash) -> egui::Sc
 }
 
 /// The size of a dialog's close X.
-const CLOSE_SIZE: f32 = 22.0;
+pub(crate) const CLOSE_SIZE: f32 = 22.0;
 /// How far the close X sits in from the dialog's top right corner.
 const CLOSE_INSET: f32 = 6.0;
 /// How much of the window's height a dialog leaves free; a taller one scrolls.
@@ -1287,6 +1298,17 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_of_a_thing_is_singular() {
+        // Seen on 2026-12-09 on Windows: "Main deck 1 cards", "1 spells".
+        assert_eq!(counted(1, "card", "cards"), "1 card");
+        assert_eq!(counted(0, "card", "cards"), "0 cards");
+        assert_eq!(counted(60, "card", "cards"), "60 cards");
+        // The review of 2026-12-10: the counts written with thousands grouped too.
+        assert_eq!(noun(1, "picture", "pictures"), "picture");
+        assert_eq!(noun(1_000, "picture", "pictures"), "pictures");
+    }
 
     #[test]
     fn a_card_delay_of_0_saved_before_it_meant_off_stays_at_once() {

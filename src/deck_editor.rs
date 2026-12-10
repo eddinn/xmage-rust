@@ -632,7 +632,7 @@ impl Editor {
             }
             if self.view == DeckView::List {
                 ui.add_space(10.0);
-                egui::ComboBox::from_id_salt("deck-list-sort")
+                crate::combo_box::ComboBox::from_id_salt("deck-list-sort")
                     .selected_text(format!("Sort: {}", self.list_sort.label()))
                     .show_ui(ui, |ui| {
                         for sort in ListSort::ALL {
@@ -798,7 +798,7 @@ impl Editor {
                         }
                         ui.add(egui::Label::new(RichText::new(&tile.name).strong()).truncate());
                         ui.horizontal(|ui| {
-                            let mut details = format!("{} cards", tile.cards);
+                            let mut details = theme::counted(tile.cards as u64, "card", "cards");
                             if let Some(format) = tile.format {
                                 details.push_str(&format!(" · {format}"));
                             }
@@ -859,8 +859,8 @@ impl Editor {
             // opens, however it was closed.
             // (ComboBox keeps its salt as an Id, and makes its own from that.)
             let combo = ui.make_persistent_id(egui::Id::new("saved-decks"));
-            let was_open = egui::ComboBox::is_open(ui.ctx(), combo);
-            egui::ComboBox::from_id_salt("saved-decks")
+            let was_open = crate::combo_box::ComboBox::is_open(ui.ctx(), combo);
+            crate::combo_box::ComboBox::from_id_salt("saved-decks")
                 .selected_text("Saved decks")
                 .show_ui(ui, |ui| {
                     // The decks folder is read each time the list opens (not on every frame it
@@ -1217,15 +1217,19 @@ impl Editor {
         .on_hover_ui(|ui| {
             ui.label(format!("EDH Power Level: {}", power.level));
             ui.strong(format!(
-                "Found {} cards with power levels (click to select it)",
-                power.cards.len()
+                "Found {} with power levels (click to select it)",
+                crate::theme::counted(power.cards.len() as u64, "card", "cards")
             ));
             for line in power.info.iter().take(25) {
                 ui.label(RichText::new(line).small());
             }
             if power.cards.len() > 25 {
                 ui.label(
-                    RichText::new(format!("and {} more cards", power.cards.len() - 25)).small(),
+                    RichText::new(format!(
+                        "and {} more",
+                        crate::theme::counted(power.cards.len() as u64 - 25, "card", "cards")
+                    ))
+                    .small(),
                 );
             }
         });
@@ -1427,9 +1431,10 @@ impl Editor {
             if cards > 0 {
                 ui.label(
                     RichText::new(format!(
-                        "⚠ {cards} card{} can't be played in {}; they're marked below.",
-                        if cards == 1 { "" } else { "s" },
-                        FORMATS[index].name
+                        "⚠ {cards} {} can't be played in {}; {} marked below.",
+                        if cards == 1 { "card" } else { "cards" },
+                        FORMATS[index].name,
+                        if cards == 1 { "it's" } else { "they're" }
                     ))
                     .color(colour),
                 );
@@ -1650,8 +1655,10 @@ impl Editor {
                         }
                         ui.label(
                             RichText::new(format!(
-                                "{} spells · {} lands · average mana value {:.2}",
-                                stats.spells, stats.lands, stats.average
+                                "{} · {} · average mana value {:.2}",
+                                theme::counted(stats.spells as u64, "spell", "spells"),
+                                theme::counted(stats.lands as u64, "land", "lands"),
+                                stats.average
                             ))
                             .color(theme::palette().muted),
                         );
@@ -1824,7 +1831,7 @@ impl Editor {
             });
             ui.horizontal(|ui| {
                 ui.heading(title);
-                let count = RichText::new(format!("{} cards", section.total()));
+                let count = RichText::new(theme::counted(section.total(), "card", "cards"));
                 if size_problem {
                     ui.label(count.color(theme::palette().danger));
                 } else {
@@ -2076,7 +2083,9 @@ impl Editor {
             Dialog::OldVersion(role) => self.confirm_grid_tool(context, store, role, false),
             Dialog::Export(format, text) => self.export_dialog(context, store, format, text),
             Dialog::Message(text) => {
+                // Stock's plain message box, titled as Java's is: "Message".
                 let modal = theme::modal(context, egui::Id::new("grid-tool-message"), |ui| {
+                    theme::dialog_heading(ui, "Message");
                     ui.label(&text);
                     ui.button("OK").clicked()
                 });
@@ -2101,7 +2110,7 @@ impl Editor {
             theme::dialog_heading(ui, "Export to clipboard");
             ui.horizontal(|ui| {
                 ui.label("Choose deck format:");
-                egui::ComboBox::from_id_salt("deck-export-format")
+                crate::combo_box::ComboBox::from_id_salt("deck-export-format")
                     .selected_text(format.label())
                     .show_ui(ui, |ui| {
                         for choice in ExportFormat::ALL {
@@ -2244,7 +2253,9 @@ impl Editor {
             return Ok(None);
         }
         Ok(Some(format!(
-            "Added {added} cards.  You can select them and the originals by choosing 'Multiples'"
+            "Added {}.  You can select {} and the originals by choosing 'Multiples'",
+            crate::theme::counted(added as u64, "card", "cards"),
+            crate::theme::noun(added as u64, "it", "them")
         )))
     }
 
@@ -2503,7 +2514,7 @@ impl Editor {
                         .map_or(crate::set_groups::ALL_SETS, |index| {
                             dialog.set_entries[index].label.as_str()
                         });
-                    egui::ComboBox::from_id_salt("generator-sets")
+                    crate::combo_box::ComboBox::from_id_salt("generator-sets")
                         .selected_text(label)
                         .height(320.0)
                         .show_ui(ui, |ui| {
@@ -2526,7 +2537,7 @@ impl Editor {
                         );
                     ui.end_row();
                     ui.label("Legal in");
-                    egui::ComboBox::from_id_salt("generator-format")
+                    crate::combo_box::ComboBox::from_id_salt("generator-format")
                         .selected_text(
                             dialog
                                 .format
@@ -2931,7 +2942,11 @@ impl Editor {
             );
         }
         let report = |verb: &str| {
-            let mut message = format!("{verb} {cards} cards from {}.", format.label());
+            let mut message = format!(
+                "{verb} {} from {}.",
+                crate::theme::counted(cards, "card", "cards"),
+                format.label()
+            );
             if !problems.is_empty() {
                 message.push_str(&format!(
                     " {} problem{}: {}",
@@ -3592,7 +3607,9 @@ pub(crate) fn curve_chart(ui: &mut egui::Ui, stats: &Stats) {
                     step.to_string()
                 };
                 ui.label(format!(
-                    "Mana value {value}: {creatures} creatures, {others} other spells"
+                    "Mana value {value}: {}, {}",
+                    crate::theme::counted(u64::from(*creatures), "creature", "creatures"),
+                    crate::theme::counted(u64::from(*others), "other spell", "other spells")
                 ));
             }
         }

@@ -1113,6 +1113,14 @@ fn a_card_named_out_of_view_shows_in_the_printing_this_game_plays() {
     assert_eq!(named(Some(9), "Blood Moon"), game(3), "by name");
     // A card the game hasn't shown is the catalogue's (none in an empty one).
     assert_eq!(named(Some(9), "Shock"), None);
+    // As stock's findCards, a card named by a part of its name: a split card's other half.
+    store
+        .insert_test_printing("fire", "Fire // Ice", "APC", "128", &[])
+        .unwrap();
+    assert_eq!(
+        named(Some(9), "Ice").map(|(_, _, number, found)| (number, found)),
+        Some(("128".to_owned(), Found::Catalogue))
+    );
     // Face-down cards tell nothing of their printing.
     let mut hidden = card(11, "WOT", "40");
     hidden.name = "Morph".into();

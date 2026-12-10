@@ -467,6 +467,7 @@ impl BoardInteraction<'_> {
             pop: 0.0,
             table: false,
             ghost: false,
+            own_place: None,
         }
     }
 
@@ -579,19 +580,39 @@ impl BoardInteraction<'_> {
                 )
             })
             .collect();
+        // Each card's own part of its place: up to the next card, which lies over the rest.
+        let own_places: Vec<egui::Rect> = rects
+            .iter()
+            .zip(&places)
+            .map(|(rect, place)| {
+                if place + 1 < shown.len() {
+                    egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2((rect.left() + layout.step).min(rect.right()), rect.bottom()),
+                    )
+                } else {
+                    *rect
+                }
+            })
+            .collect();
         if scroll != before {
             for (card, rect) in shown.iter().zip(&rects) {
                 self.draw.motion.snap(card.id, *rect);
             }
         }
-        // The popped card stays popped while the pointer is on any part of it, or while a card
-        // is dragged; otherwise it is the topmost card under the pointer, in view.
+        // The popped card stays popped while the pointer is on any part of it or on its own
+        // part of the place it rose from (the next card lies on the rest), or while a card is
+        // dragged; otherwise it is the topmost card under the pointer, in view.
         let raised_memory = ui.id().with("hand-raised");
         let kept: Option<(Uuid, egui::Rect)> = ui.data(|data| data.get_temp(raised_memory));
         let dragging = ui.ctx().dragged_id().is_some();
         let raised = kept
-            .filter(|(_, rect)| dragging || hover.is_some_and(|at| rect.contains(at)))
-            .and_then(|(id, _)| shown.iter().position(|card| card.id == id))
+            .and_then(|(id, rect)| Some((shown.iter().position(|card| card.id == id)?, rect)))
+            .filter(|(index, rect)| {
+                dragging
+                    || hover.is_some_and(|at| rect.contains(at) || own_places[*index].contains(at))
+            })
+            .map(|(index, _)| index)
             .or_else(|| {
                 hover
                     .filter(|at| area.contains(*at))
@@ -648,7 +669,7 @@ impl BoardInteraction<'_> {
         });
         // A kept press is forgotten by a new press of any button, Escape, the pointer leaving
         // (a cancelled touch) or the left button no longer held, so it never clicks a card
-        // later.
+        // later; egui's own click on the release is held back by `board::press_cancelled`.
         if escape || pointer.is_none() || (!primary_down && !released) {
             ui.data_mut(|data| data.remove::<(Uuid, egui::Pos2)>(pressed_memory));
         }
@@ -660,6 +681,7 @@ impl BoardInteraction<'_> {
             let mut look = self.look(card, false);
             look.table = true;
             look.ghost = from == Some(index);
+            look.own_place = Some(own_places[index]);
             let pop = ui.ctx().animate_bool_with_time(
                 ui.id().with(("hand-pop", card.id)),
                 Some(index) == raised,
