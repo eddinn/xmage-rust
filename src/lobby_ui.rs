@@ -5783,7 +5783,11 @@ fn tournament_computer_fields(
         ui.horizontal(|ui| {
             ui.label("Computer seats");
             crate::stepper::number(ui, &mut count, 0..=maximum, |value| value);
-            ui.weak(format!("{} human seats", options.seats as usize - count));
+            ui.weak(crate::theme::counted(
+                (options.seats as usize - count) as u64,
+                "human seat",
+                "human seats",
+            ));
         });
         options.computers.resize(
             count,

@@ -248,7 +248,11 @@ pub fn power_level(main: &[PowerCard], commanders: &[PowerCard]) -> PowerLevel {
     }
     if pieces > 0 {
         level += pieces * 18;
-        info.push(format!("+{} from {pieces} infinite pieces", pieces * 18));
+        info.push(format!(
+            "+{} from {}",
+            pieces * 18,
+            crate::theme::counted(pieces as u64, "infinite piece", "infinite pieces")
+        ));
     }
     // Highest first, then by text, as stock's tooltip sorts them.
     let score = |line: &str| -> u32 {
@@ -962,9 +966,7 @@ mod tests {
             "+20 from Atraxa, Praetors' Voice (saltiest commander (+20))"
         );
         assert!(
-            power
-                .info
-                .contains(&"+18 from 1 infinite pieces".to_owned()),
+            power.info.contains(&"+18 from 1 infinite piece".to_owned()),
             "{:?}",
             power.info
         );

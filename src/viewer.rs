@@ -1598,7 +1598,11 @@ impl Viewer {
                     .collect();
                 if self.count > 0 {
                     texts.push((
-                        format!("{} local printings", picture_download::grouped(self.count)),
+                        format!(
+                            "{} {}",
+                            picture_download::grouped(self.count),
+                            theme::noun(self.count as u64, "local printing", "local printings")
+                        ),
                         16.0,
                     ));
                 }
@@ -1633,7 +1637,11 @@ impl Viewer {
                 }
             }
             HeaderExtra::Count => {
-                let text = format!("{} local printings", picture_download::grouped(self.count));
+                let text = format!(
+                    "{} {}",
+                    picture_download::grouped(self.count),
+                    theme::noun(self.count as u64, "local printing", "local printings")
+                );
                 ui.label(RichText::new(text).color(theme::palette().muted));
             }
         }

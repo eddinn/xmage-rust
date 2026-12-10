@@ -2770,8 +2770,13 @@ impl Editor {
         }
         self.missing_printings = missing_printings(store, &self.deck)?;
         self.dirty = true;
-        self.notice
-            .set((format!("Added {} basic lands.", chosen.len()), false));
+        self.notice.set((
+            format!(
+                "Added {}.",
+                crate::theme::counted(chosen.len() as u64, "basic land", "basic lands")
+            ),
+            false,
+        ));
         self.problems.clear();
         if !messages.is_empty() {
             self.dialog = Some(Dialog::Message(messages.join("\n\n")));
