@@ -99,7 +99,7 @@ jobs:
           mkdir -p "$home"
           printf '%s\n' '{"id":"00000000-0000-0000-0000-000000000001","name":"Lightning Bolt","set":"m10","set_name":"Magic 2010","collector_number":"146","layout":"normal","image_uris":{"normal":"https://cards.scryfall.io/normal/front/a.jpg"}}' > "$home/card.jsonl"
           "$program" catalogue --data-dir "$home/data" --import "$home/card.jsonl" | tee "$home/out.txt"
-          grep -q "Imported 1 printings" "$home/out.txt"
+          grep -q "Imported 1 printing into" "$home/out.txt"
           test -f "$home/data/catalogue.sqlite3"
           "$program" protocol-schema | head -c 300
       - name: Upload

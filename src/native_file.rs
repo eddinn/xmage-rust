@@ -301,8 +301,20 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
             .color(theme::palette().muted),
         );
         ui.add_space(4.0);
+        // A long path wraps, so the file's name at its end stays in view; the field is still
+        // one line to type in, and Enter still saves.
+        let mut wrapping = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+            let job = egui::text::LayoutJob::simple(
+                text.as_str().to_owned(),
+                egui::FontSelection::default().resolve(ui.style()),
+                ui.visuals().widgets.inactive.text_color(),
+                wrap_width,
+            );
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        };
         let field = ui.add(
             egui::TextEdit::singleline(&mut typed.path)
+                .layouter(&mut wrapping)
                 .hint_text(match typed.request.kind {
                     Kind::Open => "/path/to/file",
                     Kind::Save(_) => "/path/to/new-file",
