@@ -98,13 +98,10 @@ pub fn player_type_label(protocol: &str) -> &str {
     }
 }
 
+/// The players online. The room's game counts that came with them, the stock Games header,
+/// are the server operator's figures and not shown (the owner, 2026-12-12).
 pub struct RoomRoster {
     pub players: Vec<RoomPlayer>,
-    pub active_games: i64,
-    /// The server's game threads, which differ from its active games while games
-    /// sideboard or crash, and the most games it runs at once (the stock Games header).
-    pub game_threads: i64,
-    pub most_games: i64,
 }
 
 pub struct RoomPlayer {
@@ -148,9 +145,6 @@ impl RoomRoster {
         let Some(room) = value.list_items()?.next() else {
             return Ok(Self {
                 players: Vec::new(),
-                active_games: 0,
-                game_threads: 0,
-                most_games: 0,
             });
         };
         let players = room
@@ -173,21 +167,18 @@ impl RoomRoster {
                         .field("tourneyQuitRatio")
                         .and_then(Value::integer)
                         .unwrap_or_default(),
-                    ping: display_field(value, "infoPing").unwrap_or_default(),
+                    // A client's own text, never HTML: under a millisecond it starts "<1ms",
+                    // which reading it as HTML took for a tag and dropped whole (seen on
+                    // archvillain, 2026-12-12).
+                    ping: value
+                        .field("infoPing")
+                        .and_then(Value::text)
+                        .map(str::to_owned)
+                        .unwrap_or_default(),
                 })
             })
             .collect::<Result<_>>()?;
-        let number = |field: &str| {
-            room.field(field)
-                .and_then(Value::integer)
-                .unwrap_or_default()
-        };
-        Ok(Self {
-            players,
-            active_games: room.field("numberActiveGames")?.integer()?,
-            game_threads: number("numberGameThreads"),
-            most_games: number("numberMaxGames"),
-        })
+        Ok(Self { players })
     }
 }
 
@@ -1425,6 +1416,50 @@ mod tests {
         assert_eq!(finished.duration().as_deref(), Some("1:02:05"));
         finished.end = None;
         assert_eq!(finished.duration(), None);
+    }
+
+    #[test]
+    fn a_players_ping_under_a_millisecond_is_read_whole() {
+        // Seen on archvillain, 2026-12-12: "<1ms" read as HTML lost the whole ping.
+        let list = |items: Vec<Value>| {
+            Value::test_object(
+                "java.util.ArrayList",
+                None,
+                vec![("size", Value::Integer(items.len() as i64))],
+                items,
+            )
+        };
+        let player = Value::test_object(
+            "mage.view.UsersView",
+            None,
+            vec![
+                ("userName", Value::Text("gamma".into())),
+                ("flagName", Value::Text("se".into())),
+                ("infoGames", Value::Text("not active".into())),
+                ("matchHistory", Value::Text("Matches: 3".into())),
+                ("tourneyHistory", Value::Text("Tourneys: 0".into())),
+                ("constructedRating", Value::Integer(800)),
+                ("limitedRating", Value::Integer(800)),
+                ("matchQuitRatio", Value::Integer(0)),
+                ("tourneyQuitRatio", Value::Integer(0)),
+                (
+                    "infoPing",
+                    Value::Text("<1ms (avg: <1ms)  (online: 0:01; seen: 0 sec ago)".into()),
+                ),
+            ],
+            vec![],
+        );
+        let room = Value::test_object(
+            "mage.view.RoomUsersView",
+            None,
+            vec![("usersView", list(vec![player]))],
+            vec![],
+        );
+        let roster = RoomRoster::decode(&list(vec![room])).unwrap();
+        assert_eq!(
+            roster.players[0].ping,
+            "<1ms (avg: <1ms)  (online: 0:01; seen: 0 sec ago)"
+        );
     }
 
     #[test]

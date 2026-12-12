@@ -305,12 +305,15 @@ impl Harness {
                     limited_rating: 1400 + index,
                     match_quit_ratio: 5,
                     tournament_quit_ratio: 0,
-                    ping: "0.4 secs".into(),
+                    // Stock's ping info as XMage sends it, of each kind.
+                    ping: match index % 4 {
+                        0 => "28ms (avg: 30ms)  (online: 1:05; seen: 3 sec ago)".into(),
+                        1 => "1250ms (avg: 980ms)  (online: 12:41; seen: 9 sec ago)".into(),
+                        2 => " (discon. 12 secs)".into(),
+                        _ => " (online: 0:02; seen: 1 sec ago)".into(),
+                    },
                 })
                 .collect(),
-            active_games: 12,
-            game_threads: 14,
-            most_games: 200,
         }));
         self.send(Event::History(
             (0..30)
@@ -326,10 +329,6 @@ impl Harness {
                 })
                 .collect(),
         ));
-        self.send(Event::Promotions(vec![
-            format!("Welcome to the server! Read the rules at https://xmage.example.org/a/very/long/path/to/the/rules/page.html {LONG_NAME}"),
-            "Second message".into(),
-        ]));
     }
 
     /// What is cut in the last frame: text past the area it is drawn in or the window, text
@@ -339,6 +338,7 @@ impl Harness {
         // The window in points at the zoom shown: a game in a small window shows smaller to
         // fit, so its points reach past the window's size.
         let screen = self.context.input(|input| input.content_rect());
+        let cues = theme::shown_cues(&self.context);
         let mut problems = Vec::new();
         let mut texts = Vec::new();
         for clipped in &output.shapes {
@@ -362,6 +362,40 @@ impl Harness {
                         "text cut at the side: {shown:?} spans x {:.0}..{:.0}, its area {:.0}..{:.0}",
                         rect.min.x, rect.max.x, clip.min.x, clip.max.x
                     ));
+                }
+                // Text cut at an area's top or bottom inside the window is in a scroll area,
+                // which must show that more is there: its arrow and fade on that side (the
+                // owner, 2026-12-12: "I had no idea it was scrollable").
+                for (side, edge, cut) in [
+                    (
+                        theme::Side::Bottom,
+                        clip.max.y,
+                        rect.min.y < clip.max.y - 1.0 && rect.max.y > clip.max.y + 1.0,
+                    ),
+                    (
+                        theme::Side::Top,
+                        clip.min.y,
+                        rect.max.y > clip.min.y + 1.0 && rect.min.y < clip.min.y - 1.0,
+                    ),
+                ] {
+                    let inside = edge < screen.max.y - 1.0 && edge > screen.min.y + 1.0;
+                    if cut
+                        && inside
+                        && !cues.iter().any(|(area, cued)| {
+                            // egui clips a scroll area's content a few points outside
+                            // it (its clip margin).
+                            *cued == side
+                                && area.min.y <= edge + 4.0
+                                && area.max.y >= edge - 4.0
+                                && area.min.x < rect.max.x
+                                && area.max.x > rect.min.x
+                        })
+                    {
+                        problems.push(format!(
+                            "text cut at the {side:?} with no scroll cue: {shown:?} at x {:.0}..{:.0}, y {:.0}..{:.0}, its area {:.0}..{:.0}",
+                            rect.min.x, rect.max.x, rect.min.y, rect.max.y, clip.min.y, clip.max.y
+                        ));
+                    }
                 }
                 // An area reaching the window's bottom scrolls nothing: text past it is lost.
                 if clipped.clip_rect.max.y >= screen.max.y - 1.0 && rect.max.y > screen.max.y + 1.0
@@ -715,6 +749,21 @@ fn catalogue_lines() -> String {
             "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell.",
         ));
     }
+    // As many sets as XMage has, so the set list is as long as it really is (the set tabs ran
+    // off the catalogue's side with them, 2026-12-12).
+    for index in 0..400_u32 {
+        lines.push(
+            serde_json::json!({
+                "id": format!("00000000-0000-0000-0001-{index:012}"),
+                "name": format!("Card of set {index}"), "set": format!("s{index:03}"),
+                "set_name": format!("Set number {index} with a name as long as some are"),
+                "collector_number": "1", "layout": "normal", "type_line": "Instant",
+                "oracle_text": "Draw a card.", "mana_cost": "{U}", "cmc": 1.0,
+                "rarity": "common", "colors": ["U"], "released_at": "2020-01-01",
+            })
+            .to_string(),
+        );
+    }
     lines.join("\n")
 }
 
@@ -947,6 +996,75 @@ fn the_lobby_fits_every_window() {
     )));
     found.extend(harness.sweep("connection lost"));
     report(found);
+}
+
+#[test]
+fn the_players_list_keeps_its_places_as_ratings_pings_and_activity_change() {
+    // The owner, 2026-12-12: the players' cards wrapped and moved everything as a rating or
+    // ping changed live. Every place in the list stays where it was as XMage's figures change.
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    harness.click("Chat and players");
+    let places = |harness: &Harness| {
+        let mut places: Vec<Pos2> = drawn_texts(harness)
+            .into_iter()
+            .filter(|(_, text)| {
+                text.starts_with("Somebody")
+                    || ["Whisper", "Ignore"].contains(&text.as_str())
+                    || [
+                        "MQP",
+                        "TQP",
+                        "Constructed",
+                        "Limited",
+                        "Playing",
+                        "In the lobby",
+                    ]
+                    .iter()
+                    .any(|start| text.starts_with(start))
+            })
+            .map(|(rect, _)| rect.min)
+            .collect();
+        places.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        places
+    };
+    // XMage's figures for every player, two ways apart: short and long activities, ratings
+    // from none to Master, pings of every kind.
+    let roster = |turn: i64| RoomRoster {
+        players: (0..60)
+            .map(|index| RoomPlayer {
+                name: format!("Somebody{index}WithAVeryLongUserNameIndeed"),
+                flag: "se".into(),
+                activity: if (index + turn) % 2 == 0 {
+                    String::new()
+                } else {
+                    format!("Playing 12 games and watching 3: {LONG_NAME}")
+                },
+                match_history: "Matches: 99999 (Quit: 100%)".into(),
+                tournament_history: "Tourneys: 9999 (Quit: 100%)".into(),
+                constructed_rating: if turn == 0 { 0 } else { 800 + index * 37 },
+                limited_rating: if turn == 0 { 2400 - index } else { 0 },
+                match_quit_ratio: 100 * turn,
+                tournament_quit_ratio: 100 - 100 * turn,
+                ping: match (index + turn) % 3 {
+                    0 => "<1ms (avg: <1ms)  (online: 120:05; seen: 0 sec ago)".into(),
+                    1 => " Offline".into(),
+                    _ => "99999ms (avg: 99999ms)  (online: 0:00; seen: 59 sec ago)".into(),
+                },
+            })
+            .collect(),
+    };
+    for (turn, (width, height)) in [(WIDTHS[0], HEIGHTS[0]), (1280.0, 800.0), (1920.0, 1080.0)]
+        .into_iter()
+        .enumerate()
+    {
+        harness.resize(egui::vec2(width, height));
+        let before = places(&harness);
+        assert!(before.len() >= 4, "the list shows at {width}: {before:?}");
+        harness.send(Event::Players(roster(turn as i64 % 2)));
+        let after = places(&harness);
+        assert_eq!(before, after, "at {width} × {height}, the places moved");
+    }
 }
 
 /// The texts drawn in the last frame, with their places.
@@ -1717,7 +1835,14 @@ fn the_catalogue_decks_and_preferences_fit_every_window() {
     found.extend(harness.sweep("Decks"));
     harness.viewer.screen = Screen::Preferences;
     harness.settle();
-    for tab in ["Main", "Game", "Keys", "Sounds", "Cards and folders"] {
+    for tab in [
+        "Main",
+        "Game",
+        "Sizes",
+        "Keys",
+        "Sounds",
+        "Cards and folders",
+    ] {
         harness.click(tab);
         if tab == "Cards and folders" {
             // The folders are measured on a thread of their own.
@@ -2429,8 +2554,17 @@ fn the_catalogue_labels_stay_on_one_line() {
     harness.settle();
     harness.viewer.screen = Screen::Catalogue;
     harness.settle();
-    // Magic 2010's tab: its Lightning Bolt has a draft rating.
-    harness.click("      M10");
+    // Magic 2010 from the set list, found by typing in its field: its Lightning Bolt has a
+    // draft rating.
+    harness.click("All (403)");
+    harness.run(vec![egui::Event::Text("m10".into())]);
+    harness.settle();
+    harness.click("      M10  Magic 2010 with a long set name");
+    assert!(
+        harness.shows("M10 - Magic 2010 with a long set name"),
+        "the set chosen: {:?}",
+        harness.labels()
+    );
     harness.click("4x4");
     let mut seen = 0;
     for &width in &WIDTHS {

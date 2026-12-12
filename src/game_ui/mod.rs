@@ -1,3 +1,4 @@
+use crate::theme::ShowCued;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -161,9 +162,6 @@ pub struct MatchPanel {
     log: VecDeque<ChatEvent>,
     /// The whole game log as the server worded it, for the log saved at the game's end.
     saved_log: Vec<crate::auto_saves::LogLine>,
-    /// Whether the chat has its start message, the keys and chat commands, as the stock
-    /// client's: written before the first line the server sends, once the keymap is known.
-    chat_started: bool,
     /// The open card hints helper windows, and how many were opened, to number the next.
     hint_windows: Vec<hints::HintsWindow>,
     /// Whether the server runs in test mode (see [`MatchAction::Cheat`]).
@@ -576,7 +574,6 @@ impl MatchPanel {
             muted_players: HashSet::new(),
             ignored: Vec::new(),
             shortcuts_open: false,
-            chat_started: false,
             hint_windows: Vec::new(),
             test_mode: false,
             hint_windows_made: 0,
@@ -1252,25 +1249,6 @@ impl MatchPanel {
         });
     }
 
-    /// Writes the chat's start message, the keys and chat commands, before the first line the
-    /// server sent, once: as the stock client does, on a live game and not on a replay.
-    fn start_chat(&mut self) {
-        if !self.chat_started && !self.replay && !(self.chat.is_empty() && self.log.is_empty()) {
-            self.chat_started = true;
-            self.chat.push_front(ChatEvent {
-                room: Uuid::nil(),
-                message_id: i64::MIN,
-                kind: "USER_INFO".into(),
-                sender: String::new(),
-                message: dialogs::chat_start_message(&self.keymap),
-                time: None,
-                turn: None,
-                colour: None,
-                sound: None,
-            });
-        }
-    }
-
     /// The chat key (stock F12): into the chat's box, opening the chat, unless a window of
     /// choices waits for an answer; out of it when the box has the keyboard. It works while
     /// typing, as stock's does.
@@ -1411,7 +1389,6 @@ impl MatchPanel {
         if self.keymap != *keymap {
             self.keymap = keymap.clone();
         }
-        self.start_chat();
         self.chat_key(ui.ctx());
         // A sideboard XMage lets you see opens on its seat as pictures, as stock's window of
         // them; asked again, it closes.
@@ -1574,7 +1551,7 @@ impl MatchPanel {
                 let room = (ui.ctx().content_rect().height() - 150.0).max(80.0);
                 crate::theme::dialog_scroll_area(ui, "user-request-words")
                     .max_height(room)
-                    .show(ui, |ui| {
+                    .show_cued(ui, |ui| {
                         ui.heading(if request.title.is_empty() {
                             "Request"
                         } else {

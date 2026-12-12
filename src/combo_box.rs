@@ -6,6 +6,7 @@
 //! printings, the download lists of another picture source. This one has the same button and
 //! list, and makes room for the rest of a list that outgrew its last size, which then shows
 //! whole a frame later.
+use crate::theme::ShowCued;
 use std::hash::Hash;
 
 use eframe::egui::{
@@ -124,7 +125,7 @@ fn list<R>(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
     ui.set_min_width(ui.available_width());
     let shown = egui::ScrollArea::vertical()
         .max_height(height)
-        .show(ui, |ui| {
+        .show_cued(ui, |ui| {
             // The button can be narrow; the entries widen the list rather than wrap early.
             ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
             contents(ui)

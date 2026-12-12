@@ -94,11 +94,13 @@ pub struct Current<'a> {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
-    /// Who you are to the other players, and how the client looks.
+    /// Who you are to the other players, how the client looks, invite links and updates.
     #[default]
     Main,
+    /// How games show, your stops and game settings, and what is saved of them.
     Game,
-    /// The stock client's size sliders, each area's own.
+    /// Every size: the interface's, the window's, and the stock client's size sliders, each
+    /// area's own.
     Sizes,
     Keys,
     Sounds,
@@ -192,11 +194,50 @@ impl PreferencesScreen {
                 flag_choice(ui, &mut game.flag);
                 avatar_choice(ui, &mut game.avatar);
                 ui.separator();
-                let changed = appearance(ui, current.appearance);
-                changed.or((game != current.game).then_some(Change::Game(game)))
+                let mut appearance = current.appearance;
+                look(ui, &mut appearance);
+                ui.separator();
+                // Invite links open the client once the system knows it for xmage: links.
+                let mut register = false;
+                ui.horizontal(|ui| {
+                    ui.label("Invite links");
+                    register = ui
+                        .add_enabled(
+                            crate::invite::can_register(),
+                            egui::Button::new("Open xmage: links with this client"),
+                        )
+                        .on_hover_text(
+                            "A friend's invite link then opens this client, ready to join their \
+                             table. Set for you only; choosing it again after moving the client \
+                             points the links at its new place.",
+                        )
+                        .on_disabled_hover_text(
+                            "macOS hands links to an app as a system event this client can't \
+                             take yet; paste a link into Join from invite in the lobby instead.",
+                        )
+                        .clicked();
+                });
+                let mut update_check = current.update_check;
+                ui.checkbox(&mut update_check, "Tell me when a new version is out")
+                    .on_hover_text(
+                        "At start, the client asks GitHub for the project's releases and links \
+                         a newer one in the header. Nothing downloads by itself.",
+                    );
+                if register {
+                    Some(Change::RegisterInvites)
+                } else if update_check != current.update_check {
+                    Some(Change::UpdateCheck(update_check))
+                } else if appearance != current.appearance {
+                    Some(Change::Appearance(appearance))
+                } else {
+                    (game != current.game).then_some(Change::Game(game))
+                }
             }
             Tab::Game => {
                 let mut game = current.game;
+                let mut appearance = current.appearance;
+                game_look(ui, &mut appearance);
+                ui.separator();
                 ui.label(
                     "Your stops and game settings, sent to the server as the stock client sends \
                      them. The turn line in a game changes the stops too.",
@@ -252,13 +293,6 @@ impl PreferencesScreen {
                         "The logs of all your games will be saved to the logs folder if this \
                          option is switched on: each game's log as an HTML page when it ends.",
                     );
-                ui.checkbox(&mut auto_saves.json_logs, "Save JSON game logs")
-                    .on_hover_text(
-                        "The JSON logs of all your games will be saved to the json folder in \
-                         the logs folder if this option is switched on: every game update, \
-                         question and answer as a line of JSON, as the stock client writes them. \
-                         They grow by megabytes a game.",
-                    );
                 ui.checkbox(
                     &mut auto_saves.limited_decks,
                     "Save limited decks on submit",
@@ -293,36 +327,8 @@ impl PreferencesScreen {
                              \"profanity 0\", \"profanity 1\" or \"profanity 2\" sets it too.",
                         );
                 });
-                // Invite links open the client once the system knows it for xmage: links.
-                let mut register = false;
-                ui.horizontal(|ui| {
-                    ui.label("Invite links");
-                    register = ui
-                        .add_enabled(
-                            crate::invite::can_register(),
-                            egui::Button::new("Open xmage: links with this client"),
-                        )
-                        .on_hover_text(
-                            "A friend's invite link then opens this client, ready to join their \
-                             table. Set for you only; choosing it again after moving the client \
-                             points the links at its new place.",
-                        )
-                        .on_disabled_hover_text(
-                            "macOS hands links to an app as a system event this client can't \
-                             take yet; paste a link into Join from invite in the lobby instead.",
-                        )
-                        .clicked();
-                });
-                let mut update_check = current.update_check;
-                ui.checkbox(&mut update_check, "Tell me when a new version is out")
-                    .on_hover_text(
-                        "At start, the client asks GitHub for the project's releases and links \
-                         a newer one in the header. Nothing downloads by itself.",
-                    );
-                if register {
-                    Some(Change::RegisterInvites)
-                } else if update_check != current.update_check {
-                    Some(Change::UpdateCheck(update_check))
+                if appearance != current.appearance {
+                    Some(Change::Appearance(appearance))
                 } else if auto_tap != current.auto_tap {
                     Some(Change::AutoTap(auto_tap))
                 } else if smart_stops != current.smart_stops {
@@ -366,13 +372,16 @@ impl PreferencesScreen {
         change
     }
 
-    /// The stock client's GUI size sliders, each apart from the interface size.
+    /// The interface and window sizes, then the stock client's GUI size sliders, each apart
+    /// from the interface size.
     fn sizes(&mut self, ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
         use crate::sizes::{Area, RANGE};
         let mut appearance = current;
         if let Some(dragged) = self.dragged_sizes {
             appearance.sizes = dragged;
         }
+        let window = whole_sizes(ui, &mut appearance);
+        ui.separator();
         ui.label(
             "Each area's size apart from the interface size, which scales everything, as the stock \
          client's GUI size sliders. 100 % is the client's own size.",
@@ -398,6 +407,9 @@ impl PreferencesScreen {
             .clicked()
         {
             appearance.sizes = crate::sizes::Sizes::default();
+        }
+        if let Some(window) = window {
+            return Some(Change::Window(window));
         }
         if ui.input(|input| input.pointer.any_down()) {
             self.dragged_sizes = (appearance != current).then_some(appearance.sizes);
@@ -867,9 +879,8 @@ fn picture_cache(ui: &mut egui::Ui, current: &Current<'_>) -> Option<Change> {
     change
 }
 
-fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
-    let mut appearance = current;
-    let mut window = None;
+/// How the client looks: theme, the table's felt and the animations, on Main.
+fn look(ui: &mut egui::Ui, appearance: &mut Appearance) {
     egui::Grid::new("appearance")
         .num_columns(2)
         .spacing([18.0, 12.0])
@@ -882,6 +893,96 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
             });
             ui.end_row();
 
+            ui.label("Table");
+            ui.horizontal_wrapped(|ui| {
+                for colour in theme::TableColour::ALL {
+                    let (center, edge) = colour.felt();
+                    let selected = appearance.table == colour;
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(58.0, 36.0), egui::Sense::click());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 6.0_f32, edge);
+                    painter.rect_filled(rect.shrink(6.0), 4.0_f32, center);
+                    painter.rect_stroke(
+                        rect,
+                        6.0_f32,
+                        egui::Stroke::new(
+                            if selected { 2.5_f32 } else { 1.0 },
+                            if selected {
+                                theme::palette().accent
+                            } else {
+                                theme::palette().border
+                            },
+                        ),
+                        egui::StrokeKind::Outside,
+                    );
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(colour.label())
+                        .clicked()
+                    {
+                        appearance.table = colour;
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("Animations");
+            // Each option explains itself: a tooltip on the row never showed, as the options
+            // cover it.
+            ui.horizontal_wrapped(|ui| {
+                use crate::effects::Effects;
+                for level in Effects::ALL {
+                    let explanation = match level {
+                        Effects::System => format!(
+                            "Full, or Fades only while your system is set to reduce motion. \
+                             Your system {} now.",
+                            if Effects::System.resolved() == Effects::Full {
+                                "doesn't ask for reduced motion"
+                            } else {
+                                "asks for reduced motion, so the table fades only"
+                            }
+                        ),
+                        Effects::Full => "Cards glide, permanents flash as they land, numbers \
+                                          float up, banners slide in."
+                            .to_owned(),
+                        Effects::FadesOnly => "Things fade in and out where they are; nothing \
+                                               glides, turns, lifts or slides."
+                            .to_owned(),
+                        Effects::Off => "Every change shows at once, without effects.".to_owned(),
+                    };
+                    ui.selectable_value(&mut appearance.effects, level, level.label())
+                        .on_hover_text(explanation);
+                }
+            });
+            ui.end_row();
+
+            ui.label("Animation speed");
+            ui.add_enabled_ui(
+                appearance.effects.resolved() != crate::effects::Effects::Off,
+                |ui| {
+                    crate::stepper::slider(ui, &mut appearance.effects_speed, 50..=150, 1.0, " %");
+                },
+            );
+            ui.end_row();
+        });
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(
+            "The game table keeps its dark felt in either theme, so cards and arrows read the \
+             same.",
+        )
+        .color(theme::palette().muted),
+    );
+}
+
+/// The interface and window sizes, on Sizes with each area's size: every size in one place
+/// (the owner, 2026-12-12). Returns the window size chosen.
+fn whole_sizes(ui: &mut egui::Ui, appearance: &mut Appearance) -> Option<crate::theme::WindowSize> {
+    let mut window = None;
+    egui::Grid::new("whole-sizes")
+        .num_columns(2)
+        .spacing([18.0, 12.0])
+        .show(ui, |ui| {
             ui.label("Interface size");
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -893,11 +994,11 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                         }
                     }
                 });
-                let shown = crate::theme::zoom(ui.ctx(), &appearance, false);
+                let shown = crate::theme::zoom(ui.ctx(), appearance, false);
                 let wished = appearance
                     .scale
                     .clamp(*Appearance::SCALES.start(), *Appearance::SCALES.end())
-                    * crate::theme::fit_factor(ui.ctx(), &appearance);
+                    * crate::theme::fit_factor(ui.ctx(), appearance);
                 // A window too small for the size shows it only as large as leaves the screens
                 // their least room.
                 let mut fitted = if shown < wished - 0.005 {
@@ -912,7 +1013,7 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                 };
                 // A game needs its room: in a window too small for it at this size, games
                 // show smaller.
-                let game = crate::theme::zoom(ui.ctx(), &appearance, true);
+                let game = crate::theme::zoom(ui.ctx(), appearance, true);
                 if game < shown - 0.005 {
                     fitted.push_str(&format!(
                         "; games at {:.0} %, as this window is too small for them at this size",
@@ -981,7 +1082,16 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                 );
             });
             ui.end_row();
+        });
+    window
+}
 
+/// How a game shows its cards and players, on Game.
+fn game_look(ui: &mut egui::Ui, appearance: &mut Appearance) {
+    egui::Grid::new("game-look")
+        .num_columns(2)
+        .spacing([18.0, 12.0])
+        .show(ui, |ui| {
             ui.label("Card pop-up after");
             ui.vertical(|ui| {
                 // In milliseconds, as stock's slider; 0 turns card pop-ups off.
@@ -1001,45 +1111,6 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                     .color(theme::palette().muted),
                 );
             });
-            ui.end_row();
-
-            ui.label("Animations");
-            // Each option explains itself: a tooltip on the row never showed, as the options
-            // cover it.
-            ui.horizontal_wrapped(|ui| {
-                use crate::effects::Effects;
-                for level in Effects::ALL {
-                    let explanation = match level {
-                        Effects::System => format!(
-                            "Full, or Fades only while your system is set to reduce motion. \
-                             Your system {} now.",
-                            if Effects::System.resolved() == Effects::Full {
-                                "doesn't ask for reduced motion"
-                            } else {
-                                "asks for reduced motion, so the table fades only"
-                            }
-                        ),
-                        Effects::Full => "Cards glide, permanents flash as they land, numbers \
-                                          float up, banners slide in."
-                            .to_owned(),
-                        Effects::FadesOnly => "Things fade in and out where they are; nothing \
-                                               glides, turns, lifts or slides."
-                            .to_owned(),
-                        Effects::Off => "Every change shows at once, without effects.".to_owned(),
-                    };
-                    ui.selectable_value(&mut appearance.effects, level, level.label())
-                        .on_hover_text(explanation);
-                }
-            });
-            ui.end_row();
-
-            ui.label("Animation speed");
-            ui.add_enabled_ui(
-                appearance.effects.resolved() != crate::effects::Effects::Off,
-                |ui| {
-                    crate::stepper::slider(ui, &mut appearance.effects_speed, 50..=150, 1.0, " %");
-                },
-            );
             ui.end_row();
 
             ui.label("Permanents");
@@ -1083,52 +1154,7 @@ fn appearance(ui: &mut egui::Ui, current: Appearance) -> Option<Change> {
                  card for the whole picture and text.",
             );
             ui.end_row();
-
-            ui.label("Table");
-            ui.horizontal_wrapped(|ui| {
-                for colour in theme::TableColour::ALL {
-                    let (center, edge) = colour.felt();
-                    let selected = appearance.table == colour;
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(58.0, 36.0), egui::Sense::click());
-                    let painter = ui.painter();
-                    painter.rect_filled(rect, 6.0_f32, edge);
-                    painter.rect_filled(rect.shrink(6.0), 4.0_f32, center);
-                    painter.rect_stroke(
-                        rect,
-                        6.0_f32,
-                        egui::Stroke::new(
-                            if selected { 2.5_f32 } else { 1.0 },
-                            if selected {
-                                theme::palette().accent
-                            } else {
-                                theme::palette().border
-                            },
-                        ),
-                        egui::StrokeKind::Outside,
-                    );
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(colour.label())
-                        .clicked()
-                    {
-                        appearance.table = colour;
-                    }
-                }
-            });
-            ui.end_row();
         });
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(
-            "The game table keeps its dark felt in either theme, so cards and arrows read the \
-             same.",
-        )
-        .color(theme::palette().muted),
-    );
-    window
-        .map(Change::Window)
-        .or((appearance != current).then_some(Change::Appearance(appearance)))
 }
 
 /// The key pressed for a capture: `Some(Some(binding))` for a key or chord, `Some(None)` when

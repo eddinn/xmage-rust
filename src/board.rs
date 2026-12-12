@@ -2287,13 +2287,24 @@ pub fn printing_picture_turned(
                 Stroke::new(1.0_f32, palette.border),
                 egui::StrokeKind::Inside,
             );
-            // The name wrapped to the tile, and kept inside it however long.
-            let galley = painter.layout(
+            // The name wrapped to the tile, as many whole lines as it holds, the last ending
+            // in "…" when there is more: a long name's lines cut in half at the tile's foot
+            // read as broken (the layout sweep, 2026-12-12).
+            let font = egui::FontId::proportional(11.5);
+            let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
+            // A tile too small for a readable word, as cards far off in a crowded view, shows
+            // no name.
+            if rect.width() < 40.0 || rect.height() < 16.0 + line {
+                return;
+            }
+            let mut job = egui::text::LayoutJob::simple(
                 name.to_owned(),
-                egui::FontId::proportional(11.5),
+                font,
                 palette.text,
                 (rect.width() - 16.0).max(1.0),
             );
+            job.wrap.max_rows = (((rect.height() - 16.0) / line).floor() as usize).max(1);
+            let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
             painter
                 .with_clip_rect(rect.shrink(4.0).intersect(painter.clip_rect()))
                 .galley(rect.left_top() + vec2(8.0, 8.0), galley, palette.text);

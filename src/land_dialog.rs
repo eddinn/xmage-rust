@@ -2,6 +2,7 @@
 //! counts of each basic, the deck size Suggest lands fills to, the set the lands come from
 //! (or `<Random lands>`), and Only full art lands. Each copy is a random printing of that basic
 //! from the set, as stock mixes a set's arts.
+use crate::theme::ShowCued;
 use anyhow::{Result, ensure};
 use eframe::egui::{self, RichText};
 
@@ -145,7 +146,7 @@ impl LandDialog {
                         let query = self.search.to_lowercase();
                         crate::theme::dialog_scroll_area(ui, "lands-sets")
                             .max_height(260.0)
-                            .show(ui, |ui| {
+                            .show_cued(ui, |ui| {
                                 // Stock offers lands from any set when there is more than one.
                                 if self.sets.len() > 1
                                     && (query.is_empty()

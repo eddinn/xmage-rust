@@ -1,4 +1,5 @@
 use crate::theme::CardPopup;
+use crate::theme::ShowCued;
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -940,7 +941,7 @@ impl DraftScreen {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("draft-picks-limited")
             .max_height(520.0)
-            .show(ui, |ui| {
+            .show_cued(ui, |ui| {
                 for card in shown.iter().filter(|_| !view.pictures) {
                     let response = pick_row(ui, details, store, images, card, false);
                     response.context_menu(|ui| {
@@ -1058,7 +1059,7 @@ fn pick_pictures(
         .scroll_source(crate::theme::SCROLL)
         .id_salt("draft-picks-pictures")
         .max_height(520.0)
-        .show(ui, |ui| {
+        .show_cued(ui, |ui| {
             if view.piles {
                 ui.horizontal_top(|ui| {
                     for (group, name) in groups.iter().zip(&names) {
@@ -1510,7 +1511,7 @@ impl LimitedEditor {
                     .id_salt(("limited-pictures", zone))
                     .auto_shrink([false, false])
                     .max_height(room * share - 24.0)
-                    .show(ui, |ui| {
+                    .show_cued(ui, |ui| {
                         if let Some(choice) =
                             self.picture_columns(ui, zone, &query, editing, store, details, images)
                         {
@@ -1767,7 +1768,7 @@ impl LimitedEditor {
                     .id_salt(("limited-editor", zone))
                     .auto_shrink([false, false])
                     .max_height(height)
-                    .show(column, |ui| {
+                    .show_cued(column, |ui| {
                         for (index, entry) in section.entries.iter().enumerate() {
                             let printing = PrintingRef {
                                 set: entry.set_code.clone(),

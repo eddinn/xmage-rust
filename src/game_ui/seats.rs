@@ -1,6 +1,7 @@
 //! Each player's seat on the table: sidebar, life, mana pool, battlefield, zones and the
 //! stack column, with what clicking them does.
 use super::*;
+use crate::theme::ShowCued;
 
 pub(super) struct BoardInteraction<'a> {
     /// Cards not to draw this frame, as a spell rising to the middle of the table.
@@ -193,7 +194,16 @@ impl BoardInteraction<'_> {
                     egui::Sense::click(),
                 )
             });
-            self.seat_sidebar(&mut side_ui, seat, Some(seat.id) == self.player);
+            // A crowded seat in a small window holds more than the sidebar's height: it
+            // scrolls, its cues showing what is below (the layout sweep found the mana pool
+            // and Options cut off at 1280 × 900, 2026-12-12).
+            egui::ScrollArea::vertical()
+                .scroll_source(crate::theme::SCROLL)
+                .id_salt(("seat-side-scroll", seat.id))
+                .auto_shrink([false, false])
+                .show_cued_on(&mut side_ui, super::table::DOCK_FADE, |ui| {
+                    self.seat_sidebar(ui, seat, Some(seat.id) == self.player, sidebar.height());
+                });
             if let Some(choice) = choice {
                 let breath = breath(ui, 4.0);
                 let outline = sidebar.expand(3.0);
@@ -255,7 +265,49 @@ impl BoardInteraction<'_> {
                     .id_salt(("seat", seat.id)),
             );
             seat_ui.set_clip_rect(region.intersect(ui.clip_rect()));
-            self.battlefield(&mut seat_ui, seat, top);
+            // Even the smallest cards may not fit a crowded seat in a small window (the
+            // layout sweep found the rewind view's rows cut at the seat's foot, 2026-12-12):
+            // a field whose cards ran past it last frame scrolls, its cues showing what is
+            // beyond, the bottom seat kept at its lands. Measured as drawn, since the rows
+            // pack tighter than the fit's estimate.
+            let overflow_id = egui::Id::new(("seat-overflow", seat.id));
+            let overflow: Option<f32> = ui.ctx().data(|data| data.get_temp(overflow_id));
+            let drawn = if let Some(height) = overflow {
+                egui::ScrollArea::vertical()
+                    .scroll_source(crate::theme::SCROLL)
+                    .id_salt(("seat-field-scroll", seat.id))
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(!top)
+                    .show_cued_on(&mut seat_ui, super::table::DOCK_FADE, |ui| {
+                        let width = ui.available_width();
+                        // Measured without the height it had, so a field that fits again
+                        // stops scrolling.
+                        ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
+                            self.battlefield(ui, seat, top);
+                            ui.min_rect().height()
+                        })
+                        .inner
+                    })
+                    .inner
+            } else {
+                self.battlefield(&mut seat_ui, seat, top);
+                seat_ui.min_rect().height()
+            };
+            // It stops scrolling only once it fits with room to spare, so a field right at
+            // its edge doesn't switch every frame.
+            let over = if overflow.is_some() {
+                field.height() - 4.0
+            } else {
+                field.height() + 1.0
+            };
+            let now = (drawn > over).then_some(drawn);
+            if now.map(f32::round) != overflow.map(f32::round) {
+                ui.ctx().data_mut(|data| match now {
+                    Some(height) => data.insert_temp(overflow_id, height),
+                    None => data.remove::<f32>(overflow_id),
+                });
+                ui.ctx().request_discard("a seat's field outgrew its room");
+            }
         }
         if smallest.is_finite() {
             self.width = smallest;
@@ -337,7 +389,7 @@ impl BoardInteraction<'_> {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("stack-scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_cued_on(ui, crate::theme::SURFACE, |ui| {
                 egui::Frame::new()
                     .inner_margin(board::RING_REACH)
                     .show(ui, |ui| {
@@ -845,10 +897,16 @@ impl BoardInteraction<'_> {
 
     /// The player's sidebar: who they are, life, library and hand, graveyard and exile, the mana
     /// pool, counters and designations.
-    pub(super) fn seat_sidebar(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, local: bool) {
-        // A short seat, as with three or more players in a small window, packs the same
-        // details tighter: life beside the name, counts and zones in one block.
-        let compact = ui.available_height() < 250.0;
+    pub(super) fn seat_sidebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        seat: &GamePlayer,
+        local: bool,
+        height: f32,
+    ) {
+        // A short seat (`height`), as with three or more players in a small window, packs the
+        // same details tighter: life beside the name, counts and zones in one block.
+        let compact = height < 250.0;
         ui.spacing_mut().item_spacing = if compact {
             egui::vec2(4.0, 4.0)
         } else {
@@ -1008,6 +1066,12 @@ impl BoardInteraction<'_> {
         }
         if compact {
             // One block of counts, zones and marks, and the mana pool only while it holds mana.
+            // Buttons and rows as tall as the pills, so a two-player game in the standard
+            // window shows the whole block without scrolling (seen on archvillain,
+            // 2026-12-12: Wins and the menu fell below the seat). Set before the row starts,
+            // as a wrapping row takes its height then.
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 2.0);
             ui.horizontal_wrapped(|ui| {
                 counts(ui);
                 self.zone_buttons(ui, seat);

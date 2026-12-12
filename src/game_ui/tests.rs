@@ -1130,12 +1130,13 @@ fn a_card_named_out_of_view_shows_in_the_printing_this_game_plays() {
 }
 
 #[test]
-fn more_below_scrolls_a_long_question_to_its_answers() {
+fn the_dock_arrow_scrolls_a_long_question_to_its_answers() {
     // Seen on macOS, 2026-12-07: in the smallest window, trample damage to assign pushed its
-    // Confirm below the dock's fold, and nothing showed there was more.
+    // Confirm below the dock's fold, and nothing showed there was more. Since 2026-12-12 the
+    // dock marks it as every list does, by the owner's design: an arrow on the side with more.
     let context = egui::Context::default();
     // One frame of the dock's column, a question of 12 lines in 120 points, with the pointer
-    // events given: how far it runs below, and where More below shows.
+    // events given: how far it runs below, and where its arrow down shows.
     let frame = |question: &str, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1146,27 +1147,23 @@ fn more_below_scrolls_a_long_question_to_its_answers() {
             ..Default::default()
         };
         let mut below = 0.0;
-        let output = context.run(input, |ctx| {
+        let mut shown = egui::Rect::NOTHING;
+        let _ = context.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let game = egui::Id::new("game");
-                below = table::choice_scroll(ui, game, Some(egui::Id::new(question)), |ui| {
-                    for line in 0..12 {
-                        ui.label(format!("Line {line}"));
-                    }
-                })
-                .1;
+                let (_, more, rect) =
+                    table::choice_scroll(ui, game, Some(egui::Id::new(question)), |ui| {
+                        for line in 0..12 {
+                            ui.label(format!("Line {line}"));
+                        }
+                    });
+                below = more;
+                shown = rect;
             });
         });
-        let button = output
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) if text.galley.text() == "More below" => {
-                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()).center())
-                }
-                _ => None,
-            });
-        (below, button)
+        let arrow = (below > 0.0)
+            .then(|| crate::theme::cue_arrow(shown, crate::theme::Side::Bottom).center());
+        (below, arrow)
     };
     let click = |at: egui::Pos2| {
         vec![
@@ -1187,19 +1184,27 @@ fn more_below_scrolls_a_long_question_to_its_answers() {
     };
     let trample = "Assign combat damage";
     frame(trample, Vec::new());
-    let (below, button) = frame(trample, Vec::new());
-    assert!(below > 100.0, "the end is hidden: {below}");
-    let button = button.expect("More below shows");
-    frame(trample, click(button));
-    frame(trample, Vec::new());
-    let (below, button) = frame(trample, Vec::new());
-    assert_eq!(below, 0.0, "the end shows");
-    assert!(button.is_none(), "with nothing more below");
+    let (first, arrow) = frame(trample, Vec::new());
+    assert!(first > 100.0, "the end is hidden: {first}");
+    // Each click scrolls most of a view, until the end shows.
+    let mut below = first;
+    let mut arrow = arrow.expect("the arrow down shows");
+    for _ in 0..10 {
+        frame(trample, click(arrow));
+        let (now, next) = frame(trample, Vec::new());
+        assert!(now < below, "a click scrolls down: {now} after {below}");
+        below = now;
+        match next {
+            Some(next) => arrow = next,
+            None => break,
+        }
+    }
+    assert_eq!(below, 0.0, "the end shows, and its arrow is gone");
     // The next question starts from its top.
     let x = "Choose X";
     frame(x, Vec::new());
-    let (below, button) = frame(x, Vec::new());
-    assert!(below > 100.0 && button.is_some(), "from the top: {below}");
+    let (below, arrow) = frame(x, Vec::new());
+    assert!(below > 100.0 && arrow.is_some(), "from the top: {below}");
     assert_eq!(
         table::hidden_below(100.0, 100.0, 0.0),
         0.0,
@@ -1462,69 +1467,6 @@ fn taking_and_losing_control_of_another_players_turn_is_told_once_each() {
     assert_eq!(told.len(), 2, "{told:?}");
     assert!(told[0].starts_with("You control another player's turn"));
     assert!(told[1].starts_with("You no longer control"));
-}
-
-#[test]
-fn the_chat_starts_with_the_keys_and_chat_commands_once_before_the_first_line() {
-    let mut panel = MatchPanel::new(
-        StartedGame {
-            table: Uuid::nil(),
-            parent_table: None,
-            game: Uuid::from_u128(9),
-            player: Some(Uuid::from_u128(1)),
-        },
-        "Duel".into(),
-        false,
-    );
-    panel.start_chat();
-    assert!(
-        panel.chat.is_empty(),
-        "nothing before the server says something"
-    );
-    panel.receive_chat(ChatEvent {
-        room: Uuid::nil(),
-        message_id: 1,
-        kind: "GAME".into(),
-        sender: String::new(),
-        message: "Turn 1 You".into(),
-        time: None,
-        turn: None,
-        colour: None,
-        sound: None,
-    });
-    panel.start_chat();
-    panel.start_chat();
-    assert_eq!(panel.chat.len(), 1, "written once");
-    let start = &panel.chat[0];
-    assert_eq!(start.kind, "USER_INFO");
-    let keys = Keymap::default();
-    for wanted in [
-        format!(
-            "{} - {}",
-            keys.hint(Command::Confirm),
-            Command::Confirm.label()
-        ),
-        format!(
-            "{} - {}",
-            keys.hint(Command::OwnTurn),
-            Command::OwnTurn.label()
-        ),
-        "/w name message".to_owned(),
-        "/pings".to_owned(),
-        "/fix".to_owned(),
-        "double square brackets - the card, shown on hover, as [[Lightning Bolt]]".to_owned(),
-    ] {
-        assert!(
-            start.message.contains(&wanted),
-            "{wanted} in {}",
-            start.message
-        );
-    }
-    // A replay has no start message, as in the stock client.
-    let mut replay = MatchPanel::from_replay(crate::replay::Recording::new("Duel"));
-    replay.log.push_back(panel.log[0].clone());
-    replay.start_chat();
-    assert!(replay.chat.is_empty());
 }
 
 #[test]

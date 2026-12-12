@@ -2,6 +2,7 @@
 //! folder (portable, as the stock client keeps everything in its folder), offers the user's data
 //! folder or any other, and lists the folders it will make, each changeable. An install from
 //! before keeps its folder unless another is chosen, and then moves there.
+use crate::theme::ShowCued;
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
@@ -112,7 +113,7 @@ impl SetupScreen {
                     .inner_margin(egui::Margin::same(32)),
             )
             .show(context, |ui| {
-                egui::ScrollArea::vertical().scroll_source(crate::theme::SCROLL).show(ui, |ui| {
+                egui::ScrollArea::vertical().scroll_source(crate::theme::SCROLL).show_cued(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(760.0));
                     ui.heading("Welcome to XMage Rust");
                     ui.add_space(6.0);

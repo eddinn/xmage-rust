@@ -5,6 +5,7 @@
 //! the arrangement is written to the deck file as the stock `LAYOUT` lines.
 
 use crate::theme::CardPopup;
+use crate::theme::ShowCued;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -922,7 +923,7 @@ impl Grid {
         egui::ScrollArea::horizontal()
             .id_salt(("deck-grid", self.role))
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_cued(ui, |ui| {
                 let width = size.x.max(ui.available_width());
                 let (area, response) =
                     ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());

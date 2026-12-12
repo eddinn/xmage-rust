@@ -24,9 +24,6 @@ use crate::wire::{Callback, ChatEvent, JoinedTable, UserRequest};
 const LOBBY_REFRESH: Duration = Duration::from_secs(4);
 /// How often the tournament standings are read again, as the stock tournament screen does.
 const TOURNAMENT_REFRESH: Duration = Duration::from_secs(2);
-/// How often the messages of the day are read again: the stock lobby does it every 60 table
-/// refreshes of 5 to 9 s.
-const PROMOTIONS_REFRESH: Duration = Duration::from_secs(5 * 60);
 const SEAT_REFRESH: Duration = Duration::from_millis(1400);
 const WORKER_TICK: Duration = Duration::from_millis(100);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -140,8 +137,6 @@ pub enum Request {
     /// Leave a match you play in, or stop watching a game.
     QuitMatch(Uuid),
     Reconnect,
-    /// Stock's feedback form, to the server's operators.
-    Feedback(crate::feedback::Feedback),
     /// End the connection. With `keep_games`, the stock "Wait for me": your tables, games
     /// and tournament stay as they are, and XMage keeps your session a few minutes for a
     /// reconnect, from this run or the next (CLIENT_EXIT_KEEP_GAMES).
@@ -160,8 +155,6 @@ pub enum Event {
     LobbyChatReady(bool),
     LobbyChat(ChatEvent),
     LobbyChatSent,
-    /// Whether the feedback form's message reached the server.
-    FeedbackSent(bool),
     /// A line in the waiting room chat of one of your tables.
     TableChat(Uuid, ChatEvent),
     TableChatSent(Uuid),
@@ -173,8 +166,6 @@ pub enum Event {
     SeatsReordered,
     Players(RoomRoster),
     History(Vec<FinishedMatch>),
-    /// The server's messages of the day.
-    Promotions(Vec<String>),
     Joined {
         seat: JoinedTable,
         owner: bool,
@@ -895,9 +886,6 @@ struct Connection {
     refresh_at: Instant,
     seats_refresh_at: Instant,
     tournament_refresh_at: Instant,
-    /// When to ask for the messages of the day again: at once, then every few minutes, as
-    /// the stock lobby reads them every 60 table refreshes.
-    promotions_at: Instant,
     /// Views of games XMage hasn't announced yet, kept until it does.
     early_views: VecDeque<GameEvent>,
     /// Draft picks that came before their draft's start.
@@ -948,7 +936,6 @@ fn run_connected(
         refresh_at: Instant::now() + LOBBY_REFRESH,
         seats_refresh_at: Instant::now() + SEAT_REFRESH,
         tournament_refresh_at: Instant::now() + TOURNAMENT_REFRESH,
-        promotions_at: Instant::now(),
         early_views: VecDeque::new(),
         early_draft: VecDeque::new(),
         restore_deadline: None,
@@ -996,18 +983,6 @@ fn run_connected(
             }
             state.refresh_at = Instant::now();
             state.seats_refresh_at = Instant::now();
-        }
-
-        if Instant::now() >= state.promotions_at {
-            state.promotions_at = Instant::now() + PROMOTIONS_REFRESH;
-            // An older server without them, or one that fails, just shows none.
-            match client.promotion_messages() {
-                Ok(messages) => emit(Event::Promotions(messages)),
-                Err(error) if crate::wire::trace() => {
-                    eprintln!("No messages of the day: {error:#}")
-                }
-                Err(_) => {}
-            }
         }
 
         if state.restore_deadline.is_none()
@@ -1902,13 +1877,6 @@ fn handle_request(
         Request::Refresh => {}
         Request::RefreshPlayers => emit(Event::Players(client.lobby_roster()?)),
         Request::RefreshHistory => emit(Event::History(client.match_history()?)),
-        Request::Feedback(feedback) => {
-            let sent = client.send_feedback(guest, &feedback);
-            if let Err(error) = &sent {
-                eprintln!("Feedback wasn't sent: {error:#}");
-            }
-            emit(Event::FeedbackSent(sent.is_ok()));
-        }
         Request::LobbyChat(message) => {
             // Beside your tournament too, as the stock lobby chat stays open.
             ensure!(
@@ -2645,7 +2613,6 @@ mod tests {
             },
             lobby_chat: None,
             refresh_at: Instant::now(),
-            promotions_at: Instant::now(),
             seats_refresh_at: Instant::now(),
             tournament_refresh_at: Instant::now(),
             early_views: VecDeque::new(),

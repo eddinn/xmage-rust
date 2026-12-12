@@ -27,7 +27,6 @@ mod draft_log;
 mod draft_reasons;
 mod edh_power;
 mod effects;
-mod feedback;
 mod flags;
 mod folders_ui;
 mod frame_probe;

@@ -3,6 +3,7 @@
 //! zone, graveyard and exile, and XMage's helper emblems), for one player or all, grouped by
 //! hint or by card, filtered by any words typed. Up to five are open at once.
 
+use crate::theme::ShowCued;
 use eframe::egui::{self, RichText};
 use uuid::Uuid;
 
@@ -330,7 +331,7 @@ impl HintsWindow {
             egui::ScrollArea::vertical()
                 .id_salt(("card-hints-lines", self.number))
                 .auto_shrink(false)
-                .show(ui, |ui| {
+                .show_cued(ui, |ui| {
                     if lines.is_empty() {
                         ui.add_space(8.0);
                         ui.weak(EMPTY);

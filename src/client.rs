@@ -65,6 +65,8 @@ struct Remote {
     lease_id: String,
     listener_id: String,
     lease_period: i64,
+    /// The last pings' round trips, newest last, as stock keeps them for its ping info.
+    pings: VecDeque<Duration>,
 }
 
 fn response_result(response: &Value) -> Result<Object> {
@@ -95,19 +97,6 @@ fn succeeded(result: &Value) -> Result<bool> {
     Ok(result.field("value")?.integer()? != 0)
 }
 
-/// An answer in stock's JSON game log: its type and the value sent.
-fn log_answer(game: Uuid, answer: &Answer) {
-    let (kind, value): (&str, Option<serde_json::Value>) = match answer {
-        Answer::Choose(id) => ("SEND_PLAYER_UUID", Some(id.to_string().into())),
-        Answer::Refresh => ("SEND_PLAYER_UUID", None),
-        Answer::Boolean(value) => ("SEND_PLAYER_BOOLEAN", Some((*value).into())),
-        Answer::Integer(value) => ("SEND_PLAYER_INTEGER", Some((*value).into())),
-        Answer::Text(value) => ("SEND_PLAYER_STRING", value.clone().map(Into::into)),
-        Answer::Mana(color) => ("SEND_PLAYER_MANA_TYPE", Some(color.name().into())),
-    };
-    crate::auto_saves::log_client_event(kind, game, value);
-}
-
 impl Remote {
     fn new(wire: Wire) -> Self {
         let id = || Uuid::new_v4().to_string();
@@ -119,6 +108,7 @@ impl Remote {
             lease_id: id(),
             listener_id: id(),
             lease_period: 0,
+            pings: VecDeque::new(),
         }
     }
 
@@ -338,15 +328,43 @@ impl Remote {
         Ok(Some(chat))
     }
 
+    /// Stock's ping: it carries the last ping's time and the average of the last ten, which
+    /// XMage shows other players in its players list ("28ms (avg: 30ms)"), as the stock client
+    /// sends them (`SessionImpl.ping`). Until 2026-12-12 it was sent empty, and others saw no
+    /// ping for a player of this client.
     fn ping_xmage(&mut self) -> Result<()> {
         let session_id = self.session_id.clone();
+        let info = ping_info(&self.pings);
+        let started = Instant::now();
         let active = self.call(
             "ping",
-            vec![(STRING, Out::Text(&session_id)), (STRING, Out::Text(""))],
+            vec![(STRING, Out::Text(&session_id)), (STRING, Out::Text(&info))],
         )?;
+        self.pings.push_back(started.elapsed());
+        while self.pings.len() > PING_CYCLES {
+            self.pings.pop_front();
+        }
         ensure!(succeeded(&active)?, "XMage ended the session");
         Ok(())
     }
+}
+
+/// How many pings stock averages (`SessionImpl.PING_CYCLES`).
+const PING_CYCLES: usize = 10;
+
+/// Stock's ping info from the pings so far, newest last: "28ms (avg: 30ms)", "<1ms" for one
+/// under a millisecond; empty before the first.
+fn ping_info(pings: &VecDeque<Duration>) -> String {
+    let Some(last) = pings.back() else {
+        return String::new();
+    };
+    let shown = |time: Duration| match time.as_millis() {
+        0 => "<1ms".to_owned(),
+        ms => format!("{ms}ms"),
+    };
+    let sum: Duration = pings.iter().sum();
+    let average = sum / u32::try_from(pings.len()).unwrap_or(u32::MAX);
+    format!("{} (avg: {})", shown(*last), shown(average))
 }
 
 impl Client {
@@ -376,7 +394,6 @@ impl Client {
         };
         let renew_interval = Duration::from_millis((rpc.lease_period / 2).clamp(50, 2500) as u64);
         let now = Instant::now();
-        crate::auto_saves::set_session(&rpc.session_id);
         Ok(Self {
             rpc,
             callback,
@@ -416,59 +433,12 @@ impl Client {
         RoomRoster::decode(&value)
     }
 
-    /// The server's messages of the day (`serverGetPromotionMessages`), as the stock lobby
-    /// shows them under the tables.
-    pub fn promotion_messages(&mut self) -> Result<Vec<String>> {
-        let session = self.rpc.session_id.clone();
-        let value = self.rpc.call(
-            "serverGetPromotionMessages",
-            vec![(STRING, Out::Text(&session))],
-        )?;
-        let unzipped;
-        let list = match value.as_ref() {
-            Value::Null => return Ok(Vec::new()),
-            zipped if zipped.class_name() == "mage.remote.traffic.ZippedObjectImpl" => {
-                unzipped = wire::unzipped(zipped)?;
-                unzipped.as_ref()
-            }
-            plain => plain,
-        };
-        Ok(list
-            .list_items()?
-            .filter_map(|item| item.text().ok())
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
-            .collect())
-    }
-
     pub fn match_history(&mut self) -> Result<Vec<FinishedMatch>> {
         let value = self.rpc.call(
             "roomGetFinishedMatches",
             vec![(UUID, jwrite::uuid(self.room))],
         )?;
         FinishedMatch::decode(&value)
-    }
-
-    /// Stock's feedback form (`serverAddFeedbackMessage`), from this user to the server's
-    /// operators.
-    pub fn send_feedback(
-        &mut self,
-        guest: &str,
-        feedback: &crate::feedback::Feedback,
-    ) -> Result<()> {
-        let session = self.rpc.session_id.clone();
-        self.rpc.call(
-            "serverAddFeedbackMessage",
-            vec![
-                (STRING, Out::Text(&session)),
-                (STRING, Out::Text(guest)),
-                (STRING, Out::Text(&feedback.title)),
-                (STRING, Out::Text(&feedback.kind)),
-                (STRING, Out::Text(&feedback.message)),
-                (STRING, Out::Text(&feedback.email)),
-            ],
-        )?;
-        Ok(())
     }
 
     pub fn send_lobby_chat(&mut self, guest: &str, message: &str) -> Result<()> {
@@ -685,7 +655,6 @@ impl Client {
             eprintln!("[trace] out {answer:?}");
         }
         let session = self.rpc.session_id.clone();
-        log_answer(game, &answer);
         let game = (UUID, jwrite::uuid(game));
         if let Answer::Mana(color) = answer {
             self.rpc.call(
@@ -751,17 +720,6 @@ impl Client {
             | PlayerAction::TriggerLast(player) => jwrite::uuid(player),
             _ => Out::Null,
         };
-        let logged = match action {
-            PlayerAction::Rollback(turns) => format!("{} {turns}", action.name()),
-            PlayerAction::ViewDeck(player)
-            | PlayerAction::ViewSideboard(player)
-            | PlayerAction::RequestHand(player)
-            | PlayerAction::AllowHand(player)
-            | PlayerAction::TriggerFirst(player)
-            | PlayerAction::TriggerLast(player) => format!("{} {player}", action.name()),
-            _ => action.name().to_owned(),
-        };
-        crate::auto_saves::log_client_event("SEND_PLAYER_ACTION", game, Some(logged.into()));
         self.rpc.call(
             "sendPlayerAction",
             vec![
@@ -777,11 +735,6 @@ impl Client {
     /// A player action whose data is text, such as a remembered answer.
     pub fn game_text_action(&mut self, game: Uuid, action: TextAction, text: &str) -> Result<()> {
         let session = self.rpc.session_id.clone();
-        crate::auto_saves::log_client_event(
-            "SEND_PLAYER_ACTION",
-            game,
-            Some(format!("{} {text}", action.name()).into()),
-        );
         self.rpc.call(
             "sendPlayerAction",
             vec![
@@ -1458,5 +1411,23 @@ mod refusal_tests {
             refusal("Join Table", "Wrong password."),
             "Join Table: Wrong password."
         );
+    }
+}
+
+#[cfg(test)]
+mod ping_tests {
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use super::ping_info;
+
+    #[test]
+    fn the_ping_carries_stocks_ping_info() {
+        let mut pings = VecDeque::new();
+        assert_eq!(ping_info(&pings), "", "before the first ping");
+        pings.push_back(Duration::from_micros(400));
+        assert_eq!(ping_info(&pings), "<1ms (avg: <1ms)");
+        pings.push_back(Duration::from_millis(40));
+        assert_eq!(ping_info(&pings), "40ms (avg: 20ms)");
     }
 }

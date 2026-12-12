@@ -1,3 +1,4 @@
+use crate::theme::ShowCued;
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
@@ -150,8 +151,6 @@ pub struct Lobby {
     server_messages: std::collections::VecDeque<(String, String)>,
     busy: bool,
     disconnecting: bool,
-    /// Stock's feedback form, while open.
-    feedback: Option<crate::feedback::Form>,
     close_after_disconnect: bool,
     /// Disconnect once the matches and tournament you quit are left, staying open.
     disconnect_after_quit: bool,
@@ -189,9 +188,6 @@ pub struct Lobby {
     history: Option<Vec<FinishedMatch>>,
     player_search: String,
     history_search: String,
-    /// The server's messages of the day and the one shown, as the stock lobby's bottom strip.
-    promotions: Vec<String>,
-    promotion: usize,
     /// The players list's order (a stock column) and whether it is reversed.
     player_sort: (usize, bool),
     /// The finished matches' order (a stock column) and whether it is reversed.
@@ -372,31 +368,9 @@ struct RoomChat {
     /// holds that text.
     in_flight: Option<String>,
     show_status: bool,
-    /// Whether the start message is in, written before the first line the server sends, as
-    /// the stock client's.
-    started: bool,
 }
 
 impl RoomChat {
-    /// Writes the chat's start message once, before its first line from the server.
-    fn start(&mut self, text: String) {
-        if self.started {
-            return;
-        }
-        self.started = true;
-        self.receive(ChatEvent {
-            room: Uuid::nil(),
-            message_id: i64::MIN,
-            kind: "USER_INFO".into(),
-            sender: String::new(),
-            message: text,
-            time: None,
-            turn: None,
-            colour: None,
-            sound: None,
-        });
-    }
-
     /// The server took the message out: the box empties unless you have typed on.
     fn sent(&mut self) {
         if let Some(sent) = self.in_flight.take()
@@ -477,7 +451,7 @@ impl RoomChat {
             .min_scrolled_height(height)
             .auto_shrink([false, false])
             .stick_to_bottom(true)
-            .show(ui, |ui| {
+            .show_cued(ui, |ui| {
                 crate::sizes::use_chat_font(ui);
                 for entry in self
                     .messages
@@ -577,7 +551,7 @@ impl Sideboard {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("match-sideboard-page")
             .auto_shrink([false, false])
-            .show(ui, |ui| self.show_page(ui, view, busy, store, images))
+            .show_cued(ui, |ui| self.show_page(ui, view, busy, store, images))
             .inner
     }
 
@@ -675,7 +649,7 @@ impl Sideboard {
                     .id_salt(("match-sideboard-pictures", zone))
                     .auto_shrink([false, false])
                     .max_height(room * share)
-                    .show(ui, |ui| {
+                    .show_cued(ui, |ui| {
                         let chosen = crate::tournament_ui::picture_columns(
                             ui,
                             ("match-sideboard-card", zone),
@@ -712,7 +686,7 @@ impl Sideboard {
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt(("match-sideboard", zone))
                     .max_height(room)
-                    .show(column, |ui| {
+                    .show_cued(column, |ui| {
                         for (index, entry) in section.entries.iter().enumerate() {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(format!("{} × {}", entry.quantity, entry.name))
@@ -1200,11 +1174,6 @@ const AUTO_PASS_BUTTONS: &str = "auto-pass-buttons";
 /// The setting key of the chat filter's level.
 const PROFANITY: &str = "profanity-filter";
 
-/// The tournament chat's start message, the stock client's.
-const TOURNAMENT_START_MESSAGE: &str = "On this panel you can see the players, their state and \
-     the results of the games of the tournament. Also you can chat with the competitors of the \
-     tournament.";
-
 /// The setting key of the deck Play vs computer uses.
 const PLAY_DECK: &str = "play-deck";
 
@@ -1326,7 +1295,6 @@ impl Lobby {
             server_messages: std::collections::VecDeque::new(),
             busy: false,
             disconnecting: false,
-            feedback: None,
             close_after_disconnect: false,
             disconnect_after_quit: false,
             leaving: None,
@@ -1372,8 +1340,6 @@ impl Lobby {
             history: None,
             player_search: String::new(),
             history_search: String::new(),
-            promotions: Vec::new(),
-            promotion: 0,
             player_sort: (0, false),
             history_sort: HISTORY_SORT_DEFAULT,
             players_at: None,
@@ -1580,27 +1546,6 @@ impl Lobby {
     /// Whether a chat line is shown, not being from someone you ignore. A whisper to yourself
     /// that starts "profanity 0", "profanity 1" or "profanity 2" sets the chat filter, as in
     /// the stock client.
-    /// The lobby chat's start message, as the stock client's: where pictures come from, the
-    /// server's command list, your ignore list here and the profanity filter.
-    fn lobby_start_message(&self) -> String {
-        let server = self.server.trim();
-        let me = match self.guest.trim() {
-            "" => "yourName",
-            name => name,
-        };
-        let ignored = self.ignore.names(server).count();
-        format!(
-            "Download card pictures with \"Download pictures…\" on the Card catalogue screen; \
-             set symbols come with the catalogue.\
-             \n\\list - the server's list of chat commands.\
-             \nYour ignore list on {server}: {ignored}\
-             \n/ignore - shows your ignore list on this server.\
-             \n/ignore name - adds them: they can't chat to you or join your new tables.\
-             \n/unignore name - takes them off your ignore list on this server.\
-             \nType \\w {me} profanity 0 (or 1 or 2) to turn the profanity filter off or on."
-        )
-    }
-
     fn heard(&mut self, store: &Store, event: &ChatEvent) -> bool {
         if event.kind == "WHISPER_FROM"
             && event.sender.eq_ignore_ascii_case(self.guest.trim())
@@ -1706,8 +1651,6 @@ impl Lobby {
         self.snapshot = None;
         self.roster = None;
         self.history = None;
-        self.promotions.clear();
-        self.promotion = 0;
         self.list_asked = false;
         self.lobby_chat = RoomChat::default();
         self.page = LobbyPage::Tables;
@@ -1958,24 +1901,12 @@ impl Lobby {
             Event::LobbyChatReady(ready) => self.lobby_chat.ready = ready,
             Event::LobbyChat(event) => {
                 if self.heard(store, &event) {
-                    let start = self.lobby_start_message();
-                    self.lobby_chat.start(start);
                     self.lobby_chat.receive(event);
                 }
             }
             Event::LobbyChatSent => {
                 self.busy = false;
                 self.lobby_chat.sent();
-            }
-            Event::FeedbackSent(sent) => {
-                if sent {
-                    self.feedback = None;
-                    self.notice
-                        .set(("Feedback was sent. Thank you!".into(), false));
-                } else if let Some(form) = &mut self.feedback {
-                    form.sending = false;
-                    form.warning = Some("Couldn't send feedback.".into());
-                }
             }
             Event::TableChat(table, event) => {
                 if self.heard(store, &event)
@@ -2006,13 +1937,6 @@ impl Lobby {
                 if std::mem::take(&mut self.list_asked) {
                     self.busy = false;
                 }
-            }
-            Event::Promotions(messages) => {
-                // As stock, a new read starts again from the first.
-                if messages != self.promotions {
-                    self.promotion = 0;
-                }
-                self.promotions = messages;
             }
             Event::History(history) => {
                 self.history = Some(history);
@@ -2287,8 +2211,6 @@ impl Lobby {
             }
             Event::TournamentChat(event) => {
                 if self.heard(store, &event) {
-                    self.tournament_chat
-                        .start(TOURNAMENT_START_MESSAGE.to_owned());
                     self.tournament_chat.receive(event);
                 }
             }
@@ -3071,13 +2993,6 @@ impl Lobby {
             disconnect = ui
                 .add_enabled(!self.busy, egui::Button::new("Disconnect"))
                 .clicked();
-            if ui
-                .add_enabled(self.feedback.is_none(), egui::Button::new("Feedback"))
-                .on_hover_text("Send some feedback to the developers.")
-                .clicked()
-            {
-                self.feedback = Some(crate::feedback::Form::default());
-            }
             self.replay_button(ui);
             if self.busy {
                 ui.spinner();
@@ -3087,26 +3002,6 @@ impl Lobby {
         if disconnect {
             self.ask_leave(ui.ctx(), Leaving::Disconnect);
             return;
-        }
-        if let Some(form) = &mut self.feedback {
-            match form.show(ui.ctx()) {
-                Some(crate::feedback::Outcome::Send(feedback)) => {
-                    match self.request(Request::Feedback(feedback)) {
-                        Ok(()) => {
-                            if let Some(form) = &mut self.feedback {
-                                form.sending = true;
-                            }
-                        }
-                        Err(error) => {
-                            if let Some(form) = &mut self.feedback {
-                                form.warning = Some(format!("{error:#}"));
-                            }
-                        }
-                    }
-                }
-                Some(crate::feedback::Outcome::Cancel) => self.feedback = None,
-                None => {}
-            }
         }
         ui.add_space(15.0);
         if let Some(index) = self.shown_waiting() {
@@ -3306,23 +3201,6 @@ impl Lobby {
                 "player",
                 "players",
             ));
-            // The stock Games header: active games, game threads when they differ, and
-            // the server's limit.
-            ui.weak(format!(
-                "· Games {}{} limit: {})",
-                roster.active_games,
-                if roster.active_games == roster.game_threads {
-                    " (".to_owned()
-                } else {
-                    format!(" (T:{} ", roster.game_threads)
-                },
-                roster.most_games
-            ))
-            .on_hover_text(
-                "Games now running. T: the server's game threads, which differ from the \
-                 games while some sideboard or crashed. Limit: the most games the server \
-                 runs at once; more wait until others end.",
-            );
             sort_choice(ui, "players-sort", &PLAYER_SORTS, &mut self.player_sort);
         });
         let query = self.player_search.trim().to_lowercase();
@@ -3334,70 +3212,84 @@ impl Lobby {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("room-players-scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // A row a player: name and flag, then what they do, both ratings, and
-                // Whisper and Ignore, wrapping to the list's width.
+            .show_cued(ui, |ui| {
+                // A card a player, each line in places of its own that never wrap, so a
+                // rating or ping changing every 10 s moves nothing (the owner, 2026-12-12):
+                // name and flag with Whisper and Ignore, what they do, both ratings, and the
+                // stock MQP, TQP and Ping columns.
                 let mut players: Vec<&crate::lobby::RoomPlayer> = roster
                     .players
                     .iter()
                     .filter(|player| player.name.to_lowercase().contains(&query))
                     .collect();
                 sort_players(&mut players, self.player_sort);
+                let muted = theme::palette().muted;
                 for (index, player) in players.into_iter().enumerate() {
                     if index > 0 {
                         ui.separator();
                     }
-                    ui.horizontal(|ui| {
-                        crate::flags::show(ui, &player.flag);
-                        ui.add(egui::Label::new(RichText::new(&player.name).strong()).truncate())
+                    egui::Sides::new().shrink_left().show(
+                        ui,
+                        |ui| {
+                            crate::flags::show(ui, &player.flag);
+                            ui.add(
+                                egui::Label::new(RichText::new(&player.name).strong()).truncate(),
+                            )
                             .on_hover_text(format!(
                                 "{}\nMatches · {}\nTournaments · {}",
                                 player.name, player.match_history, player.tournament_history
                             ));
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(&player.activity)
-                                .small()
-                                .color(theme::palette().muted),
-                        );
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        rating_cell(ui, "Constructed", player.constructed_rating);
-                        rating_cell(ui, "Limited", player.limited_rating);
-                        // The stock MQP, TQP and Ping columns.
-                        ui.label(
-                            RichText::new(format!(
-                                "MQP {}% · TQP {}%{}",
-                                player.match_quit_ratio,
-                                player.tournament_quit_ratio,
-                                if player.ping.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" · Ping {}", player.ping)
+                        },
+                        |ui| {
+                            // Whisper through the server's \w command, or ignore, as the
+                            // stock chat commands do.
+                            if !player.name.eq_ignore_ascii_case(&me) {
+                                let ignored = self.ignore.is_ignored(&server, &player.name);
+                                if ui
+                                    .small_button(if ignored { "Unignore" } else { "Ignore" })
+                                    .clicked()
+                                {
+                                    toggle_ignore = Some((player.name.clone(), ignored));
                                 }
-                            ))
-                            .small()
-                            .color(theme::palette().muted),
-                        )
-                        .on_hover_text(
-                            "MQP: the matches this player quit. TQP: the tournaments they \
-                             quit. Ping: how long the server last waited for their client.",
+                                if ui.small_button("Whisper").clicked() {
+                                    whisper = Some(player.name.clone());
+                                }
+                            }
+                        },
+                    );
+                    let activity = if player.activity.trim().is_empty() {
+                        "In the lobby"
+                    } else {
+                        player.activity.trim()
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(activity).small().color(muted)).truncate(),
+                    )
+                    .on_hover_text(activity);
+                    ui.columns(2, |columns| {
+                        rating_cell(&mut columns[0], "Constructed", player.constructed_rating);
+                        rating_cell(&mut columns[1], "Limited", player.limited_rating);
+                    });
+                    let (ping, ping_detail) = ping_cell(&player.ping);
+                    ui.columns(3, |columns| {
+                        let cell = |ui: &mut egui::Ui, text: String, hint: &str| {
+                            ui.add(
+                                egui::Label::new(RichText::new(text).small().color(muted))
+                                    .truncate(),
+                            )
+                            .on_hover_text(hint);
+                        };
+                        cell(
+                            &mut columns[0],
+                            format!("MQP {}%", player.match_quit_ratio),
+                            "MQP: the share of their matches this player quit.",
                         );
-                        // Whisper through the server's \w command, or ignore, as the stock
-                        // chat commands do.
-                        if !player.name.eq_ignore_ascii_case(&me) {
-                            if ui.small_button("Whisper").clicked() {
-                                whisper = Some(player.name.clone());
-                            }
-                            let ignored = self.ignore.is_ignored(&server, &player.name);
-                            if ui
-                                .small_button(if ignored { "Unignore" } else { "Ignore" })
-                                .clicked()
-                            {
-                                toggle_ignore = Some((player.name.clone(), ignored));
-                            }
-                        }
+                        cell(
+                            &mut columns[1],
+                            format!("TQP {}%", player.tournament_quit_ratio),
+                            "TQP: the share of their tournaments this player quit.",
+                        );
+                        cell(&mut columns[2], ping, &ping_detail);
                     });
                 }
             });
@@ -3822,7 +3714,7 @@ impl Lobby {
             ui.set_max_width(460.0);
             egui::ScrollArea::vertical()
                 .max_height(360.0)
-                .show(ui, |ui| {
+                .show_cued(ui, |ui| {
                     crate::mana::label(ui, message, |text| egui::RichText::new(text));
                 });
             ui.add_space(6.0);
@@ -4127,27 +4019,6 @@ impl Lobby {
             {
                 self.notice.set((format!("{error:#}"), true));
             }
-        }
-        // The server's message of the day, its links opening in the browser, and Next
-        // message when there are more, as the stock lobby's bottom strip.
-        if let Some(message) = self.promotions.get(self.promotion) {
-            ui.add_space(6.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Message of the day").small().strong());
-                    for word in message.split_whitespace() {
-                        if let Some(url) = message_link(word) {
-                            ui.hyperlink_to(word, url);
-                        } else {
-                            ui.label(word);
-                        }
-                    }
-                    if self.promotions.len() > 1 && ui.small_button("Next message").clicked() {
-                        self.promotion = (self.promotion + 1) % self.promotions.len();
-                    }
-                });
-            });
         }
         ui.add_space(10.0);
         let mut join = None;
@@ -4754,7 +4625,7 @@ impl Lobby {
                     form_notice_strip(ui, &mut form_notice);
                     crate::theme::dialog_scroll_area(ui, "match-form-fields")
                         .max_height((context.content_rect().height() - 154.0).max(200.0))
-                        .show(ui, |ui| {
+                        .show_cued(ui, |ui| {
                             create_fields(ui, snapshot, options, &decks.decks);
                             ui.label("Saved deck");
                             decks.show_for_format(ui, store, &options.deck_format);
@@ -4831,7 +4702,7 @@ impl Lobby {
                     form_notice_strip(ui, &mut form_notice);
                     crate::theme::dialog_scroll_area(ui, "tournament-form-fields")
                         .max_height((context.content_rect().height() - 154.0).max(200.0))
-                        .show(ui, |ui| {
+                        .show_cued(ui, |ui| {
                             tournament_fields(
                                 ui, snapshot, options, decks, sets, set_search, imports, store,
                             );
@@ -5433,19 +5304,6 @@ const HISTORY_SORTS: [&str; 10] = [
 /// Finished matches open sorted by End time, newest first, as stock's list does.
 const HISTORY_SORT_DEFAULT: (usize, bool) = (9, false);
 
-/// Where a word of the message of the day links to, as stock URLHandler finds links: a web
-/// address, or one starting "www." opened with http://. Other kinds stock's `URL` takes, such
-/// as file: links, stay text: a server's message shouldn't open files here.
-fn message_link(word: &str) -> Option<String> {
-    if word.starts_with("http://") || word.starts_with("https://") {
-        Some(word.to_owned())
-    } else if word.starts_with("www.") {
-        Some(format!("http://{word}"))
-    } else {
-        None
-    }
-}
-
 /// A sort as the stock lists' column headers give it: a column, and either way.
 fn sort_choice(ui: &mut egui::Ui, id: &str, columns: &[&str], sort: &mut (usize, bool)) {
     theme::together(ui, |ui| {
@@ -5681,7 +5539,7 @@ fn tournament_fields(
                 if !query.is_empty() {
                     crate::theme::dialog_scroll_area(ui, "booster-set-results")
                         .max_height(120.0)
-                        .show(ui, |ui| {
+                        .show_cued(ui, |ui| {
                             for (code, name) in sets
                                 .iter()
                                 .filter(|(code, name)| {
@@ -6276,7 +6134,7 @@ fn pool_fields(
     let query = search.trim().to_lowercase();
     crate::theme::dialog_scroll_area(ui, "pool-sets")
         .max_height(180.0)
-        .show(ui, |ui| {
+        .show_cued(ui, |ui| {
             // Rows wrap short of the scroll bar, so no set is cut off at the edge.
             ui.set_max_width(ui.available_width() - 14.0);
             ui.horizontal_wrapped(|ui| {
@@ -6570,6 +6428,49 @@ fn form_notice_strip(ui: &mut egui::Ui, notice: &mut Held<(String, bool)>) {
 /// A rating named by `kind` ("Constructed"), with its tier beside it and the tiers explained
 /// on hover; a dash for none. One label, so a wrapping row moves the name, the rating and its
 /// tier together.
+/// The players list's Ping place from XMage's ping info, and its hover: stock's own client
+/// sends "28ms (avg: 30ms)" and the server adds " (online: 1:05; seen: 3 sec ago)", or gives
+/// " (discon. 12 secs)" or " Offline" alone (`User.getPingInfo`). The place shows the last
+/// ping, as "Ping 28 ms", so it keeps its width as the numbers change; the rest is in the
+/// hover.
+fn ping_cell(info: &str) -> (String, String) {
+    let info = info.split_whitespace().collect::<Vec<_>>().join(" ");
+    if info.is_empty() {
+        return (
+            "Ping —".to_owned(),
+            "No ping from this player yet.".to_owned(),
+        );
+    }
+    if info.starts_with("(discon.") {
+        let away = info
+            .trim_start_matches("(discon.")
+            .trim_end_matches(')')
+            .trim();
+        return (
+            "Disconnected".to_owned(),
+            format!("Disconnected for {away}."),
+        );
+    }
+    if info == "Offline" {
+        return ("Offline".to_owned(), "Offline.".to_owned());
+    }
+    let last = info
+        .split_whitespace()
+        .next()
+        .and_then(|first| first.strip_suffix("ms"))
+        .filter(|ms| !ms.is_empty());
+    let shown = match last {
+        Some(ms) => format!("Ping {ms} ms"),
+        // Another client's sends nothing, or something else: shown as it came.
+        None => "Ping —".to_owned(),
+    };
+    let hint = format!(
+        "Their client's last round trip to the server, and the average of its last ten, as \
+         their client reports them: {info}"
+    );
+    (shown, hint)
+}
+
 fn rating_cell(ui: &mut egui::Ui, kind: &str, rating: i64) {
     let mut parts = vec![
         RichText::new(format!("{kind} "))
@@ -6593,7 +6494,7 @@ fn rating_cell(ui: &mut egui::Ui, kind: &str, rating: i64) {
             egui::Align::Center,
         );
     }
-    let label = ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+    let label = ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Truncate));
     if tier.is_some() {
         label.on_hover_text(
             "A tier from the rating XMage shows (its rating less twice its uncertainty, so new \
@@ -6647,6 +6548,28 @@ mod generator_tests {
 #[cfg(test)]
 mod rating_tests {
     use super::*;
+
+    #[test]
+    fn the_ping_place_reads_each_kind_of_stock_ping_info() {
+        let (shown, hint) = ping_cell("28ms (avg: 30ms)  (online: 1:05; seen: 3 sec ago)");
+        assert_eq!(shown, "Ping 28 ms");
+        assert!(
+            hint.ends_with("28ms (avg: 30ms) (online: 1:05; seen: 3 sec ago)"),
+            "{hint}"
+        );
+        assert_eq!(
+            ping_cell("<1ms (avg: <1ms) (online: 0:01; seen: 0 sec ago)").0,
+            "Ping <1 ms"
+        );
+        assert_eq!(
+            ping_cell(" (discon. 12 secs)"),
+            ("Disconnected".into(), "Disconnected for 12 secs.".into())
+        );
+        assert_eq!(ping_cell(" Offline").0, "Offline");
+        // A client that sends no ping: the server's online part alone.
+        assert_eq!(ping_cell(" (online: 0:02; seen: 1 sec ago)").0, "Ping —");
+        assert_eq!(ping_cell("").0, "Ping —");
+    }
 
     #[test]
     fn the_standard_servers_are_known_by_their_addresses() {
@@ -6802,20 +6725,6 @@ mod session_tests {
         assert_eq!(matches[0].name, "long");
         sort_history(&mut matches, (8, false));
         assert_eq!(matches[0].name, "short");
-    }
-
-    #[test]
-    fn message_of_the_day_links_as_stock_finds_them() {
-        assert_eq!(
-            message_link("https://xmage.today").as_deref(),
-            Some("https://xmage.today")
-        );
-        assert_eq!(
-            message_link("www.example.org").as_deref(),
-            Some("http://www.example.org")
-        );
-        assert_eq!(message_link("file:///etc/passwd"), None);
-        assert_eq!(message_link("welcome"), None);
     }
 
     fn ready(id: Uuid) -> WaitingTable {
@@ -7319,55 +7228,6 @@ mod session_tests {
                 .is_some_and(|event| event.draft.is_none()),
             "the tournament's own match"
         );
-    }
-
-    #[test]
-    fn the_lobby_and_tournament_chats_start_with_the_stock_help_once() {
-        let (directory, mut lobby) = lobby();
-        let store = Store::open(directory.path()).unwrap();
-        lobby.server = "xmage.example".into();
-        lobby.guest = "Tester".into();
-        let line = |message_id| ChatEvent {
-            room: Uuid::nil(),
-            message_id,
-            kind: "TALK".into(),
-            sender: "Somebody".into(),
-            message: "hi".into(),
-            time: None,
-            turn: None,
-            colour: None,
-            sound: None,
-        };
-        let context = egui::Context::default();
-        lobby.on_event(&context, &store, Event::LobbyChat(line(1)));
-        lobby.on_event(&context, &store, Event::LobbyChat(line(2)));
-        let kinds: Vec<&str> = lobby
-            .lobby_chat
-            .messages
-            .iter()
-            .map(|entry| entry.kind.as_str())
-            .collect();
-        assert_eq!(
-            kinds,
-            ["USER_INFO", "TALK", "TALK"],
-            "once, before the first line"
-        );
-        let start = &lobby.lobby_chat.messages[0].message;
-        for wanted in [
-            "Download pictures…",
-            "\\list",
-            "Your ignore list on xmage.example: 0",
-            "/unignore name",
-            "\\w Tester profanity 0",
-        ] {
-            assert!(start.contains(wanted), "{wanted} in {start}");
-        }
-        lobby.on_event(&context, &store, Event::TournamentChat(line(1)));
-        assert_eq!(
-            lobby.tournament_chat.messages[0].message,
-            TOURNAMENT_START_MESSAGE
-        );
-        assert_eq!(lobby.tournament_chat.messages.len(), 2);
     }
 }
 

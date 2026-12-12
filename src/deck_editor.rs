@@ -1,4 +1,5 @@
 use crate::theme::CardPopup;
+use crate::theme::ShowCued;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -703,7 +704,7 @@ impl Editor {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("deck-wall")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_cued(ui, |ui| {
                 // A new deck first, as Arena's first box, then each deck.
                 let count = tiles.len() + 1;
                 theme::tile_grid(
@@ -2120,7 +2121,7 @@ impl Editor {
             });
             theme::dialog_scroll_area(ui, "deck-export-text")
                 .max_height(340.0)
-                .show(ui, |ui| {
+                .show_cued(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut text)
                             .code_editor()
@@ -2347,7 +2348,7 @@ impl Editor {
             crate::theme::dialog_scroll_area(ui, "test-hand-cards")
                 .max_height(rows)
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
+                .show_cued(ui, |ui| {
                     theme::tile_grid(
                         ui,
                         WIDTH,
@@ -2802,7 +2803,7 @@ impl Editor {
             ui.add_space(4.0);
             let field = crate::theme::dialog_scroll_area(ui, "deck-list-text")
                 .max_height(320.0)
-                .show(ui, |ui| {
+                .show_cued(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut text)
                             .id(id)
@@ -3424,7 +3425,7 @@ fn popular_picker(
             ui.set_width(300.0);
             crate::theme::dialog_scroll_area(ui, "popular-decks")
                 .max_height((room - 370.0).clamp(140.0, 400.0))
-                .show(ui, |ui| {
+                .show_cued(ui, |ui| {
                     let mut group = None;
                     for &index in &shown {
                         let deck = &popular.decks[index];
@@ -3487,7 +3488,7 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
     let commander = deck.style == "Commander" || deck.kind == popular_decks::Kind::Precon;
     crate::theme::dialog_scroll_area(ui, ("popular-list", &deck.name))
         .max_height((room - 600.0).clamp(80.0, 240.0))
-        .show(ui, |ui| {
+        .show_cued(ui, |ui| {
             ui.columns(2, |columns| {
                 let mut column = 0;
                 for line in &deck.list {

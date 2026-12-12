@@ -1,5 +1,6 @@
 //! The table itself: the seats, stack, hand dock, action bar and the effects drawn over them.
 use super::*;
+use crate::theme::ShowCued;
 
 /// Where the table's parts go: fixed rectangles that never move or resize while the game runs.
 /// The table on the left holds the seats and your dock; the right column the chat and the
@@ -535,7 +536,7 @@ impl MatchPanel {
             egui::Id::new((std::mem::discriminant(&prompt.kind), prompt.shown_message()))
         });
         let game = egui::Id::new(("game", self.start.game));
-        choice_scroll(&mut prompt_ui, game, question, |ui| {
+        let _ = choice_scroll(&mut prompt_ui, game, question, |ui| {
             if let Some(prompt) = &mut self.prompt {
                 // The objects it names show their card on hover, as in the stock dialogs.
                 linked_text(
@@ -627,12 +628,12 @@ impl MatchPanel {
                         .scroll_source(crate::theme::SCROLL)
                         .max_height((height / 3.0).max(40.0))
                         .auto_shrink([false, true])
-                        .show(ui, |ui| ui.label(RichText::new(message).strong()));
+                        .show_cued(ui, |ui| ui.label(RichText::new(message).strong()));
                     ui.add_space(4.0);
                     egui::ScrollArea::both()
                         .scroll_source(crate::theme::SCROLL)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                        .show_cued(ui, |ui| {
                             // Room for the rings of the outer cards, which the scrolling
                             // area would cut off at its edges.
                             egui::Frame::new()
@@ -1598,7 +1599,7 @@ impl MatchPanel {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("mechanics")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_cued_on(ui, crate::theme::SURFACE, |ui| {
                 for mechanic in found {
                     // One label wrapping in the column: a second label starting part way along
                     // a row reaches back past the column's edge as it wraps.
@@ -1691,7 +1692,7 @@ impl MatchPanel {
             .scroll_source(crate::theme::SCROLL)
             .id_salt(("library", self.start.game))
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_cued_on(ui, crate::theme::SURFACE, |ui| {
                 for (heading, wanted) in [
                     ("Creatures", "Creature"),
                     ("Lands", "Land"),
@@ -2230,56 +2231,41 @@ pub(super) fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
 }
 
 /// The dock's question in a column that scrolls. A long question can push its answers below
-/// the fold, as trample damage does in the smallest window: the bar then stays in view, More
-/// below at the foot scrolls to the end, and each new question starts from its top. `question`
-/// is its kind and text, not its message id: XMage asks a question again after each pick of
-/// several (targets one at a time), which keeps its place. `game` keeps each game's column
-/// apart. Returns what `add` returned and how far the content still runs below.
+/// the fold, as trample damage does in the smallest window: the bar then stays in view, and the
+/// scroll arrows mark and scroll what is hidden, as every list's do. Each new question starts
+/// from its top. `question` is its kind and text, not its message id: XMage asks a question
+/// again after each pick of several (targets one at a time), which keeps its place. `game`
+/// keeps each game's column apart. Returns what `add` returned, how far the content still runs
+/// below, and where the column shows.
 pub(super) fn choice_scroll<R>(
     ui: &mut egui::Ui,
     game: egui::Id,
     question: Option<egui::Id>,
     add: impl FnOnce(&mut egui::Ui) -> R,
-) -> (R, f32) {
-    ui.style_mut().spacing.scroll.dormant_handle_opacity = 0.6;
-    let to_end = game.with("game-choice-to-end");
+) -> (R, f32, egui::Rect) {
     let shown_for = game.with("game-choice-question");
-    let mut jump: Option<f32> = ui.data_mut(|data| data.remove_temp(to_end));
     let before: Option<Option<egui::Id>> = ui.data(|data| data.get_temp(shown_for));
-    if before.is_some_and(|before| before != question) {
-        jump = Some(0.0);
-    }
+    let fresh = before.is_some_and(|before| before != question);
     ui.data_mut(|data| data.insert_temp(shown_for, question));
     let mut choice = egui::ScrollArea::vertical()
         .scroll_source(crate::theme::SCROLL)
         .id_salt(game.with("game-choice"))
         .auto_shrink([false, false]);
-    if let Some(offset) = jump {
-        choice = choice.vertical_scroll_offset(offset);
+    if fresh {
+        choice = choice.vertical_scroll_offset(0.0);
     }
-    let scrolled = choice.show(ui, add);
+    // The dock is glass over the table's felt: the content fades into its dark.
+    let scrolled = choice.show_cued_on(ui, DOCK_FADE, add);
     let below = hidden_below(
         scrolled.content_size.y,
         scrolled.inner_rect.height(),
         scrolled.state.offset.y,
     );
-    if below > 0.0 {
-        // In the corner of what shows, clear of the bar, on one line.
-        let more = egui::Button::new(RichText::new("More below").small().color(theme::INFO))
-            .fill(theme::RAISED)
-            .wrap_mode(egui::TextWrapMode::Extend);
-        let mut corner = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(scrolled.inner_rect.shrink2(egui::vec2(16.0, 2.0)))
-                .layout(egui::Layout::bottom_up(egui::Align::Max)),
-        );
-        if corner.add(more).clicked() {
-            ui.data_mut(|data| data.insert_temp(to_end, scrolled.state.offset.y + below));
-            ui.ctx().request_repaint();
-        }
-    }
-    (scrolled.inner, below)
+    (scrolled.inner, below, scrolled.inner_rect)
 }
+
+/// What the dock's content fades into at a side with more beyond it: its glass over the felt.
+pub(super) const DOCK_FADE: Color32 = Color32::from_rgb(14, 20, 24);
 
 /// How far a scrolled column's content runs past its foot, in points; 0 when its end shows.
 pub(super) fn hidden_below(content: f32, shown: f32, offset: f32) -> f32 {

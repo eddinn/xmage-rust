@@ -5,6 +5,7 @@
 //!
 //! A line with either is drawn as one wrapped label, never as words side by side, so it wraps
 //! like any other line; which part the pointer is on is found from the laid out glyphs.
+use crate::theme::ShowCued;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -484,7 +485,7 @@ pub fn show_pinned(context: &egui::Context, store: &Store, images: &mut CardImag
                 .id_salt("chat-card-text")
                 .scroll_source(theme::SCROLL)
                 .max_height(room)
-                .show(ui, |ui| crate::game_ui::card_preview(ui, &card, images));
+                .show_cued(ui, |ui| crate::game_ui::card_preview(ui, &card, images));
         });
     if !open {
         context.data_mut(|data| data.remove::<String>(pinned_id()));

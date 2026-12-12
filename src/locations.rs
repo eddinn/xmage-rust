@@ -90,7 +90,8 @@ impl Place {
                 let in_json = file
                     .parent()
                     .and_then(Path::file_name)
-                    .is_some_and(|folder| folder == crate::auto_saves::JSON_FOLDER);
+                    // Stock's JSON game logs, which 0.2.0-rc.12 and before could write.
+                    .is_some_and(|folder| folder == "json");
                 match extension().as_deref() {
                     Some(crate::draft_log::EXTENSION) => true,
                     Some("html") => stamped(name),

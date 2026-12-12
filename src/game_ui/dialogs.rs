@@ -2,6 +2,7 @@
 //! dialogs.
 use super::*;
 use crate::theme::CardPopup;
+use crate::theme::ShowCued;
 
 /// The inspector's pictures shown at most: the card and three that go with it.
 const INSPECTOR_PICTURES: usize = 4;
@@ -137,7 +138,7 @@ impl MatchPanel {
                         .scroll_source(crate::theme::SCROLL)
                         .max_height((table.height() * 0.2).max(40.0))
                         .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                        .show_cued(ui, |ui| {
                             linked_text(
                                 ui,
                                 (&choice.message, &choice.message_links),
@@ -169,7 +170,7 @@ impl MatchPanel {
                         .scroll_source(crate::theme::SCROLL)
                         .max_height(list_height)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                        .show_cued(ui, |ui| {
                             let mut heading = None;
                             for (item, group) in shown.iter().zip(&groups) {
                                 if grouped && heading != Some(*group) {
@@ -450,7 +451,7 @@ impl MatchPanel {
                     egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
                         .max_height(room)
-                        .show(ui, |ui| {
+                        .show_cued(ui, |ui| {
                             mana::label(
                                 ui,
                                 &crate::announce::without_object_tags(message),
@@ -692,7 +693,7 @@ impl MatchPanel {
             .id_salt(("match-activity-scroll", self.log_selected))
             .auto_shrink([false, false])
             .stick_to_bottom(true)
-            .show(ui, |ui| {
+            .show_cued(ui, |ui| {
                 crate::sizes::use_chat_font(ui);
                 for entry in entries {
                     if muted && muted_line(entry, me.as_deref())
@@ -792,7 +793,7 @@ impl MatchPanel {
                 crate::theme::dialog_heading(ui, "Phase stops and priority");
                 crate::theme::dialog_scroll_area(ui, "phase-stops")
                     .max_height(520.0)
-                    .show(ui, |ui| {
+                    .show_cued(ui, |ui| {
                         game_preferences_form(ui, settings);
                     });
                 ui.horizontal(|ui| (ui.button("Apply").clicked(), ui.button("Cancel").clicked()))
@@ -844,7 +845,7 @@ impl MatchPanel {
                 );
                 crate::theme::dialog_scroll_area(ui, "game-error")
                     .max_height(320.0)
-                    .show(ui, |ui| {
+                    .show_cued(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(error).monospace()).selectable(true));
                     });
                 ui.horizontal(|ui| {
@@ -1035,7 +1036,7 @@ impl MatchPanel {
             crate::theme::dialog_heading(ui, &list.title);
             crate::theme::dialog_scroll_area(ui, "match-card-list")
                 .max_height(440.0)
-                .show(ui, |ui| {
+                .show_cued(ui, |ui| {
                     for section in &list.sections {
                         ui.strong(format!("{} · {}", section.label, section.total()));
                         if section.cards.is_empty() {
@@ -1078,8 +1079,8 @@ impl MatchPanel {
     }
 }
 
-/// The game's keys and mouse moves, as the shortcuts list (F1) and the chat's start message
-/// show them: the commands with their keys from your keymap ("—" for none), then the fixed ones.
+/// The game's keys and mouse moves, as the shortcuts list (F1) shows them: the commands with
+/// their keys from your keymap ("—" for none), then the fixed ones.
 pub(super) fn shortcut_rows(keymap: &Keymap) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Command::ALL
         .into_iter()
@@ -1123,23 +1124,6 @@ pub(super) fn shortcut_rows(keymap: &Keymap) -> Vec<(String, String)> {
         .map(|(what, keys)| (what.to_owned(), keys.to_owned())),
     );
     rows
-}
-
-/// The game chat's first line, as the stock client's: the keys, then the chat commands.
-pub(super) fn chat_start_message(keymap: &Keymap) -> String {
-    let mut text = String::from("Keys:");
-    for (what, keys) in shortcut_rows(keymap) {
-        text.push_str(&format!("\n{keys} - {what}"));
-    }
-    text.push_str(
-        "\n\nChat commands:\
-         \n/h name - a player's history\
-         \n/w name message - a private message to a player\
-         \n/pings - the players' and watchers' pings\
-         \n/fix - unfreeze a frozen game\
-         \nA card name in double square brackets - the card, shown on hover, as [[Lightning Bolt]]",
-    );
-    text
 }
 
 /// Stock's link for a bug report on XMage's issues: labelled a bug, titled with the error and
