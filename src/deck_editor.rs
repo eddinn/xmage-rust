@@ -26,9 +26,8 @@ use crate::theme;
 
 /// Every deck list format the editor imports, as the stock client does.
 const DECK_LISTS: Filter = ("Deck lists", deck_list::EXTENSIONS);
-const EXPORTS: [Filter; 4] = [
+const EXPORTS: [Filter; 3] = [
     ("XMage deck", &["dck"]),
-    ("XMage's deck files with info", &["dck_info"]),
     ("MTGO text", &["txt"]),
     ("MTG Arena", &["mtga"]),
 ];
@@ -981,8 +980,7 @@ impl Editor {
                     ] {
                         if ui.button(label).clicked() {
                             let deck = self.deck_for_export(store);
-                            ui.ctx()
-                                .copy_text(deck_list::export(&deck, format, &card_info(store)));
+                            ui.ctx().copy_text(deck_list::export(&deck, format));
                             self.notice
                                 .set((format!("Copied the deck as {}.", format.label()), false));
                             self.problems.clear();
@@ -991,11 +989,7 @@ impl Editor {
                     }
                     if ui.button("To clipboard…").clicked() {
                         let format = ExportFormat::Xmage;
-                        let text = deck_list::export(
-                            &self.deck_for_export(store),
-                            format,
-                            &card_info(store),
-                        );
+                        let text = deck_list::export(&self.deck_for_export(store), format);
                         self.dialog = Some(Dialog::Export(format, text));
                         ui.close();
                     }
@@ -2156,7 +2150,7 @@ impl Editor {
             return;
         }
         if format != before {
-            text = deck_list::export(&self.deck_for_export(store), format, &card_info(store));
+            text = deck_list::export(&self.deck_for_export(store), format);
         }
         self.dialog = Some(Dialog::Export(format, text));
     }
@@ -3068,13 +3062,9 @@ impl Editor {
         let format = ExportFormat::ALL
             .into_iter()
             .find(|format| format.extension() == extension)
-            .ok_or_else(|| anyhow::anyhow!("choose a .dck, .dck_info, .txt or .mtga file name"))?;
+            .ok_or_else(|| anyhow::anyhow!("choose a .dck, .txt or .mtga file name"))?;
         let deck = self.deck_for_export(store);
-        deck.export_text(
-            &path,
-            &deck_list::export(&deck, format, &card_info(store)),
-            replace,
-        )?;
+        deck.export_text(&path, &deck_list::export(&deck, format), replace)?;
         self.notice
             .set((format!("Exported {}.", path.display()), false));
         self.problems.clear();
@@ -3744,21 +3734,6 @@ pub(crate) fn deck_card(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, images: 
 
 /// The main deck as the land suggestion sees it: each card's cost, whether it is a land or a
 /// basic, and the colours a non-basic land makes.
-/// Each card's colour, types and mana value from the catalogue, for `.dck_info`; none for a
-/// printing the catalogue lacks or knows no details of.
-fn card_info(store: &Store) -> impl Fn(&Entry) -> Option<crate::deck::CardInfo> + '_ {
-    move |entry| {
-        store
-            .printing_info(&entry.set_code, &entry.number)
-            .ok()
-            .flatten()
-            .filter(|(_, type_line, _)| !type_line.is_empty())
-            .map(|(colours, type_line, mana_value)| {
-                crate::deck::CardInfo::new(&colours, &type_line, mana_value)
-            })
-    }
-}
-
 pub fn land_cards(deck: &Deck, store: &Store) -> Result<Vec<LandCard>> {
     let mut cards = Vec::new();
     for entry in &deck.section(Zone::Main).entries {

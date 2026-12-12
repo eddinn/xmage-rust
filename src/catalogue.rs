@@ -2869,20 +2869,6 @@ impl Store {
         Ok(card)
     }
 
-    /// A printing's colour letters, type line and mana value, for `.dck_info`.
-    pub fn printing_info(&self, set: &str, number: &str) -> Result<Option<(String, String, f64)>> {
-        Ok(self
-            .0
-            .prepare_cached(
-                "SELECT colors, type_line, mana_value FROM printings
-                 WHERE set_code = lower(?1) AND number = ?2 AND token = 0 ORDER BY id LIMIT 1",
-            )?
-            .query_row(params![set, number], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .optional()?)
-    }
-
     /// The printing with this set and collector number.
     pub fn card_by_printing_full(
         &self,
