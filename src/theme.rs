@@ -223,8 +223,9 @@ impl ShowCued for egui::ScrollArea {
         ui: &mut egui::Ui,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let axes = scroll_axes(&self);
         let output = self.show(ui, add_contents);
-        scroll_cues(ui, &output, None);
+        scroll_cues(ui, &output, axes, None);
         output
     }
 
@@ -234,10 +235,31 @@ impl ShowCued for egui::ScrollArea {
         fill: Color32,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let axes = scroll_axes(&self);
         let output = self.show(ui, add_contents);
-        scroll_cues(ui, &output, Some(fill));
+        scroll_cues(ui, &output, axes, Some(fill));
         output
     }
+}
+
+/// The ways a scroll area scrolls, across and down. egui keeps this to itself but names it in
+/// the area's debug text; `the_ways_an_area_scrolls_are_read` fails should an egui update
+/// change that text, and until then every way counts, as before this was read.
+fn scroll_axes(area: &egui::ScrollArea) -> egui::Vec2b {
+    let text = format!("{area:?}");
+    let read = |way: &str| -> Option<bool> {
+        let start = text.find("direction_enabled: Vec2b {")?;
+        let rest = &text[start..];
+        let value = &rest[rest.find(&format!("{way}: "))? + way.len() + 2..];
+        if value.starts_with("true") {
+            Some(true)
+        } else if value.starts_with("false") {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    egui::Vec2b::new(read("x").unwrap_or(true), read("y").unwrap_or(true))
 }
 
 /// A side of a scroll area.
@@ -249,14 +271,20 @@ pub enum Side {
     Right,
 }
 
-/// The sides of a scroll area with more content beyond them. egui gives an axis that doesn't
-/// scroll at least its content's size, so only an axis that scrolls can hide anything.
-pub fn hidden_sides<R>(output: &egui::scroll_area::ScrollAreaOutput<R>) -> Vec<Side> {
+/// The sides of a scroll area with more content beyond them, on the ways it scrolls (`axes`).
+/// On a way it doesn't scroll egui widens the area to its content, but reports the area's
+/// size from before: content wider than that by a point or so, as at the small zoom of a game
+/// in a small window, hides nothing there and has no cue (seen on Windows, 2026-12-12: a
+/// dead arrow on each seat's side and on the bottom field at 760 × 570).
+pub fn hidden_sides<R>(
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    axes: egui::Vec2b,
+) -> Vec<Side> {
     let rect = output.inner_rect;
     let offset = output.state.offset;
     let content = output.content_size;
     let mut sides = Vec::new();
-    if content.y > rect.height() + 0.5 {
+    if axes.y && content.y > rect.height() + 0.5 {
         if offset.y > 0.5 {
             sides.push(Side::Top);
         }
@@ -264,7 +292,7 @@ pub fn hidden_sides<R>(output: &egui::scroll_area::ScrollAreaOutput<R>) -> Vec<S
             sides.push(Side::Bottom);
         }
     }
-    if content.x > rect.width() + 0.5 {
+    if axes.x && content.x > rect.width() + 0.5 {
         if offset.x > 0.5 {
             sides.push(Side::Left);
         }
@@ -329,13 +357,14 @@ pub fn cue_arrow(rect: egui::Rect, side: Side) -> egui::Rect {
 /// content fades out toward that side and a round arrow sits over the fade; a click on it
 /// scrolls most of a view that way. A side with nothing beyond it shows neither. The fade goes
 /// to `fill`, the colour behind the area: the panel's, or a dialog's or pop-up's surface when
-/// none is given.
+/// none is given. Only the ways the area scrolls (`axes`) are cued.
 pub fn scroll_cues<R>(
     ui: &egui::Ui,
     output: &egui::scroll_area::ScrollAreaOutput<R>,
+    axes: egui::Vec2b,
     fill: Option<Color32>,
 ) {
-    let sides = hidden_sides(output);
+    let sides = hidden_sides(output, axes);
     #[cfg(test)]
     record_cues(ui.ctx(), output.inner_rect, &sides);
     if sides.is_empty() {
@@ -1558,6 +1587,21 @@ pub fn close_x(context: &egui::Context, id: egui::Id, frame: egui::Rect) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ways_an_area_scrolls_are_read() {
+        use egui::{ScrollArea, Vec2b};
+        for (area, ways) in [
+            (ScrollArea::vertical(), Vec2b::new(false, true)),
+            (ScrollArea::horizontal(), Vec2b::new(true, false)),
+            (ScrollArea::both(), Vec2b::new(true, true)),
+            (ScrollArea::neither(), Vec2b::new(false, false)),
+            (ScrollArea::vertical().hscroll(true), Vec2b::new(true, true)),
+            (ScrollArea::both().vscroll(false), Vec2b::new(true, false)),
+        ] {
+            assert_eq!(scroll_axes(&area), ways, "{area:?}");
+        }
+    }
 
     #[test]
     fn one_of_a_thing_is_singular() {

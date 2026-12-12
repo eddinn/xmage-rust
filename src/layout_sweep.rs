@@ -3030,3 +3030,87 @@ fn log_link_card_shows(rules: &str) -> [bool; 2] {
     harness.settle();
     [on_stack, shown(&mut harness)]
 }
+
+/// A two-player game early on, in windows down to the least the client allows: the seats'
+/// sidebars and fields scroll only up and down, so no arrow points sideways (seen on Windows,
+/// 2026-12-12: at 760 × 570 the game's small zoom left content a point wider than the areas,
+/// and each sidebar and the bottom field showed a right arrow that did nothing).
+#[test]
+fn a_game_in_a_small_window_cues_only_the_ways_its_areas_scroll() {
+    use crate::game::{GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let mountain = |id: u128| GameCard {
+        id: Uuid::from_u128(id),
+        name: "Mountain".into(),
+        art_name: "Mountain".into(),
+        set: "M10".into(),
+        number: "230".into(),
+        types: "LAND".into(),
+        type_line: "Basic Land — Mountain".into(),
+        controller: "You".into(),
+        ..GameCard::default()
+    };
+    let player = |id: Uuid, name: &str, battlefield: Vec<GameCard>| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        library_count: 33,
+        hand_count: 6,
+        battlefield,
+        clock: 1200,
+        flag: "se".into(),
+        ..GamePlayer::default()
+    };
+    let view = std::sync::Arc::new(GameView {
+        player: Some(me),
+        turn: 1,
+        step: "PRECOMBAT_MAIN".into(),
+        active_player: "You".into(),
+        priority_player: "You".into(),
+        hand: (0..6).map(|index| mountain(5000 + index)).collect(),
+        players: vec![
+            player(me, "You", vec![mountain(100)]),
+            player(other, "Computer 1", Vec::new()),
+        ],
+        ..GameView::default()
+    });
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 1,
+        view,
+        kind: GameUpdate::Init,
+        links: Vec::new(),
+    }));
+    for (width, height) in [
+        (760.0, 560.0),
+        (763.0, 570.0),
+        (800.0, 600.0),
+        (900.0, 650.0),
+        (1120.0, 760.0),
+    ] {
+        harness.resize(egui::vec2(width, height));
+        harness.run(Vec::new());
+        let sideways: Vec<_> = theme::shown_cues(&harness.context)
+            .into_iter()
+            .filter(|(_, side)| matches!(side, theme::Side::Left | theme::Side::Right))
+            .collect();
+        assert!(
+            sideways.is_empty(),
+            "{width} × {height}: sideways cues {sideways:?}"
+        );
+    }
+}

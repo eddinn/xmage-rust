@@ -13,9 +13,43 @@ permissions:
 env:
   RUST_VERSION: "1.100.0"
 
+# One tag push can start this workflow twice: for v0.2.0-rc.13, Forgejo's push mirror ran two syncs
+# at the same moment and both delivered the tag, so the second run's Release step failed with "a
+# release with the same tag name already exists". Runs for the same tag now wait for each other, and
+# the guard job stops a later run before it builds anything when the tag already has its release.
+# To build a released tag again, delete its release first.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  guard:
+    name: Already released?
+    runs-on: ubuntu-24.04
+    outputs:
+      released: ${{ steps.look.outputs.released }}
+    steps:
+      - name: Look for the tag's release
+        id: look
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if out=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1); then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG already has its release; this run builds nothing."
+          elif grep -q "release not found" <<< "$out"; then
+            echo "$TAG has no release yet."
+          else
+            echo "$out"
+            exit 1
+          fi
+
   build:
     name: ${{ matrix.name }}
+    needs: guard
+    if: needs.guard.outputs.released != 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
