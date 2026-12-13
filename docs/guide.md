@@ -6,9 +6,9 @@ Everything the client does, in detail, with how it was checked; the [README](../
 
 | Deck editor | Card catalogue | A surveil choice |
 | --- | --- | --- |
-| ![The deck editor's Cards view sorted by mana value: the creatures in one row of columns and the other cards in a second, under the deck's mana curve, card types and format badges](screenshots/deck-editor.jpg) | ![The card catalogue searching "dragon" in all sets: matching cards as pictures, with the result list on the left](screenshots/catalogue.jpg) | ![Consider's surveil: the looked-at Wall of Omens in Stay on top, with Into your graveyard beside it, and Consider on the stack](screenshots/surveil.jpg) |
+| ![The deck editor's Cards view sorted by mana value: the creatures in one row of columns and the other cards in a second, under the deck's mana curve, card types and format badges](screenshots/deck-editor.jpg) | ![The card catalogue searching "dragon" in all sets: matching cards as pictures, with the result list on the left](screenshots/catalogue.jpg) | ![Consider's surveil: the looked-at Swamp in Stay on top, with Into your graveyard beside it, and Consider on the stack](screenshots/surveil.jpg) |
 
-Screenshots taken on 2026-12-13 in the archvillain test VM (Arch Linux, KDE Plasma on Wayland) at 100 % in a maximized 1920 × 1080 window, against a stock 1.4.63-V2 server. Card pictures are Scryfall's.
+Screenshots taken on 2026-12-13 with the published 0.2.0-rc.15 Linux package in the archvillain test VM (Arch Linux, KDE Plasma on Wayland) at 100 % in a maximized 1920 × 1080 window, against a stock 1.4.63-V2 server. Card pictures are Scryfall's.
 
 ## Install
 

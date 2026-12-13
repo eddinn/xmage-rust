@@ -334,4 +334,4 @@ On Windows the owner found two scroll arrows on the Sideboard that didn't line u
 
 Found by the sweep and not from this change: with Fit to window, the catalogue's "(holding) Search catalogue" panel at 100 % and text fields' hints at 70 % come out one or two points taller than their areas, cut without an arrow (rc.14 had the same). They are on the testing backlog.
 
-The README's and the guide's four screenshots were taken again with these fixes on 2026-12-13, on archvillain at 100 % in a maximized 1920 × 1080 window.
+The README's and the guide's four screenshots were taken again with these fixes on 2026-12-13, on archvillain at 100 % in a maximized 1920 × 1080 window. Those were taken before the version change and showed "0.2.0-rc.14" in the title bar and footer; after the release they were taken again with the published 0.2.0-rc.15 Linux package, so they show the version they describe.
