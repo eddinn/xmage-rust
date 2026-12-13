@@ -519,8 +519,8 @@ impl RoomChat {
     }
 }
 
-/// The least height the sideboard's two picture areas share, and its lists get: a small
-/// window scrolls the page rather than squeeze them.
+/// The least height the sideboard's two picture areas share, and its lists get: a smaller
+/// window scrolls the page instead, with the areas whole in it.
 const PICTURES_LEAST: f32 = 340.0;
 const LIST_LEAST: f32 = 200.0;
 
@@ -534,6 +534,9 @@ struct Sideboard {
     /// the stock lists.
     pictures: bool,
     details: crate::tournament_ui::CardDetails,
+    /// How tall the deck's and the sideboard's pictures were last frame, so the two areas
+    /// share the room by what they hold: an empty sideboard keeps no room the deck needs.
+    needs: [f32; 2],
 }
 
 impl Sideboard {
@@ -624,48 +627,93 @@ impl Sideboard {
             // As MTG Arena lays it out: the deck on top and the sideboard below, each in its
             // own area of fixed height; a click moves a copy across.
             // What is left of the window under the two titles, shared out; a small window
-            // gives each area less, its pictures scrolling, never areas past the window.
-            let title = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+            // gives each area less, its pictures scrolling, never areas past the window. Each
+            // zone takes its title, a gap, its area and, between the two, a gap and 4 points
+            // (egui counts the gap before a space as the page's): counted exactly, the page
+            // fits the window and has no arrow over its empty foot (the owner, 2026-12-13).
+            let gap = ui.spacing().item_spacing.y;
+            let title = ui.text_style_height(&egui::TextStyle::Body) + gap;
             let used = ui.cursor().top() - top;
-            let room = (view - used - 2.0 * (title + 4.0)).max(PICTURES_LEAST);
-            for (zone, title, share, hint) in [
+            let room = view - used - 2.0 * title - gap - 4.0;
+            let least = ui.text_style_height(&egui::TextStyle::Body);
+            let [deck, side] = self.needs.map(|need| need.max(least));
+            // Each takes what it holds when both fit; otherwise the one that holds less keeps
+            // all of it up to its share, and the other scrolls in the rest. A window too small
+            // for even that scrolls the page alone, the areas whole in it: one scroll inside
+            // another put two arrows on one edge (the owner, 2026-12-13).
+            let whole = room < PICTURES_LEAST;
+            let heights = if deck + side <= room {
+                [deck, side]
+            } else if side <= room * 0.4 {
+                [room - side, side]
+            } else if deck <= room * 0.6 {
+                [deck, room - deck]
+            } else {
+                [room * 0.6, room * 0.4]
+            };
+            for (place, (zone, title, hint)) in [
                 (
                     Zone::Main,
                     "Main deck",
-                    0.6_f32,
                     "Click to move a copy to the sideboard.",
                 ),
                 (
                     Zone::Sideboard,
                     "Sideboard",
-                    0.4_f32,
                     "Click to move a copy to the main deck.",
                 ),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 ui.strong(format!("{title} · {}", self.deck.section(zone).total()));
-                // Down only: the columns wrap into rows to the area's width.
-                egui::ScrollArea::vertical()
-                    .scroll_source(crate::theme::SCROLL)
-                    .id_salt(("match-sideboard-pictures", zone))
-                    .auto_shrink([false, false])
-                    .max_height(room * share)
-                    .show_cued(ui, |ui| {
-                        let chosen = crate::tournament_ui::picture_columns(
-                            ui,
-                            ("match-sideboard-card", zone),
-                            &self.deck.section(zone).entries,
-                            |_| true,
-                            editing,
-                            |_| Some(((), hint)),
-                            store,
-                            &mut self.details,
-                            images,
-                        );
-                        if let Some((index, ())) = chosen {
-                            move_card = Some((zone, index));
-                        }
-                    });
-                ui.add_space(4.0);
+                // The pictures keep the bar's room whether it shows or not: laid out narrower
+                // when it showed, they measured a row taller and kept an area short of them,
+                // its bar and arrow up for nothing once the window grew (review, 2026-12-13).
+                let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+                let pictures = |ui: &mut egui::Ui| {
+                    ui.set_max_width(width);
+                    let chosen = crate::tournament_ui::picture_columns(
+                        ui,
+                        ("match-sideboard-card", zone),
+                        &self.deck.section(zone).entries,
+                        |_| true,
+                        editing,
+                        |_| Some(((), hint)),
+                        store,
+                        &mut self.details,
+                        images,
+                    );
+                    if let Some((index, ())) = chosen {
+                        move_card = Some((zone, index));
+                    }
+                };
+                // A window too small for the two areas scrolls the page alone, the areas whole
+                // in it: one scroll inside another put two arrows on one edge (the owner,
+                // 2026-12-13). Down only: the columns wrap into rows to the area's width.
+                let need = if whole {
+                    ui.scope(pictures).response.rect.height()
+                } else {
+                    egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
+                        .id_salt(("match-sideboard-pictures", zone))
+                        .auto_shrink([false, false])
+                        .max_height(heights[place])
+                        .show_cued(ui, pictures)
+                        .content_size
+                        .y
+                };
+                // To the whole point above: at a zoom between steps the pictures come out a
+                // fraction over what was kept, and an area that much short showed a bar for
+                // nothing (seen in the sweep at 100 % fitted to the window, 2026-12-13).
+                let need = need.ceil();
+                if (need - self.needs[place]).abs() > 0.5 {
+                    self.needs[place] = need;
+                    ui.ctx().request_repaint();
+                }
+                if place == 0 {
+                    ui.add_space(4.0);
+                }
             }
             if let Some((zone, index)) = move_card {
                 self.deck.move_copy(zone, index)?;
@@ -674,7 +722,9 @@ impl Sideboard {
         }
         let title = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
         let used = ui.cursor().top() - top;
-        let room = (view - used - title).max(LIST_LEAST);
+        // Too small a window scrolls the page alone, the lists whole in it, as the pictures.
+        let room = view - used - title;
+        let whole = room < LIST_LEAST;
         ui.columns(2, |columns| {
             for (column, (zone, name, action)) in columns.iter_mut().zip([
                 (Zone::Main, "Main deck", "To sideboard"),
@@ -682,24 +732,26 @@ impl Sideboard {
             ]) {
                 let section = self.deck.section(zone);
                 column.strong(format!("{name} · {}", section.total()));
-                egui::ScrollArea::vertical()
-                    .scroll_source(crate::theme::SCROLL)
-                    .id_salt(("match-sideboard", zone))
-                    .max_height(room)
-                    .show_cued(column, |ui| {
-                        for (index, entry) in section.entries.iter().enumerate() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!("{} × {}", entry.quantity, entry.name))
-                                    .on_hover_text(format!(
-                                        "[{}:{}]",
-                                        entry.set_code, entry.number
-                                    ));
-                                if ui.add_enabled(editing, egui::Button::new(action)).clicked() {
-                                    move_card = Some((zone, index));
-                                }
-                            });
-                        }
-                    });
+                let mut lines = |ui: &mut egui::Ui| {
+                    for (index, entry) in section.entries.iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{} × {}", entry.quantity, entry.name))
+                                .on_hover_text(format!("[{}:{}]", entry.set_code, entry.number));
+                            if ui.add_enabled(editing, egui::Button::new(action)).clicked() {
+                                move_card = Some((zone, index));
+                            }
+                        });
+                    }
+                };
+                if whole {
+                    lines(column);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .scroll_source(crate::theme::SCROLL)
+                        .id_salt(("match-sideboard", zone))
+                        .max_height(room)
+                        .show_cued(column, lines);
+                }
             }
         });
         if let Some((zone, index)) = move_card {
@@ -2413,6 +2465,7 @@ impl Lobby {
                     deadline,
                     submitted: false,
                     pictures: true,
+                    needs: [f32::INFINITY; 2],
                     details: Default::default(),
                 });
             }
@@ -2566,6 +2619,13 @@ impl Lobby {
 
     pub fn in_game(&self) -> bool {
         self.current.is_some() && !self.show_tournament
+    }
+
+    /// Whether the Lobby shows the sideboard, a page that scrolls by itself: inside the
+    /// Lobby's own page it filled that page, a fraction over, and gave it a bar for nothing
+    /// (seen on archvillain after a reconnect at 70 % fitted, 2026-12-13).
+    pub fn sideboarding(&self) -> bool {
+        self.reconnect.is_none() && self.sideboard.is_some() && !self.tournament_in_front()
     }
 
     fn panel(&mut self, game: Uuid) -> Option<&mut MatchPanel> {
@@ -6680,6 +6740,7 @@ mod session_tests {
             deadline: Instant::now(),
             submitted: false,
             pictures: true,
+            needs: [f32::INFINITY; 2],
             details: Default::default(),
         });
         assert_eq!(lobby.sideboarding_only(), Some(game));
@@ -6854,6 +6915,7 @@ mod session_tests {
             deadline: Instant::now(),
             submitted: false,
             pictures: true,
+            needs: [f32::INFINITY; 2],
             details: Default::default(),
         };
         lobby.sideboard = Some(sideboarding(open));
@@ -7152,6 +7214,7 @@ mod session_tests {
             deadline: Instant::now(),
             submitted: false,
             pictures: true,
+            needs: [f32::INFINITY; 2],
             details: Default::default(),
         });
         lobby.show_tournament = true;

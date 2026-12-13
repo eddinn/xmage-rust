@@ -301,6 +301,16 @@ pub struct MatchPanel {
     /// workaround its code marks), so Fireball's Done took two clicks, in the stock client too.
     done_sent: Option<(i64, DoneTargets)>,
     done_again: Option<i64>,
+    /// Cancel attack under way: the attackers taken back so far. XMage takes one back per
+    /// click and asks for attackers again (`HumanPlayer.selectAttackers`), so each new
+    /// question takes back the next; one XMage kept (it must attack) is tried once, and any
+    /// other question ends it.
+    cancelling_attack: Option<Vec<Uuid>>,
+    /// The next attacker to take back, with the question it answers.
+    cancel_next: Option<(i64, Uuid)>,
+    /// Attackers XMage kept when Cancel attack tried them (they must attack), until attackers
+    /// are no longer asked for: Cancel attack doesn't offer to take back only them.
+    kept_attacking: Vec<Uuid>,
     /// Whether your turn starts with a recap of the others' turns (a setting).
     turn_recap: bool,
     /// Whether the auto-passes show as buttons over the game's buttons (a setting).
@@ -471,6 +481,11 @@ struct Prompt {
     order: Option<Vec<(Group, usize)>>,
     /// Set when Auto-pay answered this payment, so the next ones are paid the same way.
     auto_pay_clicked: bool,
+    /// Set when Cancel attack took back the first attacker, so the next questions of
+    /// attackers take back the rest ([`MatchPanel::cancelling_attack`]).
+    cancel_attack_clicked: bool,
+    /// Attackers XMage kept when Cancel attack tried them ([`MatchPanel::kept_attacking`]).
+    kept_attacking: Vec<Uuid>,
     /// The question's words with the objects it names, for the card on hover.
     links: Vec<LogPiece>,
 }
@@ -632,6 +647,9 @@ impl MatchPanel {
             smart_passed: None,
             done_sent: None,
             done_again: None,
+            cancelling_attack: None,
+            cancel_next: None,
+            kept_attacking: Vec::new(),
             turn_recap: true,
             auto_pass_buttons: false,
             printed_stats: HashMap::new(),
@@ -856,11 +874,35 @@ impl MatchPanel {
                     .take()
                     .filter(|(id, done)| *id != event.message_id && done.asks_again(&kind))
                     .map(|_| event.message_id);
+                self.cancel_next = None;
+                let back = self
+                    .start
+                    .player
+                    .filter(|_| kind.declares_attackers())
+                    .map(|me| kind.taken_back(&event.view, me));
+                if back.is_none() {
+                    self.kept_attacking.clear();
+                }
+                if let Some(taken) = &mut self.cancelling_attack {
+                    let back = back.clone().unwrap_or_default();
+                    match back.iter().find(|id| !taken.contains(id)) {
+                        Some(&attacker) => {
+                            taken.push(attacker);
+                            self.cancel_next = Some((event.message_id, attacker));
+                        }
+                        None => {
+                            // Each was tried: those still attacking XMage kept.
+                            self.kept_attacking = back;
+                            self.cancelling_attack = None;
+                        }
+                    }
+                }
                 if matches!(kind, GamePrompt::Select { combat: None, .. }) {
                     self.holding = false;
                 }
                 let mut prompt = Prompt::new(event.message_id, kind, event.view);
                 prompt.links = event.links;
+                prompt.kept_attacking.clone_from(&self.kept_attacking);
                 self.seen.record(prompt.cards());
                 self.prompt = Some(prompt);
                 self.status = None;
@@ -1501,6 +1543,16 @@ impl MatchPanel {
         } else if let Some(view) = self.view.clone() {
             self.show_game(ui, &view, busy, &mut action, store, images);
             self.note_done(action.as_ref());
+            // A click of yours besides Cancel attack's own ends it: what you chose then stays.
+            if let (Some(taken), Some(sent)) = (&self.cancelling_attack, &action)
+                && !matches!(sent, MatchAction::Answer {
+                    answer: Answer::Choose(id),
+                    ..
+                } if taken.last() == Some(id))
+            {
+                self.cancelling_attack = None;
+                self.cancel_next = None;
+            }
             if action.is_none()
                 && !busy
                 && let Some(again) = self.done_again.take()
@@ -1512,6 +1564,19 @@ impl MatchPanel {
                 action = Some(MatchAction::Answer {
                     message_id: again,
                     answer: Answer::Boolean(false),
+                });
+            } else if action.is_none()
+                && !busy
+                && let Some((question, attacker)) = self.cancel_next
+                && self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|prompt| prompt.id == question)
+            {
+                self.cancel_next = None;
+                action = Some(MatchAction::Answer {
+                    message_id: question,
+                    answer: Answer::Choose(attacker),
                 });
             } else if action.is_none()
                 && !busy

@@ -505,9 +505,15 @@ impl MatchPanel {
         );
         let hand_rect =
             egui::Rect::from_min_max(egui::pos2(panel.right() + 18.0, inner.top()), inner.max);
+        // The question's column takes 4 points of the dock's margin below, as far as its clip
+        // reaches: a prompt a point or two taller than the panel cut its last button's foot
+        // with no arrow, too little to scroll (the layout sweep, Add mana at 1600 × 1200,
+        // 2026-12-13).
+        let mut column = panel;
+        column.max.y += 4.0;
         let mut prompt_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(panel)
+                .max_rect(column)
                 .id_salt("match-prompt"),
         );
         prompt_ui.set_clip_rect(panel.expand(4.0).intersect(ui.clip_rect()));
@@ -555,6 +561,13 @@ impl MatchPanel {
                     answer,
                     action,
                 );
+                if std::mem::take(&mut prompt.cancel_attack_clicked)
+                    && let Some(Answer::Choose(first)) = answer
+                {
+                    let mut taken = self.kept_attacking.clone();
+                    taken.push(*first);
+                    self.cancelling_attack = Some(taken);
+                }
                 if std::mem::take(&mut prompt.auto_pay_clicked) {
                     self.auto_paying = true;
                     self.auto_paid = Some(prompt.id);
@@ -606,11 +619,15 @@ impl MatchPanel {
             // into rows and scroll, however many there are (a whole library). As stock's, it
             // can be dragged aside; each new question starts it in the middle. Its size stays
             // fitted to the table.
-            let stacked = match &prompt.kind {
-                GamePrompt::Target { cards, .. } => super::prompt::stacked(cards),
-                _ => false,
+            let (stacked, split) = match &prompt.kind {
+                GamePrompt::Target { cards, message, .. } => (
+                    super::prompt::stacked(cards),
+                    super::changes::library_split(message).is_some(),
+                ),
+                _ => (false, false),
             };
-            let (width, height) = card_window_size(seats_area, prompt.cards().len(), stacked);
+            let (width, height) =
+                card_window_size(seats_area, prompt.cards().len(), stacked, split);
             egui::Window::new("Choose")
                 .id(egui::Id::new(("prompt-cards", prompt.id)))
                 .default_pos(seats_area.center())
@@ -1600,7 +1617,12 @@ impl MatchPanel {
             .id_salt("mechanics")
             .auto_shrink([false, false])
             .show_cued_on(ui, crate::theme::SURFACE, |ui| {
-                for mechanic in found {
+                for (index, mechanic) in found.iter().enumerate() {
+                    // Room between mechanics only: after the last it is an empty foot that
+                    // scrolled the list with an arrow over nothing (the owner, 2026-12-13).
+                    if index > 0 {
+                        ui.add_space(6.0);
+                    }
                     // One label wrapping in the column: a second label starting part way along
                     // a row reaches back past the column's edge as it wraps.
                     let mut job = egui::text::LayoutJob::default();
@@ -1624,7 +1646,6 @@ impl MatchPanel {
                             .wrap(),
                         );
                     }
-                    ui.add_space(6.0);
                 }
             });
     }
@@ -2176,8 +2197,14 @@ fn choice_card_width() -> f32 {
 
 /// The size of the window of cards to choose from, within the table: as wide as the table
 /// allows up to ten cards a row, and as tall as its rows need up to most of the table's
-/// height, past which it scrolls.
-pub(super) fn card_window_size(table: egui::Rect, cards: usize, stacked: bool) -> (f32, f32) {
+/// height, past which it scrolls. A scry or surveil (`split`) has two halves of up to two
+/// cards a row each, every card able to go to either.
+pub(super) fn card_window_size(
+    table: egui::Rect,
+    cards: usize,
+    stacked: bool,
+    split: bool,
+) -> (f32, f32) {
     // Card, the gap between cards, the line for an ability's Order button, the message.
     const GAP: f32 = 8.0;
     const EXTRA: f32 = 30.0;
@@ -2196,6 +2223,17 @@ pub(super) fn card_window_size(table: egui::Rect, cards: usize, stacked: bool) -
             .max(280.0)
             .min(most);
         let height = (HEADER + 20.0 + RINGS + height + (rows - 1) as f32 * step).min(tallest);
+        return (width, height);
+    }
+    if split {
+        // Each half: its cards, their gaps (12 each), its heading line; the halves' gap.
+        let per_half = cards.clamp(1, 2);
+        let half = per_half as f32 * (choice_card_width() + 12.0);
+        let width = (2.0 * half + 8.0 + 24.0 + RINGS).max(280.0).min(most);
+        let rows = cards.max(1).div_ceil(per_half);
+        let row = choice_card_width() * board::CARD_ASPECT + GAP;
+        // The headings' line, a message wrapping to a third line, the slack the others get.
+        let height = (HEADER + 20.0 + 20.0 + RINGS + rows as f32 * row + EXTRA).min(tallest);
         return (width, height);
     }
     let per_row = (((most - 24.0 - RINGS + GAP) / (choice_card_width() + GAP)).floor() as usize)

@@ -109,10 +109,13 @@ pub struct Look {
     pub pop: f32,
     /// On the table: a permanent, or a card in your hand. Such a card is drawn past the edge of
     /// the area it sits in (its seat, the hand), so its glow, a lift under the pointer, the ring
-    /// where it lands and a glide from elsewhere aren't cut off there. A permanent always is, as
-    /// the battlefield never scrolls; a hand card only while it glides or pops, as the hand
+    /// where it lands and a glide from elsewhere aren't cut off there. A permanent always is,
+    /// unless its field scrolls (`kept`); a hand card only while it glides or pops, as the hand
     /// scrolls and hides what is out of view.
     pub table: bool,
+    /// A permanent in a field that scrolls: at rest it is kept to the field, which cuts it
+    /// at its edges; only gliding or lifted does it paint past them.
+    pub kept: bool,
     /// Drawn faintly: a hand card being dragged, in the place it would drop into.
     pub ghost: bool,
     /// A hand card: the part of the place it lies in that no later card covers. Popped, the
@@ -552,7 +555,7 @@ impl CardDraw<'_> {
         let rect = popped(placed.rect, look.pop);
         let gliding = (placed.rect.min - target.min).length() > 0.5
             || (placed.rect.max - target.max).length() > 0.5;
-        let free = look.table && (look.battlefield || gliding || look.pop > 0.0);
+        let free = look.table && ((look.battlefield && !look.kept) || gliding || look.pop > 0.0);
         let clip = if free {
             ui.ctx().content_rect()
         } else {

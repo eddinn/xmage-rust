@@ -594,21 +594,33 @@ fn choices_put_your_deck_first_then_what_was_seen() {
 #[test]
 fn a_whole_library_to_choose_from_wraps_and_scrolls_within_the_table() {
     let table = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 700.0));
-    let (width, height) = super::table::card_window_size(table, 53, false);
+    let (width, height) = super::table::card_window_size(table, 53, false, false);
     assert!(width <= table.width() - 40.0, "within the table: {width}");
     assert!(
         height <= table.height() * 0.85,
         "scrolls past most of it: {height}"
     );
-    let (small_width, small_height) = super::table::card_window_size(table, 3, false);
+    let (small_width, small_height) = super::table::card_window_size(table, 3, false, false);
     assert!(
         small_width < width && small_height < height,
         "three cards, a small window"
     );
     // A narrow table still shows a card a row.
     let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
-    let (width, _) = super::table::card_window_size(narrow, 53, false);
+    let (width, _) = super::table::card_window_size(narrow, 53, false, false);
     assert!((200.0..=260.0).contains(&width), "{width}");
+    // A surveil of one card: two halves, each with room for it at full size (2026-12-13: in
+    // 280 points it shrank to 60 and the headings' words spread out).
+    let (width, height) = super::table::card_window_size(table, 1, false, true);
+    let card = 130.0 * crate::sizes::factor(crate::sizes::Area::OtherZones);
+    assert!(width >= 2.0 * (card + 12.0) + 24.0, "{width}");
+    assert!(
+        height >= card * crate::board::CARD_ASPECT + 40.0,
+        "{height}"
+    );
+    // A scry of two: each half takes both side by side.
+    let (two, _) = super::table::card_window_size(table, 2, false, true);
+    assert!(two >= 4.0 * (card + 12.0) + 24.0, "{two}");
 }
 
 #[test]
@@ -752,7 +764,7 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
 fn a_library_search_stacks_in_columns_of_titles_as_the_stock_dialog() {
     let table = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
     // 53 cards: three columns of up to 21, each card's title showing.
-    let (width, height) = super::table::card_window_size(table, 53, true);
+    let (width, height) = super::table::card_window_size(table, 53, true, false);
     assert!(width < 3.0 * 150.0 + 40.0 && width > 3.0 * 130.0, "{width}");
     assert!(height < 760.0, "{height}");
     let card = |name: &str| GameCard {
@@ -1611,4 +1623,150 @@ fn a_game_error_is_reported_as_stocks_error_dialog() {
         !report.ends_with('\n') && !report.contains("line 4\n"),
         "{report}"
     );
+}
+
+/// A view while you (player 1) declare attackers or blockers: your creatures 5 and 6 on the
+/// battlefield, the computer's 7, and `attackers` and `blockers` in combat.
+fn combat_view(step: &str, attackers: &[u128], blockers: &[u128]) -> GameView {
+    let card = |id: u128| GameCard {
+        id: Uuid::from_u128(id),
+        ..GameCard::default()
+    };
+    let seat = |id: u128, cards: &[u128]| crate::game::GamePlayer {
+        id: Uuid::from_u128(id),
+        battlefield: cards.iter().copied().map(card).collect(),
+        ..crate::game::GamePlayer::default()
+    };
+    GameView {
+        step: step.into(),
+        players: vec![seat(1, &[5, 6]), seat(2, &[7])],
+        combat: vec![crate::game::CombatGroup {
+            attackers: attackers.iter().copied().map(card).collect(),
+            blockers: blockers.iter().copied().map(card).collect(),
+            ..crate::game::CombatGroup::default()
+        }],
+        ..GameView::default()
+    }
+}
+
+fn select_combat(message: &str) -> GamePrompt {
+    GamePrompt::Select {
+        message: message.into(),
+        // XMage offers only what isn't in combat yet: an attacker is tapped.
+        combat: Some(vec![Uuid::from_u128(6)]),
+        special: Some("All attack".into()),
+    }
+}
+
+#[test]
+fn a_creature_of_yours_in_combat_can_be_clicked_out_of_it_again() {
+    // Owner 2026-12-13: "I should be able to select creatures to attack, then cancel or
+    // unselect said creature/creatures", as MTG Arena does.
+    let me = Uuid::from_u128(1);
+    let attackers = select_combat("Select attackers");
+    let view = combat_view("DECLARE_ATTACKERS", &[5], &[]);
+    assert_eq!(attackers.taken_back(&view, me), vec![Uuid::from_u128(5)]);
+    assert!(attackers.accepts(&Answer::Choose(Uuid::from_u128(5)), &view, me));
+    assert!(attackers.accepts(&Answer::Choose(Uuid::from_u128(6)), &view, me));
+    assert!(!attackers.accepts(&Answer::Choose(Uuid::from_u128(7)), &view, me));
+    // One attacking untapped (vigilance) is taken back the same way: XMage offers none in
+    // combat, so a click on it removes it (seen live on XMage 1.4.63-V2, 2026-12-13).
+    let both = combat_view("DECLARE_ATTACKERS", &[5, 6], &[]);
+    let none_offered = GamePrompt::Select {
+        message: "Select attackers".into(),
+        combat: Some(Vec::new()),
+        special: None,
+    };
+    let both_back = vec![Uuid::from_u128(5), Uuid::from_u128(6)];
+    assert_eq!(none_offered.taken_back(&both, me), both_back);
+    assert!(none_offered.accepts(&Answer::Choose(Uuid::from_u128(6)), &both, me));
+    // XMage takes nothing out of combat while a spell or ability waits on the stack.
+    let mut busy = view.clone();
+    busy.stack.push(GameCard::default());
+    assert!(attackers.taken_back(&busy, me).is_empty());
+    assert!(!attackers.accepts(&Answer::Choose(Uuid::from_u128(5)), &busy, me));
+    // Blocks the same: yours blocking, not the attacker you block.
+    let blockers = select_combat("Select blockers");
+    let view = combat_view("DECLARE_BLOCKERS", &[7], &[5]);
+    assert_eq!(blockers.taken_back(&view, me), vec![Uuid::from_u128(5)]);
+    assert!(!blockers.accepts(&Answer::Choose(Uuid::from_u128(7)), &view, me));
+    // Another question takes nothing back.
+    let pass = GamePrompt::Select {
+        message: "Play spells and abilities".into(),
+        combat: None,
+        special: None,
+    };
+    assert!(pass.taken_back(&view, me).is_empty());
+}
+
+#[test]
+fn cancel_attack_takes_back_each_attacker_then_stops() {
+    let game = Uuid::from_u128(9);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game,
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let ask = |panel: &mut MatchPanel, message_id: i64, attackers: &[u128]| {
+        panel.update(GameEvent {
+            game,
+            message_id,
+            view: Arc::new(combat_view("DECLARE_ATTACKERS", attackers, &[])),
+            // Every attacker tapped, so XMage offers none of them.
+            kind: GameUpdate::Prompt(GamePrompt::Select {
+                message: "Select attackers".into(),
+                combat: Some(Vec::new()),
+                special: None,
+            }),
+            links: Vec::new(),
+        });
+    };
+    // Both attack; Cancel attack sends 5 back and starts the rest.
+    ask(&mut panel, 7, &[5, 6]);
+    panel.cancelling_attack = Some(vec![Uuid::from_u128(5)]);
+    ask(&mut panel, 8, &[6]);
+    assert_eq!(panel.cancel_next, Some((8, Uuid::from_u128(6))));
+    ask(&mut panel, 9, &[]);
+    assert_eq!(panel.cancel_next, None);
+    assert_eq!(panel.cancelling_attack, None, "all taken back");
+    // A creature that must attack, which XMage keeps, is tried once: then it stops.
+    ask(&mut panel, 10, &[5, 6]);
+    panel.cancelling_attack = Some(vec![Uuid::from_u128(5)]);
+    ask(&mut panel, 11, &[5, 6]);
+    assert_eq!(panel.cancel_next, Some((11, Uuid::from_u128(6))));
+    ask(&mut panel, 12, &[5]);
+    assert_eq!(panel.cancel_next, None);
+    assert_eq!(panel.cancelling_attack, None, "kept by XMage");
+    // Cancel attack then offers to take back none but it, so it isn't offered (review,
+    // 2026-12-13: it had stayed, doing nothing); with another attacker it starts from that.
+    assert_eq!(panel.kept_attacking, vec![Uuid::from_u128(5)]);
+    let offered = |panel: &MatchPanel| {
+        let prompt = panel.prompt.as_ref().expect("a question");
+        let back = prompt.kind.taken_back(&prompt.view, Uuid::from_u128(1));
+        back.into_iter()
+            .find(|id| !prompt.kept_attacking.contains(id))
+    };
+    assert_eq!(offered(&panel), None);
+    ask(&mut panel, 13, &[5, 6]);
+    assert_eq!(offered(&panel), Some(Uuid::from_u128(6)));
+    // Another question ends it, and what XMage kept is forgotten.
+    panel.cancelling_attack = Some(vec![Uuid::from_u128(5)]);
+    panel.update(GameEvent {
+        game,
+        message_id: 14,
+        view: Arc::new(GameView::default()),
+        kind: GameUpdate::Prompt(GamePrompt::Select {
+            message: "Play spells and abilities".into(),
+            combat: None,
+            special: None,
+        }),
+        links: Vec::new(),
+    });
+    assert_eq!(panel.cancelling_attack, None);
+    assert!(panel.kept_attacking.is_empty());
 }

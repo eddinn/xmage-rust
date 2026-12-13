@@ -4,11 +4,11 @@ A desktop client for [XMage](https://github.com/magefree/mage), the free Magic: 
 
 XMage Rust is a front end: XMage's server runs the games and all of Magic's rules, and this client is the window you play in. It connects to any XMage **1.4.63-V2** server, the public ones included, and plays alongside the stock XMage client. It is a single program for Windows, macOS and Linux, with nothing else to install (no Java).
 
-![A game against the computer: both players' seats with life and zones, the stack in the right column, and your hand along the bottom](docs/screenshots/game.jpg)
+![A game against the computer: both players' seats with life and zones, your Vampire Nighthawk on the stack in the right column, and your hand along the bottom](docs/screenshots/game.jpg)
 
 | Deck editor | Card catalogue | A surveil choice |
 | --- | --- | --- |
-| ![The deck editor showing the deck as card pictures under its mana curve and format badges](docs/screenshots/deck-editor.jpg) | ![The card catalogue searching for dragons](docs/screenshots/catalogue.jpg) | ![A surveil choice: keep the card on top or put it into the graveyard](docs/screenshots/surveil.jpg) |
+| ![The deck editor showing the deck as card pictures by mana value under its mana curve and format badges](docs/screenshots/deck-editor.jpg) | ![The card catalogue searching all sets for dragons](docs/screenshots/catalogue.jpg) | ![A surveil choice: keep the card on top or put it into the graveyard](docs/screenshots/surveil.jpg) |
 
 ## Install
 

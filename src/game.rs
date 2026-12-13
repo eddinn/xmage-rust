@@ -464,6 +464,51 @@ pub const STOPS: [(&str, &str); 7] = [
 ];
 
 impl GamePrompt {
+    /// Whether this is XMage's question of attackers, asked of you each time you change them.
+    pub fn declares_attackers(&self) -> bool {
+        matches!(self, Self::Select { combat: Some(_), message, .. }
+            if message.starts_with("Select attackers"))
+    }
+
+    /// While you choose attackers or blockers, yours already attacking or blocking: a click on
+    /// one takes it out of combat again, as XMage does while the stack is empty
+    /// (`HumanPlayer.selectAttackers` and `selectBlockers`: a creature in combat goes to
+    /// `removeAttackerIfPossible` or `removeBlocker`). XMage leaves them off the creatures it
+    /// offers, an attacker being tapped and a blocker blocking, so the client had no click for
+    /// them (owner 2026-12-13: "I should be able to select creatures to attack, then cancel or
+    /// unselect", as MTG Arena does). A creature that must attack stays; XMage keeps it. One
+    /// attacking untapped (vigilance) goes too: XMage offers no creature already in combat
+    /// (`FilterCreatureForCombatBase`), so a click on it takes the removing branch.
+    pub fn taken_back(&self, view: &GameView, player: Uuid) -> Vec<Uuid> {
+        let Self::Select {
+            combat: Some(_),
+            message,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let attackers = message.starts_with("Select attackers");
+        if !(attackers || message.starts_with("Select blockers")) || !view.stack.is_empty() {
+            return Vec::new();
+        }
+        let Some(seat) = view.players.iter().find(|seat| seat.id == player) else {
+            return Vec::new();
+        };
+        view.combat
+            .iter()
+            .flat_map(|group| {
+                if attackers {
+                    &group.attackers
+                } else {
+                    &group.blockers
+                }
+            })
+            .map(|card| card.id)
+            .filter(|id| seat.battlefield.iter().any(|card| card.id == *id))
+            .collect()
+    }
+
     pub fn accepts(&self, answer: &Answer, view: &GameView, player: Uuid) -> bool {
         match (self, answer) {
             (Self::StartingPlayer(targets), Answer::Choose(id)) => targets.contains(id),
@@ -479,7 +524,7 @@ impl GamePrompt {
             }
             (Self::Select { combat, .. }, Answer::Choose(id)) => combat.as_ref().map_or_else(
                 || view.playable.contains(id),
-                |targets| targets.contains(id),
+                |targets| targets.contains(id) || self.taken_back(view, player).contains(id),
             ),
             (Self::Mana { .. }, Answer::Choose(id)) => view.playable.contains(id),
             (Self::Mana { .. }, Answer::Mana(color)) => view
@@ -1792,27 +1837,13 @@ fn decode_prompt(method: &str, value: &Value, message: String, view: &Value) -> 
             }
         }
         "GAME_SELECT" => {
+            // What XMage offers: creatures not in combat yet (`FilterCreatureForCombatBase`).
+            // Yours in combat are taken back with a click (`GamePrompt::taken_back`).
             let combat = option("possibleAttackers")
                 .or_else(|_| option("possibleBlockers"))
                 .ok()
                 .map(uuid_list)
-                .transpose()?
-                .map(|mut legal| {
-                    let field = if message.starts_with("Select attackers") {
-                        "attackers"
-                    } else {
-                        "blockers"
-                    };
-                    // Selected attackers and blockers remain available to undo.
-                    if let Ok(groups) = view.field("combat").and_then(Value::list_items) {
-                        for group in groups {
-                            if let Ok(cards) = group.field(field).and_then(decode_cards) {
-                                legal.extend(cards.iter().map(|card| card.id));
-                            }
-                        }
-                    }
-                    legal
-                });
+                .transpose()?;
             let special = option_text("specialButton")
                 .map(plain_text)
                 .or_else(|| field_bool(view, "special").then(|| "Special action".into()));

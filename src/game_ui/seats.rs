@@ -283,22 +283,27 @@ impl BoardInteraction<'_> {
                         // Measured without the height it had, so a field that fits again
                         // stops scrolling.
                         ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
-                            self.battlefield(ui, seat, top);
+                            // Kept to the field only while an arrow shows what is cut: a
+                            // field a point or two over draws its cards' edges past it.
+                            let kept = height > field.height() + theme::CUE_LEAST;
+                            self.battlefield(ui, seat, top, kept);
                             ui.min_rect().height()
                         })
                         .inner
                     })
                     .inner
             } else {
-                self.battlefield(&mut seat_ui, seat, top);
+                self.battlefield(&mut seat_ui, seat, top, false);
                 seat_ui.min_rect().height()
             };
             // It stops scrolling only once it fits with room to spare, so a field right at
             // its edge doesn't switch every frame.
+            // It starts only past the least a scroll arrow shows for: a point or two over is
+            // the cards' edges, drawn past the field, and no reason to scroll it.
             let over = if overflow.is_some() {
                 field.height() - 4.0
             } else {
-                field.height() + 1.0
+                field.height() + theme::CUE_LEAST
             };
             let now = (drawn > over).then_some(drawn);
             if now.map(f32::round) != overflow.map(f32::round) {
@@ -360,6 +365,11 @@ impl BoardInteraction<'_> {
         let others_open = counts.iter().skip(1).any(|count| *count > 0);
         // The sections sit inside a margin for the rings of their outer cards.
         let rings = 2.0 * board::RING_REACH;
+        // What the pile came out over the column last time, its headings guessed at 34 points:
+        // taken off, so a few points over don't scroll the column under an arrow for nothing
+        // (seen on archvillain, 2026-12-13: 4 points under "Permanent · exile · 0").
+        let trim_id = ui.make_persistent_id("stack-pile-trim");
+        let trim = ui.data(|data| data.get_temp::<f32>(trim_id)).unwrap_or(0.0);
         let pile_area = egui::vec2(
             ui.available_width() - 6.0 - rings,
             (if others_open {
@@ -368,7 +378,8 @@ impl BoardInteraction<'_> {
                 ui.available_height()
             } - 34.0 * counts.len() as f32
                 - 8.0
-                - rings)
+                - rings
+                - trim)
                 .max(120.0),
         );
         let mut grid_counts = counts.clone();
@@ -385,7 +396,7 @@ impl BoardInteraction<'_> {
             150.0 * crate::sizes::factor(crate::sizes::Area::OtherZones),
         )
         .max(STACK_MIN_WIDTH);
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .scroll_source(crate::theme::SCROLL)
             .id_salt("stack-scroll")
             .auto_shrink([false, false])
@@ -396,6 +407,18 @@ impl BoardInteraction<'_> {
                         self.stack_sections(ui, sections, states, pile_area, width)
                     });
             });
+        let over = shown.content_size.y - shown.inner_rect.height();
+        let next = if counts[0] == 0 {
+            0.0
+        } else if over > 0.5 || over < -4.0 {
+            (trim + over).clamp(0.0, 80.0)
+        } else {
+            trim
+        };
+        if (next - trim).abs() > 0.25 {
+            ui.data_mut(|data| data.insert_temp(trim_id, next));
+            ui.ctx().request_repaint();
+        }
     }
 
     /// The stack panel's folding sections: the stack as a pile, then the other cards in rows.
@@ -518,6 +541,7 @@ impl BoardInteraction<'_> {
             landed: self.landed.get(&card.id).copied().filter(|_| battlefield),
             pop: 0.0,
             table: false,
+            kept: false,
             ghost: false,
             own_place: None,
         }
@@ -876,7 +900,14 @@ impl BoardInteraction<'_> {
 
     /// One seat's battlefield: any opened zones at the player's edge, then the permanents. A top
     /// seat reads down and the bottom seat reads up, so creatures meet in the middle.
-    pub(super) fn battlefield(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, top: bool) {
+    /// `scrolls`: the field scrolls, its cards at rest kept to it.
+    pub(super) fn battlefield(
+        &mut self,
+        ui: &mut egui::Ui,
+        seat: &GamePlayer,
+        top: bool,
+        scrolls: bool,
+    ) {
         for (label, cards) in self.open_zones(ui.ctx(), seat) {
             let label = if cards.is_empty() {
                 format!("{label} · no cards")
@@ -892,7 +923,7 @@ impl BoardInteraction<'_> {
             let width = self.width * board::zone_scale();
             self.cards(ui, cards, false, width);
         }
-        self.permanents(ui, seat, top);
+        self.permanents(ui, seat, top, scrolls);
     }
 
     /// The player's sidebar: who they are, life, library and hand, graveyard and exile, the mana
@@ -1424,7 +1455,13 @@ impl BoardInteraction<'_> {
         });
     }
 
-    pub(super) fn permanents(&mut self, ui: &mut egui::Ui, seat: &GamePlayer, top: bool) {
+    pub(super) fn permanents(
+        &mut self,
+        ui: &mut egui::Ui,
+        seat: &GamePlayer,
+        top: bool,
+        scrolls: bool,
+    ) {
         if seat.battlefield.is_empty() {
             ui.weak("No permanents");
             return;
@@ -1444,7 +1481,8 @@ impl BoardInteraction<'_> {
             rows.reverse();
         }
         let width = self.width;
-        for row in rows {
+        let count = rows.len();
+        for (index, row) in rows.into_iter().enumerate() {
             let sizes: Vec<_> = row
                 .iter()
                 .map(|slot| board::slot_rects(slot, width).0)
@@ -1464,7 +1502,11 @@ impl BoardInteraction<'_> {
                     );
                 }
             }
-            ui.add_space(4.0);
+            // Room between rows only: after the last it is a field's empty foot, which would
+            // scroll a field that fits (the owner, 2026-12-13: arrows where none are needed).
+            if index + 1 < count {
+                ui.add_space(4.0);
+            }
             for (slot, area) in row.iter().zip(areas) {
                 let looks: Vec<_> = slot
                     .attachments
@@ -1475,6 +1517,7 @@ impl BoardInteraction<'_> {
                     .map(|card| {
                         let look = Look {
                             table: true,
+                            kept: scrolls,
                             ..self.look(card, true)
                         };
                         (card.id, look)

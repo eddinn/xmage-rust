@@ -84,9 +84,14 @@ impl Harness {
             let deck = crate::deck::Deck::parse(&format!("NAME:{name}\n{cards}"), "x").unwrap();
             store.save_deck(&deck, None).unwrap();
         }
+        // SWEEP_SCALE=0.7 (an interface size) and SWEEP_FIT=1 (Fit to window) sweep as a
+        // player with those settings sees the client; the sweep's own sizes are at 100 %.
         let appearance = Appearance {
-            scale: 1.0,
-            fit_window: false,
+            scale: std::env::var("SWEEP_SCALE")
+                .ok()
+                .and_then(|scale| scale.parse().ok())
+                .unwrap_or(1.0),
+            fit_window: std::env::var("SWEEP_FIT").is_ok_and(|value| value == "1"),
             download_pictures: false,
             effects: crate::effects::Effects::Off,
             ..Appearance::default()
@@ -407,6 +412,79 @@ impl Harness {
                 }
             }
         }
+        problems.extend(self.needless_cues(&theme::shown_cues_clipped(&self.context), screen));
+        // An area over by a few points hides its bar and has no arrow (owner 2026-12-13, "they
+        // are not needed there"), so the strip it hides must hold nothing: a widget reaching
+        // into it is cut with no sign.
+        let widgets: Vec<(egui::LayerId, Rect, Rect)> = self.context.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(id, layer)| {
+                    layer
+                        .iter()
+                        .map(move |widget| (*id, widget.rect, widget.interact_rect))
+                })
+                .filter(|(_, rect, _)| {
+                    rect.is_finite() && rect.width() > 0.5 && rect.height() > 0.5
+                })
+                .collect()
+        });
+        for (area, clip, over, layer) in theme::slack_areas(&self.context) {
+            let seen = area.intersect(clip).intersect(screen);
+            if seen.width() <= 1.0 || seen.height() <= 1.0 {
+                continue;
+            }
+            const PAST: f32 = 1.5;
+            // A widget of a smaller area inside, one that scrolls with its arrow, is that area's.
+            let inner: Vec<Rect> = theme::shown_cues_clipped(&self.context)
+                .into_iter()
+                .filter(|(rect, _, _, on)| {
+                    *on == layer
+                        && area.expand(1.0).contains_rect(*rect)
+                        && rect.area() < area.area() - 1.0
+                })
+                .map(|(rect, _, _, _)| rect)
+                .collect();
+            // What shows of a widget (egui's interact rect is the widget within its clip) must
+            // reach this area's edge: one clipped sooner is cut by an area inside, as a list's
+            // rows scrolled out of its view below.
+            let cut = widgets
+                .iter()
+                .filter(|(on, _, _)| *on == layer)
+                .find(|(_, rect, shown)| {
+                    if inner
+                        .iter()
+                        .any(|inner| inner.expand(1.0).contains(rect.min))
+                    {
+                        return false;
+                    }
+                    let inside = rect.min.x >= area.min.x - 0.5
+                        && rect.min.y >= area.min.y - 0.5
+                        && rect.width() < area.width()
+                        && rect.height() < area.height();
+                    let foot = over.y > 0.0
+                        && rect.min.y < area.max.y - 0.5
+                        && rect.max.y > area.max.y + PAST
+                        && shown.max.y >= area.max.y - PAST
+                        && rect.max.x > area.min.x
+                        && rect.min.x < area.max.x;
+                    let end = over.x > 0.0
+                        && rect.min.x < area.max.x - 0.5
+                        && rect.max.x > area.max.x + PAST
+                        && shown.max.x >= area.max.x - PAST
+                        && rect.max.y > area.min.y
+                        && rect.min.y < area.max.y;
+                    inside && (foot || end)
+                });
+            if let Some((_, rect, _)) = cut {
+                problems.push(format!(
+                    "a widget cut by an area over by {:.2} x {:.2}, with no bar or arrow: {rect:?} in {area:?}",
+                    over.x, over.y
+                ));
+            }
+        }
         // Widgets cut at the side by the area they are in, or out of it altogether: a widget's
         // shown part is its place within its area, worked out a direction at a time, so one
         // only scrolled out of sight above or below still shows its whole width.
@@ -415,6 +493,9 @@ impl Harness {
             .into_iter()
             .map(|(label, _, id, _)| (id, label))
             .collect();
+        // A pixel or more: at a small zoom (Fit to window at 70 %) a point is half a pixel,
+        // and egui's rounding to whole points shows nothing cut.
+        let pixel = (1.0 / self.context.pixels_per_point()).max(1.0);
         self.context.viewport(|viewport| {
             for (layer_id, layer) in viewport.prev_pass.widgets.layers() {
                 // A window or pop-up larger than the room it is kept in, which egui cuts at
@@ -443,8 +524,8 @@ impl Harness {
                         continue;
                     }
                     let shown = widget.interact_rect;
-                    let cut = shown.width() < rect.width() - 1.0;
-                    let off = rect.max.x > screen.max.x + 1.0 || rect.min.x < screen.min.x - 1.0;
+                    let cut = shown.width() < rect.width() - pixel;
+                    let off = rect.max.x > screen.max.x + pixel || rect.min.x < screen.min.x - pixel;
                     if cut || off {
                         // Unnamed, it is told by the first text drawn in it.
                         let label = labels
@@ -538,6 +619,139 @@ impl Harness {
         }
         problems.sort();
         problems.dedup();
+        problems
+    }
+
+    /// Scroll arrows that aren't needed or sit wrong (the owner, 2026-12-13, of an arrow over
+    /// the Sideboard's empty foot and another on the main deck a few points below it: "they are
+    /// not needed there"): an arrow with nothing drawn cut at its side or wholly past it, an
+    /// arrow out of the window, and two arrows on one edge.
+    fn needless_cues(&self, cues: &[theme::ShownCue], screen: Rect) -> Vec<String> {
+        use theme::Side;
+        let output = self.output.as_ref().expect("a frame");
+        // How far past an edge counts: egui's clip margin lets content show a few points out.
+        const PAST: f32 = 1.5;
+        const MARGIN: f32 = 8.0;
+        // `rect` reaches past the `side` of `area`, kept to it by `clip` (the area cuts it). On
+        // a way it doesn't scroll egui clips an area as the one around it, so only the clip's
+        // edge on the cued side is the area's.
+        let hidden = |area: Rect, side: Side, rect: Rect, clip: Rect| -> bool {
+            let (past, cut, along) = match side {
+                Side::Bottom => (
+                    rect.max.y > area.max.y + PAST,
+                    (area.max.y - 1.0..=area.max.y + MARGIN).contains(&clip.max.y)
+                        && clip.min.y < area.max.y,
+                    rect.max.x > area.min.x && rect.min.x < area.max.x,
+                ),
+                Side::Top => (
+                    rect.min.y < area.min.y - PAST,
+                    (area.min.y - MARGIN..=area.min.y + 1.0).contains(&clip.min.y)
+                        && clip.max.y > area.min.y,
+                    rect.max.x > area.min.x && rect.min.x < area.max.x,
+                ),
+                Side::Right => (
+                    rect.max.x > area.max.x + PAST,
+                    (area.max.x - 1.0..=area.max.x + MARGIN).contains(&clip.max.x)
+                        && clip.min.x < area.max.x,
+                    rect.max.y > area.min.y && rect.min.y < area.max.y,
+                ),
+                Side::Left => (
+                    rect.min.x < area.min.x - PAST,
+                    (area.min.x - MARGIN..=area.min.x + 1.0).contains(&clip.min.x)
+                        && clip.max.x > area.min.x,
+                    rect.max.y > area.min.y && rect.min.y < area.max.y,
+                ),
+            };
+            past && cut && along
+        };
+        // Widgets are kept even where they aren't painted, scrolled out of sight: their shown
+        // part is their rect within the area's clip, inverted when wholly out.
+        let widgets: Vec<(Rect, Rect)> = self.context.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, layer)| {
+                    layer
+                        .iter()
+                        .map(|widget| (widget.rect, widget.interact_rect))
+                })
+                .filter(|(rect, _)| rect.is_finite() && rect.width() > 0.5 && rect.height() > 0.5)
+                .collect()
+        });
+        let mut problems = Vec::new();
+        for (index, (area, side, around, layer)) in cues.iter().enumerate() {
+            let (area, side) = (*area, *side);
+            // An arrow whose side is out of sight, below the window or scrolled out of the
+            // page around it, isn't seen.
+            let seen = around.intersect(screen).expand(1.0);
+            let edge_seen = match side {
+                Side::Bottom | Side::Top => {
+                    let y = if side == Side::Bottom {
+                        area.max.y
+                    } else {
+                        area.min.y
+                    };
+                    (seen.min.y..=seen.max.y).contains(&y)
+                }
+                Side::Left | Side::Right => {
+                    let x = if side == Side::Right {
+                        area.max.x
+                    } else {
+                        area.min.x
+                    };
+                    (seen.min.x..=seen.max.x).contains(&x)
+                }
+            };
+            if !edge_seen {
+                continue;
+            }
+            let drawn = output.shapes.iter().any(|clipped| {
+                let rect = clipped.shape.visual_bounding_rect();
+                rect.is_finite() && hidden(area, side, rect, clipped.clip_rect)
+            });
+            let kept = widgets.iter().any(|(rect, shown)| {
+                // The shown part of one wholly out is inverted; its clip is the area's edge.
+                let clip = Rect::from_min_max(shown.min.min(shown.max), shown.max.max(shown.min));
+                let clip = match side {
+                    Side::Bottom => Rect::from_x_y_ranges(clip.x_range(), area.min.y..=shown.max.y),
+                    Side::Top => Rect::from_x_y_ranges(clip.x_range(), shown.min.y..=area.max.y),
+                    Side::Right => Rect::from_x_y_ranges(area.min.x..=shown.max.x, clip.y_range()),
+                    Side::Left => Rect::from_x_y_ranges(shown.min.x..=area.max.x, clip.y_range()),
+                };
+                !rect.contains_rect(area) && hidden(area, side, *rect, clip)
+            });
+            if !drawn && !kept {
+                problems.push(format!(
+                    "a scroll arrow with nothing beyond it: {side:?} of the area {:.0},{:.0}..{:.0},{:.0}",
+                    area.min.x, area.min.y, area.max.x, area.max.y
+                ));
+            }
+            // An arrow that can't show whole isn't drawn (`theme::scroll_cues`), its fade alone
+            // marking the side; one that shows must be in the window.
+            let arrow = theme::cue_arrow(area, side);
+            if area.intersect(*around).contains_rect(arrow) && !screen.contains_rect(arrow) {
+                problems.push(format!(
+                    "a scroll arrow out of the window: {side:?} of the area {:.0},{:.0}..{:.0},{:.0}",
+                    area.min.x, area.min.y, area.max.x, area.max.y
+                ));
+            }
+            // On one layer: an arrow on the page behind a dialog is dimmed under it.
+            for (other, other_side, _, other_layer) in &cues[index + 1..] {
+                let near = theme::cue_arrow(*other, *other_side);
+                if *other_side == side
+                    && other_layer == layer
+                    && *other != area
+                    && near.expand(24.0).intersects(arrow)
+                {
+                    problems.push(format!(
+                        "two scroll arrows on one edge: {side:?} of {:.0},{:.0}..{:.0},{:.0} and of {:.0},{:.0}..{:.0},{:.0}",
+                        area.min.x, area.min.y, area.max.x, area.max.y,
+                        other.min.x, other.min.y, other.max.x, other.max.y
+                    ));
+                }
+            }
+        }
         problems
     }
 
@@ -3111,6 +3325,153 @@ fn a_game_in_a_small_window_cues_only_the_ways_its_areas_scroll() {
         assert!(
             sideways.is_empty(),
             "{width} × {height}: sideways cues {sideways:?}"
+        );
+    }
+}
+
+/// The stack column with a spell on it and an empty exile section, as on archvillain on
+/// 2026-12-13: the pile, sized from a guess at its headings, came out 4 points over the column,
+/// which scrolled under an arrow for those 4 points of space. It fits now, with no arrow.
+#[test]
+fn a_spell_on_the_stack_fits_its_column_without_an_arrow() {
+    use crate::game::{CardZone, GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(78));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1001),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let player = |id: Uuid, name: &str| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        library_count: 52,
+        hand_count: 7,
+        clock: 1500,
+        ..GamePlayer::default()
+    };
+    let nighthawk = GameCard {
+        id: Uuid::from_u128(6000),
+        name: "Vampire Nighthawk".into(),
+        art_name: "Vampire Nighthawk".into(),
+        set: "M13".into(),
+        number: "112".into(),
+        types: "CREATURE".into(),
+        type_line: "Creature — Vampire Shaman".into(),
+        controller: "You".into(),
+        ..GameCard::default()
+    };
+    let view = std::sync::Arc::new(GameView {
+        player: Some(me),
+        turn: 2,
+        step: "PRECOMBAT_MAIN".into(),
+        active_player: "You".into(),
+        priority_player: "You".into(),
+        players: vec![player(me, "You"), player(other, "Computer 1")],
+        stack: vec![nighthawk],
+        zones: vec![CardZone {
+            label: "Permanent · exile".into(),
+            cards: Vec::new(),
+        }],
+        ..GameView::default()
+    });
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 1,
+        view,
+        kind: GameUpdate::Init,
+        links: Vec::new(),
+    }));
+    // At 1280 × 720 the pile is at its smallest and the card is cut: that arrow is real.
+    for (width, height) in [(1920.0, 1080.0), (1920.0, 1054.0), (1536.0, 864.0)] {
+        harness.resize(egui::vec2(width, height));
+        for _ in 0..4 {
+            harness.run(Vec::new());
+        }
+        let column: Vec<_> = theme::shown_cues(&harness.context)
+            .into_iter()
+            .filter(|(rect, _)| rect.min.x > width - 360.0 && rect.min.y > height * 0.25)
+            .collect();
+        assert!(column.is_empty(), "{width} × {height}: cues {column:?}");
+    }
+}
+
+/// The owner's sideboarding screen of 2026-12-13: a 60-card deck and an empty sideboard in a
+/// window about 1536 × 1077. The empty sideboard kept 40 % of the height, cutting the deck's
+/// columns by a few points, and the page overflowed by its own gaps: two arrows a scroll bar
+/// apart, over nothing. Now the areas take what they hold and the page fits, with no arrow.
+#[test]
+fn a_sideboard_that_fits_shows_no_scroll_arrows() {
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let game = Uuid::from_u128(77);
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(Uuid::from_u128(1)),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let mut lines = vec!["24 [M10:230] Mountain".to_owned()];
+    for index in 0..9 {
+        lines.push(format!(
+            "4 [MH2:{index}] Asmoranomardicadaistinaculdacar the {index}th"
+        ));
+    }
+    let deck =
+        crate::deck::Deck::parse(&format!("NAME:Weenie\n{}\n", lines.join("\n")), "x").unwrap();
+    assert_eq!(deck.section(crate::deck::Zone::Main).total(), 60);
+    harness.send(Event::Sideboard {
+        game,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        deck,
+    });
+    // His Windows window, a maximized one under a title bar on archvillain, full screens.
+    for (width, height) in [
+        (1536.0, 1077.0),
+        (1920.0, 1054.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+    ] {
+        harness.resize(egui::vec2(width, height));
+        harness.run(Vec::new());
+        harness.run(Vec::new());
+        let cues = theme::shown_cues(&harness.context);
+        assert!(cues.is_empty(), "{width} × {height}: arrows {cues:?}");
+        let bars = theme::slack_areas(&harness.context);
+        assert!(
+            bars.is_empty(),
+            "{width} × {height}: needless bars {bars:?}"
+        );
+    }
+    // The Lobby shows the sideboard too, as after a reconnect: inside the Lobby's own page it
+    // gave that page a bar for nothing (seen on archvillain at 70 % fitted, 2026-12-13).
+    harness.click("Lobby");
+    harness.settle();
+    for (width, height) in [(1920.0, 1054.0), (1920.0, 1080.0)] {
+        harness.resize(egui::vec2(width, height));
+        harness.run(Vec::new());
+        harness.run(Vec::new());
+        assert!(harness.labels().iter().any(|label| label == "Empty."));
+        let cues = theme::shown_cues(&harness.context);
+        assert!(cues.is_empty(), "Lobby {width} × {height}: arrows {cues:?}");
+        let bars = theme::slack_areas(&harness.context);
+        assert!(
+            bars.is_empty(),
+            "Lobby {width} × {height}: needless bars {bars:?}"
         );
     }
 }

@@ -199,6 +199,10 @@ const CUE_FADE: f32 = 30.0;
 const CUE_ARROW: f32 = 22.0;
 /// How far a scroll arrow sits in from its side.
 const CUE_INSET: f32 = 4.0;
+/// How much must lie beyond a side for it to be cued: less is spacing or a frame's edge, not
+/// content (the owner, 2026-12-13: arrows over a page's empty foot and over cards cut by a
+/// point or two, "they are not needed there"). Text cut by less still fails the layout sweep.
+pub const CUE_LEAST: f32 = 3.0;
 
 /// Shows a scroll area with its cues, as [`scroll_cues`] draws them.
 pub trait ShowCued {
@@ -224,7 +228,9 @@ impl ShowCued for egui::ScrollArea {
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
         let axes = scroll_axes(&self);
-        let output = self.show(ui, add_contents);
+        let key = ui.next_auto_id().with("scroll-rounding");
+        let output = rounding_bar(self, ui, key).show(ui, add_contents);
+        note_rounding(ui, key, &output, axes);
         scroll_cues(ui, &output, axes, None);
         output
     }
@@ -236,9 +242,49 @@ impl ShowCued for egui::ScrollArea {
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
         let axes = scroll_axes(&self);
-        let output = self.show(ui, add_contents);
+        let key = ui.next_auto_id().with("scroll-rounding");
+        let output = rounding_bar(self, ui, key).show(ui, add_contents);
+        note_rounding(ui, key, &output, axes);
         scroll_cues(ui, &output, axes, Some(fill));
         output
+    }
+}
+
+/// Content over its area by no more than [`CUE_LEAST`], on every way the area scrolls, is
+/// rounding at a zoom between steps or the spacing after the last line, not content: egui
+/// showed its bar for it, taking the bar's width from the content, with nothing to scroll and
+/// no arrow (the layout sweep, 2026-12-13: pages over by 0.03 to 3 points on the draft, Decks,
+/// Preferences and sideboarding screens, after the owner's "they are not needed there"). Such
+/// an area hides its bar, judged by its last pass; the sweep fails on a widget or text in the
+/// part it hides.
+fn rounding_bar(area: egui::ScrollArea, ui: &egui::Ui, key: egui::Id) -> egui::ScrollArea {
+    if ui.ctx().data(|data| data.get_temp::<bool>(key)) == Some(true) {
+        area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+    } else {
+        area
+    }
+}
+
+/// Notes for the next pass whether `output` was over its area by rounding only.
+fn note_rounding<R>(
+    ui: &egui::Ui,
+    key: egui::Id,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    axes: egui::Vec2b,
+) {
+    let over = output.content_size - output.inner_rect.size();
+    let within = |on: bool, over: f32| !on || over <= CUE_LEAST;
+    let slight = |on: bool, over: f32| on && over > 0.0;
+    let before = ui.ctx().data(|data| data.get_temp::<bool>(key));
+    // Once hidden, the bar stays hidden while the content is at most that much over: given
+    // the bar's room back, wrapped content may fit and would bring the bar back, which takes
+    // the room again, every frame (review, 2026-12-13).
+    let rounding = within(axes.x, over.x)
+        && within(axes.y, over.y)
+        && (before == Some(true) || slight(axes.x, over.x) || slight(axes.y, over.y));
+    if before.unwrap_or(false) != rounding {
+        ui.ctx().data_mut(|data| data.insert_temp(key, rounding));
+        ui.ctx().request_repaint();
     }
 }
 
@@ -284,19 +330,19 @@ pub fn hidden_sides<R>(
     let offset = output.state.offset;
     let content = output.content_size;
     let mut sides = Vec::new();
-    if axes.y && content.y > rect.height() + 0.5 {
-        if offset.y > 0.5 {
+    if axes.y && content.y > rect.height() + CUE_LEAST {
+        if offset.y > CUE_LEAST {
             sides.push(Side::Top);
         }
-        if offset.y + rect.height() < content.y - 0.5 {
+        if offset.y + rect.height() < content.y - CUE_LEAST {
             sides.push(Side::Bottom);
         }
     }
-    if axes.x && content.x > rect.width() + 0.5 {
-        if offset.x > 0.5 {
+    if axes.x && content.x > rect.width() + CUE_LEAST {
+        if offset.x > CUE_LEAST {
             sides.push(Side::Left);
         }
-        if offset.x + rect.width() < content.x - 0.5 {
+        if offset.x + rect.width() < content.x - CUE_LEAST {
             sides.push(Side::Right);
         }
     }
@@ -306,27 +352,91 @@ pub fn hidden_sides<R>(
 /// The scroll areas of this pass with a side cued, for the layout sweep: an area cut at a side
 /// without its cue is hidden overflow.
 #[cfg(test)]
-fn record_cues(context: &egui::Context, rect: egui::Rect, sides: &[Side]) {
+fn record_cues(context: &egui::Context, rect: egui::Rect, ui: &egui::Ui, sides: &[Side]) {
+    let (clip, layer) = (ui.clip_rect(), ui.layer_id());
     let pass = context.cumulative_pass_nr();
     context.data_mut(|data| {
-        let shown = data.get_temp_mut_or_default::<(u64, Vec<(egui::Rect, Side)>)>(egui::Id::new(
-            "scroll-cues-shown",
-        ));
+        let shown = data
+            .get_temp_mut_or_default::<(u64, Vec<ShownCue>)>(egui::Id::new("scroll-cues-shown"));
         if shown.0 != pass {
             *shown = (pass, Vec::new());
         }
-        shown.1.extend(sides.iter().map(|side| (rect, *side)));
+        shown
+            .1
+            .extend(sides.iter().map(|side| (rect, *side, clip, layer)));
     });
 }
 
 /// The cued sides of the last pass's scroll areas, as [`record_cues`] kept them.
 #[cfg(test)]
 pub(crate) fn shown_cues(context: &egui::Context) -> Vec<(egui::Rect, Side)> {
+    shown_cues_clipped(context)
+        .into_iter()
+        .map(|(rect, side, _, _)| (rect, side))
+        .collect()
+}
+
+/// A cued side as the layout sweep sees it: the area, the side, the part of the window the
+/// area could show in (the clip of the panel, page or dialog around it) and its layer.
+#[cfg(test)]
+pub(crate) type ShownCue = (egui::Rect, Side, egui::Rect, egui::LayerId);
+
+/// The same, each with its clip and layer.
+#[cfg(test)]
+pub(crate) fn shown_cues_clipped(context: &egui::Context) -> Vec<ShownCue> {
     let pass = context.cumulative_pass_nr();
     context.data(|data| {
-        data.get_temp::<(u64, Vec<(egui::Rect, Side)>)>(egui::Id::new("scroll-cues-shown"))
+        data.get_temp::<(u64, Vec<ShownCue>)>(egui::Id::new("scroll-cues-shown"))
             .filter(|(at, _)| at + 1 >= pass)
             .map(|(_, cues)| cues)
+            .unwrap_or_default()
+    })
+}
+
+/// A scroll area as the layout sweep sees a hidden bar: the area, its clip, how much its
+/// content is bigger than it on each axis that scrolls, its layer.
+#[cfg(test)]
+pub(crate) type Slack = (egui::Rect, egui::Rect, Vec2, egui::LayerId);
+
+/// The scroll areas of this pass whose content is bigger than them by no more than
+/// [`CUE_LEAST`]: their bar is hidden ([`note_rounding`]) and they have no arrow, so nothing
+/// may be in the part they hide.
+#[cfg(test)]
+fn record_slack<R>(
+    ui: &egui::Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    axes: egui::Vec2b,
+) {
+    let rect = output.inner_rect;
+    let over = output.content_size - rect.size();
+    let slight = |on: bool, over: f32| on && over > 0.01 && over <= CUE_LEAST;
+    if !slight(axes.x, over.x) && !slight(axes.y, over.y) {
+        return;
+    }
+    let over = egui::vec2(
+        if axes.x { over.x.max(0.0) } else { 0.0 },
+        if axes.y { over.y.max(0.0) } else { 0.0 },
+    );
+    let clip = ui.clip_rect();
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|data| {
+        let shown =
+            data.get_temp_mut_or_default::<(u64, Vec<Slack>)>(egui::Id::new("scroll-slack"));
+        if shown.0 != pass {
+            *shown = (pass, Vec::new());
+        }
+        shown.1.push((rect, clip, over, ui.layer_id()));
+    });
+}
+
+/// The slack areas of the last pass, as [`record_slack`] kept them.
+#[cfg(test)]
+pub(crate) fn slack_areas(context: &egui::Context) -> Vec<Slack> {
+    let pass = context.cumulative_pass_nr();
+    context.data(|data| {
+        data.get_temp::<(u64, Vec<Slack>)>(egui::Id::new("scroll-slack"))
+            .filter(|(at, _)| at + 1 >= pass)
+            .map(|(_, areas)| areas)
             .unwrap_or_default()
     })
 }
@@ -366,7 +476,9 @@ pub fn scroll_cues<R>(
 ) {
     let sides = hidden_sides(output, axes);
     #[cfg(test)]
-    record_cues(ui.ctx(), output.inner_rect, &sides);
+    record_cues(ui.ctx(), output.inner_rect, ui, &sides);
+    #[cfg(test)]
+    record_slack(ui, output, axes);
     if sides.is_empty() {
         return;
     }
@@ -416,11 +528,15 @@ pub fn scroll_cues<R>(
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
         painter.add(mesh);
-        // The arrow, when the side is long enough to hold it.
+        // The arrow, when the side is long enough to hold it and it shows whole: an area mostly
+        // scrolled out of the page around it would show half an arrow at the page's edge.
         if across < CUE_ARROW + 2.0 * CUE_INSET || depth < CUE_ARROW + 2.0 * CUE_INSET {
             continue;
         }
         let button = cue_arrow(rect, side);
+        if !rect.intersect(ui.clip_rect()).contains_rect(button) {
+            continue;
+        }
         let centre = button.center();
         let response = ui
             .interact(
@@ -470,6 +586,7 @@ pub fn scroll_cues<R>(
                 }
             }
             moved = true;
+            keep_open_after_click(ui);
         }
     }
     if moved {
@@ -477,6 +594,22 @@ pub fn scroll_cues<R>(
         ui.ctx().request_repaint();
     }
 }
+
+/// An arrow in a dropdown list or a menu is a click inside it, and egui closes such a list
+/// on any click once the pass is over (owner 2026-12-13: the arrow of the Lobby's deck list
+/// closed the list, nothing picked). The list is the popup of the arrow's layer; it opens
+/// again at the start of the next pass ([`note_pass`]), where it was.
+fn keep_open_after_click(ui: &egui::Ui) {
+    let popup = ui.layer_id().id;
+    let context = ui.ctx();
+    if egui::Popup::is_id_open(context, popup) {
+        let at = egui::Popup::position_of_id(context, popup);
+        context.data_mut(|data| data.insert_temp(egui::Id::new(CUE_KEEP_OPEN), (popup, at)));
+    }
+}
+
+/// The popup a scroll arrow was clicked in, and where it was, for [`note_pass`] to open again.
+const CUE_KEEP_OPEN: &str = "scroll-cue-keep-open";
 
 /// The setting key of [`Appearance`].
 pub const APPEARANCE_SETTING: &str = "appearance";
@@ -1069,6 +1202,22 @@ pub fn follow(context: &egui::Context) {
 /// size before a pass, in the zoom it had, so they are in this pass's points only when the zoom
 /// hasn't just changed ([`settled`]).
 pub fn note_pass(context: &egui::Context) {
+    let key = egui::Id::new(CUE_KEEP_OPEN);
+    let reopen = context.data_mut(|data| {
+        let kept = data.get_temp::<(egui::Id, Option<egui::Pos2>)>(key);
+        data.remove::<(egui::Id, Option<egui::Pos2>)>(key);
+        kept
+    });
+    if let Some((popup, at)) = reopen
+        && !egui::Popup::is_any_open(context)
+    {
+        // egui's own way to open a popup where it was: a right-click menu keeps its place.
+        #[expect(
+            deprecated,
+            reason = "egui 0.33 has no other call that keeps the place"
+        )]
+        context.memory_mut(|memory| memory.open_popup_at(popup, at));
+    }
     let zoom = context.zoom_factor();
     let id = egui::Id::new(ZOOM_LAST_PASS);
     let steady = context.data_mut(|data| {
@@ -1163,7 +1312,13 @@ pub fn noun<'a>(count: u64, one: &'a str, many: &'a str) -> &'a str {
 pub fn tile_layout(room: f32, width: f32, gap: f32, least: usize) -> (usize, f32) {
     let least = least.max(1);
     let width = width.max(1.0);
-    let room = if room.is_finite() { room } else { 0.0 };
+    // A point kept back: egui rounds each tile's width, and at a zoom such as Fit to window's
+    // the rounded tiles of a row summed to a point more than the room (seen at 70 %, 2026-12-13).
+    let room = if room.is_finite() {
+        (room - 1.0).max(0.0)
+    } else {
+        0.0
+    };
     let fit = ((room + gap) / (width + gap)).floor().max(0.0) as usize;
     if fit >= least {
         (fit, width)
@@ -1488,7 +1643,10 @@ pub fn modal<R>(
     // Asked once: it takes Escape only when this dialog is the topmost.
     let closing = shown.should_close() || x;
     let (inner, height) = shown.inner;
-    let tall = height > room;
+    // Up to CUE_LEAST over, it grows into the room it leaves free instead: scrolling it showed
+    // a bar and cut its foot with no arrow, too little to scroll (the layout sweep, the game
+    // result with a long message at 1920 × 1440, 2026-12-13).
+    let tall = height > room + CUE_LEAST;
     if tall != scrolls {
         context.data_mut(|data| data.insert_temp(scrolls_id, tall));
         context.request_discard("a dialog's height passed the window's");
@@ -1641,16 +1799,17 @@ mod tests {
         assert_eq!(tile_layout(640.0, 150.0, 10.0, LEAST_ACROSS), (4, 150.0));
         let (across, width) = tile_layout(500.0, 150.0, 10.0, LEAST_ACROSS);
         assert_eq!(across, 4);
-        assert!((width * 4.0 + 30.0 - 500.0).abs() < 0.01, "{width}");
+        // Narrowed to the room less the point kept back for egui's rounding.
+        assert!((width * 4.0 + 30.0 - 499.0).abs() < 0.01, "{width}");
         // Never wider than asked, never nothing.
         assert_eq!(tile_layout(0.0, 150.0, 10.0, LEAST_ACROSS).1, 1.0);
-        assert_eq!(tile_layout(100.0, 150.0, 10.0, 1), (1, 100.0));
+        assert_eq!(tile_layout(100.0, 150.0, 10.0, 1), (1, 99.0));
         assert_eq!(tile_layout(f32::NAN, 150.0, 10.0, LEAST_ACROSS), (4, 1.0));
         assert_eq!(
             tile_layout(f32::INFINITY, 150.0, 10.0, LEAST_ACROSS),
             (4, 1.0)
         );
-        assert_eq!(tile_layout(100.0, 0.0, 10.0, LEAST_ACROSS), (10, 1.0));
+        assert_eq!(tile_layout(100.0, 0.0, 10.0, LEAST_ACROSS), (9, 1.0));
     }
 
     /// The rectangles of `count` tiles drawn by [`tile_grid`] in a window `window` points wide,
@@ -1801,6 +1960,40 @@ mod tests {
             (field.width() - whole).abs() < 0.5,
             "whole again: {field:?}"
         );
+    }
+
+    #[test]
+    fn content_over_its_area_by_a_fraction_hides_the_bar() {
+        // The layout sweep, 2026-12-13: pages over by 0.03 to 3 points showed egui's bar with
+        // nothing to scroll and no arrow.
+        let hidden = |over: f32| -> bool {
+            let context = egui::Context::default();
+            let mut hidden = false;
+            for _ in 0..4 {
+                let _ = context.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let key = ui.next_auto_id().with("scroll-rounding");
+                        hidden =
+                            format!("{:?}", rounding_bar(egui::ScrollArea::vertical(), ui, key))
+                                .contains("AlwaysHidden");
+                        let _ =
+                            egui::ScrollArea::vertical()
+                                .max_height(100.0)
+                                .show_cued(ui, |ui| {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(50.0, 100.0 + over),
+                                        egui::Sense::hover(),
+                                    );
+                                });
+                    });
+                });
+            }
+            hidden
+        };
+        assert!(hidden(0.5), "a fraction over is rounding");
+        assert!(hidden(2.0), "two points over is spacing");
+        assert!(!hidden(5.0), "five points over keeps its bar");
+        assert!(!hidden(-5.0), "an area that fits has no bar anyway");
     }
 
     #[test]

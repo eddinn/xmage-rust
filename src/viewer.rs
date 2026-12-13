@@ -1784,7 +1784,17 @@ impl Viewer {
                 };
                 let panel = ui.available_height() - actions;
                 let room = (panel - RESULTS_ROOM).max(panel * 0.4).max(80.0);
-                egui::ScrollArea::vertical()
+                // Search controls no more than a few points over that room get them, as the
+                // last pass measured them: that little has no arrow, and their last row was cut
+                // by it with no sign (the layout sweep, Decks at 860 × 760, 2026-12-13).
+                let need_id = egui::Id::new("catalogue-search-controls-need");
+                let need = ui.data(|data| data.get_temp::<f32>(need_id)).unwrap_or(0.0);
+                let room = if need > room && need <= room + theme::CUE_LEAST {
+                    need
+                } else {
+                    room
+                };
+                let shown = egui::ScrollArea::vertical()
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt("catalogue-search-controls")
                     .max_height(room)
@@ -1906,6 +1916,7 @@ impl Viewer {
                         }
                     }
                     });
+                ui.data_mut(|data| data.insert_temp(need_id, shown.content_size.y));
                 ui.add_space(7.0);
                 if self.results.is_empty() {
                     let text = if self.count == 0 {
@@ -3562,8 +3573,10 @@ impl eframe::App for Viewer {
             )
             .show(context, |ui| {
                 ui.multiply_opacity(fade);
-                if game {
-                    theme::use_dark(ui);
+                if game || (self.screen == Screen::Lobby && self.lobby.sideboarding()) {
+                    if game {
+                        theme::use_dark(ui);
+                    }
                     self.lobby.show(ui, &self.store, &mut self.images);
                     return;
                 }

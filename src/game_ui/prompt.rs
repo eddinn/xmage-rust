@@ -96,6 +96,8 @@ impl Prompt {
             special: false,
             order: None,
             auto_pay_clicked: false,
+            cancel_attack_clicked: false,
+            kept_attacking: Vec::new(),
             since: std::time::Instant::now(),
             links: Vec::new(),
         }
@@ -229,6 +231,8 @@ impl Prompt {
                 ..
             } if library_split(message).is_some() => {
                 let (kept, moved) = library_split(message).unwrap_or_default();
+                // Up to two cards side by side in each half, as [`card_window_size`] sizes it.
+                let per_half = cards.len().clamp(1, 2);
                 ui.columns(2, |columns| {
                     for ((label, picked), ui) in [(kept, false), (moved, true)]
                         .into_iter()
@@ -238,19 +242,33 @@ impl Prompt {
                             .into_iter()
                             .filter(|card| chosen.contains(&card.id) == picked)
                             .collect();
-                        ui.label(
-                            RichText::new(format!("{} · {}", label.to_uppercase(), row.len()))
-                                .small()
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        // Two cards side by side in each half, smaller when the half is narrow.
-                        let width = width.min((ui.available_width() - 24.0) / 2.0).max(60.0);
+                        // Words left-aligned: a column justifies its text, which spread a
+                        // heading's words across a narrow half (seen on archvillain, 2026-12-13).
+                        let plain = egui::Layout::top_down(egui::Align::Min);
+                        ui.with_layout(plain, |ui| {
+                            ui.label(
+                                RichText::new(format!("{} · {}", label.to_uppercase(), row.len()))
+                                    .small()
+                                    .strong()
+                                    .color(theme::MUTED),
+                            );
+                        });
+                        // Smaller when the half is narrow.
+                        let gaps = 12.0 * per_half as f32;
+                        let width = width
+                            .min((ui.available_width() - gaps) / per_half as f32)
+                            .max(60.0);
+                        if row.is_empty() {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), width * board::CARD_ASPECT),
+                                plain,
+                                |ui| {
+                                    ui.set_min_height(width * board::CARD_ASPECT);
+                                    ui.weak("Click a card to move it here");
+                                },
+                            );
+                        }
                         ui.horizontal_wrapped(|ui| {
-                            ui.set_min_height(width * board::CARD_ASPECT);
-                            if row.is_empty() {
-                                ui.weak("Click a card to move it here");
-                            }
                             for card in row {
                                 let look = Look {
                                     selectable: targets.contains(&card.id) || picked,
@@ -624,6 +642,19 @@ impl Prompt {
                     }
                     if let Some(label) = special {
                         respond(ui, label, Answer::Text(Some("special".into())), answer);
+                    }
+                    // MTG Arena's way back before the attack is confirmed: each attacker is
+                    // taken back in turn, the first now ([`Prompt::cancel_attack_clicked`]).
+                    if self.kind.declares_attackers() {
+                        let back = self.kind.taken_back(&self.view, player);
+                        let kept = &self.kept_attacking;
+                        if let Some(first) = back.iter().find(|id| !kept.contains(id)) {
+                            let before = answer.is_some();
+                            respond(ui, "Cancel attack", Answer::Choose(*first), answer);
+                            if !before && answer.is_some() {
+                                self.cancel_attack_clicked = true;
+                            }
+                        }
                     }
                 });
             }
