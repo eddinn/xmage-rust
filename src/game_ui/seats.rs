@@ -521,7 +521,8 @@ impl BoardInteraction<'_> {
                     board::Mark::Block
                 }
             }
-            // Paying mana, the sources to tap are what XMage lets you play, as in stock.
+            // Paying mana, the sources to tap are what XMage lets you play, as in stock, or your
+            // mana sources when it lists none (`GameView::pays_mana`).
             Some(GamePrompt::Select { combat: None, .. } | GamePrompt::Mana { .. }) => {
                 board::Mark::Play
             }

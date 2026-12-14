@@ -47,7 +47,7 @@ impl Prompt {
         let sources: Vec<crate::autopay::Source> = seat
             .battlefield
             .iter()
-            .filter(|card| card.is_land() && !card.tapped && self.view.playable.contains(&card.id))
+            .filter(|card| card.is_land() && !card.tapped && self.view.pays_mana(card.id, player))
             .filter_map(|card| {
                 crate::autopay::land_mana(&card.type_line, &card.rules).map(|(makes, also)| {
                     crate::autopay::Source {

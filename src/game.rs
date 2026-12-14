@@ -526,7 +526,7 @@ impl GamePrompt {
                 || view.playable.contains(id),
                 |targets| targets.contains(id) || self.taken_back(view, player).contains(id),
             ),
-            (Self::Mana { .. }, Answer::Choose(id)) => view.playable.contains(id),
+            (Self::Mana { .. }, Answer::Choose(id)) => view.pays_mana(*id, player),
             (Self::Mana { .. }, Answer::Mana(color)) => view
                 .players
                 .iter()
@@ -847,6 +847,35 @@ impl GameCard {
         self.types.split_whitespace().any(|kind| kind == "LAND")
     }
 
+    /// Whether it can make mana now: a basic land type, or an activated ability whose effect
+    /// adds mana ("{T}: Add {C}.", "Sacrifice this artifact: Add one mana of any color."). Not
+    /// a planeswalker's loyalty ability ("+1: Add {R}{R}."), an ability it grants in quotes
+    /// (an Aura's `Enchanted land has "{T}: Add {G}."`), nor a {T} ability of a creature with
+    /// summoning sickness and no haste.
+    pub fn makes_mana(&self) -> bool {
+        let sick = self.is_creature()
+            && self.summoning_sickness
+            && !crate::keywords::in_rules(&self.rules, &self.name)
+                .iter()
+                .any(|(keyword, _)| keyword.name == "haste");
+        if !sick && crate::autopay::land_mana(&self.type_line, "").is_some() {
+            return true;
+        }
+        self.rules.lines().any(|line| {
+            let line = line.replace("<i>", "").replace("</i>", "");
+            line.trim()
+                .trim_start_matches('(')
+                .split_once(": ")
+                .is_some_and(|(cost, effect)| {
+                    effect.trim_start().starts_with("Add ")
+                        && !cost.contains('"')
+                        // A loyalty cost is a number alone ("+1", "\u{2212}2", "0").
+                        && cost.contains(|c: char| c.is_alphabetic() || c == '{')
+                        && !(sick && cost.contains("{T}"))
+                })
+        })
+    }
+
     pub fn is_creature(&self) -> bool {
         self.types.split_whitespace().any(|kind| kind == "CREATURE")
     }
@@ -917,6 +946,26 @@ impl GameEvent {
 }
 
 impl GameView {
+    /// Whether a click on this card may pay the mana asked now. XMage lists what you may
+    /// play (`canPlayObjects`), but lists nothing while attackers are declared (its silent
+    /// step, when Propaganda's cost is paid), and sends the list only to
+    /// the player who holds priority or controls that player's turn. With nothing listed, as
+    /// the stock client sends any click and XMage taps what it can, it is your untapped
+    /// permanents that make mana, and on a turn you control (Mindslaver) that player's too,
+    /// since the cost may be yours or theirs; XMage ignores a source that can't pay it.
+    pub fn pays_mana(&self, id: Uuid, player: Uuid) -> bool {
+        if !self.playable.is_empty() {
+            return self.playable.contains(&id);
+        }
+        self.players
+            .iter()
+            .filter(|seat| {
+                seat.id == player || (self.controls_other_turn && seat.name == self.active_player)
+            })
+            .flat_map(|seat| seat.battlefield.iter())
+            .any(|card| card.id == id && !card.tapped && card.makes_mana())
+    }
+
     fn decode(value: &Value) -> Result<Self> {
         ensure!(
             value.class_name() == "mage.view.GameView",
@@ -3520,6 +3569,145 @@ mod tests {
         assert!(accepts(target));
         assert!(accepts(chosen));
         assert!(!accepts(other));
+    }
+
+    /// A payment while attackers are declared (Propaganda's {2}) or asked of a player without
+    /// priority (a block cost, Mana Leak's {3}): XMage lists nothing playable, and your
+    /// untapped mana sources pay, as the stock client sends any click.
+    #[test]
+    fn a_payment_with_nothing_listed_playable_takes_your_mana_sources() {
+        let (me, them) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let card = |id: u128, types: &str, type_line: &str, rules: &str, tapped: bool| GameCard {
+            id: Uuid::from_u128(id),
+            types: types.into(),
+            type_line: type_line.into(),
+            rules: rules.into(),
+            tapped,
+            ..GameCard::default()
+        };
+        let plains = card(10, "LAND", "Basic Land - Plains", "", false);
+        let cavern = card(
+            11,
+            "LAND",
+            "Land",
+            "As Cavern of Souls enters, choose a creature type.\n{T}: Add {C}.\n{T}: Add one mana of any color. Spend this mana only to cast a creature spell of the chosen type, and that spell can't be countered.",
+            false,
+        );
+        let tapped_plains = card(12, "LAND", "Basic Land - Plains", "", true);
+        let ring = card(13, "ARTIFACT", "Artifact", "{T}: Add {C}{C}.", false);
+        let bears = card(14, "CREATURE", "Creature - Bear", "", false);
+        let maze = card(
+            15,
+            "LAND",
+            "Land",
+            "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.",
+            false,
+        );
+        let walker = card(
+            16,
+            "PLANESWALKER",
+            "Legendary Planeswalker - Chandra",
+            "+1: Add {R}{R}.\n\u{2212}2: Chandra deals 2 damage to any target.",
+            false,
+        );
+        let mut elves = card(
+            17,
+            "CREATURE",
+            "Creature - Elf Druid",
+            "{T}: Add {G}.",
+            false,
+        );
+        elves.summoning_sickness = true;
+        let mut hasty = card(
+            18,
+            "CREATURE",
+            "Creature - Elf",
+            "Haste\n{T}: Add {G}.",
+            false,
+        );
+        hasty.summoning_sickness = true;
+        let aura = card(
+            19,
+            "ENCHANTMENT",
+            "Enchantment - Aura",
+            "Enchant land\nEnchanted land has \"{T}: Add {G}{G}.\"",
+            false,
+        );
+        let treasure = card(
+            21,
+            "ARTIFACT",
+            "Token Artifact - Treasure",
+            "<i>{T}, Sacrifice this artifact: Add one mana of any color.</i>",
+            false,
+        );
+        let their_island = card(20, "LAND", "Basic Land - Island", "", false);
+        let mut view = GameView {
+            players: vec![
+                GamePlayer {
+                    id: me,
+                    name: "gamma".into(),
+                    battlefield: vec![
+                        plains,
+                        cavern,
+                        tapped_plains,
+                        ring,
+                        bears,
+                        maze,
+                        walker,
+                        elves,
+                        hasty,
+                        aura,
+                        treasure,
+                    ],
+                    ..GamePlayer::default()
+                },
+                GamePlayer {
+                    id: them,
+                    name: "Computer 1".into(),
+                    battlefield: vec![their_island],
+                    ..GamePlayer::default()
+                },
+            ],
+            ..GameView::default()
+        };
+        let prompt = GamePrompt::Mana {
+            message: "Pay {2} Propaganda".into(),
+            confirm: false,
+        };
+        let pays = |view: &GameView, id: u128| {
+            prompt.accepts(&Answer::Choose(Uuid::from_u128(id)), view, me)
+        };
+        assert!(pays(&view, 10), "a basic land");
+        assert!(pays(&view, 11), "a land with mana abilities");
+        assert!(!pays(&view, 12), "tapped");
+        assert!(pays(&view, 13), "a mana artifact");
+        assert!(!pays(&view, 14), "makes no mana");
+        assert!(!pays(&view, 15), "a land that makes no mana");
+        assert!(!pays(&view, 20), "an opponent's land");
+        assert!(!pays(&view, 16), "a loyalty ability isn't a mana ability");
+        assert!(!pays(&view, 17), "summoning sickness");
+        assert!(pays(&view, 18), "summoning sickness with haste");
+        assert!(!pays(&view, 19), "an ability granted in quotes");
+        assert!(pays(&view, 21), "a Treasure");
+        // Paying an X ("Pay {X}") takes the same sources.
+        let x = GamePrompt::Mana {
+            message: "Pay {X}".into(),
+            confirm: true,
+        };
+        assert!(x.accepts(&Answer::Choose(Uuid::from_u128(10)), &view, me));
+        assert!(!x.accepts(&Answer::Choose(Uuid::from_u128(12)), &view, me));
+
+        // On the turn of a player you control, their sources pay too.
+        view.controls_other_turn = true;
+        view.active_player = "Computer 1".into();
+        assert!(pays(&view, 20));
+        assert!(pays(&view, 10));
+
+        // What XMage lists, when it lists anything, is what pays, as before.
+        view.controls_other_turn = false;
+        view.playable = [Uuid::from_u128(11)].into_iter().collect();
+        assert!(pays(&view, 11));
+        assert!(!pays(&view, 10));
     }
 
     #[test]

@@ -1770,3 +1770,32 @@ fn cancel_attack_takes_back_each_attacker_then_stops() {
     assert_eq!(panel.cancelling_attack, None);
     assert!(panel.kept_attacking.is_empty());
 }
+
+/// Propaganda's {2} is paid while attackers are declared, when XMage lists nothing playable:
+/// Auto-pay still finds your untapped lands, as clicking them pays (`GameView::pays_mana`).
+#[test]
+fn auto_pay_pays_a_cost_to_attack_with_nothing_listed_playable() {
+    let me = Uuid::from_u128(1);
+    let plains = |id: u128, tapped: bool| GameCard {
+        id: Uuid::from_u128(id),
+        types: "LAND".into(),
+        type_line: "Basic Land - Plains".into(),
+        tapped,
+        ..GameCard::default()
+    };
+    let view = GameView {
+        players: vec![crate::game::GamePlayer {
+            id: me,
+            battlefield: vec![plains(10, true), plains(11, false), plains(12, false)],
+            ..crate::game::GamePlayer::default()
+        }],
+        ..GameView::default()
+    };
+    let mana = GamePrompt::Mana {
+        message: "Pay {2} Propaganda".into(),
+        confirm: false,
+    };
+    let prompt = Prompt::new(1, mana, Arc::new(view));
+    let land = prompt.auto_pay(me).expect("Auto-pay offered");
+    assert!([Uuid::from_u128(11), Uuid::from_u128(12)].contains(&land));
+}
