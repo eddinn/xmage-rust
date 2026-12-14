@@ -26,7 +26,13 @@ Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (20
       for one bear with tapping for you on; for the other (Shift-click, so by hand) the untapped Plains were lit,
       Auto-pay was offered, and two clicks on Plains paid it; both attacked. Archangel of Tithes' "Pay {1} to block?"
       was paid by Auto-pay and the Serra Angel blocked (there XMage named the defender as priority player, so this
-      case may have worked before).
+      case may have worked before). Seen on Windows and macOS on 2026-12-14 with the published 0.2.0-rc.16 packages
+      (checksums as in the release), wintest (Windows 11) in the owner's RDP session and mactest (macOS Tahoe, Intel),
+      each with its own data folder and tapping for you off, against the test server: on both, after **Yes** the
+      Plains were lit with **Auto-pay** offered; the {2} was paid three times on each system, with **Auto-pay** and
+      by clicking two Plains, one bear attacked on the first turn and both on the next, and the computer lost life
+      each turn. Archangel of Tithes' {1} to block was paid by a Plains click on macOS and by **Auto-pay** on
+      Windows, and the Serra Angel blocked.
 
 Test machines: archvillain (Linux, KDE), wintest (Windows 11) and, back in service by the owner's word on 2026-12-08, mactest (macOS Tahoe 26, Intel) for live checks. mactest was out of service from 2026-12-07: the macOS-specific code (folders, invite links, Cmd for keys, reduced motion, sounds, window and start-up handling) was tested on it through 0.2.0-rc.6 and rc.7, and the rest is the same code on every system. Each release's GitHub macOS job still builds the universal app, runs the test suite and starts the packaged program. A change to that macOS-specific code, an upgrade of the window, graphics or file-dialog libraries, or a report of a Mac-only problem would need a Mac again.
 
