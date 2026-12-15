@@ -8,7 +8,7 @@ Everything the client does, in detail, with how it was checked; the [README](../
 | --- | --- | --- |
 | ![The deck editor's Cards view sorted by mana value: the creatures in one row of columns and the other cards in a second, under the deck's mana curve, card types and format badges](screenshots/deck-editor.jpg) | ![The card catalogue searching "dragon" in all sets: matching cards as pictures, with the result list on the left](screenshots/catalogue.jpg) | ![Consider's surveil: the looked-at Swamp in Stay on top, with Into your graveyard beside it, and Consider on the stack](screenshots/surveil.jpg) |
 
-Screenshots taken on 2026-12-13 with the published 0.2.0-rc.15 Linux package in the archvillain test VM (Arch Linux, KDE Plasma on Wayland) at 100 % in a maximized 1920 × 1080 window, against a stock 1.4.63-V2 server. Card pictures are Scryfall's.
+Screenshots taken in the archvillain test VM (Arch Linux, KDE Plasma on Wayland) at 100 % in a maximized 1920 × 1080 window: the two games on 2026-12-13 with 0.2.0-rc.15 against a stock 1.4.63-V2 server, the deck editor and the catalogue on 2026-12-15 with 0.2.0-rc.17. Card pictures are Scryfall's.
 
 ## Install
 
@@ -71,7 +71,7 @@ cargo build --release --locked
 
 ## Scrolling
 
-Every list, page, dialog, drop-down list and menu that holds more than it shows keeps its scroll bar in view, whether or not the pointer is over it; use the mouse wheel or the bar. There are no scroll arrows (the owner's rule, 2026-12-15): releases 0.2.0-rc.13 to rc.16 faded the content out under a round arrow at each side with more beyond it, in chats, lists and pages too. Arrows are for a menu bar too long for its place, and every bar in the client fits or wraps, down to the smallest window. A menu taller than the window, such as the table's right-click menu in a short one, scrolls to its last entry; until 0.2.0-rc.16 its foot was cut off. An area that comes out up to 3 points over its content, from rounding, shows no bar, and a dialog that little taller than the window grows instead.
+Every list, page, dialog, drop-down list and menu that holds more than it shows keeps its scroll bar in view, whether or not the pointer is over it; use the mouse wheel or the bar. There are no scroll arrows (the owner's rule, 2026-12-15): releases 0.2.0-rc.13 to rc.16 faded the content out under a round arrow at each side with more beyond it, in chats, lists and pages too. Arrows are for a menu bar too long for its place, and every bar in the client fits or wraps, down to the smallest window. A menu taller than the window, such as the table's right-click menu in a short one, scrolls to its last entry; until 0.2.0-rc.17 its foot was cut off. An area that comes out up to 3 points over its content, from rounding, shows no bar, and a dialog that little taller than the window grows instead.
 
 ## Desktop lobby
 
