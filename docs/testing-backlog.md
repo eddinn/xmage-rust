@@ -19,7 +19,9 @@ Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (20
 - [x] The owner's review of rc.16 (the audit's section of that name): no scroll arrows, menus taller than the
       window scrolling, the two-line players list, and Create match's buttons in sight with its options open. Seen on
       Linux (archvillain) on 2026-12-15.
-- [ ] The same on Windows and macOS.
+- [x] The same on macOS (2026-12-15), with the two faults found there fixed: a player's figures cut short ("MQP 1…"), and
+      hand cards rising through a card's details. Both fixes seen on macOS and Linux.
+- [x] The same on Windows 11 (2026-12-15), with both later fixes. Nothing new found.
 - [x] A cost to attack could not be paid (the owner's report of 2026-12-14, a game against a human with Propaganda):
       after **Yes** to "Pay {2} to attack?", the payment showed only **Cancel payment**, no land was lit, and a click on
       a land sent nothing. XMage lists nothing playable while attackers are declared (its "silent" step), and the

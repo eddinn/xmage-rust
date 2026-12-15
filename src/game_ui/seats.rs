@@ -582,7 +582,13 @@ impl BoardInteraction<'_> {
         let most = (layout.content - row_width).max(0.0);
         let before = scroll;
         let pointer = ui.input(|input| input.pointer.latest_pos());
-        let hover = ui.input(|input| input.pointer.hover_pos());
+        // Not through a window or menu over the hand, which has the pointer: the cards under the
+        // card details rose over them, hiding their title (seen on macOS, 2026-12-15).
+        let hover = ui.input(|input| input.pointer.hover_pos()).filter(|at| {
+            ui.ctx()
+                .layer_id_at(*at)
+                .is_none_or(|top| top == ui.layer_id() || top.order == egui::Order::Background)
+        });
         // The wheel over the hand scrolls it, either way the wheel turns.
         if most > 0.0 && hover.is_some_and(|at| area.contains(at)) {
             let delta = ui.input(|input| input.smooth_scroll_delta);

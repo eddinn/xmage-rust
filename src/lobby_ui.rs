@@ -3172,8 +3172,9 @@ impl Lobby {
         // The window's height, so a taller window shows more of both.
         let height = (ui.available_height() - 8.0).max(320.0);
         // A third of the width for the list, as the stock lobby keeps it, within what its rows
-        // read at; the chat takes the rest.
-        const LIST: (f32, f32) = (290.0, 460.0);
+        // read at: the least holds a player's widest figures whole, "Disconnected" for the ping
+        // too. The chat takes the rest.
+        const LIST: (f32, f32) = (344.0, 460.0);
         let left = ((width - GAP) / 3.0).clamp(LIST.0, LIST.1);
         let right = width - GAP - left;
         ui.horizontal_top(|ui| {
@@ -3285,7 +3286,7 @@ impl Lobby {
                     .collect();
                 sort_players(&mut players, self.player_sort);
                 let muted = theme::palette().muted;
-                let wide = ui.available_width() >= PLAYER_WIDE;
+                let (places, constructed, limited) = player_places(ui);
                 ui.spacing_mut().item_spacing.y = 3.0;
                 // Rows as high as their text, not as a full-size button.
                 ui.spacing_mut().interact_size.y = 16.0;
@@ -3341,21 +3342,14 @@ impl Lobby {
                         },
                     );
                     let (ping, ping_detail) = ping_cell(&player.ping);
-                    let widths = if wide {
-                        PLAYER_PLACES
-                    } else {
-                        PLAYER_PLACES_NARROW
-                    };
-                    let (constructed, limited) = if wide {
-                        ("Constructed", "Limited")
-                    } else {
-                        ("Con", "Lim")
-                    };
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = if wide { 8.0 } else { 4.0 };
-                        for (place, width) in widths.into_iter().enumerate() {
+                        ui.spacing_mut().item_spacing.x = PLAYER_GAP;
+                        for place in 0..=places.len() {
                             // The last, the ping, has the rest of the line.
-                            let width = width.unwrap_or_else(|| ui.available_width());
+                            let width = places
+                                .get(place)
+                                .copied()
+                                .unwrap_or_else(|| ui.available_width());
                             let size =
                                 egui::vec2(width, ui.text_style_height(&egui::TextStyle::Small));
                             let layout = egui::Layout::left_to_right(egui::Align::Center);
@@ -6623,13 +6617,38 @@ fn rating_cell(ui: &mut egui::Ui, (short, whole): (&str, &str), rating: i64) {
     ui.add(egui::Label::new(job).truncate()).on_hover_text(hint);
 }
 
-/// The least width of the players list for the ratings' names whole.
-const PLAYER_WIDE: f32 = 360.0;
-/// The places of a player's ratings, MQP, TQP and ping: the widest each comes, the ping the rest.
-const PLAYER_PLACES: [Option<f32>; 5] = [Some(98.0), Some(72.0), Some(58.0), Some(56.0), None];
-/// The same in a narrower list, the ratings named Con and Lim.
-const PLAYER_PLACES_NARROW: [Option<f32>; 5] =
-    [Some(50.0), Some(50.0), Some(54.0), Some(52.0), None];
+/// The gap between the places of a player's figures in the players list.
+const PLAYER_GAP: f32 = 5.0;
+
+/// The places of a player's ratings, MQP and TQP in the players list, the ping after them having
+/// the rest of the line, and the ratings' names. Each is as wide as the
+/// widest figure it can show, measured in the font, so none is shortened as it changes (seen on
+/// macOS, 2026-12-15: "MQP 100%" came out as "MQP 1…" in places of set widths). The names are
+/// short where the whole ones leave the ping too little.
+fn player_places(ui: &egui::Ui) -> ([f32; 4], &'static str, &'static str) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let width = |text: &str| {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE);
+        galley.size().x.ceil() + 1.0
+    };
+    let places = |constructed: &str, limited: &str| {
+        [
+            width(&format!("{constructed} 8888")),
+            width(&format!("{limited} 8888")),
+            width("MQP 100%"),
+            width("TQP 100%"),
+        ]
+    };
+    let whole = places("Constructed", "Limited");
+    if whole.iter().sum::<f32>() + 4.0 * PLAYER_GAP + width("Disconnected") <= ui.available_width()
+    {
+        (whole, "Constructed", "Limited")
+    } else {
+        (places("Con", "Lim"), "Con", "Lim")
+    }
+}
 
 /// The generator's choices for a table's deck format: 40 cards for Limited, a commander and
 /// 100 cards for a Commander format, a commander and 60 cards for Brawl, else 60.

@@ -1276,7 +1276,8 @@ fn the_players_list_keeps_its_places_as_ratings_pings_and_activity_change() {
                 limited_rating: if turn == 0 { 2400 - index } else { 0 },
                 match_quit_ratio: 100 * turn,
                 tournament_quit_ratio: 100 - 100 * turn,
-                ping: match (index + turn) % 3 {
+                ping: match (index + turn) % 4 {
+                    3 => "(discon. 2m 10s)".into(),
                     0 => "<1ms (avg: <1ms)  (online: 120:05; seen: 0 sec ago)".into(),
                     1 => " Offline".into(),
                     _ => "99999ms (avg: 99999ms)  (online: 0:00; seen: 59 sec ago)".into(),
@@ -1294,7 +1295,33 @@ fn the_players_list_keeps_its_places_as_ratings_pings_and_activity_change() {
         harness.send(Event::Players(roster(turn as i64 % 2)));
         let after = places(&harness);
         assert_eq!(before, after, "at {width} × {height}, the places moved");
+        // Whole at their widest, too (seen on macOS, 2026-12-15: "MQP 1…" for 100 %).
+        let cut: Vec<String> = shortened_texts(&harness)
+            .into_iter()
+            .filter(|text| !text.starts_with("Somebody") && !text.starts_with("Playing"))
+            .collect();
+        assert_eq!(
+            cut,
+            Vec::<String>::new(),
+            "at {width} × {height}, cut short"
+        );
     }
+}
+
+/// The texts of the last frame that ended in "…" for want of room, whole.
+fn shortened_texts(harness: &Harness) -> Vec<String> {
+    fn collect(shape: &Shape, into: &mut Vec<String>) {
+        match shape {
+            Shape::Text(text) if text.galley.elided => into.push(text.galley.text().to_owned()),
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, into)),
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for clipped in &harness.output.as_ref().expect("a frame").shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    texts
 }
 
 /// The texts drawn in the last frame, with their places.
@@ -3498,6 +3525,81 @@ fn a_sideboard_that_fits_does_not_scroll() {
 /// The table's right-click menu, the longest of the client, in a game's least room: egui draws a
 /// menu whole, so its foot (Leave match, Mute opponents, Keyboard shortcuts) was out of reach
 /// below the window. It scrolls to its end now.
+#[test]
+fn a_hand_card_does_not_rise_through_a_window_over_it() {
+    // Seen on macOS, 2026-12-15: with a card's details open over the opening hand, the hand's
+    // cards still rose under the pointer, drawn over the details.
+    use crate::game::{GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(80));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1003),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let player = |id: Uuid, name: &str| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        ..GamePlayer::default()
+    };
+    let card = |id: u128, name: &str| GameCard {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        ..GameCard::default()
+    };
+    let view = std::sync::Arc::new(GameView {
+        player: Some(me),
+        turn: 1,
+        step: "PRECOMBAT_MAIN".into(),
+        active_player: "You".into(),
+        priority_player: "You".into(),
+        players: vec![player(me, "You"), player(other, "Computer 1")],
+        hand: vec![card(31, "Grizzly Bears"), card(32, "Giant Growth")],
+        ..GameView::default()
+    });
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 1,
+        view,
+        kind: GameUpdate::Init,
+        links: Vec::new(),
+    }));
+    harness.resize(egui::vec2(1280.0, 800.0));
+    let at = |harness: &Harness, name: &str| {
+        drawn_texts(harness)
+            .into_iter()
+            .find(|(_, text)| text == name)
+            .map(|(rect, _)| rect.center())
+            .unwrap_or_else(|| panic!("{name} shows in the hand"))
+    };
+    let (bears, growth) = (at(&harness, "Grizzly Bears"), at(&harness, "Giant Growth"));
+    // The hand keeps the card that rose, and nothing else keeps a value of this type.
+    let risen = |harness: &Harness| {
+        harness
+            .context
+            .data(|data| data.count::<(Uuid, egui::Rect)>())
+    };
+    let point = |harness: &mut Harness, at: Pos2| {
+        for _ in 0..3 {
+            harness.run(vec![egui::Event::PointerMoved(at)]);
+        }
+    };
+    point(&mut harness, growth);
+    assert_eq!(risen(&harness), 1, "a card rises under the pointer");
+    harness.right_click_at(bears);
+    point(&mut harness, growth);
+    assert_eq!(risen(&harness), 0, "a card rose under the card details");
+}
+
 #[test]
 fn the_tables_menu_is_reached_whole_in_a_small_window() {
     use crate::game::{GameEvent, GamePlayer, GameUpdate, GameView};
