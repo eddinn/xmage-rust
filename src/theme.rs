@@ -222,12 +222,49 @@ impl ShowScroll for egui::ScrollArea {
         let key = ui.next_auto_id().with("scroll-rounding");
         let output = rounding_bar(self, ui, key).show(ui, add_contents);
         note_rounding(ui, key, &output, axes);
+        keep_open_after_bar_click(ui, output.id, axes);
         #[cfg(test)]
         record_hidden(ui, output.inner_rect, &hidden_sides(&output, axes));
         #[cfg(test)]
         record_slack(ui, &output, axes);
         output
     }
+}
+
+/// egui closes a drop-down list or a menu on any click once the pass is over, and a click on
+/// its scroll bar is one: the list went with nothing picked (as the owner found on 2026-12-13
+/// for the arrows it had then; the review of 0.2.0-rc.17 found the bar did the same). It opens
+/// again where it was at the start of the next pass ([`note_pass`]). `area` is the id of the
+/// scroll area just shown; egui gives each of its bars that id with the way it scrolls.
+fn keep_open_after_bar_click(ui: &egui::Ui, area: egui::Id, axes: egui::Vec2b) {
+    let context = ui.ctx();
+    let popup = ui.layer_id().id;
+    if !context.input(|input| input.pointer.any_click()) || !egui::Popup::is_id_open(context, popup)
+    {
+        return;
+    }
+    let on_bar = [(0_usize, axes.x), (1, axes.y)]
+        .into_iter()
+        .any(|(way, on)| {
+            on && context
+                .read_response(area.with(way))
+                .is_some_and(|bar| bar.contains_pointer() || bar.clicked())
+        });
+    if on_bar {
+        let at = egui::Popup::position_of_id(context, popup);
+        context.data_mut(|data| data.insert_temp(egui::Id::new(KEEP_OPEN), (popup, at)));
+    }
+}
+
+/// The popup whose scroll bar was clicked, and where it was, for [`note_pass`] to open again.
+const KEEP_OPEN: &str = "popup-keep-open";
+
+/// Has the pass done again with what it measured, and another follow it: egui does a pass again
+/// only once, and refuses the next request without a word, so what one redone pass measures
+/// anew would otherwise wait for the pointer to move.
+pub fn redo_pass(context: &egui::Context, reason: &'static str) {
+    context.request_discard(reason);
+    context.request_repaint();
 }
 
 /// The most height a menu's entries can take: the window's, less the menu's frame.
@@ -243,12 +280,13 @@ pub fn menu_room(ui: &egui::Ui) -> f32 {
 pub fn menu_rows<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let popup = ui.layer_id().id;
     let room = menu_room(ui);
+    // Why it scrolls: its height drawn whole, and as it scrolls once that is measured. Its
+    // entries don't wrap while it scrolls, so it can be shorter then, and that alone must not
+    // end the scrolling: it would be drawn whole, come out too tall and start again, for ever.
     let scrolls_id = popup.with("menu-scrolls");
-    let scrolls = ui
-        .data(|data| data.get_temp::<bool>(scrolls_id))
-        .unwrap_or(false);
+    let scrolls: Option<(f32, Option<f32>)> = ui.data(|data| data.get_temp(scrolls_id));
     let contents = egui::UiBuilder::new().id(popup.with("menu-rows"));
-    let (inner, height) = if scrolls {
+    let (inner, now) = if let Some((whole, scrolled)) = scrolls {
         let output = dialog_scroll_area(ui, "menu")
             .max_height(room)
             // An area offers its content only last frame's height.
@@ -258,16 +296,22 @@ pub fn menu_rows<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) 
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.scope_builder(contents, add_contents).inner
             });
-        (output.inner, output.content_size.y)
+        let height = output.content_size.y;
+        let shrunk = scrolled.is_some_and(|before| height < before - HIDDEN_LEAST);
+        let fits = whole <= room + HIDDEN_LEAST || shrunk;
+        (output.inner, (!fits).then_some((whole, Some(height))))
     } else {
         let shown = ui.scope_builder(contents, add_contents);
-        (shown.inner, shown.response.rect.height())
+        let height = shown.response.rect.height();
+        let tall = height > room + HIDDEN_LEAST;
+        (shown.inner, tall.then_some((height, None)))
     };
-    let tall = height > room + HIDDEN_LEAST;
-    if tall != scrolls {
-        ui.data_mut(|data| data.insert_temp(scrolls_id, tall));
-        ui.ctx()
-            .request_discard("a menu's height passed the window's");
+    ui.data_mut(|data| match now {
+        Some(now) => data.insert_temp(scrolls_id, now),
+        None => data.remove::<(f32, Option<f32>)>(scrolls_id),
+    });
+    if now.is_some() != scrolls.is_some() {
+        redo_pass(ui.ctx(), "a menu's height passed the window's");
     }
     inner
 }
@@ -1063,6 +1107,22 @@ pub fn follow(context: &egui::Context) {
 /// size before a pass, in the zoom it had, so they are in this pass's points only when the zoom
 /// hasn't just changed ([`settled`]).
 pub fn note_pass(context: &egui::Context) {
+    let key = egui::Id::new(KEEP_OPEN);
+    let reopen = context.data_mut(|data| {
+        let kept = data.get_temp::<(egui::Id, Option<egui::Pos2>)>(key);
+        data.remove::<(egui::Id, Option<egui::Pos2>)>(key);
+        kept
+    });
+    if let Some((popup, at)) = reopen
+        && !egui::Popup::is_any_open(context)
+    {
+        // egui's own way to open a popup where it was: a right-click menu keeps its place.
+        #[expect(
+            deprecated,
+            reason = "egui 0.33 has no other call that keeps the place"
+        )]
+        context.memory_mut(|memory| memory.open_popup_at(popup, at));
+    }
     let zoom = context.zoom_factor();
     let id = egui::Id::new(ZOOM_LAST_PASS);
     let steady = context.data_mut(|data| {
@@ -1494,7 +1554,7 @@ pub fn modal<R>(
     let tall = height > room + HIDDEN_LEAST;
     if tall != scrolls {
         context.data_mut(|data| data.insert_temp(scrolls_id, tall));
-        context.request_discard("a dialog's height passed the window's");
+        redo_pass(context, "a dialog's height passed the window's");
     }
     Dialog { inner, closing }
 }

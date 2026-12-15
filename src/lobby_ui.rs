@@ -4906,7 +4906,7 @@ impl Lobby {
                 let now = ui.min_rect().height() - form;
                 if (now - around).abs() > 0.5 {
                     context.data_mut(|data| data.insert_temp(around_id, now));
-                    context.request_discard("the form's room in its dialog");
+                    crate::theme::redo_pass(context, "the form's room in its dialog");
                 }
             }
             answer.inner

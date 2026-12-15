@@ -3674,6 +3674,27 @@ fn the_tables_menu_is_reached_whole_in_a_small_window() {
             assert!(screen.contains_rect(harness.rect_of(LAST)), "reached");
             let found = harness.problems();
             assert!(found.is_empty(), "at its end: {found:#?}");
+            // A click at the top of its bar scrolls it back, the menu still open in its place
+            // (the review of 0.2.0-rc.17: egui closes a menu on any click, its bar's too).
+            let menu = crate::theme::hidden_by_scrolling(&harness.context)
+                .into_iter()
+                .find(|(_, side, _, layer)| {
+                    *side == crate::theme::Side::Top && layer.order == egui::Order::Foreground
+                })
+                .expect("the menu scrolled")
+                .3;
+            let place = |harness: &Harness| {
+                harness
+                    .context
+                    .memory(|memory| memory.area_rect(menu.id))
+                    .expect("the menu is open")
+            };
+            let before = place(&harness);
+            harness.click_at(egui::pos2(before.right() - 9.0, before.top() + 12.0));
+            harness.settle();
+            assert!(harness.labels().iter().any(|label| label == LAST), "open");
+            assert_eq!(place(&harness), before, "in its place");
+            assert!(!screen.contains_rect(harness.rect_of(LAST)), "at its top");
         }
         harness.key(egui::Key::Escape);
         assert!(!harness.labels().iter().any(|label| label == LAST));

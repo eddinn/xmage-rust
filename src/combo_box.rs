@@ -275,4 +275,68 @@ mod tests {
         assert!(short[3] < long[3] - 50.0, "{short:?} {long:?}");
         assert!((again[3] - long[3]).abs() < 1.0, "{again:?} {long:?}");
     }
+
+    /// A press and release at `at`.
+    fn click_at(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    #[test]
+    fn a_click_on_a_lists_scroll_bar_scrolls_it_and_keeps_it_open() {
+        // Found in the review of 0.2.0-rc.17: egui closes a list on any click, its scroll
+        // bar's too, with nothing picked.
+        let context = egui::Context::default();
+        let (button, _) = frame(&context, 40);
+        let popup = popup_id(button);
+        egui::Popup::open_id(&context, popup);
+        for _ in 0..4 {
+            frame(&context, 40);
+        }
+        let (rect, _, _, _) = *crate::theme::hidden_by_scrolling(&context)
+            .iter()
+            .find(|(_, side, _, _)| *side == crate::theme::Side::Bottom)
+            .expect("the long list has more below");
+        let list = context
+            .memory(|memory| memory.area_rect(popup))
+            .expect("the list shows");
+        let bar = egui::pos2(
+            (rect.right().min(list.right()) + list.right()) / 2.0 - 4.0,
+            rect.bottom() - 6.0,
+        );
+        for events in click_at(bar) {
+            frame_with(&context, 40, events);
+        }
+        for _ in 0..3 {
+            frame(&context, 40);
+        }
+        assert!(
+            egui::Popup::is_id_open(&context, popup),
+            "the list stays open"
+        );
+        assert!(
+            crate::theme::hidden_by_scrolling(&context)
+                .iter()
+                .any(|(_, side, _, _)| *side == crate::theme::Side::Top),
+            "scrolled, so its top is hidden now"
+        );
+        // A row picked still closes it.
+        for events in click_at(rect.center()) {
+            frame_with(&context, 40, events);
+        }
+        frame(&context, 40);
+        assert!(
+            !egui::Popup::is_id_open(&context, popup),
+            "a pick closes it"
+        );
+    }
 }
