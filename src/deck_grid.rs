@@ -5,7 +5,7 @@
 //! the arrangement is written to the deck file as the stock `LAYOUT` lines.
 
 use crate::theme::CardPopup;
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -923,7 +923,7 @@ impl Grid {
         egui::ScrollArea::horizontal()
             .id_salt(("deck-grid", self.role))
             .auto_shrink([false, true])
-            .show_cued(ui, |ui| {
+            .show_scroll(ui, |ui| {
                 let width = size.x.max(ui.available_width());
                 let (area, response) =
                     ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());
@@ -1260,7 +1260,7 @@ impl Grid {
         actions: &mut Vec<GridAction>,
     ) {
         let target = self.menu_target;
-        response.context_menu(|ui| {
+        crate::theme::context_menu(response, |ui| {
             if let Some(id) = target {
                 // Stock's card menu, then this client's own.
                 if ui.button("Hide (hidden in sideboard)").clicked() {
@@ -1331,7 +1331,7 @@ impl Grid {
                     actions.push(GridAction::ShowAll);
                     ui.close();
                 }
-                ui.menu_button("Sort by...", |ui| {
+                crate::theme::menu_button(ui, "Sort by...", |ui| {
                     for sort in GridSort::ALL {
                         let mut on = self.sort == sort;
                         if ui.checkbox(&mut on, sort.text()).clicked() {
@@ -1385,7 +1385,7 @@ impl Grid {
                 ui.label(RichText::new(format!("Creatures {creatures}")).small())
                     .on_hover_text("Number of creatures in deck");
             }
-            ui.menu_button("Sort", |ui| {
+            crate::theme::menu_button(ui, "Sort", |ui| {
                 ui.label(RichText::new("Sort by...").strong());
                 for sort in GridSort::ALL {
                     if ui
@@ -1410,7 +1410,7 @@ impl Grid {
                     actions.push(GridAction::SortChosen);
                 }
             });
-            ui.menu_button("Select By", |ui| {
+            crate::theme::menu_button(ui, "Select By", |ui| {
                 ui.label(RichText::new("Select by Type").strong());
                 let counts = self.type_counts(facts);
                 let mut changed = false;
@@ -1460,7 +1460,7 @@ impl Grid {
                     actions.push(GridAction::Selected);
                 }
             });
-            ui.menu_button("Visibility", |ui| {
+            crate::theme::menu_button(ui, "Visibility", |ui| {
                 if ui.button("Hide selected").clicked() {
                     actions.push(GridAction::Hide(self.take_selected()));
                     ui.close();

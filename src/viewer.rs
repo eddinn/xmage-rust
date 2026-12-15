@@ -1,4 +1,4 @@
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -1773,8 +1773,8 @@ impl Viewer {
                 // results too little room, as on the Decks screen with the filters open in
                 // the smallest window (the layout sweep, 2026-12-12: the card count and the
                 // list were cut off at the panel's foot). A short panel shares its height,
-                // two parts in five to the search, so its arrow doesn't sit on the few
-                // controls left in view (seen on archvillain at 760 × 590, 2026-12-12). The
+                // two parts in five to the search, so more than a few controls stay in view
+                // (seen on archvillain at 760 × 590, 2026-12-12). The
                 // deck editor's Add and Remove buttons, up to three rows in a narrow panel,
                 // come out of the panel first, or they push the results past its foot.
                 let actions = if self.screen == Screen::Decks {
@@ -1785,11 +1785,11 @@ impl Viewer {
                 let panel = ui.available_height() - actions;
                 let room = (panel - RESULTS_ROOM).max(panel * 0.4).max(80.0);
                 // Search controls no more than a few points over that room get them, as the
-                // last pass measured them: that little has no arrow, and their last row was cut
+                // last pass measured them: that little has no bar, and their last row was cut
                 // by it with no sign (the layout sweep, Decks at 860 × 760, 2026-12-13).
                 let need_id = egui::Id::new("catalogue-search-controls-need");
                 let need = ui.data(|data| data.get_temp::<f32>(need_id)).unwrap_or(0.0);
-                let room = if need > room && need <= room + theme::CUE_LEAST {
+                let room = if need > room && need <= room + theme::HIDDEN_LEAST {
                     need
                 } else {
                     room
@@ -1799,7 +1799,7 @@ impl Viewer {
                     .id_salt("catalogue-search-controls")
                     .max_height(room)
                     .auto_shrink([false, true])
-                    .show_cued_on(ui, theme::palette().surface, |ui| {
+                    .show_scroll(ui, |ui| {
                     ui.label(RichText::new("Search catalogue").strong());
                     let mut search = ui
                         .add(
@@ -2019,7 +2019,7 @@ impl Viewer {
                 egui::ScrollArea::vertical()
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt(("printings", &self.query, self.page, &self.filter))
-                    .show_cued(ui, |ui| {
+                    .show_scroll(ui, |ui| {
                         let mut pile = None;
                         for (index, result) in self.results.iter().enumerate() {
                             // Each pile under its name, as stock's piles.
@@ -2099,7 +2099,7 @@ impl Viewer {
                                     };
                                     quick_add = Some((printing.clone(), zone));
                                 }
-                                response.context_menu(|ui| {
+                                crate::theme::context_menu(&response, |ui| {
                                     for (label, zone) in [
                                         ("Add a copy to the main deck", Zone::Main),
                                         ("Add a copy to the sideboard", Zone::Sideboard),
@@ -2592,7 +2592,7 @@ impl Viewer {
                 .max_height(height)
                 // A long card fills the height before it scrolls.
                 .min_scrolled_height(height)
-                .show_cued(ui, |ui| self.card_details(context, ui));
+                .show_scroll(ui, |ui| self.card_details(context, ui));
         });
         if shown.should_close() {
             self.details_open = false;
@@ -3372,7 +3372,7 @@ fn set_search_dialog(context: &egui::Context, choice: &mut SetChoice) -> bool {
         egui::ScrollArea::vertical()
             .max_height(400.0)
             .auto_shrink([false, true])
-            .show_cued(ui, |ui| {
+            .show_scroll(ui, |ui| {
                 for (row, index) in rows.iter().enumerate() {
                     let mut on = dialog.checked.contains(index);
                     let response = ui.checkbox(&mut on, &choice.entries[*index].label);
@@ -3584,7 +3584,7 @@ impl eframe::App for Viewer {
                     let change = egui::ScrollArea::vertical()
                         .scroll_source(crate::theme::SCROLL)
                         .id_salt("preferences")
-                        .show_cued(ui, |ui| {
+                        .show_scroll(ui, |ui| {
                             self.preferences.show(
                                 ui,
                                 Current {
@@ -3641,7 +3641,7 @@ impl eframe::App for Viewer {
                         Screen::Decks => "deck-editor",
                         Screen::Preferences => "preferences",
                     })
-                    .show_cued(ui, |ui| match self.screen {
+                    .show_scroll(ui, |ui| match self.screen {
                         Screen::Lobby => self.lobby.show(ui, &self.store, &mut self.images),
                         Screen::Catalogue => self.card_panel(ui),
                         Screen::Preferences => {}

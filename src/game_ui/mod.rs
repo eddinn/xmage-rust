@@ -1,4 +1,4 @@
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -1616,7 +1616,7 @@ impl MatchPanel {
                 let room = (ui.ctx().content_rect().height() - 150.0).max(80.0);
                 crate::theme::dialog_scroll_area(ui, "user-request-words")
                     .max_height(room)
-                    .show_cued(ui, |ui| {
+                    .show_scroll(ui, |ui| {
                         ui.heading(if request.title.is_empty() {
                             "Request"
                         } else {

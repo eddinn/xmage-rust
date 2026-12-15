@@ -1,7 +1,7 @@
 //! Each player's seat on the table: sidebar, life, mana pool, battlefield, zones and the
 //! stack column, with what clicking them does.
 use super::*;
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 
 pub(super) struct BoardInteraction<'a> {
     /// Cards not to draw this frame, as a spell rising to the middle of the table.
@@ -195,13 +195,13 @@ impl BoardInteraction<'_> {
                 )
             });
             // A crowded seat in a small window holds more than the sidebar's height: it
-            // scrolls, its cues showing what is below (the layout sweep found the mana pool
+            // scrolls, its bar in view (the layout sweep found the mana pool
             // and Options cut off at 1280 × 900, 2026-12-12).
             egui::ScrollArea::vertical()
                 .scroll_source(crate::theme::SCROLL)
                 .id_salt(("seat-side-scroll", seat.id))
                 .auto_shrink([false, false])
-                .show_cued_on(&mut side_ui, super::table::DOCK_FADE, |ui| {
+                .show_scroll(&mut side_ui, |ui| {
                     self.seat_sidebar(ui, seat, Some(seat.id) == self.player, sidebar.height());
                 });
             if let Some(choice) = choice {
@@ -267,9 +267,9 @@ impl BoardInteraction<'_> {
             seat_ui.set_clip_rect(region.intersect(ui.clip_rect()));
             // Even the smallest cards may not fit a crowded seat in a small window (the
             // layout sweep found the rewind view's rows cut at the seat's foot, 2026-12-12):
-            // a field whose cards ran past it last frame scrolls, its cues showing what is
-            // beyond, the bottom seat kept at its lands. Measured as drawn, since the rows
-            // pack tighter than the fit's estimate.
+            // a field whose cards ran past it last frame scrolls, its bar in view, the bottom
+            // seat kept at its lands. Measured as drawn, since the rows pack tighter than the
+            // fit's estimate.
             let overflow_id = egui::Id::new(("seat-overflow", seat.id));
             let overflow: Option<f32> = ui.ctx().data(|data| data.get_temp(overflow_id));
             let drawn = if let Some(height) = overflow {
@@ -278,14 +278,14 @@ impl BoardInteraction<'_> {
                     .id_salt(("seat-field-scroll", seat.id))
                     .auto_shrink([false, false])
                     .stick_to_bottom(!top)
-                    .show_cued_on(&mut seat_ui, super::table::DOCK_FADE, |ui| {
+                    .show_scroll(&mut seat_ui, |ui| {
                         let width = ui.available_width();
                         // Measured without the height it had, so a field that fits again
                         // stops scrolling.
                         ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
-                            // Kept to the field only while an arrow shows what is cut: a
+                            // Kept to the field only while it has something to scroll to: a
                             // field a point or two over draws its cards' edges past it.
-                            let kept = height > field.height() + theme::CUE_LEAST;
+                            let kept = height > field.height() + theme::HIDDEN_LEAST;
                             self.battlefield(ui, seat, top, kept);
                             ui.min_rect().height()
                         })
@@ -298,12 +298,12 @@ impl BoardInteraction<'_> {
             };
             // It stops scrolling only once it fits with room to spare, so a field right at
             // its edge doesn't switch every frame.
-            // It starts only past the least a scroll arrow shows for: a point or two over is
+            // It starts only past the least that counts as hidden: a point or two over is
             // the cards' edges, drawn past the field, and no reason to scroll it.
             let over = if overflow.is_some() {
                 field.height() - 4.0
             } else {
-                field.height() + theme::CUE_LEAST
+                field.height() + theme::HIDDEN_LEAST
             };
             let now = (drawn > over).then_some(drawn);
             if now.map(f32::round) != overflow.map(f32::round) {
@@ -366,7 +366,7 @@ impl BoardInteraction<'_> {
         // The sections sit inside a margin for the rings of their outer cards.
         let rings = 2.0 * board::RING_REACH;
         // What the pile came out over the column last time, its headings guessed at 34 points:
-        // taken off, so a few points over don't scroll the column under an arrow for nothing
+        // taken off, so a few points over don't scroll the column for nothing
         // (seen on archvillain, 2026-12-13: 4 points under "Permanent · exile · 0").
         let trim_id = ui.make_persistent_id("stack-pile-trim");
         let trim = ui.data(|data| data.get_temp::<f32>(trim_id)).unwrap_or(0.0);
@@ -400,7 +400,7 @@ impl BoardInteraction<'_> {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("stack-scroll")
             .auto_shrink([false, false])
-            .show_cued_on(ui, crate::theme::SURFACE, |ui| {
+            .show_scroll(ui, |ui| {
                 egui::Frame::new()
                     .inner_margin(board::RING_REACH)
                     .show(ui, |ui| {
@@ -1244,7 +1244,7 @@ impl BoardInteraction<'_> {
         let mut talk_choice = None;
         let modes = self.menus.modes;
         let mut chosen = None;
-        let menu = ui.menu_button(RichText::new(label).small(), |ui| {
+        let menu = crate::theme::menu_button(ui, RichText::new(label).small(), |ui| {
             let playing = (!acting).then_some("Only while you play in this game.");
             if local {
                 if menu_item(ui, PlayerAction::ViewDeck(seat.id).label(), playing) {
@@ -1504,7 +1504,7 @@ impl BoardInteraction<'_> {
                 }
             }
             // Room between rows only: after the last it is a field's empty foot, which would
-            // scroll a field that fits (the owner, 2026-12-13: arrows where none are needed).
+            // scroll a field that fits (the owner, 2026-12-13: marked as scrolling where nothing is hidden).
             if index + 1 < count {
                 ui.add_space(4.0);
             }

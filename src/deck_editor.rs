@@ -1,5 +1,5 @@
 use crate::theme::CardPopup;
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -703,7 +703,7 @@ impl Editor {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("deck-wall")
             .auto_shrink([false, false])
-            .show_cued(ui, |ui| {
+            .show_scroll(ui, |ui| {
                 // A new deck first, as Arena's first box, then each deck.
                 let count = tiles.len() + 1;
                 theme::tile_grid(
@@ -933,7 +933,7 @@ impl Editor {
             // what is left of the row, a letter a line, rather than wrap.
             theme::wrap_before_button(ui, "Import");
             ui.add_enabled_ui(idle, |ui| {
-                ui.menu_button("Import", |ui| {
+                crate::theme::menu_button(ui, "Import", |ui| {
                     if ui
                         .button("From the clipboard")
                         .on_hover_text(
@@ -972,7 +972,7 @@ impl Editor {
             });
             theme::wrap_before_button(ui, "Export");
             ui.add_enabled_ui(idle, |ui| {
-                ui.menu_button("Export", |ui| {
+                crate::theme::menu_button(ui, "Export", |ui| {
                     for (label, format) in [
                         ("Copy for MTG Arena", ExportFormat::Arena),
                         ("Copy as MTGO text", ExportFormat::Mtgo),
@@ -1903,7 +1903,7 @@ impl Editor {
                         // As in the card view: hover shows the card, a click opens its menu.
                         let response =
                             response.card_popup(|ui| entry_preview(ui, entry, store, images));
-                        card_menu(&response).show(|ui| {
+                        card_menu(&response, |ui| {
                             ui.label(RichText::new(&entry.name).strong());
                             if ui.button("Add a copy").clicked() {
                                 edit = Some((index, entry.quantity.saturating_add(1)));
@@ -2115,7 +2115,7 @@ impl Editor {
             });
             theme::dialog_scroll_area(ui, "deck-export-text")
                 .max_height(340.0)
-                .show_cued(ui, |ui| {
+                .show_scroll(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut text)
                             .code_editor()
@@ -2342,7 +2342,7 @@ impl Editor {
             crate::theme::dialog_scroll_area(ui, "test-hand-cards")
                 .max_height(rows)
                 .auto_shrink([false, true])
-                .show_cued(ui, |ui| {
+                .show_scroll(ui, |ui| {
                     theme::tile_grid(
                         ui,
                         WIDTH,
@@ -2797,7 +2797,7 @@ impl Editor {
             ui.add_space(4.0);
             let field = crate::theme::dialog_scroll_area(ui, "deck-list-text")
                 .max_height(320.0)
-                .show_cued(ui, |ui| {
+                .show_scroll(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut text)
                             .id(id)
@@ -3415,7 +3415,7 @@ fn popular_picker(
             ui.set_width(300.0);
             crate::theme::dialog_scroll_area(ui, "popular-decks")
                 .max_height((room - 370.0).clamp(140.0, 400.0))
-                .show_cued(ui, |ui| {
+                .show_scroll(ui, |ui| {
                     let mut group = None;
                     for &index in &shown {
                         let deck = &popular.decks[index];
@@ -3478,7 +3478,7 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
     let commander = deck.style == "Commander" || deck.kind == popular_decks::Kind::Precon;
     crate::theme::dialog_scroll_area(ui, ("popular-list", &deck.name))
         .max_height((room - 600.0).clamp(80.0, 240.0))
-        .show_cued(ui, |ui| {
+        .show_scroll(ui, |ui| {
             ui.columns(2, |columns| {
                 let mut column = 0;
                 for line in &deck.list {
@@ -3499,7 +3499,7 @@ fn popular_details(ui: &mut egui::Ui, deck: &PopularDeck, room: f32) {
 
 /// A deck card's menu, opened by a click as well as a right-click, as decks show their cards
 /// and what can be done with them.
-fn card_menu(response: &egui::Response) -> egui::Popup<'_> {
+fn card_menu(response: &egui::Response, add_contents: impl FnOnce(&mut egui::Ui)) {
     let open = if response.secondary_clicked() {
         Some(egui::SetOpenCommand::Bool(true))
     } else if response.clicked() {
@@ -3507,7 +3507,9 @@ fn card_menu(response: &egui::Response) -> egui::Popup<'_> {
     } else {
         None
     };
-    egui::Popup::menu(response).open_memory(open)
+    egui::Popup::menu(response)
+        .open_memory(open)
+        .show(|ui| theme::menu_rows(ui, add_contents));
 }
 
 /// The colours as mana symbols, in a row `slots` symbols wide, so names beside a list of them

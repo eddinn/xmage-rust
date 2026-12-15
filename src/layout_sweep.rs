@@ -228,7 +228,10 @@ impl Harness {
             panic!("nothing in sight labelled {label:?}; there are {labels:?}");
         };
         assert!(!disabled, "{label:?} is turned off");
-        let at = shown.center();
+        self.click_at(shown.center());
+    }
+
+    pub(super) fn click_at(&mut self, at: egui::Pos2) {
         self.run(vec![egui::Event::PointerMoved(at)]);
         self.run(vec![egui::Event::PointerButton {
             pos: at,
@@ -343,7 +346,7 @@ impl Harness {
         // The window in points at the zoom shown: a game in a small window shows smaller to
         // fit, so its points reach past the window's size.
         let screen = self.context.input(|input| input.content_rect());
-        let cues = theme::shown_cues(&self.context);
+        let hidden = theme::hidden_by_scrolling(&self.context);
         let mut problems = Vec::new();
         let mut texts = Vec::new();
         for clipped in &output.shapes {
@@ -369,8 +372,8 @@ impl Harness {
                     ));
                 }
                 // Text cut at an area's top or bottom inside the window is in a scroll area,
-                // which must show that more is there: its arrow and fade on that side (the
-                // owner, 2026-12-12: "I had no idea it was scrollable").
+                // which must show that more is there: its bar (the owner, 2026-12-12:
+                // "I had no idea it was scrollable").
                 for (side, edge, cut) in [
                     (
                         theme::Side::Bottom,
@@ -386,7 +389,7 @@ impl Harness {
                     let inside = edge < screen.max.y - 1.0 && edge > screen.min.y + 1.0;
                     if cut
                         && inside
-                        && !cues.iter().any(|(area, cued)| {
+                        && !hidden.iter().any(|(area, cued, ..)| {
                             // egui clips a scroll area's content a few points outside
                             // it (its clip margin).
                             *cued == side
@@ -397,7 +400,7 @@ impl Harness {
                         })
                     {
                         problems.push(format!(
-                            "text cut at the {side:?} with no scroll cue: {shown:?} at x {:.0}..{:.0}, y {:.0}..{:.0}, its area {:.0}..{:.0}",
+                            "text cut at the {side:?} of nothing that scrolls: {shown:?} at x {:.0}..{:.0}, y {:.0}..{:.0}, its area {:.0}..{:.0}",
                             rect.min.x, rect.max.x, rect.min.y, rect.max.y, clip.min.y, clip.max.y
                         ));
                     }
@@ -412,9 +415,9 @@ impl Harness {
                 }
             }
         }
-        problems.extend(self.needless_cues(&theme::shown_cues_clipped(&self.context), screen));
-        // An area over by a few points hides its bar and has no arrow (owner 2026-12-13, "they
-        // are not needed there"), so the strip it hides must hold nothing: a widget reaching
+        problems.extend(self.needless_scrolls(&theme::hidden_by_scrolling(&self.context), screen));
+        // An area over by a few points hides its bar (owner 2026-12-13, "they are not needed
+        // there"), so the strip it hides must hold nothing: a widget reaching
         // into it is cut with no sign.
         let widgets: Vec<(egui::LayerId, Rect, Rect)> = self.context.viewport(|viewport| {
             viewport
@@ -437,8 +440,8 @@ impl Harness {
                 continue;
             }
             const PAST: f32 = 1.5;
-            // A widget of a smaller area inside, one that scrolls with its arrow, is that area's.
-            let inner: Vec<Rect> = theme::shown_cues_clipped(&self.context)
+            // A widget of a smaller area inside, one that scrolls, is that area's.
+            let inner: Vec<Rect> = theme::hidden_by_scrolling(&self.context)
                 .into_iter()
                 .filter(|(rect, _, _, on)| {
                     *on == layer
@@ -480,7 +483,7 @@ impl Harness {
                 });
             if let Some((_, rect, _)) = cut {
                 problems.push(format!(
-                    "a widget cut by an area over by {:.2} x {:.2}, with no bar or arrow: {rect:?} in {area:?}",
+                    "a widget cut by an area over by {:.2} x {:.2}, with no bar: {rect:?} in {area:?}",
                     over.x, over.y
                 ));
             }
@@ -496,12 +499,28 @@ impl Harness {
         // A pixel or more: at a small zoom (Fit to window at 70 %) a point is half a pixel,
         // and egui's rounding to whole points shows nothing cut.
         let pixel = (1.0 / self.context.pixels_per_point()).max(1.0);
+        // Menus in the window where they are drawn: one opened near an edge is moved to fit
+        // after its area's own widget is placed, which then says it is cut.
+        let areas: Vec<egui::LayerId> = self.context.memory(|memory| memory.layer_ids().collect());
+        let menus: Vec<egui::Id> = areas
+            .into_iter()
+            .map(|layer| layer.id)
+            .filter(|id| egui::Popup::is_id_open(&self.context, *id))
+            .filter(|id| {
+                self.context
+                    .memory(|memory| memory.area_rect(*id))
+                    .is_some_and(|drawn| screen.expand(1.0).contains_rect(drawn))
+            })
+            .collect();
         self.context.viewport(|viewport| {
             for (layer_id, layer) in viewport.prev_pass.widgets.layers() {
                 // A window or pop-up larger than the room it is kept in, which egui cuts at
                 // that room's edges: its area's own widget shows only the part within it.
                 let area = layer_id.id.with("move");
-                for widget in layer.iter().filter(|widget| widget.id == area) {
+                for widget in layer
+                    .iter()
+                    .filter(|widget| widget.id == area && !menus.contains(&layer_id.id))
+                {
                     let (whole, kept) = (widget.rect, widget.interact_rect);
                     if kept.height() < whole.height() - 1.0 || kept.width() < whole.width() - 1.0 {
                         let label = texts
@@ -622,11 +641,9 @@ impl Harness {
         problems
     }
 
-    /// Scroll arrows that aren't needed or sit wrong (the owner, 2026-12-13, of an arrow over
-    /// the Sideboard's empty foot and another on the main deck a few points below it: "they are
-    /// not needed there"): an arrow with nothing drawn cut at its side or wholly past it, an
-    /// arrow out of the window, and two arrows on one edge.
-    fn needless_cues(&self, cues: &[theme::ShownCue], screen: Rect) -> Vec<String> {
+    /// Areas that scroll over nothing (the owner, 2026-12-13, of the Sideboard's empty foot):
+    /// nothing is drawn cut at the side one scrolls to or wholly past it.
+    fn needless_scrolls(&self, scrolls: &[theme::HiddenSide], screen: Rect) -> Vec<String> {
         use theme::Side;
         let output = self.output.as_ref().expect("a frame");
         // How far past an edge counts: egui's clip margin lets content show a few points out.
@@ -680,10 +697,10 @@ impl Harness {
                 .collect()
         });
         let mut problems = Vec::new();
-        for (index, (area, side, around, layer)) in cues.iter().enumerate() {
+        for (area, side, around, _) in scrolls {
             let (area, side) = (*area, *side);
-            // An arrow whose side is out of sight, below the window or scrolled out of the
-            // page around it, isn't seen.
+            // An area whose side is out of sight, below the window or scrolled out of the page
+            // around it, isn't seen.
             let seen = around.intersect(screen).expand(1.0);
             let edge_seen = match side {
                 Side::Bottom | Side::Top => {
@@ -723,33 +740,9 @@ impl Harness {
             });
             if !drawn && !kept {
                 problems.push(format!(
-                    "a scroll arrow with nothing beyond it: {side:?} of the area {:.0},{:.0}..{:.0},{:.0}",
+                    "an area that scrolls to nothing: {side:?} of the area {:.0},{:.0}..{:.0},{:.0}",
                     area.min.x, area.min.y, area.max.x, area.max.y
                 ));
-            }
-            // An arrow that can't show whole isn't drawn (`theme::scroll_cues`), its fade alone
-            // marking the side; one that shows must be in the window.
-            let arrow = theme::cue_arrow(area, side);
-            if area.intersect(*around).contains_rect(arrow) && !screen.contains_rect(arrow) {
-                problems.push(format!(
-                    "a scroll arrow out of the window: {side:?} of the area {:.0},{:.0}..{:.0},{:.0}",
-                    area.min.x, area.min.y, area.max.x, area.max.y
-                ));
-            }
-            // On one layer: an arrow on the page behind a dialog is dimmed under it.
-            for (other, other_side, _, other_layer) in &cues[index + 1..] {
-                let near = theme::cue_arrow(*other, *other_side);
-                if *other_side == side
-                    && other_layer == layer
-                    && *other != area
-                    && near.expand(24.0).intersects(arrow)
-                {
-                    problems.push(format!(
-                        "two scroll arrows on one edge: {side:?} of {:.0},{:.0}..{:.0},{:.0} and of {:.0},{:.0}..{:.0},{:.0}",
-                        area.min.x, area.min.y, area.max.x, area.max.y,
-                        other.min.x, other.min.y, other.max.x, other.max.y
-                    ));
-                }
             }
         }
         problems
@@ -1038,7 +1031,10 @@ impl Harness {
             .iter()
             .find(|(text, ..)| *text == found)
             .expect("its node");
-        let at = rect.center();
+        self.right_click_at(rect.center());
+    }
+
+    pub(super) fn right_click_at(&mut self, at: egui::Pos2) {
         self.run(vec![egui::Event::PointerMoved(at)]);
         for pressed in [true, false] {
             self.run(vec![egui::Event::PointerButton {
@@ -1107,6 +1103,33 @@ fn the_lobby_fits_every_window() {
     found.extend(harness.sweep("lobby: Tables with the filters"));
     harness.click("Filters");
     found.extend(harness.sweep_opened("Create match", "Create match", Some("Cancel")));
+    // Both forms at their longest: the form alone scrolls, the dialog's buttons in sight under
+    // it (seen on archvillain, 2026-12-15: both scrolled, the buttons below the window).
+    for (open, longer) in [
+        ("Create match", Some("Match options")),
+        ("Create tournament", None),
+    ] {
+        harness.click_starting(open);
+        if let Some(longer) = longer {
+            harness.click(longer);
+        }
+        found.extend(harness.sweep(&format!("{open} at its longest")));
+        for height in HEIGHTS {
+            harness.resize(egui::vec2(1120.0, height));
+            // A dialog grows over some frames: egui offers it the size it last had.
+            harness.settle();
+            harness.settle();
+            let screen = harness.context.input(|input| input.content_rect());
+            for button in ["Create and join", "Cancel"] {
+                let at = harness.rect_of(button);
+                assert!(
+                    screen.contains_rect(at),
+                    "{open} at {height}: {button} at {at:?}"
+                );
+            }
+        }
+        harness.click("Cancel");
+    }
     // The server turning a table down: its words in the dialog's own strip.
     harness.click_starting("Create match");
     harness.send(Event::Rejected(format!("XMage refused: {LONG_CHAT}")));
@@ -1226,16 +1249,9 @@ fn the_players_list_keeps_its_places_as_ratings_pings_and_activity_change() {
             .filter(|(_, text)| {
                 text.starts_with("Somebody")
                     || ["Whisper", "Ignore"].contains(&text.as_str())
-                    || [
-                        "MQP",
-                        "TQP",
-                        "Constructed",
-                        "Limited",
-                        "Playing",
-                        "In the lobby",
-                    ]
-                    .iter()
-                    .any(|start| text.starts_with(start))
+                    || ["MQP", "TQP", "Constructed", "Limited", "Con ", "Lim "]
+                        .iter()
+                        .any(|start| text.starts_with(start))
             })
             .map(|(rect, _)| rect.min)
             .collect();
@@ -3246,11 +3262,11 @@ fn log_link_card_shows(rules: &str) -> [bool; 2] {
 }
 
 /// A two-player game early on, in windows down to the least the client allows: the seats'
-/// sidebars and fields scroll only up and down, so no arrow points sideways (seen on Windows,
+/// sidebars and fields scroll only up and down, so nothing is hidden sideways (seen on Windows,
 /// 2026-12-12: at 760 × 570 the game's small zoom left content a point wider than the areas,
 /// and each sidebar and the bottom field showed a right arrow that did nothing).
 #[test]
-fn a_game_in_a_small_window_cues_only_the_ways_its_areas_scroll() {
+fn a_game_in_a_small_window_scrolls_only_up_and_down() {
     use crate::game::{GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
     let mut harness = Harness::new();
     harness.settle();
@@ -3318,22 +3334,22 @@ fn a_game_in_a_small_window_cues_only_the_ways_its_areas_scroll() {
     ] {
         harness.resize(egui::vec2(width, height));
         harness.run(Vec::new());
-        let sideways: Vec<_> = theme::shown_cues(&harness.context)
+        let sideways: Vec<_> = theme::hidden_by_scrolling(&harness.context)
             .into_iter()
-            .filter(|(_, side)| matches!(side, theme::Side::Left | theme::Side::Right))
+            .filter(|(_, side, ..)| matches!(side, theme::Side::Left | theme::Side::Right))
             .collect();
         assert!(
             sideways.is_empty(),
-            "{width} × {height}: sideways cues {sideways:?}"
+            "{width} × {height}: hidden sideways {sideways:?}"
         );
     }
 }
 
 /// The stack column with a spell on it and an empty exile section, as on archvillain on
 /// 2026-12-13: the pile, sized from a guess at its headings, came out 4 points over the column,
-/// which scrolled under an arrow for those 4 points of space. It fits now, with no arrow.
+/// which scrolled for those 4 points of space. It fits now.
 #[test]
-fn a_spell_on_the_stack_fits_its_column_without_an_arrow() {
+fn a_spell_on_the_stack_fits_its_column_without_scrolling() {
     use crate::game::{CardZone, GameCard, GameEvent, GamePlayer, GameUpdate, GameView};
     let mut harness = Harness::new();
     harness.settle();
@@ -3391,26 +3407,26 @@ fn a_spell_on_the_stack_fits_its_column_without_an_arrow() {
         kind: GameUpdate::Init,
         links: Vec::new(),
     }));
-    // At 1280 × 720 the pile is at its smallest and the card is cut: that arrow is real.
+    // At 1280 × 720 the pile is at its smallest and the card is cut: that scroll is real.
     for (width, height) in [(1920.0, 1080.0), (1920.0, 1054.0), (1536.0, 864.0)] {
         harness.resize(egui::vec2(width, height));
         for _ in 0..4 {
             harness.run(Vec::new());
         }
-        let column: Vec<_> = theme::shown_cues(&harness.context)
+        let column: Vec<_> = theme::hidden_by_scrolling(&harness.context)
             .into_iter()
-            .filter(|(rect, _)| rect.min.x > width - 360.0 && rect.min.y > height * 0.25)
+            .filter(|(rect, ..)| rect.min.x > width - 360.0 && rect.min.y > height * 0.25)
             .collect();
-        assert!(column.is_empty(), "{width} × {height}: cues {column:?}");
+        assert!(column.is_empty(), "{width} × {height}: scrolls {column:?}");
     }
 }
 
 /// The owner's sideboarding screen of 2026-12-13: a 60-card deck and an empty sideboard in a
 /// window about 1536 × 1077. The empty sideboard kept 40 % of the height, cutting the deck's
 /// columns by a few points, and the page overflowed by its own gaps: two arrows a scroll bar
-/// apart, over nothing. Now the areas take what they hold and the page fits, with no arrow.
+/// apart, over nothing. Now the areas take what they hold and the page fits.
 #[test]
-fn a_sideboard_that_fits_shows_no_scroll_arrows() {
+fn a_sideboard_that_fits_does_not_scroll() {
     let mut harness = Harness::new();
     harness.settle();
     harness.sign_in();
@@ -3449,8 +3465,8 @@ fn a_sideboard_that_fits_shows_no_scroll_arrows() {
         harness.resize(egui::vec2(width, height));
         harness.run(Vec::new());
         harness.run(Vec::new());
-        let cues = theme::shown_cues(&harness.context);
-        assert!(cues.is_empty(), "{width} × {height}: arrows {cues:?}");
+        let hidden = theme::hidden_by_scrolling(&harness.context);
+        assert!(hidden.is_empty(), "{width} × {height}: scrolls {hidden:?}");
         let bars = theme::slack_areas(&harness.context);
         assert!(
             bars.is_empty(),
@@ -3466,12 +3482,98 @@ fn a_sideboard_that_fits_shows_no_scroll_arrows() {
         harness.run(Vec::new());
         harness.run(Vec::new());
         assert!(harness.labels().iter().any(|label| label == "Empty."));
-        let cues = theme::shown_cues(&harness.context);
-        assert!(cues.is_empty(), "Lobby {width} × {height}: arrows {cues:?}");
+        let hidden = theme::hidden_by_scrolling(&harness.context);
+        assert!(
+            hidden.is_empty(),
+            "Lobby {width} × {height}: scrolls {hidden:?}"
+        );
         let bars = theme::slack_areas(&harness.context);
         assert!(
             bars.is_empty(),
             "Lobby {width} × {height}: needless bars {bars:?}"
         );
+    }
+}
+
+/// The table's right-click menu, the longest of the client, in a game's least room: egui draws a
+/// menu whole, so its foot (Leave match, Mute opponents, Keyboard shortcuts) was out of reach
+/// below the window. It scrolls to its end now.
+#[test]
+fn the_tables_menu_is_reached_whole_in_a_small_window() {
+    use crate::game::{GameEvent, GamePlayer, GameUpdate, GameView};
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(79));
+    harness.send(Event::OpenGame {
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1002),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let player = |id: Uuid, name: &str| GamePlayer {
+        id,
+        name: name.into(),
+        human: true,
+        life: 20,
+        library_count: 53,
+        ..GamePlayer::default()
+    };
+    let view = std::sync::Arc::new(GameView {
+        player: Some(me),
+        turn: 1,
+        step: "PRECOMBAT_MAIN".into(),
+        active_player: "You".into(),
+        priority_player: "You".into(),
+        players: vec![player(me, "You"), player(other, "Computer 1")],
+        ..GameView::default()
+    });
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 1,
+        view,
+        kind: GameUpdate::Init,
+        links: Vec::new(),
+    }));
+    const LAST: &str = "Keyboard shortcuts F1";
+    for (width, height, tall) in [(1120.0, 560.0, true), (1920.0, 1440.0, false)] {
+        harness.resize(egui::vec2(width, height));
+        harness.settle();
+        let screen = harness.context.input(|input| input.content_rect());
+        harness.right_click_at(screen.center() - egui::vec2(screen.width() * 0.15, 20.0));
+        harness.settle();
+        assert!(
+            harness.labels().iter().any(|label| label == LAST),
+            "the menu is open: {:?}",
+            harness.labels()
+        );
+        let found = harness.problems();
+        assert!(found.is_empty(), "{width} × {height}: {found:#?}");
+        assert_eq!(
+            screen.contains_rect(harness.rect_of(LAST)),
+            !tall,
+            "its foot"
+        );
+        if tall {
+            let inside = harness.rect_of("Hold priority").center();
+            harness.run(vec![
+                egui::Event::PointerMoved(inside),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -2_000.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            harness.settle();
+            assert!(screen.contains_rect(harness.rect_of(LAST)), "reached");
+            let found = harness.problems();
+            assert!(found.is_empty(), "at its end: {found:#?}");
+        }
+        harness.key(egui::Key::Escape);
+        assert!(!harness.labels().iter().any(|label| label == LAST));
     }
 }

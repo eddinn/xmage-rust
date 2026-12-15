@@ -1237,42 +1237,44 @@ fn avatar_choice(ui: &mut egui::Ui, avatar: &mut u16) {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Choose another");
         egui::Popup::menu(&response).show(|ui| {
-            ui.label(RichText::new("Choose your avatar").strong());
-            egui::Grid::new("avatar-grid")
-                .spacing([6.0, 6.0])
-                .show(ui, |ui| {
-                    for (index, id) in crate::avatars::CHOICES.enumerate() {
-                        let (tile, pick) =
-                            ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
-                        crate::avatars::paint(ui, tile, i32::from(id), 6.0);
-                        // The chosen one ringed, as the stock tab's green border marks it.
-                        let ring = if id == *avatar {
-                            Some(theme::palette().accent)
-                        } else if pick.hovered() {
-                            Some(theme::palette().border)
-                        } else {
-                            None
-                        };
-                        if let Some(ring) = ring {
-                            ui.painter().rect_stroke(
-                                tile,
-                                6.0,
-                                egui::Stroke::new(2.0_f32, ring),
-                                egui::StrokeKind::Outside,
-                            );
+            theme::menu_rows(ui, |ui| {
+                ui.label(RichText::new("Choose your avatar").strong());
+                egui::Grid::new("avatar-grid")
+                    .spacing([6.0, 6.0])
+                    .show(ui, |ui| {
+                        for (index, id) in crate::avatars::CHOICES.enumerate() {
+                            let (tile, pick) = ui
+                                .allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+                            crate::avatars::paint(ui, tile, i32::from(id), 6.0);
+                            // The chosen one ringed, as the stock tab's green border marks it.
+                            let ring = if id == *avatar {
+                                Some(theme::palette().accent)
+                            } else if pick.hovered() {
+                                Some(theme::palette().border)
+                            } else {
+                                None
+                            };
+                            if let Some(ring) = ring {
+                                ui.painter().rect_stroke(
+                                    tile,
+                                    6.0,
+                                    egui::Stroke::new(2.0_f32, ring),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
+                            if pick
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                *avatar = id;
+                                ui.close();
+                            }
+                            if index % 6 == 5 {
+                                ui.end_row();
+                            }
                         }
-                        if pick
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            *avatar = id;
-                            ui.close();
-                        }
-                        if index % 6 == 5 {
-                            ui.end_row();
-                        }
-                    }
-                });
+                    });
+            });
         });
         ui.label(
             RichText::new("Shown to the other players on your game seat.")

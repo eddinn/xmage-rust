@@ -1,5 +1,5 @@
 use crate::theme::CardPopup;
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -941,10 +941,10 @@ impl DraftScreen {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("draft-picks-limited")
             .max_height(520.0)
-            .show_cued(ui, |ui| {
+            .show_scroll(ui, |ui| {
                 for card in shown.iter().filter(|_| !view.pictures) {
                     let response = pick_row(ui, details, store, images, card, false);
-                    response.context_menu(|ui| {
+                    crate::theme::context_menu(&response, |ui| {
                         if ui.button("Hide this card").clicked() {
                             toggle = Some(card.id);
                             ui.close();
@@ -964,7 +964,7 @@ impl DraftScreen {
                             ui.weak("Hidden picks stay in your sideboard when you build.");
                             for card in hidden {
                                 let response = pick_row(ui, details, store, images, card, true);
-                                response.context_menu(|ui| {
+                                crate::theme::context_menu(&response, |ui| {
                                     if ui.button("Show this card").clicked() {
                                         toggle = Some(card.id);
                                         ui.close();
@@ -1047,7 +1047,7 @@ fn pick_pictures(
             ui.id().with(("pick-picture", card.id)),
             egui::Sense::click(),
         );
-        response.context_menu(|ui| {
+        crate::theme::context_menu(&response, |ui| {
             if ui.button("Hide this card").clicked() {
                 hide = Some(card.id);
                 ui.close();
@@ -1059,7 +1059,7 @@ fn pick_pictures(
         .scroll_source(crate::theme::SCROLL)
         .id_salt("draft-picks-pictures")
         .max_height(520.0)
-        .show_cued(ui, |ui| {
+        .show_scroll(ui, |ui| {
             if view.piles {
                 ui.horizontal_top(|ui| {
                     for (group, name) in groups.iter().zip(&names) {
@@ -1511,7 +1511,7 @@ impl LimitedEditor {
                     .id_salt(("limited-pictures", zone))
                     .auto_shrink([false, false])
                     .max_height(room * share - 24.0)
-                    .show_cued(ui, |ui| {
+                    .show_scroll(ui, |ui| {
                         if let Some(choice) =
                             self.picture_columns(ui, zone, &query, editing, store, details, images)
                         {
@@ -1768,7 +1768,7 @@ impl LimitedEditor {
                     .id_salt(("limited-editor", zone))
                     .auto_shrink([false, false])
                     .max_height(height)
-                    .show_cued(column, |ui| {
+                    .show_scroll(column, |ui| {
                         for (index, entry) in section.entries.iter().enumerate() {
                             let printing = PrintingRef {
                                 set: entry.set_code.clone(),

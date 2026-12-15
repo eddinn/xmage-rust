@@ -384,7 +384,7 @@ impl Prompt {
         card: &GameCard,
         orders: &mut Option<MatchAction>,
     ) {
-        ui.menu_button("Order", |ui| {
+        crate::theme::menu_button(ui, "Order", |ui| {
             let mut choose = |ui: &mut egui::Ui, label: &str, order: MatchAction| {
                 if ui.button(label).clicked() {
                     *orders = Some(order);
@@ -500,7 +500,7 @@ impl Prompt {
                     if let Some(text) = auto_answer {
                         // Two ways, as the stock client's: this question from this ability only,
                         // or this question from any source.
-                        ui.menu_button("Always", |ui| {
+                        crate::theme::menu_button(ui, "Always", |ui| {
                             for (label, value) in [(yes, true), (no, false)] {
                                 let ability = ui
                                     .add_enabled(

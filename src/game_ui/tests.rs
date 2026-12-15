@@ -1142,13 +1142,12 @@ fn a_card_named_out_of_view_shows_in_the_printing_this_game_plays() {
 }
 
 #[test]
-fn the_dock_arrow_scrolls_a_long_question_to_its_answers() {
+fn a_long_question_in_the_dock_scrolls_to_its_answers() {
     // Seen on macOS, 2026-12-07: in the smallest window, trample damage to assign pushed its
-    // Confirm below the dock's fold, and nothing showed there was more. Since 2026-12-12 the
-    // dock marks it as every list does, by the owner's design: an arrow on the side with more.
+    // Confirm below the dock's fold, and nothing showed there was more. Its bar stays in view.
     let context = egui::Context::default();
-    // One frame of the dock's column, a question of 12 lines in 120 points, with the pointer
-    // events given: how far it runs below, and where its arrow down shows.
+    // One frame of the dock's column, a question of 12 lines in 120 points, with the events
+    // given: how far it runs below.
     let frame = |question: &str, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1159,64 +1158,48 @@ fn the_dock_arrow_scrolls_a_long_question_to_its_answers() {
             ..Default::default()
         };
         let mut below = 0.0;
-        let mut shown = egui::Rect::NOTHING;
         let _ = context.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let game = egui::Id::new("game");
-                let (_, more, rect) =
+                (_, below, _) =
                     table::choice_scroll(ui, game, Some(egui::Id::new(question)), |ui| {
                         for line in 0..12 {
                             ui.label(format!("Line {line}"));
                         }
                     });
-                below = more;
-                shown = rect;
             });
         });
-        let arrow = (below > 0.0)
-            .then(|| crate::theme::cue_arrow(shown, crate::theme::Side::Bottom).center());
-        (below, arrow)
+        below
     };
-    let click = |at: egui::Pos2| {
+    let wheel = || {
         vec![
-            egui::Event::PointerMoved(at),
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: false,
+            egui::Event::PointerMoved(egui::pos2(60.0, 60.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1_000.0),
                 modifiers: egui::Modifiers::NONE,
             },
         ]
     };
     let trample = "Assign combat damage";
     frame(trample, Vec::new());
-    let (first, arrow) = frame(trample, Vec::new());
+    let first = frame(trample, Vec::new());
     assert!(first > 100.0, "the end is hidden: {first}");
-    // Each click scrolls most of a view, until the end shows.
+    assert!(
+        !crate::theme::hidden_by_scrolling(&context).is_empty(),
+        "it scrolls"
+    );
+    frame(trample, wheel());
     let mut below = first;
-    let mut arrow = arrow.expect("the arrow down shows");
-    for _ in 0..10 {
-        frame(trample, click(arrow));
-        let (now, next) = frame(trample, Vec::new());
-        assert!(now < below, "a click scrolls down: {now} after {below}");
-        below = now;
-        match next {
-            Some(next) => arrow = next,
-            None => break,
-        }
+    for _ in 0..60 {
+        below = frame(trample, Vec::new());
     }
-    assert_eq!(below, 0.0, "the end shows, and its arrow is gone");
+    assert_eq!(below, 0.0, "the wheel reaches the end");
     // The next question starts from its top.
     let x = "Choose X";
     frame(x, Vec::new());
-    let (below, arrow) = frame(x, Vec::new());
-    assert!(below > 100.0 && arrow.is_some(), "from the top: {below}");
+    let below = frame(x, Vec::new());
+    assert!(below > 100.0, "from the top: {below}");
     assert_eq!(
         table::hidden_below(100.0, 100.0, 0.0),
         0.0,

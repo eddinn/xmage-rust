@@ -2,7 +2,7 @@
 //! dialogs.
 use super::*;
 use crate::theme::CardPopup;
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 
 /// The inspector's pictures shown at most: the card and three that go with it.
 const INSPECTOR_PICTURES: usize = 4;
@@ -138,7 +138,7 @@ impl MatchPanel {
                         .scroll_source(crate::theme::SCROLL)
                         .max_height((table.height() * 0.2).max(40.0))
                         .auto_shrink([false, true])
-                        .show_cued(ui, |ui| {
+                        .show_scroll(ui, |ui| {
                             linked_text(
                                 ui,
                                 (&choice.message, &choice.message_links),
@@ -170,7 +170,7 @@ impl MatchPanel {
                         .scroll_source(crate::theme::SCROLL)
                         .max_height(list_height)
                         .auto_shrink([false, true])
-                        .show_cued(ui, |ui| {
+                        .show_scroll(ui, |ui| {
                             let mut heading = None;
                             for (item, group) in shown.iter().zip(&groups) {
                                 if grouped && heading != Some(*group) {
@@ -451,7 +451,7 @@ impl MatchPanel {
                     egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
                         .max_height(room)
-                        .show_cued(ui, |ui| {
+                        .show_scroll(ui, |ui| {
                             mana::label(
                                 ui,
                                 &crate::announce::without_object_tags(message),
@@ -641,7 +641,7 @@ impl MatchPanel {
                         )
                         .clicked();
                     if chat {
-                        ui.menu_button("Emotes", |ui| {
+                        crate::theme::menu_button(ui, "Emotes", |ui| {
                             for phrase in EMOTES {
                                 if ui.button(phrase).clicked() {
                                     self.chat_queued = Some(phrase.to_owned());
@@ -693,7 +693,7 @@ impl MatchPanel {
             .id_salt(("match-activity-scroll", self.log_selected))
             .auto_shrink([false, false])
             .stick_to_bottom(true)
-            .show_cued(ui, |ui| {
+            .show_scroll(ui, |ui| {
                 crate::sizes::use_chat_font(ui);
                 for entry in entries {
                     if muted && muted_line(entry, me.as_deref())
@@ -793,7 +793,7 @@ impl MatchPanel {
                 crate::theme::dialog_heading(ui, "Phase stops and priority");
                 crate::theme::dialog_scroll_area(ui, "phase-stops")
                     .max_height(520.0)
-                    .show_cued(ui, |ui| {
+                    .show_scroll(ui, |ui| {
                         game_preferences_form(ui, settings);
                     });
                 ui.horizontal(|ui| (ui.button("Apply").clicked(), ui.button("Cancel").clicked()))
@@ -845,7 +845,7 @@ impl MatchPanel {
                 );
                 crate::theme::dialog_scroll_area(ui, "game-error")
                     .max_height(320.0)
-                    .show_cued(ui, |ui| {
+                    .show_scroll(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(error).monospace()).selectable(true));
                     });
                 ui.horizontal(|ui| {
@@ -1036,7 +1036,7 @@ impl MatchPanel {
             crate::theme::dialog_heading(ui, &list.title);
             crate::theme::dialog_scroll_area(ui, "match-card-list")
                 .max_height(440.0)
-                .show_cued(ui, |ui| {
+                .show_scroll(ui, |ui| {
                     for section in &list.sections {
                         ui.strong(format!("{} · {}", section.label, section.total()));
                         if section.cards.is_empty() {

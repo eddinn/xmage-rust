@@ -6,7 +6,7 @@
 //! printings, the download lists of another picture source. This one has the same button and
 //! list, and makes room for the rest of a list that outgrew its last size, which then shows
 //! whole a frame later.
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 use std::hash::Hash;
 
 use eframe::egui::{
@@ -123,9 +123,11 @@ fn popup_id(button_id: egui::Id) -> egui::Id {
 /// popup is that much bigger the next frame, and the list fills it.
 fn list<R>(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
     ui.set_min_width(ui.available_width());
+    // Never taller than the window, whatever the box asks: its foot would be cut off.
+    let height = height.min(crate::theme::menu_room(ui));
     let shown = egui::ScrollArea::vertical()
         .max_height(height)
-        .show_cued(ui, |ui| {
+        .show_scroll(ui, |ui| {
             // The button can be narrow; the entries widen the list rather than wrap early.
             ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
             contents(ui)
@@ -272,62 +274,5 @@ mod tests {
         let again = heights(20);
         assert!(short[3] < long[3] - 50.0, "{short:?} {long:?}");
         assert!((again[3] - long[3]).abs() < 1.0, "{again:?} {long:?}");
-    }
-
-    /// A press and release at `at`.
-    fn click_at(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        vec![
-            vec![egui::Event::PointerMoved(at)],
-            vec![button(true)],
-            vec![button(false)],
-        ]
-    }
-
-    #[test]
-    fn the_scroll_arrow_of_a_list_scrolls_it_and_keeps_it_open() {
-        // Owner 2026-12-13, on archvillain: the arrow at the foot of the Lobby's deck list
-        // closed the list, no deck picked.
-        let context = egui::Context::default();
-        let (button, _) = frame(&context, 40);
-        let popup = popup_id(button);
-        egui::Popup::open_id(&context, popup);
-        for _ in 0..4 {
-            frame(&context, 40);
-        }
-        let cues = crate::theme::shown_cues(&context);
-        let (rect, side) = *cues
-            .iter()
-            .find(|(_, side)| *side == crate::theme::Side::Bottom)
-            .expect("the long list shows its arrow");
-        let arrow = crate::theme::cue_arrow(rect, side).center();
-        for events in click_at(arrow) {
-            frame_with(&context, 40, events);
-        }
-        for _ in 0..3 {
-            frame(&context, 40);
-        }
-        assert!(
-            egui::Popup::is_id_open(&context, popup),
-            "the list stays open"
-        );
-        let up = crate::theme::shown_cues(&context)
-            .iter()
-            .any(|(_, side)| *side == crate::theme::Side::Top);
-        assert!(up, "scrolled, so its top is hidden now");
-        // A row picked still closes it.
-        for events in click_at(rect.center()) {
-            frame_with(&context, 40, events);
-        }
-        frame(&context, 40);
-        assert!(
-            !egui::Popup::is_id_open(&context, popup),
-            "a pick closes it"
-        );
     }
 }

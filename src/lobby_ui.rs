@@ -1,4 +1,4 @@
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
@@ -451,7 +451,7 @@ impl RoomChat {
             .min_scrolled_height(height)
             .auto_shrink([false, false])
             .stick_to_bottom(true)
-            .show_cued(ui, |ui| {
+            .show_scroll(ui, |ui| {
                 crate::sizes::use_chat_font(ui);
                 for entry in self
                     .messages
@@ -554,7 +554,7 @@ impl Sideboard {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("match-sideboard-page")
             .auto_shrink([false, false])
-            .show_cued(ui, |ui| self.show_page(ui, view, busy, store, images))
+            .show_scroll(ui, |ui| self.show_page(ui, view, busy, store, images))
             .inner
     }
 
@@ -630,7 +630,7 @@ impl Sideboard {
             // gives each area less, its pictures scrolling, never areas past the window. Each
             // zone takes its title, a gap, its area and, between the two, a gap and 4 points
             // (egui counts the gap before a space as the page's): counted exactly, the page
-            // fits the window and has no arrow over its empty foot (the owner, 2026-12-13).
+            // fits the window and doesn't scroll over its empty foot (the owner, 2026-12-13).
             let gap = ui.spacing().item_spacing.y;
             let title = ui.text_style_height(&egui::TextStyle::Body) + gap;
             let used = ui.cursor().top() - top;
@@ -639,8 +639,8 @@ impl Sideboard {
             let [deck, side] = self.needs.map(|need| need.max(least));
             // Each takes what it holds when both fit; otherwise the one that holds less keeps
             // all of it up to its share, and the other scrolls in the rest. A window too small
-            // for even that scrolls the page alone, the areas whole in it: one scroll inside
-            // another put two arrows on one edge (the owner, 2026-12-13).
+            // for even that scrolls the page alone, the areas whole in it, not one scroll
+            // inside another (the owner, 2026-12-13).
             let whole = room < PICTURES_LEAST;
             let heights = if deck + side <= room {
                 [deck, side]
@@ -689,8 +689,8 @@ impl Sideboard {
                     }
                 };
                 // A window too small for the two areas scrolls the page alone, the areas whole
-                // in it: one scroll inside another put two arrows on one edge (the owner,
-                // 2026-12-13). Down only: the columns wrap into rows to the area's width.
+                // in it, not one scroll inside another (the owner, 2026-12-13). Down only: the
+                // columns wrap into rows to the area's width.
                 let need = if whole {
                     ui.scope(pictures).response.rect.height()
                 } else {
@@ -699,7 +699,7 @@ impl Sideboard {
                         .id_salt(("match-sideboard-pictures", zone))
                         .auto_shrink([false, false])
                         .max_height(heights[place])
-                        .show_cued(ui, pictures)
+                        .show_scroll(ui, pictures)
                         .content_size
                         .y
                 };
@@ -750,7 +750,7 @@ impl Sideboard {
                         .scroll_source(crate::theme::SCROLL)
                         .id_salt(("match-sideboard", zone))
                         .max_height(room)
-                        .show_cued(column, lines);
+                        .show_scroll(column, lines);
                 }
             }
         });
@@ -3172,8 +3172,8 @@ impl Lobby {
         // The window's height, so a taller window shows more of both.
         let height = (ui.available_height() - 8.0).max(320.0);
         // A third of the width for the list, as the stock lobby keeps it, within what its rows
-        // read at; the chat takes the rest. Each list row wraps to what it gets.
-        const LIST: (f32, f32) = (260.0, 460.0);
+        // read at; the chat takes the rest.
+        const LIST: (f32, f32) = (290.0, 460.0);
         let left = ((width - GAP) / 3.0).clamp(LIST.0, LIST.1);
         let right = width - GAP - left;
         ui.horizontal_top(|ui| {
@@ -3272,11 +3272,12 @@ impl Lobby {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("room-players-scroll")
             .auto_shrink([false, false])
-            .show_cued(ui, |ui| {
-                // A card a player, each line in places of its own that never wrap, so a
-                // rating or ping changing every 10 s moves nothing (the owner, 2026-12-12):
-                // name and flag with Whisper and Ignore, what they do, both ratings, and the
-                // stock MQP, TQP and Ping columns.
+            .show_scroll(ui, |ui| {
+                // A card a player, two lines high (the owner, 2026-12-15, of the four-line card:
+                // too big, its space wasted): flag, name and what they play, with Whisper and
+                // Ignore; then both ratings and the stock MQP, TQP and Ping columns, their names
+                // short in a narrow list. Every place is fixed and nothing wraps, so a figure
+                // changing every 10 s moves nothing (the owner, 2026-12-12).
                 let mut players: Vec<&crate::lobby::RoomPlayer> = roster
                     .players
                     .iter()
@@ -3284,10 +3285,20 @@ impl Lobby {
                     .collect();
                 sort_players(&mut players, self.player_sort);
                 let muted = theme::palette().muted;
+                let wide = ui.available_width() >= PLAYER_WIDE;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                // Rows as high as their text, not as a full-size button.
+                ui.spacing_mut().interact_size.y = 16.0;
                 for (index, player) in players.into_iter().enumerate() {
                     if index > 0 {
-                        ui.separator();
+                        ui.add(egui::Separator::default().spacing(7.0));
                     }
+                    let activity = player.activity.trim();
+                    // XMage's words for somebody in no game, which say nothing beside a name.
+                    let idle = activity.is_empty() || activity == "not active";
+                    let small = |text: &str| {
+                        egui::Label::new(RichText::new(text).small().color(muted)).truncate()
+                    };
                     egui::Sides::new().shrink_left().show(
                         ui,
                         |ui| {
@@ -3296,9 +3307,21 @@ impl Lobby {
                                 egui::Label::new(RichText::new(&player.name).strong()).truncate(),
                             )
                             .on_hover_text(format!(
-                                "{}\nMatches · {}\nTournaments · {}",
-                                player.name, player.match_history, player.tournament_history
+                                "{}{}\nMatches · {}\nTournaments · {}",
+                                player.name,
+                                if idle {
+                                    String::new()
+                                } else {
+                                    format!("\n{activity}")
+                                },
+                                player.match_history,
+                                player.tournament_history
                             ));
+                            // In what the name leaves, so it moves nothing; a long name leaves
+                            // too little to read, and its hover says it.
+                            if !idle && ui.available_width() > 50.0 {
+                                ui.add(small(activity)).on_hover_text(activity);
+                            }
                         },
                         |ui| {
                             // Whisper through the server's \w command, or ignore, as the
@@ -3317,39 +3340,57 @@ impl Lobby {
                             }
                         },
                     );
-                    let activity = if player.activity.trim().is_empty() {
-                        "In the lobby"
-                    } else {
-                        player.activity.trim()
-                    };
-                    ui.add(
-                        egui::Label::new(RichText::new(activity).small().color(muted)).truncate(),
-                    )
-                    .on_hover_text(activity);
-                    ui.columns(2, |columns| {
-                        rating_cell(&mut columns[0], "Constructed", player.constructed_rating);
-                        rating_cell(&mut columns[1], "Limited", player.limited_rating);
-                    });
                     let (ping, ping_detail) = ping_cell(&player.ping);
-                    ui.columns(3, |columns| {
-                        let cell = |ui: &mut egui::Ui, text: String, hint: &str| {
-                            ui.add(
-                                egui::Label::new(RichText::new(text).small().color(muted))
-                                    .truncate(),
-                            )
-                            .on_hover_text(hint);
-                        };
-                        cell(
-                            &mut columns[0],
-                            format!("MQP {}%", player.match_quit_ratio),
-                            "MQP: the share of their matches this player quit.",
-                        );
-                        cell(
-                            &mut columns[1],
-                            format!("TQP {}%", player.tournament_quit_ratio),
-                            "TQP: the share of their tournaments this player quit.",
-                        );
-                        cell(&mut columns[2], ping, &ping_detail);
+                    let widths = if wide {
+                        PLAYER_PLACES
+                    } else {
+                        PLAYER_PLACES_NARROW
+                    };
+                    let (constructed, limited) = if wide {
+                        ("Constructed", "Limited")
+                    } else {
+                        ("Con", "Lim")
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = if wide { 8.0 } else { 4.0 };
+                        for (place, width) in widths.into_iter().enumerate() {
+                            // The last, the ping, has the rest of the line.
+                            let width = width.unwrap_or_else(|| ui.available_width());
+                            let size =
+                                egui::vec2(width, ui.text_style_height(&egui::TextStyle::Small));
+                            let layout = egui::Layout::left_to_right(egui::Align::Center);
+                            ui.allocate_ui_with_layout(size, layout, |ui| {
+                                ui.set_min_width(width);
+                                match place {
+                                    0 => rating_cell(
+                                        ui,
+                                        (constructed, "Constructed"),
+                                        player.constructed_rating,
+                                    ),
+                                    1 => {
+                                        rating_cell(ui, (limited, "Limited"), player.limited_rating)
+                                    }
+                                    2 => {
+                                        ui.add(small(&format!("MQP {}%", player.match_quit_ratio)))
+                                            .on_hover_text(
+                                                "MQP: the share of their matches this player quit.",
+                                            );
+                                    }
+                                    3 => {
+                                        ui.add(small(&format!(
+                                            "TQP {}%",
+                                            player.tournament_quit_ratio
+                                        )))
+                                        .on_hover_text(
+                                            "TQP: the share of their tournaments this player quit.",
+                                        );
+                                    }
+                                    _ => {
+                                        ui.add(small(&ping)).on_hover_text(&ping_detail);
+                                    }
+                                }
+                            });
+                        }
                     });
                 }
             });
@@ -3774,7 +3815,7 @@ impl Lobby {
             ui.set_max_width(460.0);
             egui::ScrollArea::vertical()
                 .max_height(360.0)
-                .show_cued(ui, |ui| {
+                .show_scroll(ui, |ui| {
                     crate::mana::label(ui, message, |text| egui::RichText::new(text));
                 });
             ui.add_space(6.0);
@@ -4620,6 +4661,16 @@ impl Lobby {
             return;
         };
         let mut form_notice = self.form_notice.take();
+        // The form scrolls in what the heading, the notices and the buttons around it leave of
+        // the dialog's room, as measured the last pass: with a guess at them the dialog came
+        // out taller than the window and scrolled too, its buttons below the fold (seen on
+        // archvillain, 2026-12-15, with the match options open).
+        let around_id = egui::Id::new("match-form-around");
+        let around: f32 = context
+            .data(|data| data.get_temp(around_id))
+            .unwrap_or(160.0);
+        let form_room = (crate::theme::dialog_room(context) - around).max(160.0);
+        let mut form_height = None;
         let modal = crate::theme::modal(context, egui::Id::new("match-form"), |ui| {
             ui.set_width(crate::theme::dialog_width(ui, 510.0));
             // Each form's submit and, while it is turned off, why.
@@ -4633,7 +4684,7 @@ impl Lobby {
                         ui.heading("Create match");
                         // The stock dialog's settings menu: two saved configurations, the
                         // last match, and the defaults.
-                        ui.menu_button("Settings", |ui| {
+                        crate::theme::menu_button(ui, "Settings", |ui| {
                             for (index, key) in MATCH_CONFIGS.iter().enumerate() {
                                 if ui.button(format!("Save to config {}", index + 1)).clicked() {
                                     let draft = match_draft(options, computers, decks);
@@ -4683,14 +4734,17 @@ impl Lobby {
                         });
                     });
                     form_notice_strip(ui, &mut form_notice);
-                    crate::theme::dialog_scroll_area(ui, "match-form-fields")
-                        .max_height((context.content_rect().height() - 154.0).max(200.0))
-                        .show_cued(ui, |ui| {
+                    let form = crate::theme::dialog_scroll_area(ui, "match-form-fields")
+                        .max_height(form_room)
+                        // An area offers its content only last frame's height.
+                        .min_scrolled_height(form_room)
+                        .show_scroll(ui, |ui| {
                             create_fields(ui, snapshot, options, &decks.decks);
                             ui.label("Saved deck");
                             decks.show_for_format(ui, store, &options.deck_format);
                             computer_fields(ui, snapshot, options.seats, decks, computers);
                         });
+                    form_height = Some(form.inner_rect.height().min(form.content_size.y));
                     (
                         if options.name.trim().is_empty() {
                             Some("Give the table a name.")
@@ -4712,7 +4766,7 @@ impl Lobby {
                     ui.horizontal(|ui| {
                         ui.heading("Create tournament");
                         // The stock dialog's settings menu, as on the match form.
-                        ui.menu_button("Settings", |ui| {
+                        crate::theme::menu_button(ui, "Settings", |ui| {
                             for (index, key) in TOURNAMENT_CONFIGS.iter().enumerate() {
                                 if ui.button(format!("Save to config {}", index + 1)).clicked() {
                                     let draft = TournamentDraft::new(options);
@@ -4760,13 +4814,16 @@ impl Lobby {
                         });
                     });
                     form_notice_strip(ui, &mut form_notice);
-                    crate::theme::dialog_scroll_area(ui, "tournament-form-fields")
-                        .max_height((context.content_rect().height() - 154.0).max(200.0))
-                        .show_cued(ui, |ui| {
+                    let form = crate::theme::dialog_scroll_area(ui, "tournament-form-fields")
+                        .max_height(form_room)
+                        // An area offers its content only last frame's height.
+                        .min_scrolled_height(form_room)
+                        .show_scroll(ui, |ui| {
                             tournament_fields(
                                 ui, snapshot, options, decks, sets, set_search, imports, store,
                             );
                         });
+                    form_height = Some(form.inner_rect.height().min(form.content_size.y));
                     let limited_ready = if options.imports_cube() {
                         options.cube_deck.is_some()
                     } else if options.mode.cube {
@@ -4843,15 +4900,22 @@ impl Lobby {
             ui.add_space(6.0);
             Self::notice_strip(&mut self.notice, ui, true, "dialog-notice");
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            let answer = ui.horizontal(|ui| {
                 (
                     ui.add_enabled(why_not.is_none(), egui::Button::new(submit_label))
                         .on_disabled_hover_text(why_not.unwrap_or_default())
                         .clicked(),
                     ui.button("Cancel").clicked(),
                 )
-            })
-            .inner
+            });
+            if let Some(form) = form_height {
+                let now = ui.min_rect().height() - form;
+                if (now - around).abs() > 0.5 {
+                    context.data_mut(|data| data.insert_temp(around_id, now));
+                    context.request_discard("the form's room in its dialog");
+                }
+            }
+            answer.inner
         });
         if modal.inner.1 || modal.should_close() {
             self.notice.clear();
@@ -5599,7 +5663,7 @@ fn tournament_fields(
                 if !query.is_empty() {
                     crate::theme::dialog_scroll_area(ui, "booster-set-results")
                         .max_height(120.0)
-                        .show_cued(ui, |ui| {
+                        .show_scroll(ui, |ui| {
                             for (code, name) in sets
                                 .iter()
                                 .filter(|(code, name)| {
@@ -6194,7 +6258,7 @@ fn pool_fields(
     let query = search.trim().to_lowercase();
     crate::theme::dialog_scroll_area(ui, "pool-sets")
         .max_height(180.0)
-        .show_cued(ui, |ui| {
+        .show_scroll(ui, |ui| {
             // Rows wrap short of the scroll bar, so no set is cut off at the edge.
             ui.set_max_width(ui.available_width() - 14.0);
             ui.horizontal_wrapped(|ui| {
@@ -6485,21 +6549,15 @@ fn form_notice_strip(ui: &mut egui::Ui, notice: &mut Held<(String, bool)>) {
     }
 }
 
-/// A rating named by `kind` ("Constructed"), with its tier beside it and the tiers explained
-/// on hover; a dash for none. One label, so a wrapping row moves the name, the rating and its
-/// tier together.
 /// The players list's Ping place from XMage's ping info, and its hover: stock's own client
 /// sends "28ms (avg: 30ms)" and the server adds " (online: 1:05; seen: 3 sec ago)", or gives
 /// " (discon. 12 secs)" or " Offline" alone (`User.getPingInfo`). The place shows the last
-/// ping, as "Ping 28 ms", so it keeps its width as the numbers change; the rest is in the
+/// ping, as "28 ms", so it keeps its width as the numbers change; the rest is in the
 /// hover.
 fn ping_cell(info: &str) -> (String, String) {
     let info = info.split_whitespace().collect::<Vec<_>>().join(" ");
     if info.is_empty() {
-        return (
-            "Ping —".to_owned(),
-            "No ping from this player yet.".to_owned(),
-        );
+        return ("—".to_owned(), "No ping from this player yet.".to_owned());
     }
     if info.starts_with("(discon.") {
         let away = info
@@ -6520,9 +6578,9 @@ fn ping_cell(info: &str) -> (String, String) {
         .and_then(|first| first.strip_suffix("ms"))
         .filter(|ms| !ms.is_empty());
     let shown = match last {
-        Some(ms) => format!("Ping {ms} ms"),
+        Some(ms) => format!("{ms} ms"),
         // Another client's sends nothing, or something else: shown as it came.
-        None => "Ping —".to_owned(),
+        None => "—".to_owned(),
     };
     let hint = format!(
         "Their client's last round trip to the server, and the average of its last ten, as \
@@ -6531,22 +6589,22 @@ fn ping_cell(info: &str) -> (String, String) {
     (shown, hint)
 }
 
-fn rating_cell(ui: &mut egui::Ui, kind: &str, rating: i64) {
-    let mut parts = vec![
-        RichText::new(format!("{kind} "))
-            .small()
-            .color(theme::palette().muted),
-    ];
+/// A rating after its name (`short`, with its `whole` name on hover), in its tier's colour, the
+/// tier named and the tiers explained on hover; a dash for none.
+fn rating_cell(ui: &mut egui::Ui, (short, whole): (&str, &str), rating: i64) {
     let tier = rating_tier(rating);
-    match tier {
-        Some((tier, color)) => {
-            parts.push(RichText::new(format!("{rating} ")));
-            parts.push(RichText::new(tier).small().strong().color(color));
-        }
-        None => parts.push(RichText::new("—")),
-    }
+    let name = RichText::new(format!("{short} "))
+        .small()
+        .color(theme::palette().muted);
+    let value = match tier {
+        Some((_, color)) => RichText::new(rating.to_string())
+            .small()
+            .strong()
+            .color(color),
+        None => RichText::new("—").small().color(theme::palette().muted),
+    };
     let mut job = egui::text::LayoutJob::default();
-    for part in parts {
+    for part in [name, value] {
         part.append_to(
             &mut job,
             ui.style(),
@@ -6554,15 +6612,24 @@ fn rating_cell(ui: &mut egui::Ui, kind: &str, rating: i64) {
             egui::Align::Center,
         );
     }
-    let label = ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Truncate));
-    if tier.is_some() {
-        label.on_hover_text(
-            "A tier from the rating XMage shows (its rating less twice its uncertainty, so new \
-             players start at 800): Bronze, Silver from 1000, Gold from 1200, Platinum from \
-             1400, Diamond from 1600, Master from 1800.",
-        );
-    }
+    let hint = match tier {
+        Some((tier, _)) => format!(
+            "{whole} {rating}, {tier}.\nA tier from the rating XMage shows (its rating less \
+             twice its uncertainty, so new players start at 800): Bronze, Silver from 1000, Gold \
+             from 1200, Platinum from 1400, Diamond from 1600, Master from 1800."
+        ),
+        None => format!("{whole}: no rating yet."),
+    };
+    ui.add(egui::Label::new(job).truncate()).on_hover_text(hint);
 }
+
+/// The least width of the players list for the ratings' names whole.
+const PLAYER_WIDE: f32 = 360.0;
+/// The places of a player's ratings, MQP, TQP and ping: the widest each comes, the ping the rest.
+const PLAYER_PLACES: [Option<f32>; 5] = [Some(98.0), Some(72.0), Some(58.0), Some(56.0), None];
+/// The same in a narrower list, the ratings named Con and Lim.
+const PLAYER_PLACES_NARROW: [Option<f32>; 5] =
+    [Some(50.0), Some(50.0), Some(54.0), Some(52.0), None];
 
 /// The generator's choices for a table's deck format: 40 cards for Limited, a commander and
 /// 100 cards for a Commander format, a commander and 60 cards for Brawl, else 60.
@@ -6612,14 +6679,14 @@ mod rating_tests {
     #[test]
     fn the_ping_place_reads_each_kind_of_stock_ping_info() {
         let (shown, hint) = ping_cell("28ms (avg: 30ms)  (online: 1:05; seen: 3 sec ago)");
-        assert_eq!(shown, "Ping 28 ms");
+        assert_eq!(shown, "28 ms");
         assert!(
             hint.ends_with("28ms (avg: 30ms) (online: 1:05; seen: 3 sec ago)"),
             "{hint}"
         );
         assert_eq!(
             ping_cell("<1ms (avg: <1ms) (online: 0:01; seen: 0 sec ago)").0,
-            "Ping <1 ms"
+            "<1 ms"
         );
         assert_eq!(
             ping_cell(" (discon. 12 secs)"),
@@ -6627,8 +6694,8 @@ mod rating_tests {
         );
         assert_eq!(ping_cell(" Offline").0, "Offline");
         // A client that sends no ping: the server's online part alone.
-        assert_eq!(ping_cell(" (online: 0:02; seen: 1 sec ago)").0, "Ping —");
-        assert_eq!(ping_cell("").0, "Ping —");
+        assert_eq!(ping_cell(" (online: 0:02; seen: 1 sec ago)").0, "—");
+        assert_eq!(ping_cell("").0, "—");
     }
 
     #[test]

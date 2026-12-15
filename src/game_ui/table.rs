@@ -1,6 +1,6 @@
 //! The table itself: the seats, stack, hand dock, action bar and the effects drawn over them.
 use super::*;
-use crate::theme::ShowCued;
+use crate::theme::ShowScroll;
 
 /// Where the table's parts go: fixed rectangles that never move or resize while the game runs.
 /// The table on the left holds the seats and your dock; the right column the chat and the
@@ -183,7 +183,9 @@ impl MatchPanel {
         if self.rewind.is_none() && !self.floating.is_empty() {
             self.draw_floating_numbers(ui, &positions, now, seats_area);
         }
-        felt.context_menu(|ui| self.table_menu(ui, view, local, menus, enabled, action));
+        crate::theme::context_menu(&felt, |ui| {
+            self.table_menu(ui, view, local, menus, enabled, action)
+        });
         if enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
         }
@@ -507,7 +509,7 @@ impl MatchPanel {
             egui::Rect::from_min_max(egui::pos2(panel.right() + 18.0, inner.top()), inner.max);
         // The question's column takes 4 points of the dock's margin below, as far as its clip
         // reaches: a prompt a point or two taller than the panel cut its last button's foot
-        // with no arrow, too little to scroll (the layout sweep, Add mana at 1600 × 1200,
+        // with too little to scroll (the layout sweep, Add mana at 1600 × 1200,
         // 2026-12-13).
         let mut column = panel;
         column.max.y += 4.0;
@@ -645,12 +647,12 @@ impl MatchPanel {
                         .scroll_source(crate::theme::SCROLL)
                         .max_height((height / 3.0).max(40.0))
                         .auto_shrink([false, true])
-                        .show_cued(ui, |ui| ui.label(RichText::new(message).strong()));
+                        .show_scroll(ui, |ui| ui.label(RichText::new(message).strong()));
                     ui.add_space(4.0);
                     egui::ScrollArea::both()
                         .scroll_source(crate::theme::SCROLL)
                         .auto_shrink([false, false])
-                        .show_cued(ui, |ui| {
+                        .show_scroll(ui, |ui| {
                             // Room for the rings of the outer cards, which the scrolling
                             // area would cut off at its edges.
                             egui::Frame::new()
@@ -1616,10 +1618,10 @@ impl MatchPanel {
             .scroll_source(crate::theme::SCROLL)
             .id_salt("mechanics")
             .auto_shrink([false, false])
-            .show_cued_on(ui, crate::theme::SURFACE, |ui| {
+            .show_scroll(ui, |ui| {
                 for (index, mechanic) in found.iter().enumerate() {
                     // Room between mechanics only: after the last it is an empty foot that
-                    // scrolled the list with an arrow over nothing (the owner, 2026-12-13).
+                    // scrolled the list over nothing (the owner, 2026-12-13).
                     if index > 0 {
                         ui.add_space(6.0);
                     }
@@ -1713,7 +1715,7 @@ impl MatchPanel {
             .scroll_source(crate::theme::SCROLL)
             .id_salt(("library", self.start.game))
             .auto_shrink([false, false])
-            .show_cued_on(ui, crate::theme::SURFACE, |ui| {
+            .show_scroll(ui, |ui| {
                 for (heading, wanted) in [
                     ("Creatures", "Creature"),
                     ("Lands", "Land"),
@@ -1843,7 +1845,7 @@ impl MatchPanel {
     ) {
         let priority = self.has_priority_prompt();
         ui.add_enabled_ui(enabled, |ui| {
-            ui.menu_button("Game actions", |ui| {
+            crate::theme::menu_button(ui, "Game actions", |ui| {
                 self.game_menu(ui, view, local, action);
             });
             if ui
@@ -1888,7 +1890,7 @@ impl MatchPanel {
                     Some(_) => RichText::new("Auto-pass").color(theme::INFO).strong(),
                     None => RichText::new("Auto-pass"),
                 };
-                let menu = ui.menu_button(label, |ui| {
+                let menu = crate::theme::menu_button(ui, label, |ui| {
                     self.skip_menu(ui, local, action);
                 });
                 if let Some(skip) = skip {
@@ -2106,7 +2108,9 @@ impl MatchPanel {
                 *action = Some(MatchAction::Player(PlayerAction::CancelSkip));
                 ui.close();
             }
-            ui.menu_button("Auto-pass", |ui| self.skip_menu(ui, Some(local), action));
+            crate::theme::menu_button(ui, "Auto-pass", |ui| {
+                self.skip_menu(ui, Some(local), action)
+            });
             ui.separator();
             let mut holding = self.holding;
             if ui
@@ -2138,7 +2142,7 @@ impl MatchPanel {
             }
             ui.separator();
             let modes = self.modes.unwrap_or_default();
-            ui.menu_button("Mana payment", |ui| {
+            crate::theme::menu_button(ui, "Mana payment", |ui| {
                 let toggles: [(bool, Toggle); 3] = [
                     (modes.auto_payment, PlayerAction::AutoPayment),
                     (modes.restricted, PlayerAction::AutoPaymentRestricted),
@@ -2152,7 +2156,7 @@ impl MatchPanel {
                     }
                 }
             });
-            ui.menu_button("Auto-answers", |ui| {
+            crate::theme::menu_button(ui, "Auto-answers", |ui| {
                 for reset in [
                     PlayerAction::ResetReplacementChoices,
                     PlayerAction::ResetTriggerOrder,
@@ -2164,7 +2168,7 @@ impl MatchPanel {
                     }
                 }
             });
-            ui.menu_button("Your deck", |ui| {
+            crate::theme::menu_button(ui, "Your deck", |ui| {
                 for view_action in [
                     PlayerAction::ViewDeck(local.id),
                     PlayerAction::ViewSideboard(local.id),
@@ -2269,9 +2273,8 @@ pub(super) fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
 }
 
 /// The dock's question in a column that scrolls. A long question can push its answers below
-/// the fold, as trample damage does in the smallest window: the bar then stays in view, and the
-/// scroll arrows mark and scroll what is hidden, as every list's do. Each new question starts
-/// from its top. `question` is its kind and text, not its message id: XMage asks a question
+/// the fold, as trample damage does in the smallest window: the bar then stays in view, as
+/// every list's does. Each new question starts from its top. `question` is its kind and text, not its message id: XMage asks a question
 /// again after each pick of several (targets one at a time), which keeps its place. `game`
 /// keeps each game's column apart. Returns what `add` returned, how far the content still runs
 /// below, and where the column shows.
@@ -2292,8 +2295,7 @@ pub(super) fn choice_scroll<R>(
     if fresh {
         choice = choice.vertical_scroll_offset(0.0);
     }
-    // The dock is glass over the table's felt: the content fades into its dark.
-    let scrolled = choice.show_cued_on(ui, DOCK_FADE, add);
+    let scrolled = choice.show_scroll(ui, add);
     let below = hidden_below(
         scrolled.content_size.y,
         scrolled.inner_rect.height(),
@@ -2301,9 +2303,6 @@ pub(super) fn choice_scroll<R>(
     );
     (scrolled.inner, below, scrolled.inner_rect)
 }
-
-/// What the dock's content fades into at a side with more beyond it: its glass over the felt.
-pub(super) const DOCK_FADE: Color32 = Color32::from_rgb(14, 20, 24);
 
 /// How far a scrolled column's content runs past its foot, in points; 0 when its end shows.
 pub(super) fn hidden_below(content: f32, shown: f32, offset: f32) -> f32 {

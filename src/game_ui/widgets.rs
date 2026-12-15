@@ -540,7 +540,7 @@ pub(super) fn phase_strip(
                 turn[stop] = !turn[stop];
                 changed = Some(preferences);
             }
-            response.context_menu(|ui| {
+            crate::theme::context_menu(&response, |ui| {
                 let (mut own, mut theirs) = (own, theirs);
                 if ui.checkbox(&mut own, "Stop here on your turn").changed() {
                     preferences.own_turn[stop] = own;
