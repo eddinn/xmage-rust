@@ -824,6 +824,9 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
         false,
     );
     assert!(panel.match_over(), "no summary yet: taken as over");
+    assert!(panel.has_live_table());
+    panel.ended = true;
+    assert!(panel.has_live_table(), "the summary has not arrived yet");
     let result = |mine: i64, theirs: i64| crate::game::GameResult {
         game: Uuid::from_u128(9),
         won: false,
@@ -851,8 +854,11 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
     };
     panel.result = Some(result(0, 1));
     assert!(!panel.match_over(), "1-0 of best of three: a game follows");
+    assert!(panel.has_live_table(), "still sideboarding");
     panel.result = Some(result(0, 2));
     assert!(panel.match_over());
+    assert!(panel.finished_match());
+    assert!(!panel.has_live_table(), "the prior round is still open");
     // 1-1, the other player quit: XMage names the winner, as seen live on 2026-12-08.
     panel.result = Some(crate::game::GameResult {
         match_info: "You won the match!".into(),
@@ -860,6 +866,7 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
         ..result(1, 1)
     });
     assert!(panel.match_over(), "won because the other player quit");
+    assert!(!panel.has_live_table());
 }
 
 #[test]

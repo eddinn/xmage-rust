@@ -745,6 +745,16 @@ impl MatchPanel {
         self.replay
     }
 
+    /// A result for the final game settles the match even if its tab stays
+    /// open for review. End alone can precede a sideboard offer.
+    pub fn finished_match(&self) -> bool {
+        self.result.is_some() && self.match_over()
+    }
+
+    pub fn has_live_table(&self) -> bool {
+        !self.is_replay() && !self.finished_match()
+    }
+
     /// Whether a question arrived since the last call, for the stock "feedback needed" sound.
     pub fn take_attention(&mut self) -> bool {
         std::mem::take(&mut self.attention)

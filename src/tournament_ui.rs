@@ -1515,7 +1515,7 @@ impl LimitedEditor {
         });
         if self.view == PoolView::Cards {
             self.curve(ui, store, details);
-            self.grid_view(ui, editing, store, images)?;
+            self.grid_view(ui, editing, store, images, &query)?;
         } else if self.view == PoolView::Pictures {
             // As MTG Arena lays it out: the pool on top and the deck below, each in its own
             // area of fixed height, so nothing moves under the pointer while you build.
@@ -1659,11 +1659,14 @@ impl LimitedEditor {
         editing: bool,
         store: &Store,
         images: &mut CardImages,
+        query: &str,
     ) -> Result<()> {
-        self.grids.sync(&self.deck, store);
+        self.grids.sync_matching(&self.deck, store, query);
         let mut painter = crate::deck_editor::EditorPainter { store, images };
         let actions = ui
-            .add_enabled_ui(editing, |ui| self.grids.show(ui, false, &mut painter))
+            .add_enabled_ui(editing, |ui| {
+                self.grids.show(ui, Some(&self.deck), &mut painter)
+            })
             .inner;
         for (role, action) in actions {
             match self.grids.apply(&mut self.deck, role, action)? {
@@ -1676,7 +1679,7 @@ impl LimitedEditor {
                 Outcome::Other(_) => {}
             }
         }
-        self.grids.sync(&self.deck, store);
+        self.grids.sync_matching(&self.deck, store, query);
         if let Some(analysis) = self.analysis.take() {
             let modal = theme::modal(ui.ctx(), egui::Id::new("limited-mana-analyser"), |ui| {
                 theme::dialog_heading(ui, "Mana Analyser");
@@ -1705,13 +1708,7 @@ impl LimitedEditor {
     /// Whether an entry shows: its name or printing holds what was typed, and in the pool,
     /// it passes the colour, type and rarity filters.
     fn shows(&self, zone: Zone, entry: &Entry, query: &str) -> bool {
-        let printing = PrintingRef {
-            set: entry.set_code.clone(),
-            number: entry.number.clone(),
-        };
-        let typed = entry.name.to_lowercase().contains(query)
-            || printing.label().to_lowercase().contains(query);
-        typed
+        crate::deck::matches_query(&entry.name, &entry.set_code, &entry.number, query)
             && (zone != Zone::Sideboard
                 || self
                     .grids
@@ -1739,7 +1736,13 @@ impl LimitedEditor {
     }
 
     fn curve(&self, ui: &mut egui::Ui, store: &Store, details: &mut CardDetails) {
-        deck_curve(ui, "limited-curve", &self.deck, store, details);
+        // Deck building and sideboarding have different starting decks.
+        let salt = if self.sideboarding {
+            "limited-sideboard-curve"
+        } else {
+            "limited-curve"
+        };
+        deck_curve(ui, salt, &self.deck, store, details);
     }
 
     /// One section as card pictures in columns by mana value. A click moves a copy to the
@@ -1927,7 +1930,8 @@ pub(crate) fn deck_curve(
     let stats = crate::deck_stats::stats(&cards);
     egui::CollapsingHeader::new("Mana curve")
         .id_salt(salt)
-        .default_open(true)
+        // An empty pool build has no curve yet. Keep the cards in view.
+        .default_open(!cards.is_empty())
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 crate::deck_editor::curve_chart(ui, &stats);
@@ -2147,6 +2151,37 @@ fn countdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limited_search_filters_both_grids_without_changing_the_submitted_pool() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let mut deck = Deck::parse(
+            "1 [DOM:1] Karn, Scion of Urza\nSB: 2 [DOM:10] Charge\nSB: 1 [DOM:12] Daring Archaeologist",
+            "Limited",
+        )?;
+        let mut grids = DeckGrids::remembered(&store);
+        grids.sync(&deck, &store);
+        let counts = |g: &DeckGrids| (g.main.len(), g.side.len());
+        assert_eq!(counts(&grids), (1, 3));
+        grids.sync_matching(&deck, &store, "no such card");
+        assert_eq!(counts(&grids), (0, 0));
+        grids.sync_matching(&deck, &store, "[dom:10]");
+        assert_eq!(counts(&grids), (0, 2));
+        let copy = grids.side.cards().next().unwrap().clone();
+        grids.apply(
+            &mut deck,
+            crate::deck_grid::Role::Sideboard,
+            GridAction::Move(vec![copy]),
+        )?;
+        grids.sync_matching(&deck, &store, "charg");
+        assert_eq!(counts(&grids), (1, 1));
+        grids.sync_matching(&deck, &store, "");
+        assert_eq!(counts(&grids), (2, 2));
+        assert_eq!(deck.section(Zone::Main).total(), 2);
+        assert_eq!(deck.section(Zone::Sideboard).total(), 2);
+        Ok(())
+    }
 
     #[test]
     fn a_catalogue_refresh_gives_the_pool_its_sort_facts() -> Result<()> {

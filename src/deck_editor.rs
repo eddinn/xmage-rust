@@ -1658,7 +1658,7 @@ impl Editor {
             ui.weak("The main deck is empty; drag a card from the catalogue here to add it.");
         }
         let mut painter = EditorPainter { store, images };
-        let actions = self.grids.show(ui, true, &mut painter);
+        let actions = self.grids.show(ui, None, &mut painter);
         self.grid_actions(actions, store);
     }
 

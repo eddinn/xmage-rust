@@ -51,6 +51,14 @@ pub struct Entry {
     pub quantity: u16,
 }
 
+/// The Limited editor accepts part of a name or an XMage printing such
+/// as [DOM:12]. Normalize the query once before walking the pool.
+pub fn matches_query(name: &str, set: &str, number: &str, query: &str) -> bool {
+    query.is_empty()
+        || name.to_lowercase().contains(query)
+        || format!("[{set}:{number}]").to_lowercase().contains(query)
+}
+
 impl Entry {
     fn same_printing(&self, other: &Self) -> bool {
         self.set_code.eq_ignore_ascii_case(&other.set_code)

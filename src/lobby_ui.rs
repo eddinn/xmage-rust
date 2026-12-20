@@ -1751,10 +1751,10 @@ impl Lobby {
             .filter(|game| !self.games.iter().any(|panel| panel.game() == *game))
     }
 
-    /// History tabs and replays have no live table to keep or concede.
+    /// History, completed matches and replays have no live table to keep or concede.
     fn active_tables(&self) -> usize {
         self.waiting.len()
-            + self.games.iter().filter(|p| !p.is_replay()).count()
+            + self.games.iter().filter(|p| p.has_live_table()).count()
             + usize::from(self.sideboarding_only().is_some())
             + self.tournaments.iter().filter(|e| !e.finished()).count()
     }
@@ -1788,7 +1788,7 @@ impl Lobby {
             .games
             .iter()
             .filter(|p| {
-                !p.is_replay()
+                p.has_live_table()
                     && !playing
                         .iter()
                         .any(|e| Some(e.start.table) == p.parent_table())
@@ -2693,7 +2693,9 @@ impl Lobby {
             self.show_tournament = true;
         }
         self.busy = false;
-        if (self.close_after_disconnect || self.disconnect_after_quit) && self.games.is_empty() {
+        if (self.close_after_disconnect || self.disconnect_after_quit)
+            && !self.games.iter().any(MatchPanel::has_live_table)
+        {
             self.disconnect(context);
         }
     }
@@ -2912,7 +2914,9 @@ impl Lobby {
             }
             for panel in &self.games {
                 let mut label = panel.title().to_owned();
-                if panel.watching() {
+                if panel.finished_match() {
+                    label.push_str(" · finished");
+                } else if panel.watching() {
                     label.push_str(" · watching");
                 }
                 let mut text = RichText::new(label);
@@ -7298,6 +7302,61 @@ mod session_tests {
             1,
             "only the live spectator tab counts"
         );
+    }
+
+    #[test]
+    fn finished_rounds_stay_readable_without_being_quit_or_blocking_disconnect() {
+        let (_directory, mut lobby) = lobby();
+        let (session, _, requests) = Session::detached();
+        lobby.sign_in_detached(session, "localhost:17171", "Player");
+        let context = egui::Context::default();
+        for n in 1..=2 {
+            let game = Uuid::from_u128(n);
+            lobby.open_game(
+                crate::game::StartedGame {
+                    game,
+                    table: Uuid::from_u128(10 + n),
+                    player: Some(Uuid::from_u128(3)),
+                    parent_table: Some(Uuid::from_u128(4)),
+                },
+                false,
+                Some("Dominaria".into()),
+                None,
+            );
+            assert_eq!(lobby.active_tables(), 1);
+            if n == 1 {
+                lobby
+                    .panel(game)
+                    .unwrap()
+                    .receive_result(crate::game::GameResult {
+                        game,
+                        won: true,
+                        game_info: String::new(),
+                        match_info: "You won the match!".into(),
+                        additional_info: String::new(),
+                        wins: 1,
+                        wins_needed: 1,
+                        duration: None,
+                        players: vec![],
+                        game_times: None,
+                        match_times: None,
+                        score: String::new(),
+                        game_type: String::new(),
+                        games_in_match: 1,
+                    });
+                assert_eq!(lobby.active_tables(), 0);
+            }
+        }
+        assert_eq!(lobby.games.len(), 2);
+        lobby.quit_all(&context, Leaving::Disconnect);
+        let last = Uuid::from_u128(2);
+        assert!(matches!(requests.try_recv(), Ok(Request::QuitMatch(id)) if id == last));
+        assert!(requests.try_recv().is_err());
+        lobby.game_closed(&context, last, None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Disconnect { keep_games: false })
+        ));
     }
 
     #[test]

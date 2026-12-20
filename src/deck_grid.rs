@@ -257,10 +257,15 @@ pub struct GridDrag {
 /// Stock's base card width at the middle of the size slider.
 const BASE_WIDTH: f32 = 118.0;
 
+type Rows = Vec<Vec<Vec<GridCard>>>;
+
 pub struct Grid {
     role: Role,
     /// Rows of columns of stacks; every row has the same columns.
-    rows: Vec<Vec<Vec<GridCard>>>,
+    rows: Rows,
+    /// While searching, the visible stacks share their copy IDs with this
+    /// full layout. Filtering must not remove or re-sort hand-placed cards.
+    unfiltered: Option<Rows>,
     pub sort: GridSort,
     pub separate_creatures: bool,
     /// Stock's card size slider, 0 to 100 (50 is the base size).
@@ -302,6 +307,7 @@ impl Grid {
         Self {
             role,
             rows: Vec::new(),
+            unfiltered: None,
             sort,
             separate_creatures,
             card_size: 50,
@@ -427,9 +433,68 @@ impl Grid {
         }
     }
 
+    fn clear_search(&mut self) {
+        if let Some(full) = self.unfiltered.take() {
+            self.rows = full;
+            // Taking a visible copy can have emptied a column.
+            self.trim();
+        }
+    }
+
+    fn search(&mut self, query: &str) {
+        if query.is_empty() {
+            return;
+        }
+        let full = self.rows.clone();
+        for stack in self.rows.iter_mut().flatten() {
+            stack.retain(|card| {
+                crate::deck::matches_query(&card.name, &card.set, &card.number, query)
+            });
+        }
+        self.trim();
+        let visible: HashSet<_> = self.cards().map(|card| card.id).collect();
+        self.selected.retain(|id| visible.contains(id));
+        self.unfiltered = Some(full);
+    }
+
+    /// Translate a drop in the search results to the original row, column
+    /// and stack slot. The next visible copy anchors an insertion before it.
+    fn full_drop(&self, at: DropAt) -> DropAt {
+        let Some(full) = &self.unfiltered else {
+            return at;
+        };
+        let visible: HashSet<_> = self.cards().map(|card| card.id).collect();
+        let shown = |c: &GridCard| visible.contains(&c.id);
+        let (row, col) = match at {
+            DropAt::Column { row, col } | DropAt::Stack { row, col, .. } => (row, col),
+        };
+        let row = (0..full.len())
+            .filter(|&r| full[r].iter().flatten().any(shown))
+            .nth(row)
+            .unwrap_or(full.len());
+        let width = full.first().map_or(0, Vec::len);
+        let col = (0..width)
+            .filter(|&c| full.iter().any(|r| r[c].iter().any(shown)))
+            .nth(col)
+            .unwrap_or(width);
+        match at {
+            DropAt::Column { .. } => DropAt::Column { row, col },
+            DropAt::Stack { index, .. } => {
+                let index = full.get(row).and_then(|r| r.get(col)).map_or(0, |stack| {
+                    (0..stack.len())
+                        .filter(|&i| shown(&stack[i]))
+                        .nth(index)
+                        .unwrap_or(stack.len())
+                });
+                DropAt::Stack { row, col, index }
+            }
+        }
+    }
+
     /// Stock `resort`: every copy again in name order into the grid under the current sort,
     /// and nothing selected.
     pub fn resort(&mut self, facts: &Facts) {
+        self.clear_search();
         let mut all: Vec<GridCard> = self.rows.drain(..).flatten().flatten().collect();
         all.retain(|card| !card.is_gap());
         all.sort_by(|a, b| a.name.cmp(&b.name));
@@ -578,6 +643,11 @@ impl Grid {
             }
             self.selected.remove(id);
         }
+        if let Some(full) = &mut self.unfiltered {
+            for stack in full.iter_mut().flatten() {
+                stack.retain(|c| !taken.iter().any(|removed| removed.id == c.id));
+            }
+        }
         self.trim();
         taken
     }
@@ -585,6 +655,8 @@ impl Grid {
     /// Puts copies where they were dropped (stock `dragCardDrop`), selected; copies of this
     /// grid in `moving` leave their old places at the same time.
     pub fn place(&mut self, cards: Vec<GridCard>, at: DropAt, moving: bool) {
+        let at = self.full_drop(at);
+        self.clear_search();
         if moving {
             let ids: HashSet<u64> = cards.iter().map(|card| card.id).collect();
             for stack in self.rows.iter_mut().flatten() {
@@ -633,6 +705,7 @@ impl Grid {
 
     /// Adds copies into the grid under its sort, or beside the copies they duplicate.
     pub fn add(&mut self, cards: Vec<(GridCard, Option<u64>)>, facts: &Facts) {
+        self.clear_search();
         for (card, original) in cards {
             self.sort_into(card, original, facts);
         }
@@ -912,14 +985,22 @@ impl Grid {
         &mut self,
         ui: &mut egui::Ui,
         facts: &Facts,
-        free_building: bool,
+        limited_total: Option<u64>,
         painter: &mut dyn GridPainter,
     ) -> Vec<GridAction> {
         let mut actions = Vec::new();
-        self.toolbar(ui, facts, free_building, &mut actions);
+        let free_building = limited_total.is_none();
+        self.toolbar(ui, facts, limited_total, &mut actions);
         let geometry = Geometry::of(self.card_size);
         let size = self.content_size(geometry);
-        let height = size.y.max(geometry.height + geometry.label + geometry.pad);
+        // Leave a drop target in an empty Limited grid without pushing
+        // the entire pool below the bottom of the standard window.
+        let compact = !free_building && self.is_empty();
+        let height = if compact {
+            ui.spacing().interact_size.y + 16.0
+        } else {
+            size.y.max(geometry.height + geometry.label + geometry.pad)
+        };
         egui::ScrollArea::horizontal()
             .id_salt(("deck-grid", self.role))
             .auto_shrink([false, true])
@@ -936,7 +1017,24 @@ impl Grid {
                     free_building,
                     &mut actions,
                 );
-                self.paint(ui, area, geometry, facts, painter);
+                if compact {
+                    let hint = if limited_total != Some(0) {
+                        "No matching cards in view"
+                    } else if self.role == Role::Main {
+                        "Drag cards here or double-click them in the pool."
+                    } else {
+                        "Pool is empty"
+                    };
+                    ui.painter().text(
+                        area.left_center() + vec2(6.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        hint,
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        ui.visuals().weak_text_color(),
+                    );
+                } else {
+                    self.paint(ui, area, geometry, facts, painter);
+                }
                 self.accept_drops(ui, area, geometry, &mut actions);
                 self.menus(&response, free_building, facts, &mut actions);
                 // The copy under the pointer shows whole with its text.
@@ -1189,10 +1287,13 @@ impl Grid {
         }
         let at = self.drop_at(geometry, Pos2::ZERO + (pointer - area.min));
         let accent = theme::palette().accent;
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new(("deck-grid-drop", self.role)),
-        ));
+        let painter = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new(("deck-grid-drop", self.role)),
+            ))
+            .with_clip_rect(visible);
         painter.rect_stroke(
             visible.shrink(1.0),
             8.0,
@@ -1362,7 +1463,7 @@ impl Grid {
         &mut self,
         ui: &mut egui::Ui,
         facts: &Facts,
-        free_building: bool,
+        limited_total: Option<u64>,
         actions: &mut Vec<GridAction>,
     ) {
         let empty = SortFacts::default();
@@ -1373,17 +1474,30 @@ impl Grid {
             creatures += usize::from(card_facts.is_creature());
         }
         let main = self.role == Role::Main;
+        let free_building = limited_total.is_none();
+        let name = if !free_building && !main {
+            "Pool"
+        } else {
+            self.role.name()
+        };
+        let shown = self.len();
+        let filtered = limited_total.filter(|&total| total > shown as u64);
+        let title = match filtered {
+            Some(total) => format!("{name} - {shown} of {total}"),
+            None => format!("{name} - {shown}"),
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!("{} - {}", self.role.name(), self.len()))
-                    .small()
-                    .strong(),
-            );
+            ui.label(RichText::new(title).small().strong());
             if main {
+                let scope = if filtered.is_some() {
+                    "in view"
+                } else {
+                    "in deck"
+                };
                 ui.label(RichText::new(format!("Lands {lands}")).small())
-                    .on_hover_text("Number of lands in deck");
+                    .on_hover_text(format!("Number of lands {scope}"));
                 ui.label(RichText::new(format!("Creatures {creatures}")).small())
-                    .on_hover_text("Number of creatures in deck");
+                    .on_hover_text(format!("Number of creatures {scope}"));
             }
             crate::theme::menu_button(ui, "Sort", |ui| {
                 ui.label(RichText::new("Sort by...").strong());
@@ -1813,7 +1927,15 @@ impl DeckGrids {
 
     /// The grids follow the deck: a deck just opened lays them out from its layout lines.
     pub fn sync(&mut self, deck: &Deck, store: &Store) {
+        self.sync_matching(deck, store, "");
+    }
+
+    /// Search changes only the visible copies. Submission and saves still
+    /// use the entire deck and pool.
+    pub fn sync_matching(&mut self, deck: &Deck, store: &Store, query: &str) {
         self.read_facts(deck, store);
+        self.main.clear_search();
+        self.side.clear_search();
         let main = self.cards_of(deck, Role::Main, false);
         let side = self.cards_of(deck, Role::Sideboard, false);
         if self.loaded {
@@ -1826,18 +1948,23 @@ impl DeckGrids {
             self.side.load(side_layout.as_deref(), &side, &self.facts);
             self.loaded = true;
         }
+        self.main.search(query);
+        self.side.search(query);
     }
 
     /// The main deck's grid, then the sideboard's, with what each asked for.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        free_building: bool,
+        limited: Option<&Deck>,
         painter: &mut dyn GridPainter,
     ) -> Vec<(Role, GridAction)> {
-        let main = self.main.show(ui, &self.facts, free_building, painter);
+        let total = |zone| limited.map(|deck| deck.section(zone).total());
+        let main = self.main.show(ui, &self.facts, total(Zone::Main), painter);
         ui.add_space(10.0);
-        let side = self.side.show(ui, &self.facts, free_building, painter);
+        let side = self
+            .side
+            .show(ui, &self.facts, total(Zone::Sideboard), painter);
         main.into_iter()
             .map(|action| (Role::Main, action))
             .chain(side.into_iter().map(|action| (Role::Sideboard, action)))
@@ -2056,6 +2183,51 @@ mod tests {
             .map(|stack| grid.sort.category(&facts[&stack[0].key()]))
             .collect();
         assert_eq!(colours, ["{C}", "{G}", "{R}"]);
+    }
+
+    #[test]
+    fn search_keeps_hidden_columns_and_the_drop_between_visible_cards() {
+        let facts = facts();
+        let mut grid = Grid::new(Role::Sideboard, GridSort::ManaValue, false);
+        grid.load(None, &deck(), &facts);
+        let giant = grid
+            .cards()
+            .find(|c| c.name == "Hill Giant")
+            .unwrap()
+            .clone();
+        grid.place(
+            vec![giant],
+            DropAt::Stack {
+                row: 0,
+                col: 0,
+                index: 1,
+            },
+            true,
+        );
+        let before = grid.layout_line();
+        grid.search("nothing matches");
+        assert!(grid.is_empty());
+        grid.clear_search();
+        assert_eq!(grid.layout_line(), before);
+        grid.search("bolt");
+        let bolt = grid.cards().next().unwrap().clone();
+        let id = bolt.id;
+        grid.place(vec![bolt], DropAt::Column { row: 0, col: 0 }, true);
+        assert_eq!(grid.rows[0][1][0].id, id);
+        assert_eq!(names(&grid)[0][0], ["Forest", "Hill Giant", "Forest"]);
+        grid.search("forest");
+        let forest = grid.cards().last().unwrap().clone();
+        grid.place(
+            vec![forest],
+            DropAt::Stack {
+                row: 0,
+                col: 0,
+                index: 0,
+            },
+            true,
+        );
+        assert_eq!(names(&grid)[0][0], ["Forest", "Forest", "Hill Giant"]);
+        assert_eq!(grid.len(), 6);
     }
 
     #[test]
