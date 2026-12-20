@@ -1,7 +1,6 @@
 use crate::theme::ShowScroll;
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, RichText};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -91,10 +90,6 @@ pub struct Lobby {
     waiting: Vec<Waiting>,
     /// The waiting room on screen, by table; none for the lobby.
     shown_table: Option<Uuid>,
-    /// The decks you sent to play with, by table, and the last one, so a game's choices can put
-    /// your own cards first.
-    decks: HashMap<Uuid, Deck>,
-    last_deck: Option<Deck>,
     /// Every open game, played or watched, in the order they opened.
     games: Vec<MatchPanel>,
     /// Your record on this device by format, deck and opponents, read when Match history opens.
@@ -1310,8 +1305,6 @@ impl Lobby {
             snapshot: None,
             waiting: Vec::new(),
             shown_table: None,
-            decks: HashMap::new(),
-            last_deck: None,
             games: Vec::new(),
             replay_file: None,
             record: None,
@@ -2467,7 +2460,8 @@ impl Lobby {
                 start,
                 chat_enabled,
                 title,
-            } => self.open_game(start, chat_enabled, title),
+                deck,
+            } => self.open_game(start, chat_enabled, title, deck.map(|deck| *deck)),
             Event::Game(event) => {
                 if let Some(panel) = self.panel(event.game) {
                     panel.update(event);
@@ -2606,6 +2600,7 @@ impl Lobby {
         start: crate::game::StartedGame,
         chat_enabled: bool,
         title: Option<String>,
+        deck: Option<Deck>,
     ) {
         // A match's next game takes the place of its finished one.
         let previous = self.games.iter().position(|panel| {
@@ -2656,13 +2651,7 @@ impl Lobby {
         let mut panel = MatchPanel::new(start, title, chat_enabled);
         panel.set_format(format.unwrap_or_default());
         if start.player.is_some() {
-            panel.set_deck(
-                self.decks
-                    .get(&start.table)
-                    .or_else(|| start.parent_table.and_then(|table| self.decks.get(&table)))
-                    .or(self.last_deck.as_ref())
-                    .cloned(),
-            );
+            panel.set_deck(deck);
         }
         match previous {
             Some(index) => self.games[index] = panel,
@@ -2876,7 +2865,6 @@ impl Lobby {
     }
 
     fn run_action(&mut self, request: Request) -> bool {
-        self.remember_deck(&request);
         match self.request(request) {
             Ok(()) => {
                 self.busy = true;
@@ -2887,33 +2875,6 @@ impl Lobby {
                 self.report(error);
                 false
             }
-        }
-    }
-
-    /// Keeps the deck a request sits down or submits with, so the game it opens knows your
-    /// deck (your cards first in choices, the Library tracker, your record's deck).
-    fn remember_deck(&mut self, request: &Request) {
-        match request {
-            Request::Create(_, deck) | Request::CreateTournament(_, Some(deck)) => {
-                self.last_deck = Some(deck.clone());
-            }
-            Request::Join { table, deck, .. }
-            | Request::JoinTournament {
-                table,
-                deck: Some(deck),
-                ..
-            }
-            | Request::SubmitLimitedDeck { table, deck, .. } => {
-                self.decks.insert(*table, deck.clone());
-                self.last_deck = Some(deck.clone());
-            }
-            Request::SubmitSideboard { game, deck } => {
-                if let Some(panel) = self.games.iter_mut().find(|panel| panel.game() == *game) {
-                    panel.set_deck(Some(deck.clone()));
-                }
-                self.last_deck = Some(deck.clone());
-            }
-            _ => {}
         }
     }
 
@@ -5197,10 +5158,7 @@ impl Lobby {
                     }
                 }
             };
-            let sent = request.and_then(|request| {
-                self.remember_deck(&request);
-                self.request(request)
-            });
+            let sent = request.and_then(|request| self.request(request));
             match sent {
                 Ok(()) => {
                     self.notice.clear();
@@ -7212,6 +7170,7 @@ mod session_tests {
             },
             false,
             None,
+            None,
         );
         let sideboarding = |game| Sideboard {
             game,
@@ -7625,7 +7584,12 @@ mod session_tests {
             game: Uuid::from_u128(game),
             player: Some(Uuid::from_u128(12)),
         };
-        lobby.open_game(start(20, None, 21), false, None);
+        lobby.open_game(
+            start(20, None, 21),
+            false,
+            None,
+            Some(Deck::new("Other".into())),
+        );
         assert!(
             lobby
                 .tournaments
@@ -7633,7 +7597,14 @@ mod session_tests {
                 .is_some_and(|event| event.draft.is_some()),
             "another table's match"
         );
-        lobby.open_game(start(30, Some(tournament), 31), false, None);
+        lobby.open_game(
+            start(30, Some(tournament), 31),
+            false,
+            None,
+            Some(Deck::new("Draft".into())),
+        );
+        assert_eq!(lobby.games[0].submitted_deck(), Some("Other"));
+        assert_eq!(lobby.games[1].submitted_deck(), Some("Draft"));
         assert!(
             lobby
                 .tournaments

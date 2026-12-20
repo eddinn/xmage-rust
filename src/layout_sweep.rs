@@ -1586,6 +1586,7 @@ fn a_game_fits_every_window() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -2213,6 +2214,7 @@ fn play_first_keeps_its_place_whatever_order_the_seats_come_in() {
         harness.settle();
         harness.sign_in();
         harness.send(Event::OpenGame {
+            deck: None,
             start: crate::game::StartedGame {
                 table: Uuid::from_u128(1000),
                 parent_table: None,
@@ -2273,6 +2275,7 @@ fn holding_alt_e_or_alt_s_shows_the_card_under_the_pointer_at_once() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -2396,6 +2399,7 @@ fn the_hand_card_under_the_pointer_is_the_one_previewed() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -2589,6 +2593,7 @@ fn a_card_turned_by_its_face_button_shows_that_face_enlarged() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -2719,6 +2724,7 @@ fn the_card_hints_helper_opens_up_to_five_and_fits_every_window() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -2962,6 +2968,7 @@ fn the_match_chat_shows_its_lines_in_the_least_room() {
     harness.resize(theme::GAME_ROOM);
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -3043,6 +3050,7 @@ fn a_cancelled_press_on_a_hand_card_plays_nothing() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -3206,6 +3214,7 @@ fn log_link_card_shows(rules: &str) -> [bool; 2] {
     harness.resize(theme::GAME_ROOM);
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -3314,6 +3323,7 @@ fn a_game_in_a_small_window_scrolls_only_up_and_down() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -3397,6 +3407,7 @@ fn a_spell_on_the_stack_fits_its_column_without_scrolling() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(78));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1001),
             parent_table: None,
@@ -3473,6 +3484,7 @@ fn a_sideboard_that_fits_does_not_scroll() {
     harness.sign_in();
     let game = Uuid::from_u128(77);
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -3549,6 +3561,7 @@ fn a_hand_card_does_not_rise_through_a_window_over_it() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(80));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1003),
             parent_table: None,
@@ -3622,6 +3635,7 @@ fn the_tables_menu_is_reached_whole_in_a_small_window() {
     harness.sign_in();
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(79));
     harness.send(Event::OpenGame {
+        deck: None,
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1002),
             parent_table: None,

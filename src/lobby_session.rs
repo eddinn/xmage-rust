@@ -207,6 +207,7 @@ pub enum Event {
     LimitedSubmitted(Uuid),
     OpenGame {
         start: StartedGame,
+        deck: Option<Box<Deck>>,
         chat_enabled: bool,
         title: Option<String>,
     },
@@ -1773,6 +1774,8 @@ fn game_started(
     let mut game = ActiveGame::new(start, chat, deck);
     emit(Event::OpenGame {
         start,
+        // The worker has the accepted deck for this seat, including any sideboarding.
+        deck: game.deck.clone().map(Box::new),
         chat_enabled: chat.is_some(),
         title: state
             .snapshot

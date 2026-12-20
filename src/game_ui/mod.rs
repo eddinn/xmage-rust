@@ -765,6 +765,11 @@ impl MatchPanel {
         self.deck_terms = None;
     }
 
+    #[cfg(test)]
+    pub(crate) fn submitted_deck(&self) -> Option<&str> {
+        self.deck.as_ref().map(|deck| deck.name.as_str())
+    }
+
     pub fn parent_table(&self) -> Option<Uuid> {
         self.start.parent_table
     }
