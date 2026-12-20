@@ -1582,27 +1582,42 @@ impl LimitedEditor {
                             "Submit your deck in {}!",
                             crate::theme::counted(left, "second", "seconds")
                         ));
-                    if left == 0 && Instant::now() >= at {
-                        submit = editing;
-                    } else {
-                        ui.ctx().request_repaint_after(Duration::from_millis(250));
-                    }
+                    ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
             }
         });
         if submit {
-            self.submit_at = None;
-            validate_limited_pool(&self.original, &self.deck)?;
-            self.last_edit = None;
-            return Ok(Some(Request::SubmitLimitedDeck {
-                table: self.table,
-                deck: self.deck.clone(),
-                pool: self.original.clone(),
-            }));
+            return self.submit();
+        }
+        Ok(None)
+    }
+
+    fn submit(&mut self) -> Result<Option<Request>> {
+        self.submit_at = None;
+        validate_limited_pool(&self.original, &self.deck)?;
+        self.last_edit = None;
+        Ok(Some(Request::SubmitLimitedDeck {
+            table: self.table,
+            deck: self.deck.clone(),
+            pool: self.original.clone(),
+        }))
+    }
+
+    /// The lobby polls all editors, including those behind another tournament or match.
+    pub fn timed_request(&mut self, context: &egui::Context) -> Result<Option<Request>> {
+        let now = Instant::now();
+        if self.submitted || self.deadline <= now {
+            return Ok(None);
+        }
+        if let Some(at) = self.submit_at {
+            if now >= at {
+                return self.submit();
+            }
+            context.request_repaint_after(at - now);
         }
         if let Some(last) = self.last_edit {
             let delay = Duration::from_millis(450).saturating_sub(last.elapsed());
-            if editing && delay.is_zero() {
+            if delay.is_zero() {
                 validate_limited_pool(&self.original, &self.deck)?;
                 self.last_edit = None;
                 return Ok(Some(Request::SaveLimitedDeck {
@@ -1611,8 +1626,7 @@ impl LimitedEditor {
                     pool: self.original.clone(),
                 }));
             }
-            ui.ctx()
-                .request_repaint_after(delay.max(Duration::from_millis(50)));
+            context.request_repaint_after(delay);
         }
         Ok(None)
     }
@@ -1824,7 +1838,8 @@ impl LimitedEditor {
     }
 }
 
-/// The setting holding the pool XMage first offered for the Limited event being built.
+/// Older clients stored just one pool. Keep recent originals across restarts, including
+/// simultaneous events, without letting past tournaments grow this setting indefinitely.
 const FIRST_OFFER: &str = "limited-pool";
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1838,19 +1853,33 @@ struct FirstOffer {
 /// tells pool cards from added ones. A failed save only loses that distinction.
 fn first_offer(store: &Store, table: Uuid, deck: &Deck) -> Deck {
     let table = table.to_string();
-    if let Ok(Some(saved)) = store.setting::<FirstOffer>(FIRST_OFFER)
-        && saved.table == table
-    {
-        return saved.deck;
-    }
-    let _ = store.save_setting(
-        FIRST_OFFER,
-        &FirstOffer {
+    const POOLS: &str = "limited-pools";
+    let mut offers = store
+        .setting::<Vec<FirstOffer>>(POOLS)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            store
+                .setting::<FirstOffer>(FIRST_OFFER)
+                .ok()
+                .flatten()
+                .into_iter()
+                .collect()
+        });
+    let original = offers
+        .iter()
+        .position(|saved| saved.table == table)
+        .map_or_else(|| deck.clone(), |i| offers.remove(i).deck);
+    offers.insert(
+        0,
+        FirstOffer {
             table,
-            deck: deck.clone(),
+            deck: original.clone(),
         },
     );
-    deck.clone()
+    offers.truncate(32);
+    let _ = store.save_setting(POOLS, &offers);
+    original
 }
 
 /// A deck's main-deck curve, colours and card types, as the deck editor and MTG Arena show
@@ -2312,6 +2341,26 @@ mod tests {
         assert_eq!(first_offer(&store, table, &saved), pool);
         // A new event starts again from what XMage offers.
         assert_eq!(first_offer(&store, Uuid::from_u128(6), &saved), saved);
+        drop(store);
+        let store = Store::open(directory.path())?;
+        assert_eq!(first_offer(&store, table, &saved), pool);
+        let mut editor = LimitedEditor::new(
+            table,
+            Instant::now() + Duration::from_secs(90),
+            saved,
+            false,
+            &store,
+        );
+        let context = egui::Context::default();
+        editor.last_edit = Some(Instant::now() - Duration::from_secs(1));
+        assert!(
+            matches!(editor.timed_request(&context)?, Some(Request::SaveLimitedDeck { table: id, .. }) if id == table)
+        );
+        editor.submit_at = Some(Instant::now());
+        assert!(
+            matches!(editor.timed_request(&context)?, Some(Request::SubmitLimitedDeck { table: id, .. }) if id == table)
+        );
+        assert!(editor.timed_request(&context)?.is_none());
         Ok(())
     }
 }

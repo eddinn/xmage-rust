@@ -1909,6 +1909,26 @@ impl Lobby {
                 Err(error) => self.end_session(context, Some(format!("{error:#}"))),
             }
         }
+        if self.is_connected() && !self.busy {
+            for index in 0..self.tournaments.len() {
+                let Some(editor) = &mut self.tournaments[index].limited else {
+                    continue;
+                };
+                match editor.timed_request(context) {
+                    Ok(Some(request @ Request::SaveLimitedDeck { .. })) => {
+                        if let Err(error) = self.request(request) {
+                            self.report(error);
+                        }
+                    }
+                    Ok(Some(request)) => {
+                        self.run_action(request);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.report(error),
+                }
+            }
+        }
     }
 
     /// The answer to a Create account or Reset password, once it comes.
@@ -2639,6 +2659,7 @@ impl Lobby {
             panel.set_deck(
                 self.decks
                     .get(&start.table)
+                    .or_else(|| start.parent_table.and_then(|table| self.decks.get(&table)))
                     .or(self.last_deck.as_ref())
                     .cloned(),
             );
@@ -3221,7 +3242,13 @@ impl Lobby {
         }
         // Between the games of a tournament match, the result of the game just ended stays in
         // front of the sideboard until it is closed, as in a match outside a tournament.
-        if activity && let Some(panel) = self.games.last_mut() {
+        if activity
+            && let Some(panel) = self
+                .games
+                .iter_mut()
+                .rev()
+                .find(|p| p.parent_table() == Some(event.start.table))
+        {
             panel.show_result(ui.ctx(), false);
         }
         let mark = event.take_mark();
@@ -3231,7 +3258,7 @@ impl Lobby {
             let server = self.server.trim().to_owned();
             let message = event.chat.show(
                 ui,
-                "tournament-chat",
+                &format!("tournament-chat-{id}"),
                 "Message to this tournament",
                 self.busy,
                 false,

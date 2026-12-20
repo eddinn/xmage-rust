@@ -1093,11 +1093,8 @@ fn begin_restore(
         state.restore_deadline = Some(Instant::now() + START_TIMEOUT);
     }
     match place {
-        Place::Lobby if !tournaments.is_empty() => {
-            state.restore_deadline = Some(Instant::now() + START_TIMEOUT);
-        }
         Place::Lobby => {
-            if games.is_empty() && waiting.is_empty() {
+            if games.is_empty() && waiting.is_empty() && tournaments.is_empty() {
                 emit(Event::Reconnected);
             }
         }
@@ -1363,8 +1360,7 @@ fn on_callback(
             emit(Event::Seats(details));
             if state.restore_deadline.is_some()
                 && waiting.iter().all(|seat| seat.restored)
-                && games.iter().all(|game| !game.restoring)
-                && tournaments.is_empty()
+                && all_restored(games, tournaments)
             {
                 state.restore_deadline = None;
                 emit(Event::Reconnected);
@@ -1815,8 +1811,9 @@ fn game_started(
     {
         event.restoring = false;
     }
-    if (all_restored(games, tournaments) && state.restore_deadline.take().is_some())
-        || state.reopening_watch
+    if all_restored(games, tournaments)
+        && waiting.iter().all(|s| s.restored)
+        && (state.restore_deadline.take().is_some() || state.reopening_watch)
     {
         state.reopening_watch = false;
         emit(Event::Reconnected);
@@ -1867,6 +1864,7 @@ fn sideboard_offer(
 ) -> Result<()> {
     let Where {
         place,
+        waiting,
         tournaments,
         games,
         ..
@@ -1878,7 +1876,10 @@ fn sideboard_offer(
     {
         event.restoring = false;
         event.begin_build(offer, true, emit)?;
-        if all_restored(games, tournaments) && state.restore_deadline.take().is_some() {
+        if all_restored(games, tournaments)
+            && waiting.iter().all(|s| s.restored)
+            && state.restore_deadline.take().is_some()
+        {
             emit(Event::Reconnected);
         }
         return Ok(());
