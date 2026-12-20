@@ -15,6 +15,7 @@ use crate::game::{
     GameView, PlayerAction, StartedGame, TextAction,
 };
 use crate::lobby::{FinishedMatch, LobbySnapshot, MatchOptions, RoomRoster, Table, WaitingTable};
+use crate::server_replay::{Command as ReplayCommand, Response as ReplayResponse, Sessions};
 use crate::tournament::{
     DraftCard, DraftProgress, DraftStart, PoolOffer, TournamentOptions, TournamentStart,
     TournamentView, offer_extends_pool, validate_limited_pool,
@@ -44,6 +45,7 @@ pub enum Request {
     Refresh,
     RefreshPlayers,
     RefreshHistory,
+    Replay(Uuid, ReplayCommand),
     LobbyChat(String),
     /// A message to the waiting room of one of your tables.
     TableChat(Uuid, String),
@@ -166,6 +168,8 @@ pub enum Event {
     SeatsReordered,
     Players(RoomRoster),
     History(Vec<FinishedMatch>),
+    ReplayFrame(Uuid, Arc<GameView>),
+    ReplayDone(Uuid, String),
     Joined {
         seat: JoinedTable,
         owner: bool,
@@ -884,6 +888,7 @@ fn run(
 
 /// What a connection keeps between rounds of its loop, besides where you are.
 struct Connection {
+    replays: Sessions,
     /// The lobby as last read.
     snapshot: LobbySnapshot,
     /// The lobby's chat room, once joined.
@@ -936,6 +941,7 @@ fn run_connected(
     };
     emit(Event::LobbyChatReady(lobby_chat.is_some()));
     let mut state = Connection {
+        replays: Sessions::default(),
         snapshot,
         lobby_chat,
         refresh_at: Instant::now() + LOBBY_REFRESH,
@@ -959,14 +965,33 @@ fn run_connected(
             on_callback(client, guest, emit, location.here(), &mut state, event)?;
         }
 
+        for game in state.replays.expired(Instant::now()) {
+            finish_replay(
+                client,
+                &mut state.replays,
+                emit,
+                game,
+                "XMage did not answer the replay request.".into(),
+                true,
+            );
+        }
         let request = match requests.recv_timeout(WORKER_TICK) {
-            Ok(Request::Disconnect { keep_games }) => return Ok(keep_games),
+            Ok(Request::Disconnect { keep_games }) => {
+                for game in state.replays.games() {
+                    let _ = client.replay(game, ReplayCommand::Stop);
+                }
+                return Ok(keep_games);
+            }
             Err(RecvTimeoutError::Disconnected) => return Ok(false),
             Ok(request) => Some(request),
             Err(RecvTimeoutError::Timeout) => None,
         };
         if let Some(request) = request {
             if state.restore_deadline.is_some() || matches!(request, Request::Reconnect) {
+                continue;
+            }
+            if let Request::Replay(game, command) = request {
+                send_replay(client, &mut state.replays, emit, game, command);
                 continue;
             }
             let updated = match &request {
@@ -1243,6 +1268,48 @@ fn refresh_place(
     Ok(())
 }
 
+fn finish_replay(
+    client: &mut Client,
+    sessions: &mut Sessions,
+    emit: &impl Fn(Event),
+    game: Uuid,
+    message: String,
+    stop: bool,
+) {
+    if sessions.request(game, ReplayCommand::Stop) {
+        if stop {
+            let _ = client.replay(game, ReplayCommand::Stop);
+        }
+        emit(Event::ReplayDone(game, message));
+    }
+}
+
+fn send_replay(
+    client: &mut Client,
+    sessions: &mut Sessions,
+    emit: &impl Fn(Event),
+    game: Uuid,
+    command: ReplayCommand,
+) {
+    if sessions.request(game, command)
+        && let Err(error) = client.replay(game, command)
+    {
+        let message = format!("Replay failed. {error:#}");
+        if command == ReplayCommand::Stop {
+            emit(Event::Notice(message));
+        } else {
+            finish_replay(
+                client,
+                sessions,
+                emit,
+                game,
+                message,
+                command != ReplayCommand::Open,
+            );
+        }
+    }
+}
+
 /// One callback from XMage.
 fn on_callback(
     client: &mut Client,
@@ -1260,6 +1327,24 @@ fn on_callback(
         left_between_games,
     } = here;
     match event {
+        Callback::Replay(game, response) => match response {
+            ReplayResponse::Ready => {
+                send_replay(client, &mut state.replays, emit, game, ReplayCommand::Start)
+            }
+            ReplayResponse::Initial(view) if state.replays.frame(game, true) => {
+                emit(Event::ReplayFrame(game, view))
+            }
+            ReplayResponse::Update(view) if state.replays.frame(game, false) => {
+                emit(Event::ReplayFrame(game, view))
+            }
+            ReplayResponse::Done(message) => {
+                finish_replay(client, &mut state.replays, emit, game, message, false)
+            }
+            ReplayResponse::Failed(message) => {
+                finish_replay(client, &mut state.replays, emit, game, message, true)
+            }
+            _ => {}
+        },
         Callback::Notice { title, message } => emit(Event::ServerMessage { title, message }),
         // XMage also announces each tournament pairing's table this way; those aren't seats to
         // wait at. A restored seat comes before its tournament (User.onReconnect: tables first).
@@ -2283,7 +2368,7 @@ fn handle_request(
                     .map(|e| e.start.id),
             });
         }
-        Request::Reconnect | Request::Disconnect { .. } => {
+        Request::Replay(..) | Request::Reconnect | Request::Disconnect { .. } => {
             unreachable!("handled before other requests")
         }
         match_request => {
@@ -2610,6 +2695,7 @@ mod tests {
         let mut games = vec![ActiveGame::new(start(1, 1, true), None, None)];
         games[0].restoring = true;
         let mut state = Connection {
+            replays: Sessions::default(),
             snapshot: LobbySnapshot {
                 tables: Vec::new(),
                 game_modes: Vec::new(),

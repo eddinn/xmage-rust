@@ -966,7 +966,7 @@ impl GameView {
             .any(|card| card.id == id && !card.tapped && card.makes_mana())
     }
 
-    fn decode(value: &Value) -> Result<Self> {
+    pub(crate) fn decode(value: &Value) -> Result<Self> {
         ensure!(
             value.class_name() == "mage.view.GameView",
             "expected an XMage GameView"

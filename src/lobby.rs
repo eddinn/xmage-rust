@@ -120,6 +120,8 @@ pub struct RoomPlayer {
 }
 
 pub struct FinishedMatch {
+    /// Game ids in match order, only when MatchView.replayAvailable is set.
+    pub replays: Vec<Uuid>,
     pub name: String,
     pub mode: String,
     pub format: String,
@@ -188,6 +190,20 @@ impl FinishedMatch {
             .list_items()?
             .map(|value| {
                 Ok(Self {
+                    replays: if value
+                        .field("replayAvailable")
+                        .and_then(Value::integer)
+                        .unwrap_or_default()
+                        != 0
+                    {
+                        value
+                            .field("games")?
+                            .list_items()?
+                            .map(read_uuid)
+                            .collect::<Result<_>>()?
+                    } else {
+                        Vec::new()
+                    },
                     name: display_field(value, "matchName")?,
                     mode: display_field(value, "gameType")?,
                     format: display_field(value, "deckType")?,
@@ -1404,6 +1420,7 @@ mod tests {
     #[test]
     fn a_finished_match_lasts_as_the_stock_duration_column_says() {
         let mut finished = FinishedMatch {
+            replays: Vec::new(),
             name: String::new(),
             mode: String::new(),
             format: String::new(),

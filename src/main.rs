@@ -61,6 +61,7 @@ mod profanity;
 mod ratings;
 mod recap;
 mod replay;
+mod server_replay;
 mod set_groups;
 mod set_icons;
 mod setup_ui;

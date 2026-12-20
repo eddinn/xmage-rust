@@ -641,6 +641,17 @@ impl Client {
         Ok(())
     }
 
+    /// The six void methods in MageServer, including the stock Skip Forward's ten moves.
+    pub fn replay(&mut self, game: Uuid, command: crate::server_replay::Command) -> Result<()> {
+        let session = self.rpc.session_id.clone();
+        let mut args = vec![(UUID, jwrite::uuid(game)), (STRING, Out::Text(&session))];
+        if command == crate::server_replay::Command::Skip {
+            args.push(("int", jwrite::integer(10)));
+        }
+        self.rpc.call(command.method(), args)?;
+        Ok(())
+    }
+
     pub fn stop_watching(&mut self, game: Uuid) -> Result<()> {
         let session = self.rpc.session_id.clone();
         self.rpc.call(

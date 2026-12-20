@@ -1995,6 +1995,25 @@ impl Lobby {
                     self.busy = false;
                 }
             }
+            Event::ReplayFrame(game, view) => {
+                if let Some(panel) = self.games.iter_mut().find(|p| {
+                    p.server_replay
+                        .as_ref()
+                        .is_some_and(|r| r.game == game && r.done.is_none())
+                }) {
+                    panel.replay_frame(view);
+                }
+            }
+            Event::ReplayDone(game, message) => {
+                if let Some(replay) = self
+                    .games
+                    .iter_mut()
+                    .filter_map(|p| p.server_replay.as_mut())
+                    .find(|r| r.game == game && r.done.is_none())
+                {
+                    replay.done = Some(message);
+                }
+            }
             Event::History(history) => {
                 self.history = Some(history);
                 if std::mem::take(&mut self.list_asked) {
@@ -2125,6 +2144,15 @@ impl Lobby {
     /// The connection was lost: a reconnect is offered, tried by itself after a delay that
     /// grows with each failed try.
     fn connection_lost(&mut self, message: String) {
+        for replay in self
+            .games
+            .iter_mut()
+            .filter_map(|p| p.server_replay.as_mut())
+        {
+            replay.done.get_or_insert_with(|| {
+                "Connection lost. Reopen this replay from Match history.".to_owned()
+            });
+        }
         self.busy = false;
         // A Play vs computer lost with the connection doesn't start a later table.
         self.quick_start = false;
@@ -2972,6 +3000,10 @@ impl Lobby {
             let panel = &mut self.games[index];
             let watching = panel.watching();
             let replay = panel.is_replay();
+            let remote = panel
+                .server_replay
+                .as_mut()
+                .and_then(|r| r.show(ui).map(|cmd| Request::Replay(r.game, cmd)));
             let action = panel.show(
                 ui,
                 MatchSession {
@@ -2992,16 +3024,29 @@ impl Lobby {
                 store,
                 images,
             );
-            match action {
-                Some(MatchAction::Leave) if replay => {
-                    self.games.remove(index);
+            if replay {
+                let request = if matches!(action, Some(MatchAction::Leave)) {
                     self.current = None;
+                    self.games
+                        .remove(index)
+                        .server_replay
+                        .filter(|r| r.done.is_none())
+                        .map(|r| Request::Replay(r.game, crate::server_replay::Command::Stop))
+                } else {
+                    remote
+                };
+                if let Some(request) = request
+                    && let Err(error) = self.request(request)
+                {
+                    self.report(error);
                 }
+                return;
+            }
+            match action {
                 Some(MatchAction::Close) => {
                     self.games.remove(index);
                     self.current = None;
                 }
-                Some(_) if replay => {}
                 Some(MatchAction::Leave) if watching => {
                     self.run_action(Request::QuitMatch(id));
                 }
@@ -3556,14 +3601,45 @@ impl Lobby {
             ui.weak("No finished matches found.");
         }
         let width = ui.available_width();
+        let mut replay = None;
+        let has_replays = matches.iter().any(|entry| !entry.replays.is_empty());
+        let width = if has_replays { width - 95.0 } else { width };
         egui::Grid::new("match-history")
             .striped(true)
             .show(ui, |ui| {
+                if has_replays {
+                    ui.strong("Action");
+                }
                 for heading in ["Match", "Format and mode", "Result", "Duration"] {
                     ui.strong(heading);
                 }
                 ui.end_row();
                 for entry in matches {
+                    if has_replays {
+                        match entry.replays.as_slice() {
+                            [] => {
+                                ui.label("–");
+                            }
+                            [game] => {
+                                if ui.button("Replay").clicked() {
+                                    replay = Some((*game, entry.name.clone()));
+                                }
+                            }
+                            games => {
+                                ui.menu_button("Replay", |ui| {
+                                    for (i, game) in games.iter().enumerate() {
+                                        if ui.button(format!("Game {}", i + 1)).clicked() {
+                                            replay = Some((
+                                                *game,
+                                                format!("{} · Game {}", entry.name, i + 1),
+                                            ));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
                     grid_label(
                         ui,
                         if entry.name.is_empty() {
@@ -3606,6 +3682,30 @@ impl Lobby {
                     ui.end_row();
                 }
             });
+        if let Some((game, title)) = replay {
+            self.open_server_replay(game, &title);
+        }
+    }
+
+    fn open_server_replay(&mut self, game: Uuid, title: &str) {
+        if let Some(panel) = self.games.iter().find(|p| {
+            p.server_replay
+                .as_ref()
+                .is_some_and(|r| r.game == game && r.done.is_none())
+        }) {
+            self.current = Some(panel.game());
+        } else {
+            if let Err(error) =
+                self.request(Request::Replay(game, crate::server_replay::Command::Open))
+            {
+                self.report(error);
+                return;
+            }
+            let panel = MatchPanel::from_server_replay(game, title);
+            self.current = Some(panel.game());
+            self.games.push(panel);
+        }
+        self.show_tournament = false;
     }
 
     /// Open replay…: a replay file saved from a game opens as a tab of its own, with no server.
@@ -6925,6 +7025,7 @@ mod session_tests {
         assert_eq!(lobby.history_sort, HISTORY_SORT_DEFAULT);
         assert_eq!(HISTORY_SORTS[HISTORY_SORT_DEFAULT.0], "End time");
         let finished = |name: &str, start: i64, end: i64| crate::lobby::FinishedMatch {
+            replays: Vec::new(),
             name: name.into(),
             mode: String::new(),
             format: String::new(),
@@ -7330,6 +7431,49 @@ mod session_tests {
             panic!("not a new match");
         };
         assert_eq!(deck.name, "Last table");
+    }
+
+    #[test]
+    fn two_tournaments_keep_independent_drafts_chat_and_results() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let id = Uuid::from_u128;
+        for n in [10, 20] {
+            lobby.on_tournament_event(
+                &store,
+                Event::OpenTournament {
+                    start: crate::tournament::TournamentStart {
+                        id: id(n),
+                        table: id(n + 1),
+                        player: Some(id(n + 2)),
+                    },
+                    chat_enabled: true,
+                },
+            );
+            lobby.on_tournament_event(
+                &store,
+                Event::OpenDraft(crate::tournament::DraftStart {
+                    id: id(n + 3),
+                    table: id(n + 1),
+                    player: id(n + 2),
+                }),
+            );
+        }
+        lobby.tournaments[0].chat.input = "first".into();
+        lobby.tournaments[1].chat.input = "second".into();
+        lobby.tournaments[0].chat.in_flight = Some("first".into());
+        lobby.on_tournament_event(&store, Event::TournamentChatSent(id(10)));
+        assert!(lobby.tournaments[0].chat.input.is_empty());
+        assert_eq!(lobby.tournaments[1].chat.input, "second");
+        lobby.on_tournament_event(&store, Event::DraftOver(id(13)));
+        assert!(lobby.tournaments[0].draft.is_none());
+        assert!(lobby.tournaments[1].draft.is_some());
+        lobby.on_tournament_event(&store, Event::TournamentOver(id(10), "done".into()));
+        lobby.on_tournament_event(&store, Event::TournamentClosed(id(10)));
+        assert_eq!(lobby.selected_tournament, Some(id(20)));
+        assert_eq!(lobby.tournaments.len(), 1);
+        assert!(lobby.tournaments[0].result.is_none());
+        assert_eq!(lobby.tournament_page(), "tournament-draft");
     }
 
     #[test]

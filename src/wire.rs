@@ -159,6 +159,7 @@ pub struct UserRequest {
 
 #[derive(Debug)]
 pub enum Callback {
+    Replay(Uuid, crate::server_replay::Response),
     Chat(ChatEvent),
     Joined(JoinedTable),
     Started(StartedGame),
@@ -401,7 +402,11 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
     if !is_game_view
         && !matches!(
             method,
-            "CHATMESSAGE"
+            "REPLAY_GAME"
+                | "REPLAY_INIT"
+                | "REPLAY_UPDATE"
+                | "REPLAY_DONE"
+                | "CHATMESSAGE"
                 | "JOINED_TABLE"
                 | "START_GAME"
                 | "WATCHGAME"
@@ -436,6 +441,20 @@ pub(crate) fn decode_callback(callback: &Value) -> Result<Option<Callback>> {
     } else {
         payload
     };
+    if method.starts_with("REPLAY_") {
+        use crate::server_replay::Response;
+        let game = read_uuid(callback.field("objectId")?)?;
+        let response = match method {
+            "REPLAY_GAME" => Response::Ready,
+            "REPLAY_DONE" => Response::Done(payload.text().unwrap_or("Replay ended").to_owned()),
+            _ => match crate::game::GameView::decode(payload) {
+                Ok(view) if method == "REPLAY_INIT" => Response::Initial(view.into()),
+                Ok(view) => Response::Update(view.into()),
+                Err(error) => Response::Failed(format!("Could not read the replay. {error:#}")),
+            },
+        };
+        return Ok(Some(Callback::Replay(game, response)));
+    }
     if is_game_view {
         let game = read_uuid(callback.field("objectId")?)?;
         let message_id = callback.field("messageId")?.integer()?;
@@ -748,6 +767,80 @@ mod tests {
         wire.set_read_timeout(None)?;
         assert_eq!(wire.input.read_transport_byte()?, REMOTING_VERSION);
         server.join().expect("test server thread")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use crate::server_replay::Response;
+
+    #[test]
+    fn replay_callbacks_carry_the_game_id_and_bare_game_views() -> Result<()> {
+        let callback = |method: &str, data: Value| {
+            let game = Value::test_object(
+                "java.util.UUID",
+                None,
+                vec![
+                    ("mostSigBits", Value::Integer(0)),
+                    ("leastSigBits", Value::Integer(81)),
+                ],
+                vec![],
+            );
+            let message = Value::test_object(
+                "mage.interfaces.callback.ClientCallback",
+                None,
+                vec![
+                    ("method", Value::Enum(method.into())),
+                    ("objectId", game),
+                    ("data", data),
+                ],
+                vec![],
+            );
+            let Some(Callback::Replay(game, response)) = decode_callback(&message)? else {
+                anyhow::bail!("missing {method}")
+            };
+            assert_eq!(game, Uuid::from_u128(81));
+            Ok(response)
+        };
+        let view = || {
+            let mut fields = vec![
+                ("myPlayerId", Value::Null),
+                ("myHand", Value::Null),
+                ("stack", Value::Null),
+                ("canPlayObjects", Value::Null),
+                ("turn", Value::Integer(4)),
+            ];
+            for key in [
+                "players",
+                "combat",
+                "exiles",
+                "revealed",
+                "lookedAt",
+                "companion",
+            ] {
+                fields.push((
+                    key,
+                    Value::test_object(
+                        "java.util.ArrayList",
+                        None,
+                        vec![("size", Value::Integer(0))],
+                        vec![],
+                    ),
+                ));
+            }
+            Value::test_object("mage.view.GameView", None, fields, vec![])
+        };
+        assert!(matches!(
+            callback("REPLAY_GAME", Value::Null)?,
+            Response::Ready
+        ));
+        assert!(matches!(callback("REPLAY_INIT",view())?,Response::Initial(v) if v.turn == 4));
+        assert!(matches!(callback("REPLAY_UPDATE",view())?,Response::Update(v) if v.turn == 4));
+        assert!(
+            matches!(callback("REPLAY_DONE",Value::Text("game ended".into()))?,Response::Done(s) if s=="game ended")
+        );
         Ok(())
     }
 }

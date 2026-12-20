@@ -326,6 +326,7 @@ impl Harness {
         self.send(Event::History(
             (0..30)
                 .map(|index| crate::lobby::FinishedMatch {
+                    replays: vec![Uuid::from_u128(index as u128 + 1), Uuid::new_v4()],
                     name: format!("Match {index}: {LONG_NAME}"),
                     mode: "Two Player Duel".into(),
                     format: "Constructed - Commander / Elder Dragon Highlander".into(),
@@ -3703,4 +3704,50 @@ fn the_tables_menu_is_reached_whole_in_a_small_window() {
         harness.key(egui::Key::Escape);
         assert!(!harness.labels().iter().any(|label| label == LAST));
     }
+}
+
+#[test]
+fn server_replay_opens_steps_and_stops_without_leaving_a_match() {
+    use crate::server_replay::Command;
+    let mut h = Harness::new();
+    h.settle();
+    h.sign_in();
+    let game = Uuid::from_u128(710);
+    h.send(Event::History(vec![crate::lobby::FinishedMatch {
+        replays: vec![game],
+        name: "Saved match".into(),
+        mode: "Duel".into(),
+        format: "Modern".into(),
+        players: "One, Two".into(),
+        result: "1-0".into(),
+        rated: false,
+        start: None,
+        end: None,
+    }]));
+    h.click("Match history");
+    h.click("Replay");
+    let requested =
+        |h: &Harness, expected| {
+            assert!(
+                h._requests.as_ref().unwrap().try_iter().any(
+                    |r| matches!(r, Request::Replay(id, cmd) if id == game && cmd == expected)
+                ),
+                "{expected:?}"
+            );
+        };
+    requested(&h, Command::Open);
+    let frame = crowded_view(Uuid::from_u128(1), Uuid::from_u128(2));
+    for (name, command) in [
+        ("Next", Command::Next),
+        ("Previous", Command::Previous),
+        ("Skip forward 10", Command::Skip),
+    ] {
+        h.send(Event::ReplayFrame(game, frame.clone()));
+        h.click(name);
+        requested(&h, command);
+    }
+    h.click("Close replay");
+    requested(&h, Command::Stop);
+    h.send(Event::ReplayFrame(game, frame));
+    assert!(!h.viewer.lobby.in_game());
 }

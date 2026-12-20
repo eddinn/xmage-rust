@@ -224,6 +224,7 @@ pub struct MatchPanel {
     rewind: Option<usize>,
     /// A replay opened from a file: always looking back, with no game on a server.
     replay: bool,
+    pub server_replay: Option<crate::server_replay::Playback>,
     /// Where to save the replay, while the save dialog is open.
     replay_file: Option<crate::native_file::Pending>,
     /// What saving the replay did.
@@ -615,6 +616,7 @@ impl MatchPanel {
             recording: crate::replay::Recording::new(&title_for_recording),
             rewind: None,
             replay: false,
+            server_replay: None,
             replay_file: None,
             replay_notice: Default::default(),
             turn_base: None,
@@ -722,7 +724,23 @@ impl MatchPanel {
         panel
     }
 
-    /// A replay opened from a file, not a game on the server.
+    /// As with local files, a distinct tab id keeps the original game independent.
+    pub fn from_server_replay(game: Uuid, title: &str) -> Self {
+        let mut panel = Self::from_replay(crate::replay::Recording::new(title));
+        panel.rewind = None;
+        panel.start.player = None;
+        panel.server_replay = Some(crate::server_replay::Playback::new(game));
+        panel
+    }
+
+    pub fn replay_frame(&mut self, view: Arc<GameView>) {
+        if let Some(playback) = &mut self.server_replay {
+            playback.waiting = false;
+            self.view = Some(view);
+        }
+    }
+
+    /// Both local and server-saved replays are read-only.
     pub fn is_replay(&self) -> bool {
         self.replay
     }
@@ -1594,6 +1612,13 @@ impl MatchPanel {
             }
         } else {
             ui.horizontal(|ui| {
+                if self
+                    .server_replay
+                    .as_ref()
+                    .is_some_and(|p| p.done.is_some())
+                {
+                    return;
+                }
                 ui.spinner();
                 ui.label("Waiting for XMage to initialize the game…");
             });

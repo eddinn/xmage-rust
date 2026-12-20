@@ -1543,7 +1543,12 @@ mod tests {
         );
         assert_eq!(
             names(filter(|f| f.format = Some("modern")))?,
-            ["Lightning Bolt", "Mountain", "Relentless Rats", "Seven Dwarves"],
+            [
+                "Lightning Bolt",
+                "Mountain",
+                "Relentless Rats",
+                "Seven Dwarves"
+            ],
             "stock includes Seven Dwarves even when the feed omits its legality"
         );
         assert_eq!(
