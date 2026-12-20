@@ -747,6 +747,10 @@ impl MatchPanel {
         self.deck_terms = None;
     }
 
+    pub fn parent_table(&self) -> Option<Uuid> {
+        self.start.parent_table
+    }
+
     pub fn table(&self) -> Uuid {
         self.start.table
     }

@@ -1941,17 +1941,20 @@ fn a_tournament_fits_every_window() {
         received: std::time::Instant::now(),
     }));
     for index in 0..20 {
-        harness.send(Event::TournamentChat(ChatEvent {
-            room: Uuid::nil(),
-            message_id: index,
-            kind: "TALK".into(),
-            sender: format!("Drafter{index}WithAVeryLongUserNameIndeed"),
-            message: LONG_CHAT.into(),
-            time: None,
-            turn: None,
-            colour: None,
-            sound: None,
-        }));
+        harness.send(Event::TournamentChat(
+            id,
+            ChatEvent {
+                room: Uuid::nil(),
+                message_id: index,
+                kind: "TALK".into(),
+                sender: format!("Drafter{index}WithAVeryLongUserNameIndeed"),
+                message: LONG_CHAT.into(),
+                time: None,
+                turn: None,
+                colour: None,
+                sound: None,
+            },
+        ));
     }
     found.extend(harness.sweep("tournament standings"));
     // Seen on 2026-12-09 on a Mac: the standings opened scrolled to the foot of the deck
@@ -2022,6 +2025,7 @@ fn a_tournament_fits_every_window() {
         .unwrap();
     }
     harness.send(Event::LimitedBuild {
+        tournament: id,
         table,
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(1200),
         deck,

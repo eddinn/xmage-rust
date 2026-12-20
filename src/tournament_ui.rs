@@ -25,6 +25,7 @@ use crate::tournament::{
 
 pub struct TournamentScreen {
     pub start: TournamentStart,
+    pub chat: crate::lobby_ui::RoomChat,
     pub view: Option<TournamentView>,
     pub draft: Option<DraftScreen>,
     pub limited: Option<LimitedEditor>,
@@ -39,6 +40,7 @@ impl TournamentScreen {
     pub fn new(start: TournamentStart) -> Self {
         Self {
             start,
+            chat: Default::default(),
             view: None,
             draft: None,
             limited: None,
@@ -94,7 +96,7 @@ impl TournamentScreen {
                     .add_enabled(!busy, egui::Button::new("Refresh standings"))
                     .clicked()
             {
-                show_result = Some(Request::RefreshTournament);
+                show_result = Some(Request::RefreshTournament(self.start.id));
             }
             // Nothing to withdraw from once the event is over, as XMage marks a finished
             // tournament "Finished" in its view also for a player knocked out earlier.
@@ -115,7 +117,7 @@ impl TournamentScreen {
                 .clicked()
             {
                 if watching {
-                    show_result = Some(Request::QuitTournament);
+                    show_result = Some(Request::QuitTournament(self.start.id));
                 } else {
                     self.confirm_quit = true;
                 }
@@ -150,7 +152,7 @@ impl TournamentScreen {
                     ui.horizontal(|ui| {
                         cancel = ui.button("Keep playing").clicked();
                         if ui.button("Withdraw").clicked() {
-                            show_result = Some(Request::QuitTournament);
+                            show_result = Some(Request::QuitTournament(self.start.id));
                         }
                     });
                 });
@@ -254,7 +256,7 @@ fn show_standings(
                         .add_enabled(enabled, egui::Button::new("Watch"))
                         .clicked()
                 {
-                    watch = Some(Request::WatchPairing(table));
+                    watch = Some(Request::WatchPairing(view.id, table));
                 }
             });
             if !pairing.result.is_empty() {
@@ -401,7 +403,7 @@ impl CardDetails {
 }
 
 pub struct DraftScreen {
-    start: DraftStart,
+    pub start: DraftStart,
     position: (i64, i64),
     /// The stock Pack 1-3 lines.
     packs: Vec<String>,
