@@ -1769,6 +1769,9 @@ impl Viewer {
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(context, |ui| {
+                // Nested scroll areas and the search field round separately at fractional
+                // zoom. Leave two physical pixels inside the panel's resize edge.
+                ui.set_max_width(ui.available_width() - 2.0 / ui.ctx().pixels_per_point());
                 // The search and its filters scroll on their own when they would leave the
                 // results too little room, as on the Decks screen with the filters open in
                 // the smallest window (the layout sweep, 2026-12-12: the card count and the
@@ -1804,7 +1807,7 @@ impl Viewer {
                     let mut search = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.query)
-                                .hint_text("Name, set, collector number, or type")
+                                .hint_text("Name, set, number or type")
                                 .char_limit(256)
                                 .desired_width(f32::INFINITY),
                         )

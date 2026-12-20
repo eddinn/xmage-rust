@@ -394,11 +394,17 @@ fn show_beside(
 fn glyph_at(galley: &egui::Galley, pointer: egui::Vec2) -> Option<usize> {
     let mut index = 0;
     for placed in &galley.rows {
-        for glyph in &placed.row.glyphs {
+        for (i, glyph) in placed.row.glyphs.iter().enumerate() {
             let rect = glyph.logical_rect().translate(placed.pos.to_vec2());
             // The row's whole height, so the pointer between lines still finds a glyph.
+            // At fractional zoom glyph origins snap to pixels independently of their
+            // advances. Include the gap up to the next glyph on this line, never blank
+            // space at the end of a wrapped line.
+            let right = placed.row.glyphs.get(i + 1).map_or(rect.right(), |next| {
+                rect.right().max(placed.pos.x + next.logical_rect().left())
+            });
             let rect = egui::Rect::from_x_y_ranges(
-                rect.x_range(),
+                rect.left()..=right,
                 placed.pos.y..=placed.pos.y + placed.row.size.y,
             );
             if rect.contains(pointer.to_pos2()) {
