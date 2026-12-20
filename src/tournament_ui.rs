@@ -318,12 +318,24 @@ impl Detail {
 
 impl CardDetails {
     fn get<'a>(&'a mut self, printing: &PrintingRef, store: &Store) -> &'a Detail {
+        self.get_named(printing, store, None)
+    }
+
+    fn get_named<'a>(
+        &'a mut self,
+        printing: &PrintingRef,
+        store: &Store,
+        name: Option<&str>,
+    ) -> &'a Detail {
         self.0.entry(printing.clone()).or_insert_with(|| {
-            let (name, faces) = store
-                .card_by_printing(&printing.set, &printing.number)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| (printing.label(), Vec::new()));
+            let (name, faces) = match name {
+                Some(name) => store.deck_printing(&printing.set, &printing.number, name),
+                None => store
+                    .card_by_printing(&printing.set, &printing.number)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| (printing.label(), Vec::new())),
+            };
             let rarity = store
                 .rarity_of(&printing.set, &printing.number)
                 .ok()
@@ -2086,7 +2098,7 @@ fn cost_and_type(details: &mut CardDetails, store: &Store, entry: &Entry) -> (St
         set: entry.set_code.clone(),
         number: entry.number.clone(),
     };
-    let detail = details.get(&printing, store);
+    let detail = details.get_named(&printing, store, Some(&entry.name));
     let cost = if entry.name.contains(" // ") {
         detail
             .faces

@@ -2914,6 +2914,39 @@ impl Store {
         .transpose()
     }
 
+    /// For local deck statistics only. The exact printing may not have
+    /// downloaded yet. A different printing can still supply the rules text.
+    pub fn deck_printing(&self, set: &str, number: &str, name: &str) -> (String, Vec<Face>) {
+        if let Ok(Some(card)) = self.card_by_printing(set, number) {
+            return card;
+        }
+        if !name.starts_with('[')
+            && let Ok(Some((printing, faces))) = self.preferred_printing(name)
+        {
+            return (printing.name, faces);
+        }
+        let basic = name.strip_prefix("Snow-Covered ").unwrap_or(name);
+        let faces = if crate::lands::BASICS
+            .iter()
+            .any(|b| basic.eq_ignore_ascii_case(b))
+            || name.eq_ignore_ascii_case("Wastes")
+        {
+            vec![Face {
+                name: name.into(),
+                type_line: if basic == name {
+                    "Basic Land"
+                } else {
+                    "Basic Snow Land"
+                }
+                .into(),
+                ..Default::default()
+            }]
+        } else {
+            Vec::new()
+        };
+        (name.to_owned(), faces)
+    }
+
     /// A printing of the card with this name, XMage's or Scryfall's, for showing a card XMage
     /// names without a printing (such as the items of a "choose a card name" choice). Two-face
     /// cards match their front name too. `tokens` also finds tokens and dungeons.

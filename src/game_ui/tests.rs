@@ -4,6 +4,108 @@ use super::*;
 use crate::game::Choice;
 
 #[test]
+fn the_priority_ring_stays_clear_of_the_library_and_hand_counts() {
+    let identity = egui::Rect::from_min_size(egui::pos2(32.0, 100.0), egui::vec2(165.0, 46.0));
+    for gap in [4.0, 6.0, 20.0] {
+        let counts = identity.translate(egui::vec2(0.0, identity.height() + gap));
+        let ring = table::priority_outline(identity, Some(counts));
+        assert!(ring.contains_rect(identity));
+        assert!(ring.bottom() + 2.0 < counts.top());
+        assert_eq!(ring.top(), identity.top() - 6.0);
+    }
+    assert_eq!(
+        table::priority_outline(identity, None),
+        identity.expand(6.0)
+    );
+}
+
+#[test]
+fn a_partial_catalogue_uses_other_printings_and_recognises_basic_lands() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let lookup = |name| store.deck_printing("10E", "368", name).1;
+    for name in ["Island", "Snow-Covered Island", "Wastes"] {
+        assert!(lookup(name)[0].type_line.contains("Land"));
+    }
+    assert!(lookup("Island Sanctuary").is_empty());
+    assert!(lookup("[10E:368]").is_empty());
+    let face = crate::catalogue::Face {
+        name: "Island Sanctuary".into(),
+        type_line: "Enchantment".into(),
+        ..Default::default()
+    };
+    store
+        .insert_test_printing(
+            "other",
+            &face.name,
+            "LEA",
+            "23",
+            std::slice::from_ref(&face),
+        )
+        .unwrap();
+    assert_eq!(lookup("Island Sanctuary")[0].type_line, "Enchantment");
+    let island = crate::catalogue::Face {
+        name: "Island".into(),
+        type_line: "Basic Land — Island".into(),
+        ..Default::default()
+    };
+    store
+        .insert_test_printing(
+            "exact",
+            &island.name,
+            "10E",
+            "368",
+            std::slice::from_ref(&island),
+        )
+        .unwrap();
+    assert_eq!(lookup("Island")[0].type_line, island.type_line);
+}
+
+#[test]
+fn a_restored_sideboard_keeps_the_offered_sections_and_only_fills_missing_names() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::from_u128(1),
+            parent_table: None,
+            game: Uuid::from_u128(2),
+            player: Some(Uuid::from_u128(3)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let island = |name: &str, quantity| crate::deck::Entry {
+        name: name.into(),
+        set_code: "10E".into(),
+        number: "368".into(),
+        quantity,
+    };
+    let mut original = Deck::new("Submitted".into());
+    original
+        .add_printing(Zone::Main, island("Island", 60))
+        .unwrap();
+    panel.set_deck(Some(original));
+    let mut offer = Deck::new("Server".into());
+    offer
+        .add_printing(Zone::Main, island("[10E:368]", 59))
+        .unwrap();
+    panel.name_sideboard_cards(&mut offer);
+    assert_eq!(
+        offer.section(Zone::Main).entries[0].name,
+        "[10E:368]",
+        "different pool"
+    );
+    offer
+        .add_printing(Zone::Sideboard, island("Already named", 1))
+        .unwrap();
+    panel.name_sideboard_cards(&mut offer);
+    assert_eq!(offer.section(Zone::Main).entries, [island("Island", 59)]);
+    assert_eq!(
+        offer.section(Zone::Sideboard).entries,
+        [island("Already named", 1)]
+    );
+}
+
+#[test]
 fn the_library_tracker_counts_and_smart_stops_pass_when_nothing_is_playable() {
     let me = Uuid::from_u128(1);
     let mut deck = Deck::new("Burn".into());

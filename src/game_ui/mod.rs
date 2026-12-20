@@ -765,6 +765,12 @@ impl MatchPanel {
         self.deck_terms = None;
     }
 
+    pub fn name_sideboard_cards(&self, offer: &mut Deck) {
+        if let Some(deck) = &self.deck {
+            offer.fill_missing_names(deck);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn submitted_deck(&self) -> Option<&str> {
         self.deck.as_ref().map(|deck| deck.name.as_str())
@@ -1058,7 +1064,7 @@ impl MatchPanel {
     /// match's winner once there is one, by wins or because the others quit (stock
     /// GameEndView: "You won the match!", "<name> won the match!"), and a player may have the
     /// wins it needs. Without a summary, after an ended game, it is taken as over.
-    fn match_over(&self) -> bool {
+    pub fn match_over(&self) -> bool {
         self.result.as_ref().is_none_or(|result| {
             result.match_info.ends_with(" won the match!")
                 || (result.wins_needed > 0

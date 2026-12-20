@@ -2,6 +2,19 @@
 use super::*;
 use crate::theme::ShowScroll;
 
+/// Leave room for the two-point outside stroke and a clear point before
+/// the first row of counts, even when the sidebar's compact gap is only four.
+pub(super) fn priority_outline(identity: egui::Rect, counts: Option<egui::Rect>) -> egui::Rect {
+    let mut outline = identity.expand(6.0);
+    if let Some(counts) = counts {
+        outline.max.y = outline
+            .bottom()
+            .min(counts.top() - 3.0)
+            .max(identity.bottom());
+    }
+    outline
+}
+
 /// Where the table's parts go: fixed rectangles that never move or resize while the game runs.
 /// The table on the left holds the seats and your dock; the right column the chat and the
 /// stack. Only cards move, and they resize to fit their space.
@@ -848,9 +861,14 @@ impl MatchPanel {
         } else {
             self.priority_move = None;
         }
-        let rect = rect.expand(6.0);
-        // On the table's own layer, over the seat but under menus and windows.
-        let painter = ui.painter();
+        let counts = holder.and_then(|id| positions.libraries.get(&id)).copied();
+        let rect = priority_outline(*rect, counts);
+        // Keep the soft glow above the counts too.
+        let mut clip = ui.clip_rect();
+        if let Some(counts) = counts {
+            clip.max.y = clip.bottom().min(counts.top());
+        }
+        let painter = ui.painter_at(clip);
         painter.rect_stroke(
             rect.expand(3.0),
             12.0_f32,
@@ -1668,17 +1686,22 @@ impl MatchPanel {
                 .entries
                 .iter()
                 .filter_map(|entry| {
-                    let (_, faces) = store
-                        .card_by_printing_full(&entry.set_code, &entry.number)
-                        .ok()
-                        .flatten()?;
-                    Some((
-                        entry.name.to_lowercase(),
-                        faces.first().map(|face| face.type_line.clone())?,
-                    ))
+                    let (_, faces) =
+                        store.deck_printing(&entry.set_code, &entry.number, &entry.name);
+                    let kind = faces.into_iter().next()?.type_line;
+                    (!kind.is_empty()).then(|| (entry.name.to_lowercase(), kind))
                 })
                 .collect()
         });
+        // With only part of the catalogue, learn printed types as cards
+        // reach the hand. Battlefield effects can change a permanent's types.
+        for card in &view.hand {
+            if !card.type_line.is_empty() && !card.face_down {
+                types
+                    .entry(card.name.to_lowercase())
+                    .or_insert_with(|| card.type_line.clone());
+            }
+        }
         let (counted, gone) = library_cards(deck, view, mine);
         let left: Vec<(String, u64, String)> = counted
             .into_iter()
@@ -1693,14 +1716,17 @@ impl MatchPanel {
             .filter(|(_, _, kind)| kind.contains("Land"))
             .map(|(_, count, _)| count)
             .sum();
-        ui.label(
-            RichText::new(format!(
-                "{} in your library · about {}",
-                theme::counted(library, "card", "cards"),
-                theme::counted(lands, "land", "lands")
-            ))
-            .strong(),
+        let mut summary = format!(
+            "{} in your library",
+            theme::counted(library, "card", "cards")
         );
+        if left.iter().all(|(_, _, kind)| !kind.is_empty()) {
+            summary.push_str(&format!(
+                " · about {}",
+                theme::counted(lands, "land", "lands")
+            ));
+        }
+        ui.label(RichText::new(summary).strong());
         let odds = |count: u64| {
             if library == 0 {
                 String::new()
@@ -1719,12 +1745,18 @@ impl MatchPanel {
                 for (heading, wanted) in [
                     ("Creatures", "Creature"),
                     ("Lands", "Land"),
-                    ("Other spells", ""),
+                    ("Other spells", "Other"),
+                    ("Unknown type", ""),
                 ] {
                     let rows: Vec<&(String, u64, String)> = left
                         .iter()
                         .filter(|(_, _, kind)| match wanted {
-                            "" => !kind.contains("Creature") && !kind.contains("Land"),
+                            "" => kind.is_empty(),
+                            "Other" => {
+                                !kind.is_empty()
+                                    && !kind.contains("Creature")
+                                    && !kind.contains("Land")
+                            }
                             "Land" => kind.contains("Land") && !kind.contains("Creature"),
                             _ => kind.contains(wanted),
                         })

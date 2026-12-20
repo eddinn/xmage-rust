@@ -1557,19 +1557,7 @@ impl Editor {
                 costs.insert((entry.set_code.clone(), entry.number.clone()), cost);
             }
             for entry in &self.deck.section(Zone::Main).entries {
-                let faces = store
-                    .card_by_printing(&entry.set_code, &entry.number)
-                    .ok()
-                    .flatten()
-                    .map(|(_, faces)| faces)
-                    .or_else(|| {
-                        store
-                            .preferred_printing(&entry.name)
-                            .ok()
-                            .flatten()
-                            .map(|(_, faces)| faces)
-                    })
-                    .unwrap_or_default();
+                let (_, faces) = store.deck_printing(&entry.set_code, &entry.number, &entry.name);
                 // A split card's mana value adds its halves; other cards use the front face.
                 let cost = if entry.name.contains(" // ") {
                     faces

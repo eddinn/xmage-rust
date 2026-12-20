@@ -202,6 +202,30 @@ impl Deck {
         counts
     }
 
+    /// A sideboard offer can identify cards by printing alone. Preserve
+    /// its sections, counts and any names it already has.
+    pub fn fill_missing_names(&mut self, deck: &Deck) {
+        if !deck.same_pool(self) {
+            return;
+        }
+        let submitted = deck
+            .section(Zone::Main)
+            .entries
+            .iter()
+            .chain(&deck.section(Zone::Sideboard).entries);
+        for zone in [Zone::Main, Zone::Sideboard] {
+            for card in &mut self.section_mut(zone).entries {
+                if card.name.starts_with('[')
+                    && let Some(original) = submitted.clone().find(|e| {
+                        e.set_code.eq_ignore_ascii_case(&card.set_code) && e.number == card.number
+                    })
+                {
+                    card.name.clone_from(&original.name);
+                }
+            }
+        }
+    }
+
     pub fn with_match_view(
         &self,
         name: String,

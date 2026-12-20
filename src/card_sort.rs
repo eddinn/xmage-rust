@@ -132,18 +132,7 @@ impl SortFacts {
 
     /// A printing's facts as the catalogue knows them; the name alone when it doesn't.
     pub fn read(store: &Store, set: &str, number: &str, name: &str) -> Self {
-        let (found, faces) = store
-            .card_by_printing(set, number)
-            .ok()
-            .flatten()
-            .or_else(|| {
-                store
-                    .preferred_printing(name)
-                    .ok()
-                    .flatten()
-                    .map(|(printing, faces)| (printing.name, faces))
-            })
-            .unwrap_or_else(|| (name.to_owned(), Vec::new()));
+        let (found, faces) = store.deck_printing(set, number, name);
         let rarity = store
             .rarity_of(set, number)
             .ok()

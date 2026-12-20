@@ -763,6 +763,17 @@ enum LeaveMatch {
 
 /// The setting key of the sessions XMage may restore, by server and user name.
 const RESTORE_SESSIONS: &str = "restore-sessions";
+/// The server restores a game without resending the deck. This local copy is
+/// only for the player's tracker, choice ordering and record. The session worker
+/// still takes deck submissions and sideboarding information from XMage.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GameDeck {
+    game: Uuid,
+    table: Uuid,
+    player: Uuid,
+    deck: Deck,
+}
+
 /// The setting key of the stock "Automatically connect to this server next time".
 const AUTO_CONNECT: &str = "auto-connect";
 /// The port XMage servers listen on, used when an address names none (stock ConnectDialog).
@@ -1751,6 +1762,12 @@ impl Lobby {
     /// Exit or Disconnect: with tables open the stock confirm asks Cancel, Wait for me or
     /// Quit; with none, or while the connection is lost, there is nothing to keep or quit.
     fn ask_leave(&mut self, context: &egui::Context, leaving: Leaving) {
+        // Closing the window while Wait for me is in flight must not ask again
+        // or change the disconnect that is already on its way.
+        if self.disconnecting {
+            self.close_after_disconnect |= leaving == Leaving::Exit;
+            return;
+        }
         if self.active_tables() == 0 || self.reconnect.is_some() {
             self.close_after_disconnect = leaving == Leaving::Exit;
             self.disconnect(context);
@@ -2123,6 +2140,9 @@ impl Lobby {
             }
             Event::Ended(error) => {
                 // A full disconnect quit your tables: nothing is left to restore.
+                if self.forget_session {
+                    self.forget_game_deck(store, None);
+                }
                 if self.forget_session
                     && self
                         .restore_sessions
@@ -2448,6 +2468,60 @@ impl Lobby {
         self.busy = false;
     }
 
+    fn deck_cache_key(&self) -> String {
+        format!("game-decks/{}", restore_key(&self.server, &self.guest))
+    }
+
+    fn game_deck(
+        &self,
+        store: &Store,
+        start: crate::game::StartedGame,
+        accepted: Option<Deck>,
+    ) -> Option<Deck> {
+        let player = start.player?;
+        let key = self.deck_cache_key();
+        let mut saved: Vec<GameDeck> = store.setting(&key).ok().flatten().unwrap_or_default();
+        let Some(deck) = accepted else {
+            return saved
+                .into_iter()
+                .find(|entry| {
+                    entry.game == start.game && entry.table == start.table && entry.player == player
+                })
+                .map(|entry| entry.deck);
+        };
+        // One deck per table. Bound stale entries left behind by a server that
+        // never sent a final result or a client that never reconnected.
+        saved.retain(|entry| entry.table != start.table);
+        saved.truncate(31);
+        saved.insert(
+            0,
+            GameDeck {
+                game: start.game,
+                table: start.table,
+                player,
+                deck: deck.clone(),
+            },
+        );
+        if let Err(error) = store.save_setting(&key, &saved) {
+            eprintln!("Could not keep the deck for a restore: {error:#}");
+        }
+        Some(deck)
+    }
+
+    fn forget_game_deck(&self, store: &Store, game: Option<Uuid>) {
+        let key = self.deck_cache_key();
+        let Ok(Some(mut saved)) = store.setting::<Vec<GameDeck>>(&key) else {
+            return;
+        };
+        let before = saved.len();
+        saved.retain(|entry| game.is_some_and(|id| id != entry.game && id != entry.table));
+        if saved.len() != before
+            && let Err(error) = store.save_setting(&key, &saved)
+        {
+            eprintln!("Could not forget the game's deck: {error:#}");
+        }
+    }
+
     /// A game's events: it opens and closes, its views, answers, chat, result and
     /// sideboarding.
     fn on_game_event(&mut self, context: &egui::Context, store: &Store, event: Event) {
@@ -2455,13 +2529,28 @@ impl Lobby {
             Event::GameClosed {
                 game,
                 to_tournament,
-            } => self.game_closed(context, game, to_tournament),
+            } => {
+                // After a restart between games the worker closes its stand-in
+                // (identified by the table ID) *after* opening the next game.
+                // Keep the new game's deck when retiring that stand-in.
+                if !self
+                    .games
+                    .iter()
+                    .any(|panel| panel.table() == game && !panel.watching())
+                {
+                    self.forget_game_deck(store, Some(game));
+                }
+                self.game_closed(context, game, to_tournament);
+            }
             Event::OpenGame {
                 start,
                 chat_enabled,
                 title,
                 deck,
-            } => self.open_game(start, chat_enabled, title, deck.map(|deck| *deck)),
+            } => {
+                let deck = self.game_deck(store, start, deck.map(|deck| *deck));
+                self.open_game(start, chat_enabled, title, deck);
+            }
             Event::Game(event) => {
                 if let Some(panel) = self.panel(event.game) {
                     panel.update(event);
@@ -2473,12 +2562,16 @@ impl Lobby {
                 }
             }
             Event::GameResult(result) => {
-                if let Some(panel) = self.panel(result.game) {
+                let game = result.game;
+                if let Some(panel) = self.panel(game) {
                     // Every game you play is kept for your record on this device.
                     let record = panel.game_record(&result);
                     // The game's log, saved as stock saves it when the game ends.
                     let log_error = panel.save_log(&result);
                     panel.receive_result(result);
+                    if panel.match_over() {
+                        self.forget_game_deck(store, Some(game));
+                    }
                     if let Some(error) = log_error {
                         self.report(anyhow::anyhow!(error));
                     }
@@ -2536,6 +2629,18 @@ impl Lobby {
                 deadline,
                 mut deck,
             } => {
+                // A restored match may have only set and number in the offer.
+                // Keep XMage's allocation, filling labels from our original deck.
+                if let Some(panel) = self.panel(game) {
+                    panel.name_sideboard_cards(&mut deck);
+                } else if let Ok(Some(saved)) =
+                    store.setting::<Vec<GameDeck>>(&self.deck_cache_key())
+                    && let Some(previous) = saved.iter().find(|entry| entry.table == game)
+                {
+                    // Restored between games, the worker uses the table ID in
+                    // place of the game ID. Use only labels from a matching pool.
+                    deck.fill_missing_names(&previous.deck);
+                }
                 crate::tournament_ui::name_printings(&mut deck, store);
                 self.sideboard = Some(Sideboard {
                     game,
@@ -7020,6 +7125,151 @@ mod session_tests {
     }
 
     #[test]
+    fn only_the_same_player_in_the_same_game_gets_the_accepted_deck_after_a_restart() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let id = Uuid::from_u128;
+        let start = crate::game::StartedGame {
+            game: id(1),
+            table: id(2),
+            player: Some(id(3)),
+            parent_table: None,
+        };
+        let open = |start, name: Option<&str>| Event::OpenGame {
+            start,
+            chat_enabled: false,
+            title: None,
+            deck: name.map(|n| Box::new(Deck::new(n.into()))),
+        };
+        let context = egui::Context::default();
+        let (session, _, _) = Session::detached();
+        lobby.sign_in_detached(session, "localhost:17171", "Player");
+        lobby.on_event(&context, &store, open(start, Some("Accepted")));
+        lobby.on_event(&context, &store, Event::Ended(None));
+        drop(lobby);
+        let mut restored = Lobby::new(&store).unwrap();
+        restored.server = "localhost:17171".into();
+        restored.guest = "Other".into();
+        assert!(restored.game_deck(&store, start, None).is_none());
+        restored.guest = "Player".into();
+        restored.server = "another:17171".into();
+        assert!(restored.game_deck(&store, start, None).is_none());
+        restored.server = "localhost:17171".into();
+        for other in [
+            crate::game::StartedGame {
+                player: None,
+                ..start
+            },
+            crate::game::StartedGame {
+                player: Some(id(4)),
+                ..start
+            },
+            crate::game::StartedGame {
+                game: id(5),
+                ..start
+            },
+            crate::game::StartedGame {
+                table: id(6),
+                ..start
+            },
+        ] {
+            assert!(restored.game_deck(&store, other, None).is_none());
+        }
+        restored.on_event(&context, &store, open(start, None));
+        assert_eq!(restored.games[0].submitted_deck(), Some("Accepted"));
+        let next = crate::game::StartedGame {
+            game: id(7),
+            ..start
+        };
+        restored.on_event(&context, &store, open(next, Some("Sideboarded")));
+        // The restored sideboarding's stand-in closes after OpenGame.
+        restored.on_event(
+            &context,
+            &store,
+            Event::GameClosed {
+                game: next.table,
+                to_tournament: None,
+            },
+        );
+        assert!(restored.game_deck(&store, start, None).is_none());
+        assert_eq!(
+            restored.game_deck(&store, next, None).unwrap().name,
+            "Sideboarded"
+        );
+        restored.on_event(
+            &context,
+            &store,
+            Event::GameClosed {
+                game: next.game,
+                to_tournament: None,
+            },
+        );
+        assert!(restored.game_deck(&store, next, None).is_none());
+        restored.on_event(&context, &store, open(start, Some("New")));
+        restored.forget_session = true;
+        restored.on_event(&context, &store, Event::Ended(None));
+        assert!(restored.game_deck(&store, start, None).is_none());
+    }
+
+    #[test]
+    fn sideboarding_after_a_restart_recovers_names_by_table_and_pool() {
+        let (directory, lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let start = crate::game::StartedGame {
+            game: Uuid::from_u128(11),
+            table: Uuid::from_u128(12),
+            player: Some(Uuid::from_u128(13)),
+            parent_table: None,
+        };
+        let mut deck = Deck::new("Duel".into());
+        deck.add_printing(
+            Zone::Main,
+            crate::deck::Entry {
+                name: "Island".into(),
+                set_code: "10E".into(),
+                number: "368".into(),
+                quantity: 60,
+            },
+        )
+        .unwrap();
+        lobby.game_deck(&store, start, Some(deck.clone())).unwrap();
+        drop(lobby);
+        let mut restored = Lobby::new(&store).unwrap();
+        deck.section_mut(Zone::Main).entries[0].name = "[10E:368]".into();
+        for (table, name) in [(Uuid::from_u128(99), "[10E:368]"), (start.table, "Island")] {
+            restored.on_game_event(
+                &egui::Context::default(),
+                &store,
+                Event::Sideboard {
+                    game: table,
+                    deadline: Instant::now(),
+                    deck: deck.clone(),
+                },
+            );
+            assert_eq!(
+                restored
+                    .sideboard
+                    .as_ref()
+                    .unwrap()
+                    .deck
+                    .section(Zone::Main)
+                    .entries[0]
+                    .name,
+                name
+            );
+        }
+        restored.on_game_event(
+            &egui::Context::default(),
+            &store,
+            Event::GameClosed {
+                game: start.table,
+                to_tournament: None,
+            },
+        );
+        assert!(restored.game_deck(&store, start, None).is_none());
+    }
+
+    #[test]
     fn history_is_inactive_even_before_the_standings_arrive() {
         let (directory, mut lobby) = lobby();
         let store = Store::open(directory.path()).unwrap();
@@ -7855,6 +8105,9 @@ mod leaving_tests {
             requests.try_recv(),
             Ok(Request::Disconnect { keep_games: true })
         ));
+        lobby.ask_leave(&context, Leaving::Exit);
+        assert!(lobby.leaving.is_none() && lobby.close_after_disconnect);
+        assert!(requests.try_recv().is_err() && !lobby.forget_session);
         // The session XMage gave is kept for the next start, and only a full quit forgets it.
         events.send(Event::Session("session-1".into())).unwrap();
         lobby.poll(&context, &store);
