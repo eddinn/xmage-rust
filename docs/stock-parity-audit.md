@@ -2,6 +2,10 @@
 
 On 2026-12-08 the owner asked whether the client has every function of the stock XMage client, and required that it does ("all functionality must be identical"). The earlier [stock client study](stock-client-study.md) had read about 45 of the stock client's files. This audit reads all of them.
 
+## Client changes after 0.2.0-rc.17
+
+The entries below describe what was present at the time of each audit. The follow-up against stock 1.4.63-V2 adds independent tournament tabs, **Show** for finished tournaments and **Replay** where the server offers saved games. The local replay file remains available offline. The catalogue includes the release's custom sets. The deck editor now uses XMage's card pools, Penny Dreadful list, colour identities, rules and X costs for known cards. The owner’s display and interaction choices remain in place.
+
 ## Scope
 
 The owner's rule (2026-12-08): this project does not ship a server, so server-specific work is not ours. The audit covers the player client and everything the client sends to or receives from the server. The stock admin console (`Mage.Server.Console`, a separate program) and server-side behaviour are out of scope.
