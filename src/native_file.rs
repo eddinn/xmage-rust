@@ -288,6 +288,34 @@ fn system_dialogs() -> bool {
     })
 }
 
+/// At small zoom a slash can extend a pixel past the cursor. Reserve that pixel
+/// on every wrapped row, including a continuation that starts with a separator.
+/// Offset the rows themselves so cursor hit testing follows the visible glyphs.
+fn wrapped_path(ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32) -> Arc<egui::Galley> {
+    let ppp = ui.pixels_per_point();
+    let inset = if ppp < 0.5 { 1.0 / ppp } else { 0.0 };
+    // One pixel on the left, two on the right for overhang and rounding.
+    let job = egui::text::LayoutJob::simple(
+        text.as_str().to_owned(),
+        egui::FontSelection::default().resolve(ui.style()),
+        ui.visuals().widgets.inactive.text_color(),
+        (width - 3.0 * inset).max(0.0),
+    );
+    let mut galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    if inset > 0.0 {
+        let shifted = Arc::make_mut(&mut galley);
+        // The themed minimum field height only protects the first line. Keep the
+        // final wrapped baseline clear of the lower edge when snapping to pixels.
+        let offset = egui::Vec2::splat(inset);
+        for row in &mut shifted.rows {
+            row.pos += offset;
+        }
+        shifted.rect.max += egui::vec2(inset, 2.0 * inset);
+        shifted.mesh_bounds = shifted.mesh_bounds.translate(offset);
+    }
+    galley
+}
+
 /// The typed stand-in. Returns the answer once there is one.
 fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathBuf>> {
     let modal = crate::theme::modal(context, egui::Id::new("typed-file-path"), |ui| {
@@ -303,24 +331,9 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
         ui.add_space(4.0);
         // A long path wraps, so the file's name at its end stays in view; the field is still
         // one line to type in, and Enter still saves.
-        let mut wrapping = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-            let mut job = egui::text::LayoutJob::simple(
-                text.as_str().to_owned(),
-                egui::FontSelection::default().resolve(ui.style()),
-                ui.visuals().widgets.inactive.text_color(),
-                wrap_width,
-            );
-            // A leading slash can extend a pixel to the left of the cursor at low zoom.
-            if ui.pixels_per_point() < 0.5
-                && let Some(section) = job.sections.first_mut()
-            {
-                section.leading_space = 1.0 / ui.pixels_per_point();
-            }
-            ui.fonts_mut(|fonts| fonts.layout_job(job))
-        };
         let field = ui.add(
             crate::theme::singleline(ui, &mut typed.path)
-                .layouter(&mut wrapping)
+                .layouter(&mut wrapped_path)
                 .hint_text(match typed.request.kind {
                     Kind::Open => "/path/to/file",
                     Kind::Save(_) => "/path/to/new-file",
@@ -391,6 +404,42 @@ fn checked(typed: &mut Typed, path: PathBuf) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_paths_keep_every_row_inside_the_field_at_small_zoom() {
+        let context = egui::Context::default();
+        context.set_zoom_factor(0.7 * 1120.0 / 1920.0);
+        let path = "/private/var/folders/ab/long-temporary-path-/0/T/project/decks/A deck of long names.dck".to_owned();
+        let _ = context.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(ui.pixels_per_point() < 0.5);
+                let mut wrapped_slash = false;
+                for width in (180..=480).step_by(5).map(|w| w as f32) {
+                    let layout = wrapped_path(ui, &path, width);
+                    assert!(layout.rows.len() > 1);
+                    assert_eq!(layout.text(), path);
+                    wrapped_slash |= layout.rows[1..]
+                        .iter()
+                        .any(|row| row.text().starts_with('/'));
+                    for row in &layout.rows {
+                        let ink = row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+                        assert!(
+                            ink.left() >= 0.0 && ink.right() <= width,
+                            "{ink:?} at {width}"
+                        );
+                        assert!(
+                            ink.top() >= 0.0 && ink.bottom() <= layout.rect.bottom(),
+                            "{ink:?}"
+                        );
+                    }
+                }
+                assert!(
+                    wrapped_slash,
+                    "expected a wrapped row to start with a slash"
+                );
+            });
+        });
+    }
 
     #[test]
     fn file_names_drop_what_file_systems_refuse() {

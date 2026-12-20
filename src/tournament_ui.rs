@@ -30,6 +30,8 @@ pub struct TournamentScreen {
     pub draft: Option<DraftScreen>,
     pub limited: Option<LimitedEditor>,
     pub result: Option<String>,
+    /// Match history identifies completed tables before the standings arrive.
+    pub from_history: bool,
     pub confirm_quit: bool,
     /// Close window was clicked: back to the lobby while the tournament goes on.
     pub close_window: bool,
@@ -45,6 +47,7 @@ impl TournamentScreen {
             draft: None,
             limited: None,
             result: None,
+            from_history: false,
             confirm_quit: false,
             close_window: false,
             cards: CardDetails::default(),
@@ -62,6 +65,17 @@ impl TournamentScreen {
     /// screen wait.
     pub fn take_mark(&mut self) -> Option<Request> {
         self.draft.as_mut().and_then(DraftScreen::take_mark)
+    }
+
+    /// A player can get a result before the event ends. Reopened standings
+    /// only carry the server's final state, with no separate result callback.
+    pub fn finished(&self) -> bool {
+        self.from_history
+            || self.result.is_some()
+            || self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.state == "Finished")
     }
 
     pub fn in_activity(&self) -> bool {
@@ -98,13 +112,7 @@ impl TournamentScreen {
             {
                 show_result = Some(Request::RefreshTournament(self.start.id));
             }
-            // Nothing to withdraw from once the event is over, as XMage marks a finished
-            // tournament "Finished" in its view also for a player knocked out earlier.
-            let finished = self
-                .view
-                .as_ref()
-                .is_some_and(|view| view.state == "Finished");
-            let watching = self.start.player.is_none() || self.result.is_some() || finished;
+            let watching = self.start.player.is_none() || self.finished();
             if ui
                 .add_enabled(
                     !busy,

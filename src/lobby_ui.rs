@@ -1731,8 +1731,6 @@ impl Lobby {
         }
     }
 
-    /// The tables you have open, as the stock confirm counts its panels: waiting tables,
-    /// games and a tournament.
     /// A match restored while sideboarding, between games: it has no game screen yet, only
     /// its sideboard, and is still a table you play at.
     fn sideboarding_only(&self) -> Option<Uuid> {
@@ -1742,15 +1740,12 @@ impl Lobby {
             .filter(|game| !self.games.iter().any(|panel| panel.game() == *game))
     }
 
+    /// History tabs and replays have no live table to keep or concede.
     fn active_tables(&self) -> usize {
         self.waiting.len()
-            + self.games.len()
+            + self.games.iter().filter(|p| !p.is_replay()).count()
             + usize::from(self.sideboarding_only().is_some())
-            + self
-                .tournaments
-                .iter()
-                .filter(|e| e.result.is_none())
-                .count()
+            + self.tournaments.iter().filter(|e| !e.finished()).count()
     }
 
     /// Exit or Disconnect: with tables open the stock confirm asks Cancel, Wait for me or
@@ -1770,7 +1765,7 @@ impl Lobby {
         let playing: Vec<_> = self
             .tournaments
             .iter()
-            .filter(|e| e.start.player.is_some() && e.result.is_none())
+            .filter(|e| e.start.player.is_some() && !e.finished())
             .collect();
         let requests: Vec<_> = self
             .games
@@ -2296,6 +2291,11 @@ impl Lobby {
                     self.tournaments.push(TournamentScreen::new(start));
                     self.tournaments.last_mut().unwrap()
                 };
+                event.from_history |= self
+                    .history
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.tournament == Some(start.table));
                 event.chat.ready = chat_enabled;
                 self.show_tournament = self.current.is_none();
                 self.busy = false;
@@ -7004,6 +7004,116 @@ mod session_tests {
         assert!(!lobby.auto_connect);
     }
 
+    fn finished(name: &str, start: i64, end: i64) -> FinishedMatch {
+        FinishedMatch {
+            tournament: None,
+            replays: Vec::new(),
+            name: name.into(),
+            mode: String::new(),
+            format: String::new(),
+            players: String::new(),
+            result: String::new(),
+            rated: false,
+            start: Some(start),
+            end: Some(end),
+        }
+    }
+
+    #[test]
+    fn history_is_inactive_even_before_the_standings_arrive() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let id = Uuid::from_u128;
+        lobby.history = Some(vec![FinishedMatch {
+            tournament: Some(id(10)),
+            ..finished("Sealed", 0, 900)
+        }]);
+        for table in [10, 20] {
+            lobby.on_tournament_event(
+                &store,
+                Event::OpenTournament {
+                    start: crate::tournament::TournamentStart {
+                        id: id(table + 1),
+                        table: id(table),
+                        player: None,
+                    },
+                    chat_enabled: false,
+                },
+            );
+        }
+        assert!(lobby.tournaments[0].finished());
+        assert!(!lobby.tournaments[1].finished());
+        assert_eq!(
+            lobby.active_tables(),
+            1,
+            "only the live spectator tab counts"
+        );
+    }
+
+    #[test]
+    fn history_and_replays_do_not_count_as_tables_to_concede() {
+        let (_directory, mut lobby) = lobby();
+        let (session, _events, requests) = Session::detached();
+        lobby.sign_in_detached(session, "xmage.example.org:17171", "Guest");
+        let context = egui::Context::default();
+        let id = Uuid::from_u128;
+        lobby
+            .games
+            .push(MatchPanel::from_server_replay(id(1), "Replay"));
+        lobby
+            .games
+            .push(MatchPanel::from_replay(crate::replay::Recording::new(
+                "Local",
+            )));
+        // Show in Match history supplies standings without a TournamentOver callback.
+        let mut history = TournamentScreen::new(crate::tournament::TournamentStart {
+            id: id(2),
+            table: id(3),
+            player: None,
+        });
+        history.view = Some(crate::tournament::TournamentView {
+            id: id(2),
+            name: "Sealed".into(),
+            mode: "Sealed Swiss".into(),
+            state: "Finished".into(),
+            info: String::new(),
+            watching_allowed: false,
+            players: Vec::new(),
+            pairings: Vec::new(),
+            start: None,
+            end: None,
+            step_elapsed: None,
+            construction_seconds: 0,
+            received: Instant::now(),
+        });
+        lobby.tournaments.push(history);
+        assert_eq!(lobby.active_tables(), 0);
+        lobby.ask_leave(&context, Leaving::Disconnect);
+        assert!(lobby.leaving.is_none());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Disconnect { keep_games: false })
+        ));
+
+        // A finished player tab alongside a live event must never be withdrawn.
+        lobby.disconnecting = false;
+        lobby.tournaments[0].start.player = Some(id(4));
+        lobby
+            .tournaments
+            .push(TournamentScreen::new(crate::tournament::TournamentStart {
+                id: id(5),
+                table: id(6),
+                player: Some(id(7)),
+            }));
+        assert_eq!(lobby.active_tables(), 1);
+        lobby.ask_leave(&context, Leaving::Disconnect);
+        assert_eq!(lobby.leaving, Some(Leaving::Disconnect));
+        assert!(requests.try_recv().is_err());
+        lobby.quit_all(&context, Leaving::Disconnect);
+        assert!(matches!(requests.try_recv(), Ok(Request::QuitTournament(t)) if t == id(5)));
+        assert!(requests.try_recv().is_err());
+    }
+
     #[test]
     fn a_restored_sideboarding_counts_as_a_table_to_leave() {
         let (_directory, mut lobby) = lobby();
@@ -7046,18 +7156,6 @@ mod session_tests {
         let (_directory, lobby) = lobby();
         assert_eq!(lobby.history_sort, HISTORY_SORT_DEFAULT);
         assert_eq!(HISTORY_SORTS[HISTORY_SORT_DEFAULT.0], "End time");
-        let finished = |name: &str, start: i64, end: i64| crate::lobby::FinishedMatch {
-            tournament: None,
-            replays: Vec::new(),
-            name: name.into(),
-            mode: String::new(),
-            format: String::new(),
-            players: String::new(),
-            result: String::new(),
-            rated: false,
-            start: Some(start),
-            end: Some(end),
-        };
         // Started first, ended last: on top by End time, not by Start time.
         let (long, short) = (finished("long", 0, 900), finished("short", 100, 200));
         let mut matches = vec![&short, &long];
