@@ -326,6 +326,7 @@ impl Harness {
         self.send(Event::History(
             (0..30)
                 .map(|index| crate::lobby::FinishedMatch {
+                    tournament: None,
                     replays: vec![Uuid::from_u128(index as u128 + 1), Uuid::new_v4()],
                     name: format!("Match {index}: {LONG_NAME}"),
                     mode: "Two Player Duel".into(),
@@ -3731,6 +3732,7 @@ fn server_replay_opens_steps_and_stops_without_leaving_a_match() {
     h.sign_in();
     let game = Uuid::from_u128(710);
     h.send(Event::History(vec![crate::lobby::FinishedMatch {
+        tournament: None,
         replays: vec![game],
         name: "Saved match".into(),
         mode: "Duel".into(),

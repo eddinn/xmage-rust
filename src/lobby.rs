@@ -120,6 +120,8 @@ pub struct RoomPlayer {
 }
 
 pub struct FinishedMatch {
+    /// Completed tournaments use the original table id for the stock Show action.
+    pub tournament: Option<Uuid>,
     /// Game ids in match order, only when MatchView.replayAvailable is set.
     pub replays: Vec<Uuid>,
     pub name: String,
@@ -190,6 +192,16 @@ impl FinishedMatch {
             .list_items()?
             .map(|value| {
                 Ok(Self {
+                    tournament: if value
+                        .field("isTournament")
+                        .and_then(Value::integer)
+                        .unwrap_or_default()
+                        != 0
+                    {
+                        Some(read_uuid(value.field("tableId")?)?)
+                    } else {
+                        None
+                    },
                     replays: if value
                         .field("replayAvailable")
                         .and_then(Value::integer)
@@ -1420,6 +1432,7 @@ mod tests {
     #[test]
     fn a_finished_match_lasts_as_the_stock_duration_column_says() {
         let mut finished = FinishedMatch {
+            tournament: None,
             replays: Vec::new(),
             name: String::new(),
             mode: String::new(),
@@ -1433,6 +1446,53 @@ mod tests {
         assert_eq!(finished.duration().as_deref(), Some("1:02:05"));
         finished.end = None;
         assert_eq!(finished.duration(), None);
+    }
+
+    #[test]
+    fn history_only_offers_saved_games_and_uses_the_tournament_table_id() -> Result<()> {
+        let list = |items: Vec<Value>| {
+            Value::test_object(
+                "java.util.ArrayList",
+                None,
+                vec![("size", Value::Integer(items.len() as i64))],
+                items,
+            )
+        };
+        let id = |n| {
+            Value::test_object(
+                "java.util.UUID",
+                None,
+                vec![
+                    ("mostSigBits", Value::Integer(0)),
+                    ("leastSigBits", Value::Integer(n)),
+                ],
+                vec![],
+            )
+        };
+        let row = |saved, tournament| {
+            Value::test_object(
+                "mage.view.MatchView",
+                None,
+                vec![
+                    ("replayAvailable", Value::Integer(saved)),
+                    ("isTournament", Value::Integer(tournament)),
+                    ("tableId", id(99)),
+                    ("games", list(vec![id(3), id(7)])),
+                    ("matchName", Value::Null),
+                    ("gameType", Value::Null),
+                    ("deckType", Value::Null),
+                    ("players", Value::Null),
+                    ("result", Value::Null),
+                    ("rated", Value::Integer(0)),
+                ],
+                vec![],
+            )
+        };
+        let rows = FinishedMatch::decode(&list(vec![row(1, 0), row(0, 0), row(0, 1)]))?;
+        assert_eq!(rows[0].replays, [Uuid::from_u128(3), Uuid::from_u128(7)]);
+        assert!(rows[1].replays.is_empty() && rows[1].tournament.is_none());
+        assert_eq!(rows[2].tournament, Some(Uuid::from_u128(99)));
+        Ok(())
     }
 
     #[test]

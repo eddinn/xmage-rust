@@ -3629,12 +3629,15 @@ impl Lobby {
         }
         let width = ui.available_width();
         let mut replay = None;
-        let has_replays = matches.iter().any(|entry| !entry.replays.is_empty());
-        let width = if has_replays { width - 95.0 } else { width };
+        let mut show = None;
+        let has_actions = matches
+            .iter()
+            .any(|entry| entry.tournament.is_some() || !entry.replays.is_empty());
+        let width = if has_actions { width - 95.0 } else { width };
         egui::Grid::new("match-history")
             .striped(true)
             .show(ui, |ui| {
-                if has_replays {
+                if has_actions {
                     ui.strong("Action");
                 }
                 for heading in ["Match", "Format and mode", "Result", "Duration"] {
@@ -3642,10 +3645,19 @@ impl Lobby {
                 }
                 ui.end_row();
                 for entry in matches {
-                    if has_replays {
+                    if has_actions {
                         match entry.replays.as_slice() {
                             [] => {
-                                ui.label("–");
+                                if let Some(table) = entry.tournament {
+                                    if ui
+                                        .add_enabled(!self.busy, egui::Button::new("Show"))
+                                        .clicked()
+                                    {
+                                        show = Some(table);
+                                    }
+                                } else {
+                                    ui.label("–");
+                                }
                             }
                             [game] => {
                                 if ui.button("Replay").clicked() {
@@ -3709,6 +3721,15 @@ impl Lobby {
                     ui.end_row();
                 }
             });
+        if let Some(table) = show {
+            if let Some(event) = self.tournaments.iter().find(|e| e.start.table == table) {
+                self.selected_tournament = Some(event.start.id);
+                self.tournament_closed = false;
+                self.show_tournament = true;
+            } else {
+                self.run_action(Request::ShowFinishedTournament(table));
+            }
+        }
         if let Some((game, title)) = replay {
             self.open_server_replay(game, &title);
         }
@@ -7052,6 +7073,7 @@ mod session_tests {
         assert_eq!(lobby.history_sort, HISTORY_SORT_DEFAULT);
         assert_eq!(HISTORY_SORTS[HISTORY_SORT_DEFAULT.0], "End time");
         let finished = |name: &str, start: i64, end: i64| crate::lobby::FinishedMatch {
+            tournament: None,
             replays: Vec::new(),
             name: name.into(),
             mode: String::new(),

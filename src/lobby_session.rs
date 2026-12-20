@@ -65,6 +65,7 @@ pub enum Request {
     /// Start the match or tournament of a table you host.
     StartMatch(Uuid),
     WatchMatch(Uuid),
+    ShowFinishedTournament(Uuid),
     WatchPairing(Uuid, Uuid),
     TournamentChat(Uuid, String),
     RefreshTournament(Uuid),
@@ -2113,6 +2114,19 @@ fn handle_request(
             } else {
                 client.watch_table(table)?;
             }
+            *place = Place::WaitingForWatch {
+                table,
+                deadline: Instant::now() + START_TIMEOUT,
+            };
+        }
+        Request::ShowFinishedTournament(table) => {
+            ensure!(
+                matches!(place, Place::Lobby),
+                "already opening a spectator view"
+            );
+            // TablesPanel uses roomWatchTable for a completed tournament. It no longer
+            // appears in the list of open tables and has a separate history entry.
+            client.watch_table(table)?;
             *place = Place::WaitingForWatch {
                 table,
                 deadline: Instant::now() + START_TIMEOUT,
