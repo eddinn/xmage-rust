@@ -2714,8 +2714,19 @@ impl Lobby {
         self.games.iter_mut().find(|panel| panel.game() == game)
     }
 
-    /// The lobby (or tournament) and every open game, as tabs. A game waiting for your answer
-    /// is marked, so a prompt in a game you aren't looking at isn't missed.
+    /// A tournament match links to its own standings even when another event was
+    /// selected last. Standalone games keep the shortcut to the selected event.
+    fn standings_for(&self, parent: Option<Uuid>) -> Option<Uuid> {
+        match parent {
+            Some(table) => self
+                .tournaments
+                .iter()
+                .find(|e| e.start.table == table)
+                .map(|e| e.start.id),
+            None => self.selected_tournament,
+        }
+    }
+
     /// Whether the tournament takes the screen: unless a waiting room or game beside it is
     /// chosen. A match's sideboarding comes first, except over the tournament's own draft or
     /// deck building, whose clock runs (the match's tab shows its sideboard).
@@ -2731,6 +2742,8 @@ impl Lobby {
             })
     }
 
+    /// The lobby (or tournament) and every open game, as tabs. A game waiting for your answer
+    /// is marked, so a prompt in a game you aren't looking at isn't missed.
     fn game_tabs(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         let mut room = None;
@@ -2972,7 +2985,10 @@ impl Lobby {
         if let Some(id) = self.current
             && let Some(index) = self.games.iter().position(|panel| panel.game() == id)
         {
-            if !self.tournaments.is_empty() && ui.button("Tournament standings").clicked() {
+            if let Some(tournament) = self.standings_for(self.games[index].parent_table())
+                && ui.button("Tournament standings").clicked()
+            {
+                self.selected_tournament = Some(tournament);
                 self.show_tournament = true;
                 self.tournament_closed = false;
                 ui.ctx().request_repaint();
@@ -7467,6 +7483,11 @@ mod session_tests {
                 }),
             );
         }
+        assert_eq!(lobby.selected_tournament, Some(id(20)));
+        assert_eq!(lobby.standings_for(Some(id(11))), Some(id(10)));
+        assert_eq!(lobby.standings_for(Some(id(21))), Some(id(20)));
+        assert_eq!(lobby.standings_for(Some(id(31))), None);
+        assert_eq!(lobby.standings_for(None), Some(id(20)));
         lobby.tournaments[0].chat.input = "first".into();
         lobby.tournaments[1].chat.input = "second".into();
         lobby.tournaments[0].chat.in_flight = Some("first".into());

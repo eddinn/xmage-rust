@@ -989,11 +989,13 @@ fn run_connected(
             Err(RecvTimeoutError::Timeout) => None,
         };
         if let Some(request) = request {
-            if state.restore_deadline.is_some() || matches!(request, Request::Reconnect) {
-                continue;
-            }
+            // A replay has its own cursor and timeout. Dropping Open or a seek while
+            // live tables restore would leave the tab waiting for a callback forever.
             if let Request::Replay(game, command) = request {
                 send_replay(client, &mut state.replays, emit, game, command);
+                continue;
+            }
+            if state.restore_deadline.is_some() || matches!(request, Request::Reconnect) {
                 continue;
             }
             let updated = match &request {
@@ -1045,6 +1047,30 @@ fn run_connected(
     }
 }
 
+/// A spectator request that XMage already rejected cannot produce a start callback.
+/// Remove just that tab before deciding whether to wait for any other tables.
+fn restore_tournaments(
+    tournaments: &mut Vec<RunningTournament>,
+    mut watch: impl FnMut(Uuid) -> Result<()>,
+    emit: &impl Fn(Event),
+) {
+    tournaments.retain_mut(|event| {
+        if event.start.player.is_none()
+            && let Err(error) = watch(event.start.table)
+        {
+            emit(Event::TournamentClosed(event.start.id));
+            emit(Event::Notice(format!(
+                "Could not reopen tournament standings. {error:#}"
+            )));
+            return false;
+        }
+        event.restoring = true;
+        event.chat = None;
+        event.draft = None;
+        true
+    });
+}
+
 /// After a reconnect: everything you had open waits for XMage to announce it again, watched
 /// games and tournaments are asked for, and a deadline is set for the rest.
 fn begin_restore(
@@ -1060,18 +1086,7 @@ fn begin_restore(
         games,
         ..
     } = here;
-    for event in tournaments.iter_mut() {
-        event.restoring = true;
-        event.chat = None;
-        event.draft = None;
-        if event.start.player.is_none()
-            && let Err(error) = client.watch_tournament(event.start.table)
-        {
-            emit(Event::Notice(format!(
-                "Could not reopen tournament standings. {error:#}"
-            )));
-        }
-    }
+    restore_tournaments(tournaments, |table| client.watch_tournament(table), emit);
     // Every open game waits for XMage to announce it again; watched games are asked for.
     for game in games.iter_mut() {
         game.chat = None;
@@ -1171,14 +1186,12 @@ fn end_restore(
     emit(Event::Reconnected);
 }
 
-/// Whether the restore's deadline loses the tournament: only one XMage didn't announce again. A
-/// game kept open (a finished one, say) that never came back leaves a restored one be.
+/// Only tournaments still awaiting their own callback are lost at the deadline.
 fn tournament_lost(tournaments: &[RunningTournament]) -> bool {
     tournaments.iter().any(|event| event.restoring)
 }
 
-/// Whether a restore is over: every game came back, and the tournament if one was open (its
-/// deadline must still run out for one that didn't).
+/// Every open game and tournament must come back before the restore can finish.
 fn all_restored(games: &[ActiveGame], tournaments: &[RunningTournament]) -> bool {
     games.iter().all(|game| !game.restoring) && !tournament_lost(tournaments)
 }
@@ -2688,6 +2701,48 @@ mod tests {
             std::slice::from_ref(&waiting_for_xmage)
         ));
         assert!(all_restored(&games, &[]));
+    }
+
+    #[test]
+    fn rejected_spectator_restores_close_only_the_rejected_tab() {
+        let id = Uuid::from_u128;
+        let event = |n, player| RunningTournament {
+            start: TournamentStart {
+                id: id(n),
+                table: id(n + 10),
+                player,
+            },
+            deck: None,
+            draft: None,
+            building: None,
+            chat: Some(id(99)),
+            ended: false,
+            restoring: false,
+        };
+        let mut tournaments = vec![event(1, None), event(2, Some(id(22))), event(3, None)];
+        let closed = std::cell::RefCell::new(Vec::new());
+        let mut watched = Vec::new();
+        restore_tournaments(
+            &mut tournaments,
+            |table| {
+                watched.push(table);
+                ensure!(table != id(11), "no longer available");
+                Ok(())
+            },
+            &|event| {
+                if let Event::TournamentClosed(id) = event {
+                    closed.borrow_mut().push(id);
+                }
+            },
+        );
+        assert_eq!(watched, [id(11), id(13)]);
+        assert_eq!(closed.into_inner(), [id(1)]);
+        assert_eq!(tournaments.len(), 2);
+        assert!(tournaments.iter().all(|e| e.restoring && e.chat.is_none()));
+        for e in &mut tournaments {
+            e.restoring = false;
+        }
+        assert!(all_restored(&[], &tournaments));
     }
 
     #[test]
