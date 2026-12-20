@@ -1,11 +1,9 @@
 //! Deck legality by format, as the stock deck editor's legality panel shows it
 //! (`deckeditor/DeckLegalityPanel.java`), from the rules of XMage's validators in the server's
 //! `mage-deck-constructed` jar: deck and sideboard sizes, copies, singleton, commanders and
-//! colour identity exactly; banned, restricted and legal sets from Scryfall's legality data in
-//! the catalogue, which follows the current lists rather than XMage 1.4.63's. Frontier,
-//! Historical Type 2 and the two Highlanders, which Scryfall has no data for, are checked here by
-//! XMage's own rules (its set types and dates, and its banned and points lists). XMage still
-//! checks a deck when it takes a seat.
+//! colour identity, banned and restricted lists, and eligible sets. The bundled snapshot of
+//! the stock validators supplies the release's card pools, including Penny Dreadful.
+//! XMage still checks the final deck when it takes a seat.
 use std::collections::HashMap;
 
 use crate::catalogue::CardRules;
@@ -619,15 +617,19 @@ pub fn deck_rules(
             if let Ok(Some(mut card)) = store.card_rules(&entry.name) {
                 // The sets XMage has the card in, as its validators read them; a two-faced
                 // card by its front name.
-                card.sets = store
-                    .printings_oldest_first(&entry.name)
-                    .map(|printings| {
-                        printings
-                            .iter()
-                            .map(|printing| printing.set_code.to_uppercase())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                card.sets = if let Some(stock) = crate::stock_cards::find(&entry.name) {
+                    stock.sets.clone()
+                } else {
+                    store
+                        .printings_oldest_first(&entry.name)
+                        .map(|printings| {
+                            printings
+                                .iter()
+                                .map(|printing| printing.set_code.to_uppercase())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
                 rules.insert(entry.name.clone(), card);
             }
         }

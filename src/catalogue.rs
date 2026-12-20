@@ -248,6 +248,42 @@ mod tests {
     }
 
     #[test]
+    fn stock_cards_are_searchable_importable_and_keep_their_art_after_restart() -> Result<()> {
+        use crate::deck_list::{self, Format};
+        let directory = tempfile::tempdir()?;
+        let store = Store::open_client(directory.path())?;
+        let count = store.count()?;
+        assert_eq!(count, 379);
+        let card = store
+            .card_name_index()?
+            .into_iter()
+            .find(|c| c.name == "Admiral Ackbar")
+            .unwrap();
+        assert!(card.rules.contains("Starship"));
+        let list = deck_list::parse(
+            "1 Admiral Ackbar\n1 Blinding Radiance\n1 C-Pillar of the Paruns",
+            Format::Text,
+        );
+        let resolved = deck_list::resolve(list, "Custom", &store)?;
+        assert_eq!(resolved.cards, 3, "{:?}", resolved.problems);
+        let first = &resolved.deck.section(Zone::Main).entries[0];
+        assert_eq!((&*first.set_code, &*first.number), ("SWS", "35"));
+        let art = store
+            .card_art("SWS", "35", "Admiral Ackbar", false, 0)?
+            .unwrap();
+        assert!(art.link.as_deref().unwrap().contains("imgur"));
+        store.cache_art(&art, b"preserved")?;
+        drop(store);
+        let store = Store::open_client(directory.path())?;
+        assert_eq!(store.count()?, count);
+        let art = store
+            .card_art("SWS", "35", "Admiral Ackbar", false, 0)?
+            .unwrap();
+        assert_eq!(art.bytes.unwrap(), b"preserved");
+        Ok(())
+    }
+
+    #[test]
     fn grabbag_pictures_and_the_hosted_index_fill_what_scryfall_lacks() -> Result<()> {
         assert!(
             grabbag_link("SWS", "Admiral Ackbar", 0)
@@ -1507,8 +1543,8 @@ mod tests {
         );
         assert_eq!(
             names(filter(|f| f.format = Some("modern")))?,
-            ["Lightning Bolt", "Mountain", "Relentless Rats"],
-            "banned and unlisted cards drop out"
+            ["Lightning Bolt", "Mountain", "Relentless Rats", "Seven Dwarves"],
+            "stock includes Seven Dwarves even when the feed omits its legality"
         );
         assert_eq!(
             names(filter(|f| f.sets = vec!["TST".into()]))?,
@@ -1787,6 +1823,16 @@ pub struct CardRules {
     /// XMage's set rules; read with the deck's rules, not stored.
     #[serde(skip)]
     pub sets: Vec<String>,
+}
+
+impl CardRules {
+    fn use_stock(&mut self, card: &crate::stock_cards::Card) {
+        for format in crate::legality::FORMATS.iter().filter(|f| f.searchable()) {
+            self.legal.remove(format.legality);
+        }
+        self.legal.extend(card.legal.clone());
+        self.identity.clone_from(&card.identity);
+    }
 }
 
 /// How a card may lead a Commander or Brawl deck, from its type line and text.
@@ -2300,6 +2346,37 @@ impl Store {
             params![id, type_line, full_art],
         )?;
         Ok(())
+    }
+
+    /// Open the desktop catalogue, upgrading earlier catalogues once, before the search
+    /// index and the background image readers start. A fresh install can search the stock
+    /// custom sets even before its first download.
+    pub fn open_client(directory: &Path) -> Result<Self> {
+        let mut store = Self::open(directory)?;
+        const RELEASE: &str = "c5a5215";
+        const KEY: &str = "stock-card-release";
+        if store.setting::<String>(KEY)?.as_deref() != Some(RELEASE) {
+            let bytes = include_bytes!("../data/xmage-custom.json.gz");
+            store.import_lines(BufReader::new(MultiGzDecoder::new(&bytes[..])))?;
+            let tx = store.0.transaction()?;
+            {
+                let mut read = tx.prepare("SELECT name, rules FROM card_rules")?;
+                let mut write = tx.prepare("UPDATE card_rules SET rules = ?1 WHERE name = ?2")?;
+                let mut rows = read.query([])?;
+                while let Some(row) = rows.next()? {
+                    let name: String = row.get(0)?;
+                    let json: String = row.get(1)?;
+                    let mut rules: CardRules = serde_json::from_str(&json)?;
+                    if let Some(card) = crate::stock_cards::find(&name) {
+                        rules.use_stock(card);
+                        write.execute(params![serde_json::to_string(&rules)?, name])?;
+                    }
+                }
+            }
+            tx.commit()?;
+            store.save_setting(KEY, &RELEASE)?;
+        }
+        Ok(store)
     }
 
     pub fn open(directory: &Path) -> Result<Self> {
@@ -3655,7 +3732,24 @@ impl Store {
             let Some(face) = face else {
                 continue;
             };
-            return self.art_of(printing, face).map(Some);
+            let art = self.art_of(printing, face)?;
+            // Custom printings now have catalogue ids. Retain the stock GrabBag cache
+            // (keyed by URL), with manually saved art still taking priority.
+            if matches!(art.facts.set.as_str(), "sws" | "atc" | "calc")
+                && art.bytes.is_none()
+                && art.link.is_none()
+            {
+                let variant = number
+                    .as_bytes()
+                    .last()
+                    .filter(|c| (b'a'..=b'd').contains(*c))
+                    .map_or(variant, |c| usize::from(*c - b'a') + 1);
+                if let Some(address) = grabbag_link(set, name, variant) {
+                    return self.art_by_address(address, set, number, name).map(Some);
+                }
+                continue;
+            }
+            return Ok(Some(art));
         }
         Ok(None)
     }
@@ -4560,7 +4654,10 @@ impl Store {
                     details.multiverse_id,
                     details.full_art,
                 ])?;
-                if let Some((name, rules)) = rules {
+                if let Some((name, mut rules)) = rules {
+                    if let Some(card) = crate::stock_cards::find(&name) {
+                        rules.use_stock(card);
+                    }
                     keep_rules.execute(params![name, serde_json::to_string(&rules)?])?;
                 }
                 forget_links.execute([&printing.id])?;

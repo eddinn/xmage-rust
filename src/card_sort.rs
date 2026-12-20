@@ -239,7 +239,8 @@ impl SortFacts {
 
     /// The stock EDH power level of the card.
     pub fn edh_power(&self) -> u32 {
-        crate::edh_power::power_level(&self.name, &self.rules, self.has_type("Planeswalker"))
+        let rules = crate::stock_cards::find(&self.name).map_or(&self.rules, |c| &c.rules);
+        crate::edh_power::power_level(&self.name, rules, self.has_type("Planeswalker"))
     }
 }
 

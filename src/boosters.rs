@@ -67,12 +67,12 @@ mod tests {
             ]
         );
         assert_eq!(parsed["vis"].len(), 2);
-        // The bundled file: every XMage set with boosters but its Star Wars set, 150 each.
+        // The bundled file: every XMage set with boosters including Star Wars, 150 each.
         let sets = boosters();
-        assert_eq!(sets.len(), 185);
+        assert_eq!(sets.len(), 186);
         assert!(sets.values().all(|made| made.len() == 150));
         let mut random = Random::seeded(7);
-        assert!(open("KTK", &mut random).is_some() && open("sws", &mut random).is_none());
+        assert!(open("KTK", &mut random).is_some() && open("sws", &mut random).is_some());
         let booster = open("ktk", &mut random).expect("a Khans booster");
         assert!(booster.len() >= 14, "{booster:?}");
     }

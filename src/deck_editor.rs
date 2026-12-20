@@ -1332,11 +1332,8 @@ impl Editor {
                             "Checked here by XMage's own rules (its sets, banned and points \
                              lists): the card catalogue has no data for this format.",
                         );
-                    } else if format.legality == "penny" {
-                        ui.weak(
-                            "Penny Dreadful's card list is the catalogue's, of the current \
-                             season; XMage's server checks its own older list.",
-                        );
+                    } else {
+                        ui.weak("XMage 1.4.63-V2 card pool. Newer cards use catalogue data.");
                     }
                     ui.weak("Click to make it this deck's format.");
                 });

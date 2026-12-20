@@ -67,6 +67,7 @@ mod setup_ui;
 mod sizes;
 mod sounds;
 mod stepper;
+mod stock_cards;
 mod stock_pictures;
 mod theme;
 mod tournament;

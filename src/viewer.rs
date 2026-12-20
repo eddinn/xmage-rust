@@ -199,7 +199,7 @@ pub fn command(mut arguments: impl Iterator<Item = String>, start_in_lobby: bool
             }
         },
     };
-    let mut store = Store::open(&directory)?;
+    let mut store = Store::open_client(&directory)?;
     let imported = match launch {
         Launch::Viewer => return run(Start::Ready(directory, store), start_in_lobby, invite),
         Launch::Sync => store.sync()?,
@@ -271,7 +271,7 @@ impl eframe::App for Shell {
                     *working = None;
                 }
                 Ok(Ok(directory)) => {
-                    let opened = Store::open(&directory).and_then(|store| {
+                    let opened = Store::open_client(&directory).and_then(|store| {
                         let mut viewer = Viewer::new(directory, store, *start_in_lobby)?;
                         viewer.started(context, invite.take());
                         Ok(viewer)
@@ -1533,7 +1533,7 @@ impl Viewer {
                         // The buttons keep their usual padding, with room between them.
                         ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
                         ui.spacing_mut().item_spacing.x = 12.0;
-                        let button = if self.count == 0 {
+                        let button = if self.count <= 379 {
                             "Download catalogue"
                         } else {
                             "Refresh catalogue"

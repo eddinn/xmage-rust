@@ -178,7 +178,9 @@ pub fn power_level(main: &[PowerCard], commanders: &[PowerCard]) -> PowerLevel {
     let mut info = Vec::new();
     let mut pieces = 0;
     for card in main {
-        let lines: Vec<String> = card.rules.iter().map(|line| line.to_lowercase()).collect();
+        let stock = crate::stock_cards::find(card.name);
+        let rules = stock.map_or(card.rules, |c| &c.rules);
+        let lines: Vec<String> = rules.iter().map(|line| line.to_lowercase()).collect();
         let mut states = Vec::new();
         let mut power = 0;
         let mut note = |state: &str, score: u32, shown: u32| {
@@ -195,7 +197,7 @@ pub fn power_level(main: &[PowerCard], commanders: &[PowerCard]) -> PowerLevel {
                 };
                 note(state, *score, shown);
             }
-            if *state == "wheneverEnters" && x_cost(card) {
+            if *state == "wheneverEnters" && stock.map_or_else(|| x_cost(card), |c| c.x) {
                 note("xCost", 4, 4);
             }
         }
@@ -958,8 +960,8 @@ mod tests {
         ];
         let commanders = [card("Atraxa, Praetors' Voice", &none, "")];
         let power = power_level(&main, &commanders);
-        // Time Walk 7, the altar 15, Fireball 4 (xCost), Atraxa 20, one combo piece 18.
-        assert_eq!(power.level, 7 + 15 + 4 + 20 + 18);
+        // Time Walk 7, the altar 15, Fireball 5 (cost and each outrank xCost), Atraxa 20, one combo piece 18.
+        assert_eq!(power.level, 7 + 15 + 5 + 20 + 18);
         assert_eq!(power.cards.len(), 4, "the bears score nothing");
         assert_eq!(
             power.info[0],
