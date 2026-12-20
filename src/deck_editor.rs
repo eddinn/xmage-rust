@@ -1449,7 +1449,7 @@ impl Editor {
             let name = theme::together(ui, |ui| {
                 ui.label("Deck name");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.deck.name)
+                    crate::theme::singleline(ui, &mut self.deck.name)
                         .desired_width(215.0)
                         .char_limit(256),
                 )
@@ -1457,7 +1457,7 @@ impl Editor {
             let author = theme::together(ui, |ui| {
                 ui.label("Author");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.deck.author)
+                    crate::theme::singleline(ui, &mut self.deck.author)
                         .hint_text("Optional")
                         .desired_width(130.0)
                         .char_limit(256),

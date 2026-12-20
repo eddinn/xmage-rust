@@ -154,7 +154,7 @@ impl MatchPanel {
                         });
                     if choice.search {
                         let field = ui.add(
-                            egui::TextEdit::singleline(search)
+                            crate::theme::singleline(ui, search)
                                 .id(search_id)
                                 .hint_text("Search")
                                 .desired_width(f32::INFINITY),
@@ -625,7 +625,7 @@ impl MatchPanel {
             // Never turned off and always under the same id, so whatever happens in the game
             // the keyboard stays in the box while you type.
             let input = ui.add(
-                egui::TextEdit::singleline(&mut self.chat_input)
+                crate::theme::singleline(ui, &mut self.chat_input)
                     .id(egui::Id::new(CHAT_INPUT))
                     .char_limit(500)
                     .hint_text("Message"),

@@ -584,7 +584,7 @@ mod click_tests {
                                 ui.label("Choose a card name");
                                 let mut text = String::new();
                                 ui.add(
-                                    egui::TextEdit::singleline(&mut text)
+                                    crate::theme::singleline(ui, &mut text)
                                         .desired_width(f32::INFINITY),
                                 );
                                 if in_scroll {

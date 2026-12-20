@@ -896,6 +896,18 @@ pub fn visuals(palette: &Palette) -> egui::Visuals {
     visuals
 }
 
+/// At small fractional scales the field and the text snap to pixels separately.
+/// Leave a pixel inside the clip for the baseline.
+pub fn singleline<'a>(ui: &egui::Ui, text: &'a mut dyn egui::TextBuffer) -> egui::TextEdit<'a> {
+    let field = egui::TextEdit::singleline(text);
+    let ppp = ui.pixels_per_point();
+    if ppp >= 0.5 {
+        return field;
+    }
+    let height = ui.text_style_height(&egui::TextStyle::Body) + 4.0 + 2.0 / ppp;
+    field.min_size(egui::vec2(0.0, height))
+}
+
 fn style(palette: &Palette, appearance: &Appearance) -> egui::Style {
     let mut style = egui::Style {
         visuals: visuals(palette),
@@ -1819,7 +1831,7 @@ mod tests {
                                 let label = ui.label("Author").rect;
                                 let field = ui
                                     .add(
-                                        egui::TextEdit::singleline(&mut author)
+                                        crate::theme::singleline(ui, &mut author)
                                             .desired_width(130.0),
                                     )
                                     .rect;

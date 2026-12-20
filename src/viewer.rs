@@ -1806,7 +1806,7 @@ impl Viewer {
                     ui.label(RichText::new("Search catalogue").strong());
                     let mut search = ui
                         .add(
-                            egui::TextEdit::singleline(&mut self.query)
+                            crate::theme::singleline(ui, &mut self.query)
                                 .hint_text("Name, set, number or type")
                                 .char_limit(256)
                                 .desired_width(f32::INFINITY),
@@ -2446,7 +2446,7 @@ impl Viewer {
                             let mut find: String =
                                 ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
                             let field = ui.add(
-                                egui::TextEdit::singleline(&mut find)
+                                crate::theme::singleline(ui, &mut find)
                                     .hint_text("Find a set")
                                     .desired_width(f32::INFINITY),
                             );
@@ -2707,7 +2707,7 @@ impl Viewer {
         ui.add_enabled_ui(self.job.is_none(), |ui| {
             ui.horizontal(|ui| {
                 let address = ui.add(
-                    egui::TextEdit::singleline(&mut self.image_url)
+                    crate::theme::singleline(ui, &mut self.image_url)
                         .hint_text("Paste a direct image URL")
                         .char_limit(4096)
                         .desired_width((ui.available_width() - 112.0).max(100.0)),
@@ -3112,7 +3112,7 @@ fn search_filters(
                             let mut find: String =
                                 ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
                             let field = ui.add(
-                                egui::TextEdit::singleline(&mut find)
+                                crate::theme::singleline(ui, &mut find)
                                     .hint_text("Find a set")
                                     .desired_width(f32::INFINITY),
                             );
@@ -3348,7 +3348,7 @@ fn set_search_dialog(context: &egui::Context, choice: &mut SetChoice) -> bool {
         ui.horizontal(|ui| {
             ui.label("Search:");
             let field =
-                ui.add(egui::TextEdit::singleline(&mut dialog.find).desired_width(f32::INFINITY));
+                ui.add(crate::theme::singleline(ui, &mut dialog.find).desired_width(f32::INFINITY));
             if !field.has_focus() && dialog.find.is_empty() {
                 field.request_focus();
             }

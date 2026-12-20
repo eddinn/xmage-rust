@@ -2460,10 +2460,16 @@ fn the_hand_card_under_the_pointer_is_the_one_previewed() {
     // pointer left there was over the card before it, which then showed (and would have been
     // played by a click) while the popped card looked chosen. From the top of each card's
     // place to below its foot, the pointer previews that card or none.
+    // A smaller zoom leaves room for taller cards. Probe all the way to the
+    // window edge, even if the card grew beyond the usual 180 point sample.
+    let steps = (((harness.size.y / harness.context.zoom_factor() - places[5].top()) / 6.0).ceil()
+        as usize
+        + 1)
+    .max(30);
     let mut seen_foot = false;
     for index in [1, 5, 10] {
         let mut previews = 0;
-        for step in 0..30 {
+        for step in 0..steps {
             let at = egui::pos2(
                 places[index].left() + 4.0,
                 places[index].top() + 2.0 + step as f32 * 6.0,
@@ -2498,7 +2504,7 @@ fn the_hand_card_under_the_pointer_is_the_one_previewed() {
     // of 2026-12-10: the whole place kept card 5 over card 6's foot).
     let mut sixes = 0;
     let mut past_five = false;
-    for step in 0..30 {
+    for step in 0..steps {
         let y = places[5].top() + 2.0 + step as f32 * 6.0;
         harness.run(vec![egui::Event::PointerMoved(away.to_pos2())]);
         harness.run_after(5.0, Vec::new());
@@ -2558,7 +2564,9 @@ fn the_hand_card_under_the_pointer_is_the_one_previewed() {
     };
     harness.run(vec![button(foot, true)]);
     let mut at = foot;
-    for _ in 0..20 {
+    // The spacing grows with the available room. Drag far enough to pass card 7.
+    let drag_steps = ((places[8].center().x - foot.x) / 10.0).ceil() as usize;
+    for _ in 0..drag_steps.max(20) {
         at += egui::vec2(10.0, 0.0);
         harness.run(vec![egui::Event::PointerMoved(at)]);
     }
@@ -3636,7 +3644,7 @@ fn the_tables_menu_is_reached_whole_in_a_small_window() {
         step: "PRECOMBAT_MAIN".into(),
         active_player: "You".into(),
         priority_player: "You".into(),
-        players: vec![player(me, "You"), player(other, "Computer 1")],
+        players: vec![player(me, "You"), player(other, "Opponent")],
         ..GameView::default()
     });
     harness.send(Event::Game(GameEvent {
@@ -3650,6 +3658,15 @@ fn the_tables_menu_is_reached_whole_in_a_small_window() {
     for (width, height, tall) in [(1120.0, 560.0, true), (1920.0, 1440.0, false)] {
         harness.resize(egui::vec2(width, height));
         harness.settle();
+        // A 560 pixel window at a smaller zoom can hold the whole menu. Give
+        // the scroll check the same logical height as at the default game zoom.
+        if tall && height / harness.context.zoom_factor() > theme::GAME_ROOM.y + 1.0 {
+            harness.resize(egui::vec2(
+                width,
+                theme::GAME_ROOM.y * harness.context.zoom_factor(),
+            ));
+            harness.settle();
+        }
         let screen = harness.context.input(|input| input.content_rect());
         harness.right_click_at(screen.center() - egui::vec2(screen.width() * 0.15, 20.0));
         harness.settle();

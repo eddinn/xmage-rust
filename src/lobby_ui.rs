@@ -481,7 +481,7 @@ impl RoomChat {
             .horizontal(|ui| {
                 // Never turned off and always under the same id, so the keyboard stays in
                 // the box while requests come and go.
-                let mut field = egui::TextEdit::singleline(&mut self.input)
+                let mut field = crate::theme::singleline(ui, &mut self.input)
                     .id(egui::Id::new((id, "input")))
                     .char_limit(500)
                     .hint_text(placeholder);
@@ -1241,7 +1241,7 @@ fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[
                 .data_mut(|data| data.get_temp::<String>(search_id))
                 .unwrap_or_default();
             let field = ui.add(
-                egui::TextEdit::singleline(&mut search)
+                crate::theme::singleline(ui, &mut search)
                     .hint_text("Find a format")
                     .desired_width(280.0),
             );
@@ -3371,7 +3371,7 @@ impl Lobby {
         let refresh = ui
             .horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.player_search)
+                    crate::theme::singleline(ui, &mut self.player_search)
                         .hint_text("Find a player")
                         .desired_width(ui.available_width().min(200.0))
                         .char_limit(100),
@@ -3592,7 +3592,7 @@ impl Lobby {
         let refresh = ui
             .horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.history_search)
+                    crate::theme::singleline(ui, &mut self.history_search)
                         .hint_text("Find a match or player")
                         .char_limit(100),
                 );
@@ -3852,7 +3852,7 @@ impl Lobby {
             }
             if other {
                 let address = ui.add(
-                    egui::TextEdit::singleline(&mut self.server)
+                    crate::theme::singleline(ui, &mut self.server)
                         .background_color(theme::palette().input)
                         .hint_text("Host and port, such as xmage.example.org:17171")
                         .desired_width(INPUT_WIDTH)
@@ -3870,7 +3870,7 @@ impl Lobby {
             ui.add_space(7.0);
             ui.label("Username");
             let name = ui.add(
-                egui::TextEdit::singleline(&mut self.guest)
+                crate::theme::singleline(ui, &mut self.guest)
                     .background_color(theme::palette().input)
                     .hint_text("Account or guest name")
                     .desired_width(INPUT_WIDTH)
@@ -3879,7 +3879,7 @@ impl Lobby {
             ui.add_space(7.0);
             ui.label("Password");
             let password = ui.add(
-                egui::TextEdit::singleline(&mut self.password)
+                crate::theme::singleline(ui, &mut self.password)
                     .background_color(theme::palette().input)
                     .password(true)
                     .hint_text("Leave empty for guest sign-in")
@@ -4037,10 +4037,10 @@ impl Lobby {
             ui.add_enabled_ui(!pending, |ui| {
                 if dialog.register {
                     ui.label("Username");
-                    ui.add(egui::TextEdit::singleline(&mut dialog.username).char_limit(249));
+                    ui.add(crate::theme::singleline(ui, &mut dialog.username).char_limit(249));
                 }
                 ui.label("Email address");
-                ui.add(egui::TextEdit::singleline(&mut dialog.email).char_limit(250));
+                ui.add(crate::theme::singleline(ui, &mut dialog.email).char_limit(250));
                 let email = dialog.email.trim();
                 let email_ready = email
                     .split_once('@')
@@ -4075,16 +4075,16 @@ impl Lobby {
                         ));
                     }
                     ui.label("Reset code");
-                    ui.add(egui::TextEdit::singleline(&mut dialog.code).char_limit(6));
+                    ui.add(crate::theme::singleline(ui, &mut dialog.code).char_limit(6));
                     ui.label("New password");
                     ui.add(
-                        egui::TextEdit::singleline(&mut dialog.password)
+                        crate::theme::singleline(ui, &mut dialog.password)
                             .password(true)
                             .char_limit(100),
                     );
                     ui.label("Confirm password");
                     ui.add(
-                        egui::TextEdit::singleline(&mut dialog.confirmation)
+                        crate::theme::singleline(ui, &mut dialog.confirmation)
                             .password(true)
                             .char_limit(100),
                     );
@@ -4263,7 +4263,7 @@ impl Lobby {
                 self.notice.set((format!("{error:#}"), true));
             }
             ui.add(
-                egui::TextEdit::singleline(&mut self.query)
+                crate::theme::singleline(ui, &mut self.query)
                     .background_color(theme::palette().input)
                     .hint_text("Find a table or format")
                     .desired_width(210.0)
@@ -4376,7 +4376,7 @@ impl Lobby {
                 crate::theme::dialog_heading(ui, "Join from invite");
                 ui.label("Paste the link a friend sent you:");
                 let field = ui.add(
-                    egui::TextEdit::singleline(entry)
+                    crate::theme::singleline(ui, entry)
                         .hint_text("xmage://join/…")
                         .desired_width(420.0)
                         .char_limit(512),
@@ -5706,7 +5706,7 @@ fn tournament_fields(
 ) {
     ui.label("Tournament name");
     ui.add(
-        egui::TextEdit::singleline(&mut options.name)
+        crate::theme::singleline(ui, &mut options.name)
             .background_color(theme::palette().input)
             .char_limit(80),
     );
@@ -5846,7 +5846,7 @@ fn tournament_fields(
             options.packs.resize(options.mode.boosters, "DOM".into());
             if !sets.is_empty() {
                 ui.add(
-                    egui::TextEdit::singleline(set_search)
+                    crate::theme::singleline(ui, set_search)
                         .hint_text("Find a set to fill all packs"),
                 );
                 let query = set_search.trim().to_lowercase();
@@ -5875,7 +5875,7 @@ fn tournament_fields(
                 for (index, pack) in options.packs.iter_mut().enumerate() {
                     // No nested area around the field: egui wraps a row only for a widget.
                     ui.add(
-                        egui::TextEdit::singleline(pack)
+                        crate::theme::singleline(ui, pack)
                             .id_salt(("booster-set", index))
                             .desired_width(46.0)
                             .char_limit(12),
@@ -6006,7 +6006,7 @@ fn create_fields(
 ) {
     ui.label("Table name");
     ui.add(
-        egui::TextEdit::singleline(&mut options.name)
+        crate::theme::singleline(ui, &mut options.name)
             .background_color(theme::palette().input)
             .char_limit(80)
             .desired_width(330.0),
@@ -6440,7 +6440,7 @@ fn pool_fields(
             chosen.clear();
         }
         ui.add(
-            egui::TextEdit::singleline(search)
+            crate::theme::singleline(ui, search)
                 .hint_text("Find a set")
                 .desired_width(200.0),
         );
@@ -6478,7 +6478,7 @@ fn pool_fields(
 fn password_field(ui: &mut egui::Ui, label: &str, password: &mut String) {
     ui.label(label);
     ui.add(
-        egui::TextEdit::singleline(password)
+        crate::theme::singleline(ui, password)
             .background_color(theme::palette().input)
             .password(true)
             .desired_width(260.0)

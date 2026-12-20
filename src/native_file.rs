@@ -304,16 +304,22 @@ fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathB
         // A long path wraps, so the file's name at its end stays in view; the field is still
         // one line to type in, and Enter still saves.
         let mut wrapping = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-            let job = egui::text::LayoutJob::simple(
+            let mut job = egui::text::LayoutJob::simple(
                 text.as_str().to_owned(),
                 egui::FontSelection::default().resolve(ui.style()),
                 ui.visuals().widgets.inactive.text_color(),
                 wrap_width,
             );
+            // A leading slash can extend a pixel to the left of the cursor at low zoom.
+            if ui.pixels_per_point() < 0.5
+                && let Some(section) = job.sections.first_mut()
+            {
+                section.leading_space = 1.0 / ui.pixels_per_point();
+            }
             ui.fonts_mut(|fonts| fonts.layout_job(job))
         };
         let field = ui.add(
-            egui::TextEdit::singleline(&mut typed.path)
+            crate::theme::singleline(ui, &mut typed.path)
                 .layouter(&mut wrapping)
                 .hint_text(match typed.request.kind {
                     Kind::Open => "/path/to/file",

@@ -778,7 +778,7 @@ pub fn show(
                 if let PictureSource::Custom(pattern) = &mut dialog.source {
                     ui.label("Address:");
                     ui.add(
-                        egui::TextEdit::singleline(pattern)
+                        crate::theme::singleline(ui, pattern)
                             .hint_text("https://example.com/{set}/{number}.jpg")
                             .desired_width(380.0)
                             .char_limit(512),
@@ -823,7 +823,7 @@ pub fn show(
                         let mut find: String =
                             ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
                         let field = ui.add(
-                            egui::TextEdit::singleline(&mut find)
+                            crate::theme::singleline(ui, &mut find)
                                 .hint_text("Find a set")
                                 .desired_width(f32::INFINITY),
                         );

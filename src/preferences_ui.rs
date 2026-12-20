@@ -722,7 +722,7 @@ fn card_sources(
             if let PictureSource::Custom(pattern) = &mut chosen {
                 ui.label("Picture address");
                 ui.add(
-                    egui::TextEdit::singleline(pattern)
+                    crate::theme::singleline(ui, pattern)
                         .hint_text("https://example.com/{set}/{number}.jpg")
                         .desired_width(330.0)
                         .char_limit(512),
@@ -760,7 +760,7 @@ fn card_sources(
             ui.label("Catalogue from");
             let mut typed = address.to_owned();
             ui.add(
-                egui::TextEdit::singleline(&mut typed)
+                crate::theme::singleline(ui, &mut typed)
                     .hint_text("Scryfall (leave empty)")
                     .desired_width(330.0)
                     .char_limit(512),
@@ -1298,7 +1298,7 @@ fn flag_choice(ui: &mut egui::Ui, flag: &mut crate::flags::Flag) {
                 let id = ui.make_persistent_id("preferences-flag-find");
                 let mut find: String = ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
                 let field = ui.add(
-                    egui::TextEdit::singleline(&mut find)
+                    crate::theme::singleline(ui, &mut find)
                         .hint_text("Find a country")
                         .desired_width(f32::INFINITY),
                 );

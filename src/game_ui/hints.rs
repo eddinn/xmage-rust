@@ -312,7 +312,7 @@ impl HintsWindow {
                         }
                     });
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
+                    crate::theme::singleline(ui, &mut self.search)
                         .hint_text("search")
                         .desired_width(120.0),
                 )

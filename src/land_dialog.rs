@@ -142,7 +142,7 @@ impl LandDialog {
                     .height(320.0)
                     .show_ui(ui, |ui| {
                         let field = ui.add(
-                            egui::TextEdit::singleline(&mut self.search).hint_text("Find a set"),
+                            crate::theme::singleline(ui, &mut self.search).hint_text("Find a set"),
                         );
                         field.request_focus();
                         let query = self.search.to_lowercase();

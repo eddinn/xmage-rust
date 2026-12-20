@@ -1446,7 +1446,9 @@ impl Grid {
                 ui.separator();
                 ui.label(RichText::new("Search:").strong());
                 if ui
-                    .add(egui::TextEdit::singleline(&mut self.select_by.text).desired_width(150.0))
+                    .add(
+                        crate::theme::singleline(ui, &mut self.select_by.text).desired_width(150.0),
+                    )
                     .on_hover_text(
                         "Search cards by any data like name or mana symbols like {W}, {U}, {C}, \
                          etc (use quotes for exact search)",

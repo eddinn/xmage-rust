@@ -1377,7 +1377,7 @@ impl LimitedEditor {
         countdown(ui, self.deadline, 60, &mut self.warned, false);
         ui.horizontal_wrapped(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut self.query).hint_text("Find a card or printing"),
+                crate::theme::singleline(ui, &mut self.query).hint_text("Find a card or printing"),
             );
             if ui
                 .add_enabled(
