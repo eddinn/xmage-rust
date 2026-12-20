@@ -12,7 +12,8 @@ In order, stopping at the first problem (exit 1):
 3. The data built from the release: data/xmage-sets.tsv (DumpXmageSets.java on its jars), the
    stock picture tables (extract.py at the release's commit), data/xmage-boosters.tsv.gz
    (boosters XMage makes, tools/xmage-boosters) and data/xmage-ratings.tsv.gz (the card
-   viewer's draft ratings, tools/xmage-ratings).
+   viewer's draft ratings, tools/xmage-ratings), the stock rules and the custom sets
+   (tools/xmage-cards).
 4. When the client changed (a new XMage version or new data): the client's own version one
    step up (0.1.0-beta to 0.1.1-beta), the XMage version in the README, and release notes in
    docs/releases/.
@@ -78,7 +79,7 @@ def replace(path, old, new, count=1):
 
 def regenerate_data(jars, commit, workspace):
     """data/xmage-sets.tsv, the stock picture tables, the Open Booster boosters and the draft
-    ratings, from the release."""
+    ratings, rules and custom cards, from the release."""
     classes = workspace / "sets"
     classes.mkdir()
     path = os.pathsep.join(str(jar) for jar in jars)
@@ -106,6 +107,12 @@ def regenerate_data(jars, commit, workspace):
     run(drift.find_tool("java"), "-cp", os.pathsep.join([str(classes), path]), "DumpXmageRatings",
         raw_ratings, cwd=workspace, stdout=subprocess.DEVNULL)
     run(sys.executable, ratings / "pack.py", raw_ratings, data / "xmage-ratings.tsv.gz", commit)
+    cards = ROOT / "tools" / "xmage-cards"
+    run(drift.find_tool("javac"), "-cp", path, "-d", classes, cards / "DumpXmageCards.java")
+    raw_cards = workspace / "xmage-cards.jsonl"
+    run(drift.find_tool("java"), "-Xmx3g", "-cp", os.pathsep.join([str(classes), path]),
+        "DumpXmageCards", raw_cards, cwd=workspace, stdout=subprocess.DEVNULL)
+    run(sys.executable, cards / "pack.py", raw_cards)
 
 
 def unpack_with_plugins(source, workspace):

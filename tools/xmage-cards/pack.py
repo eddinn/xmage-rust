@@ -10,7 +10,7 @@ import re
 import sys
 import uuid
 
-data = Path('data')
+data = Path(__file__).resolve().parents[2] / 'data'
 dates = {f[0].lower(): f[2] for line in (data/'xmage-sets.tsv').read_text(encoding='utf8').splitlines()
          if not line.startswith('#') and (f := line.split('\t'))}
 rules, custom = {}, []
@@ -29,7 +29,7 @@ for line in open(sys.argv[1], encoding='utf8'):
             card.pop('toughness', None)
         card.update(id=str(uuid.uuid5(uuid.NAMESPACE_URL, key)), name=name, layout='normal',
                     color_identity=list(entry['identity']), released_at=dates[card['set']],
-                    oracle_text=html.unescape(re.sub('<[^>]+>', '', '\n'.join(entry['rules']).replace('<br>', '\n'))))
+                    oracle_text=html.unescape(re.sub('<[^>]+>', '', '\n'.join(entry['rules']).replace('{this}', name).replace('<br>', '\n'))))
         custom.append(card)
 
 def encode(value):
