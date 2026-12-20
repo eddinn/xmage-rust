@@ -497,6 +497,7 @@ struct Viewer {
     /// The window title last set: the stock title's client and server versions.
     title: String,
     count: usize,
+    downloaded: bool,
     query: String,
     filter: SearchFilter,
     /// Whether the catalogue has the details the filters need, which a refresh stores.
@@ -637,6 +638,7 @@ impl Viewer {
                 .map(PathBuf::from),
         );
         let count = store.count()?;
+        let downloaded = store.has_download()?;
         let mut card_search = CardSearch::default();
         let search_in: SearchIn = store.setting(SEARCH_IN).ok().flatten().unwrap_or_default();
         let result_sort: Option<PileSort> = store.setting(RESULT_SORT).ok().flatten().flatten();
@@ -706,6 +708,7 @@ impl Viewer {
             lobby,
             title: String::new(),
             count,
+            downloaded,
             query: String::new(),
             filter,
             filters_ready,
@@ -1296,6 +1299,7 @@ impl Viewer {
                 self.card_search.reset();
                 self.images.icons.retry_missing();
                 self.count = self.store.count()?;
+                self.downloaded = self.store.has_download()?;
                 self.filters_ready = self.store.has_card_rules()?;
                 self.sets = self.store.sets_newest_first()?;
                 // The entries are rebuilt from the new sets; the choice is kept where its
@@ -1533,7 +1537,7 @@ impl Viewer {
                         // The buttons keep their usual padding, with room between them.
                         ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
                         ui.spacing_mut().item_spacing.x = 12.0;
-                        let button = if self.count <= 379 {
+                        let button = if !self.downloaded {
                             "Download catalogue"
                         } else {
                             "Refresh catalogue"
@@ -1614,18 +1618,22 @@ impl Viewer {
                     .map(|label| ((*label).to_owned(), 44.0))
                     .collect();
                 if self.count > 0 {
-                    texts.push((
-                        format!(
-                            "{} {}",
-                            picture_download::grouped(self.count),
-                            theme::noun(self.count as u64, "local printing", "local printings")
-                        ),
-                        16.0,
-                    ));
+                    texts.push((self.catalogue_count(), 16.0));
                 }
                 texts
             }
         }
+    }
+
+    fn catalogue_count(&self) -> String {
+        if !self.downloaded {
+            return "XMage custom sets only".into();
+        }
+        format!(
+            "{} {}",
+            picture_download::grouped(self.count),
+            theme::noun(self.count as u64, "local printing", "local printings")
+        )
     }
 
     fn header_extra(&mut self, ui: &mut egui::Ui, extra: HeaderExtra) {
@@ -1654,11 +1662,7 @@ impl Viewer {
                 }
             }
             HeaderExtra::Count => {
-                let text = format!(
-                    "{} {}",
-                    picture_download::grouped(self.count),
-                    theme::noun(self.count as u64, "local printing", "local printings")
-                );
+                let text = self.catalogue_count();
                 ui.label(RichText::new(text).color(theme::palette().muted));
             }
         }
@@ -2369,10 +2373,10 @@ impl Viewer {
         }
         ui.heading("Card catalogue");
         ui.label(
-            RichText::new(if self.count > 0 {
+            RichText::new(if self.downloaded {
                 "No printings match the search and filters."
             } else {
-                "Download the catalogue to start browsing cards and tokens."
+                "Download the catalogue to search beyond the bundled XMage cards."
             })
             .color(theme::palette().muted),
         );

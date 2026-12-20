@@ -254,6 +254,8 @@ mod tests {
         let store = Store::open_client(directory.path())?;
         let count = store.count()?;
         assert_eq!(count, 379);
+        assert!(!store.has_download()?);
+        assert!(!store.has_card_rules()?);
         let card = store
             .card_name_index()?
             .into_iter()
@@ -280,6 +282,40 @@ mod tests {
             .card_art("SWS", "35", "Admiral Ackbar", false, 0)?
             .unwrap();
         assert_eq!(art.bytes.unwrap(), b"preserved");
+        Ok(())
+    }
+
+    #[test]
+    fn stock_upgrade_applies_to_existing_and_refreshed_printings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let line = br#"{"id":"00000000-0000-0000-0000-000000000057","name":"Lightning Bolt","set":"lea","set_name":"Alpha","collector_number":"161","layout":"normal","type_line":"Instant","legalities":{"historic":"legal"}}"#;
+        store.import_lines(Cursor::new(line))?;
+        store.0.execute(
+            "UPDATE card_rules SET rules=json_set(rules, '$.legal.historic', 'legal')",
+            [],
+        )?;
+        drop(store);
+        let mut store = Store::open_client(dir.path())?;
+        assert!(store.has_download()? && store.has_card_rules()?);
+        let legacy = tempfile::tempdir()?;
+        let mut old = Store::open(legacy.path())?;
+        old.import_lines(Cursor::new(line))?;
+        old.0.execute("DELETE FROM card_rules", [])?;
+        drop(old);
+        let mut upgraded = Store::open_client(legacy.path())?;
+        assert!(upgraded.has_download()? && !upgraded.has_card_rules()?);
+        upgraded.import_lines(Cursor::new(line))?;
+        assert!(upgraded.has_card_rules()?);
+        assert_eq!(
+            store.card_rules("Lightning Bolt")?.unwrap().legal["historic"],
+            "banned"
+        );
+        store.import_lines(Cursor::new(line))?;
+        assert_eq!(
+            store.card_rules("Lightning Bolt")?.unwrap().legal["historic"],
+            "banned"
+        );
         Ok(())
     }
 
@@ -1811,7 +1847,7 @@ struct SourcePrinting {
 /// kept per card under XMage's name for the card.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct CardRules {
-    /// Scryfall's formats where the card is "legal", "banned" or "restricted". Formats where it
+    /// Formats where the card is "legal", "banned" or "restricted". Formats where it
     /// isn't legal at all are left out.
     pub legal: BTreeMap<String, String>,
     /// Colour identity letters in WUBRG order, such as "WU".
@@ -2358,11 +2394,11 @@ impl Store {
     /// custom sets even before its first download.
     pub fn open_client(directory: &Path) -> Result<Self> {
         let mut store = Self::open(directory)?;
-        const RELEASE: &str = "c5a5215";
+        const RELEASE: &str = crate::client::VERSION;
         const KEY: &str = "stock-card-release";
         if store.setting::<String>(KEY)?.as_deref() != Some(RELEASE) {
             let bytes = include_bytes!("../data/xmage-custom.json.gz");
-            store.import_lines(BufReader::new(MultiGzDecoder::new(&bytes[..])))?;
+            store.import_records(BufReader::new(MultiGzDecoder::new(&bytes[..])), true)?;
             let tx = store.0.transaction()?;
             {
                 let mut read = tx.prepare("SELECT name, rules FROM card_rules")?;
@@ -2436,6 +2472,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 contents TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stock_printings (
+                id TEXT PRIMARY KEY REFERENCES printings(id) ON DELETE CASCADE
             );
             CREATE TABLE IF NOT EXISTS card_rules (
                 name TEXT PRIMARY KEY COLLATE NOCASE,
@@ -2764,6 +2803,14 @@ impl Store {
         Ok(())
     }
 
+    /// Bundled cards are searchable before the first download and can change between
+    /// releases. Even a small user-supplied catalogue counts as a download.
+    pub fn has_download(&self) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM printings WHERE id NOT IN (SELECT id FROM stock_printings))",
+            [], |row| row.get(0))?)
+    }
+
     pub fn count(&self) -> Result<usize> {
         let count: i64 = self
             .0
@@ -3081,11 +3128,13 @@ impl Store {
     /// Whether the catalogue holds deck rules and printing details yet; catalogues from before
     /// they existed get them at the next refresh.
     pub fn has_card_rules(&self) -> Result<bool> {
-        Ok(self
-            .0
-            .query_row("SELECT EXISTS (SELECT 1 FROM card_rules)", [], |row| {
-                row.get(0)
-            })?)
+        Ok(self.has_download()?
+            && self.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM card_rules) AND NOT EXISTS(
+                SELECT 1 FROM settings WHERE key='legacy-catalogue-without-rules')",
+                [],
+                |row| row.get(0),
+            )?)
     }
 
     /// Sets with all five basic lands, newest first, for adding lands to a deck: the code in
@@ -4561,8 +4610,27 @@ impl Store {
         )))
     }
 
-    fn import_lines(&mut self, mut reader: impl BufRead) -> Result<usize> {
+    fn import_lines(&mut self, reader: impl BufRead) -> Result<usize> {
+        self.import_records(reader, false)
+    }
+
+    fn import_records(&mut self, mut reader: impl BufRead, bundled: bool) -> Result<usize> {
+        // An older catalogue with no rules still needs a refresh after seeding custom
+        // cards. Some of those cards share a name with an ordinary printing.
+        let legacy = bundled && self.has_download()? && !self.has_card_rules()?;
         let transaction = self.0.transaction()?;
+        if legacy {
+            transaction.execute(
+                "INSERT OR IGNORE INTO settings (key, contents)
+                VALUES ('legacy-catalogue-without-rules','true')",
+                [],
+            )?;
+        } else if !bundled {
+            transaction.execute(
+                "DELETE FROM settings WHERE key='legacy-catalogue-without-rules'",
+                [],
+            )?;
+        }
         let count = {
             let mut forget_links =
                 transaction.prepare("DELETE FROM image_links WHERE printing_id = ?")?;
@@ -4582,10 +4650,15 @@ impl Store {
                      mana_value = excluded.mana_value, type_line = excluded.type_line,
                      multiverse_id = excluded.multiverse_id, full_art = excluded.full_art",
             )?;
-            let mut keep_rules = transaction.prepare(
+            let mut stock =
+                transaction.prepare("INSERT OR IGNORE INTO stock_printings VALUES (?)")?;
+            // A custom reprint of a basic land must not replace its downloaded metadata.
+            let mut keep_rules = transaction.prepare(if bundled {
+                "INSERT OR IGNORE INTO card_rules (name, rules) VALUES (?, ?)"
+            } else {
                 "INSERT INTO card_rules (name, rules) VALUES (?, ?)
-                 ON CONFLICT (name) DO UPDATE SET rules = excluded.rules",
-            )?;
+                 ON CONFLICT (name) DO UPDATE SET rules = excluded.rules"
+            })?;
             let mut forget_cache =
                 transaction.prepare("DELETE FROM image_cache WHERE printing_id = ?")?;
             let mut forget_artwork =
@@ -4659,6 +4732,9 @@ impl Store {
                     details.multiverse_id,
                     details.full_art,
                 ])?;
+                if bundled {
+                    stock.execute([&printing.id])?;
+                }
                 if let Some((name, mut rules)) = rules {
                     if let Some(card) = crate::stock_cards::find(&name) {
                         rules.use_stock(card);
