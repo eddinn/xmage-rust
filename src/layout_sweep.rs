@@ -1917,6 +1917,7 @@ fn a_tournament_fits_every_window() {
         watching_allowed: true,
         players: (0..16)
             .map(|index| TournamentPlayer {
+                quit: false,
                 name: format!("Drafter{index}WithAVeryLongUserNameIndeed"),
                 state: "Drafting (pick 3 of pack 1) and waiting".into(),
                 points: 3,

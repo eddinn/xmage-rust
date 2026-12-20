@@ -41,6 +41,8 @@ struct Request {
 /// A path typed by hand, where no system dialog exists.
 struct Typed {
     request: Request,
+    /// Only raise the path field over the dialog that opened it.
+    parent: Option<egui::LayerId>,
     path: String,
     error: Option<String>,
     /// A file to save over that the player was told exists: chosen again, it is replaced.
@@ -189,6 +191,7 @@ pub fn show(context: &egui::Context, parent: &eframe::Frame) {
                 };
                 state.typed = Some(Typed {
                     request,
+                    parent: context.memory(|memory| memory.top_modal_layer()),
                     path,
                     error: None,
                     warned: None,
@@ -318,7 +321,11 @@ fn wrapped_path(ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32) -> Arc<e
 
 /// The typed stand-in. Returns the answer once there is one.
 fn typed_path(context: &egui::Context, typed: &mut Typed) -> Option<Option<PathBuf>> {
-    let modal = crate::theme::modal(context, egui::Id::new("typed-file-path"), |ui| {
+    let id = egui::Id::new("typed-file-path");
+    if let Some(parent) = typed.parent {
+        crate::theme::above_modal(context, parent, id);
+    }
+    let modal = crate::theme::modal(context, id, |ui| {
         ui.set_width(crate::theme::dialog_width(ui, 495.0));
         crate::theme::dialog_heading(ui, &typed.request.title);
         ui.label(
@@ -459,6 +466,7 @@ mod tests {
         let request = Shared::of(&context).lock().waiting.pop().expect("queued");
         let mut typed = Typed {
             request,
+            parent: None,
             path: String::new(),
             error: None,
             warned: None,
@@ -473,6 +481,35 @@ mod tests {
                 .is_some_and(|error| error.contains("exists"))
         );
         assert_eq!(checked(&mut typed, existing.clone()), Some(existing));
+    }
+
+    #[test]
+    fn a_new_confirmation_stays_above_the_file_prompt() {
+        let context = egui::Context::default();
+        let create = egui::Id::new("create tournament");
+        let exit = egui::Id::new("confirm disconnect");
+        let _pending = open(&context, "Choose cube", &[DECK_FILES]);
+        let request = Shared::of(&context).lock().waiting.pop().unwrap();
+        let mut typed = Typed {
+            request,
+            parent: Some(egui::LayerId::new(egui::Order::Foreground, create)),
+            path: String::new(),
+            error: None,
+            warned: None,
+        };
+        for frame in 0..12 {
+            let _ = context.run(egui::RawInput::default(), |ctx| {
+                crate::theme::note_pass(ctx);
+                crate::theme::modal(ctx, create, |ui| ui.label("Create tournament"));
+                if frame >= 6 {
+                    crate::theme::modal(ctx, exit, |ui| ui.label("Disconnect?"));
+                }
+                if frame >= 3 {
+                    assert!(typed_path(ctx, &mut typed).is_none());
+                }
+            });
+        }
+        assert_eq!(context.memory(|m| m.top_modal_layer()).unwrap().id, exit);
     }
 
     #[test]

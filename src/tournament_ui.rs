@@ -69,13 +69,18 @@ impl TournamentScreen {
 
     /// A player can get a result before the event ends. Reopened standings
     /// only carry the server's final state, with no separate result callback.
-    pub fn finished(&self) -> bool {
+    pub fn finished(&self, guest: &str) -> bool {
         self.from_history
             || self.result.is_some()
-            || self
-                .view
-                .as_ref()
-                .is_some_and(|view| view.state == "Finished")
+            || self.view.as_ref().is_some_and(|view| {
+                view.end.is_some()
+                    || view.state == "Finished"
+                    || (self.start.player.is_some()
+                        && view
+                            .players
+                            .iter()
+                            .any(|p| p.quit && p.name.eq_ignore_ascii_case(guest)))
+            })
     }
 
     pub fn in_activity(&self) -> bool {
@@ -101,7 +106,12 @@ impl TournamentScreen {
         store: &Store,
         images: &mut CardImages,
         can_watch_pairing: bool,
+        guest: &str,
     ) -> Result<Option<Request>> {
+        let watching = self.start.player.is_none() || self.finished(guest);
+        if watching {
+            self.confirm_quit = false;
+        }
         let mut show_result = None;
         ui.horizontal_wrapped(|ui| {
             ui.heading(self.title());
@@ -112,7 +122,6 @@ impl TournamentScreen {
             {
                 show_result = Some(Request::RefreshTournament(self.start.id));
             }
-            let watching = self.start.player.is_none() || self.finished();
             if ui
                 .add_enabled(
                     !busy,
@@ -125,7 +134,7 @@ impl TournamentScreen {
                 .clicked()
             {
                 if watching {
-                    show_result = Some(Request::QuitTournament(self.start.id));
+                    show_result = Some(Request::CloseTournament(self.start.id));
                 } else {
                     self.confirm_quit = true;
                 }
@@ -207,11 +216,11 @@ fn show_standings(
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
     let when = |at: Option<i64>| at.and_then(crate::clock::local_date_time);
-    ui.weak(format!(
-        "Started {} · Ended {}",
-        when(view.start).unwrap_or_else(|| "–".into()),
-        when(view.end).unwrap_or_else(|| "running...".into())
-    ));
+    let start = when(view.start).unwrap_or_else(|| "–".into());
+    ui.weak(match when(view.end) {
+        Some(end) => format!("Started {start} · Ended {end}"),
+        None => format!("Started {start}"),
+    });
     let mut watch = None;
     ui.columns(2, |columns| {
         let [standings, rounds] = columns else { return };

@@ -698,6 +698,8 @@ pub struct TournamentView {
 
 #[derive(Debug)]
 pub struct TournamentPlayer {
+    /// Stock TournamentPlayerView.hasQuit also covers eliminated and finished players.
+    pub quit: bool,
     pub name: String,
     pub state: String,
     pub points: i64,
@@ -774,6 +776,7 @@ impl TournamentView {
             .list_items()?
             .map(|entry| {
                 Ok(TournamentPlayer {
+                    quit: flag(entry, "quit"),
                     name: display(entry, "name"),
                     state: display(entry, "state"),
                     points: number(entry, "points")?,
@@ -863,6 +866,7 @@ mod tests {
     #[test]
     fn a_standings_row_shows_the_stock_state_points_and_results() {
         let mut player = TournamentPlayer {
+            quit: false,
             name: "gamma".into(),
             state: "Dueling".into(),
             points: 0,

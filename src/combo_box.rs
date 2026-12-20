@@ -107,6 +107,9 @@ impl ComboBox {
                 .style(egui::style::StyleModifier::default())
                 .show(|ui| list(ui, height, contents))
                 .map(|shown| shown.inner);
+            if inner.is_some() {
+                crate::theme::above_modal(ui.ctx(), ui.layer_id(), popup_id);
+            }
             InnerResponse { inner, response }
         })
         .inner
@@ -289,6 +292,50 @@ mod tests {
             vec![button(true)],
             vec![button(false)],
         ]
+    }
+
+    #[test]
+    fn reopening_a_list_with_a_quick_click_keeps_it_above_the_dialog() {
+        let context = egui::Context::default();
+        let dialog = egui::Id::new("create tournament");
+        let frame = |visible: bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut button = (egui::Id::NULL, egui::Pos2::ZERO);
+            let _ = context.run(input, |context| {
+                crate::theme::note_pass(context);
+                if visible {
+                    crate::theme::modal(context, dialog, |ui| {
+                        ui.set_min_size(egui::vec2(400., 400.));
+                        let combo = ComboBox::from_id_salt("modes").show_ui(ui, |ui| {
+                            let _ = ui.selectable_label(false, "Sealed");
+                        });
+                        button = (combo.response.id, combo.response.rect.center());
+                    });
+                }
+            });
+            button
+        };
+        for _ in 0..2 {
+            for _ in 0..4 {
+                frame(true, vec![]);
+            }
+            let (button, at) = frame(true, vec![]);
+            frame(true, vec![egui::Event::PointerMoved(at)]);
+            frame(true, click_at(at).into_iter().flatten().collect());
+            for _ in 0..4 {
+                frame(true, vec![]);
+            }
+            let id = popup_id(button);
+            assert!(egui::Popup::is_id_open(&context, id));
+            let rect = context.memory(|memory| memory.area_rect(id)).unwrap();
+            assert_eq!(context.layer_id_at(rect.center()).unwrap().id, id);
+            egui::Popup::close_id(&context, id);
+            frame(true, vec![]);
+            frame(false, vec![]);
+        }
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub enum Request {
     WatchPairing(Uuid, Uuid),
     TournamentChat(Uuid, String),
     RefreshTournament(Uuid),
+    /// Dismiss standings without withdrawing, even before TournamentOver arrives.
+    CloseTournament(Uuid),
     QuitTournament(Uuid),
     PickDraft {
         draft: Uuid,
@@ -2230,12 +2232,15 @@ fn handle_request(
             client.send_chat(chat, guest, &message)?;
             emit(Event::TournamentChatSent(id));
         }
-        Request::QuitTournament(id) => {
+        Request::CloseTournament(id) | Request::QuitTournament(id) => {
             let event = tournaments
                 .iter()
                 .find(|event| event.start.id == id)
                 .context("there is no active tournament")?;
-            if event.start.player.is_some() && !event.ended {
+            if matches!(request, Request::QuitTournament(_))
+                && event.start.player.is_some()
+                && !event.ended
+            {
                 // From a draft, the stock draft screen's own call.
                 match &event.draft {
                     Some(draft) => client.quit_draft(draft.id)?,

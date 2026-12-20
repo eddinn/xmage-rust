@@ -1482,6 +1482,19 @@ impl<R> Dialog<R> {
     }
 }
 
+/// A press and release in the same frame raise both the dialog and its new overlay.
+/// egui preserves their previous order in a tie, which can hide a reused overlay
+/// behind its parent. Raise just the overlay on the following pass if necessary.
+pub fn above_modal(context: &egui::Context, parent: egui::LayerId, id: egui::Id) {
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    if context.memory(|memory| {
+        memory.top_modal_layer() == Some(parent) && !memory.is_above_modal_layer(layer)
+    }) {
+        context.move_to_top(layer);
+        context.request_repaint();
+    }
+}
+
 /// Shows a modal dialog with its X; see [`Dialog`].
 pub fn modal<R>(
     context: &egui::Context,

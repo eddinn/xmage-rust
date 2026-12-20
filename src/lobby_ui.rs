@@ -1756,7 +1756,11 @@ impl Lobby {
         self.waiting.len()
             + self.games.iter().filter(|p| p.has_live_table()).count()
             + usize::from(self.sideboarding_only().is_some())
-            + self.tournaments.iter().filter(|e| !e.finished()).count()
+            + self
+                .tournaments
+                .iter()
+                .filter(|e| !e.finished(&self.guest))
+                .count()
     }
 
     /// Exit or Disconnect: with tables open the stock confirm asks Cancel, Wait for me or
@@ -1782,7 +1786,7 @@ impl Lobby {
         let playing: Vec<_> = self
             .tournaments
             .iter()
-            .filter(|e| e.start.player.is_some() && !e.finished())
+            .filter(|e| e.start.player.is_some() && !e.finished(&self.guest))
             .collect();
         let requests: Vec<_> = self
             .games
@@ -3317,7 +3321,14 @@ impl Lobby {
         let activity = event.in_activity();
         let request = ui
             .push_id(id, |ui| {
-                event.show(ui, self.busy, store, images, self.games.is_empty())
+                event.show(
+                    ui,
+                    self.busy,
+                    store,
+                    images,
+                    self.games.is_empty(),
+                    &self.guest,
+                )
             })
             .inner;
         if std::mem::take(&mut event.close_window) {
@@ -7295,8 +7306,8 @@ mod session_tests {
                 },
             );
         }
-        assert!(lobby.tournaments[0].finished());
-        assert!(!lobby.tournaments[1].finished());
+        assert!(lobby.tournaments[0].finished(&lobby.guest));
+        assert!(!lobby.tournaments[1].finished(&lobby.guest));
         assert_eq!(
             lobby.active_tables(),
             1,
@@ -7353,6 +7364,52 @@ mod session_tests {
         assert!(matches!(requests.try_recv(), Ok(Request::QuitMatch(id)) if id == last));
         assert!(requests.try_recv().is_err());
         lobby.game_closed(&context, last, None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Disconnect { keep_games: false })
+        ));
+    }
+
+    #[test]
+    fn elimination_retires_only_the_local_players_seat_before_the_final() {
+        let (_directory, mut lobby) = lobby();
+        let (session, _events, requests) = Session::detached();
+        lobby.sign_in_detached(session, "xmage.example.org:17171", "Guest");
+        let id = Uuid::from_u128;
+        let mut event = TournamentScreen::new(crate::tournament::TournamentStart {
+            id: id(1),
+            table: id(2),
+            player: Some(id(3)),
+        });
+        let seat = |name: &str, quit| crate::tournament::TournamentPlayer {
+            name: name.into(),
+            quit,
+            state: "Eliminated".into(),
+            points: 0,
+            record: String::new(),
+            flag: String::new(),
+            history: String::new(),
+        };
+        event.view = Some(crate::tournament::TournamentView {
+            id: id(1),
+            name: "Cube".into(),
+            mode: "Sealed Elimination (Cube)".into(),
+            state: "Dueling".into(),
+            info: String::new(),
+            watching_allowed: true,
+            players: vec![seat("Other", true), seat("guest", false)],
+            pairings: Vec::new(),
+            start: None,
+            end: None,
+            step_elapsed: None,
+            construction_seconds: 0,
+            received: Instant::now(),
+        });
+        lobby.tournaments.push(event);
+        assert_eq!(lobby.active_tables(), 1);
+        lobby.tournaments[0].view.as_mut().unwrap().players[1].quit = true;
+        assert_eq!(lobby.active_tables(), 0);
+        lobby.quit_all(&egui::Context::default(), Leaving::Disconnect);
         assert!(matches!(
             requests.try_recv(),
             Ok(Request::Disconnect { keep_games: false })

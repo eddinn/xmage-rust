@@ -312,6 +312,13 @@ impl MatchPanel {
                 }
                 // Long names are cut to the room the steps leave, the whole on hover.
                 let room = ui.available_width() - strip_width - 6.0 - spacing;
+                // Spectators also have a status after the steps. Reserve its share before
+                // fitting names, then let it use any room the shorter names left over.
+                let status = self.status.as_deref().filter(|_| player.is_none());
+                let room = room
+                    - status.map_or(0.0, |text| {
+                        (theme::pill_width(ui, text) + spacing).min(room / (pills.len() + 1) as f32)
+                    });
                 let each = (room - spacing * (pills.len() - 1) as f32) / pills.len() as f32;
                 let whole: f32 = pills
                     .iter()
@@ -345,10 +352,12 @@ impl MatchPanel {
                 if let Some(changed) = strip.inner {
                     *action = Some(MatchAction::Preferences(changed));
                 }
-                if player.is_none()
-                    && let Some(status) = &self.status
-                {
-                    theme::pill(ui, status, theme::MUTED);
+                if let Some(status) = status {
+                    let shown = theme::pill_fitting(ui, status, ui.available_width());
+                    let pill = theme::pill(ui, &shown, theme::MUTED);
+                    if shown != status {
+                        pill.on_hover_text(status);
+                    }
                 }
                 // Your actions sit at the right end when there's room for them, their width
                 // taken from their labels; a narrow window gives them a row of their own

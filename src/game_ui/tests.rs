@@ -1107,19 +1107,23 @@ fn the_auto_pass_row_sits_right_and_never_covers_the_title_or_leaves_the_window(
 
 /// Lays the game's status line in a window `wide` points wide, Auto-pass a menu: where each
 /// word on it shows.
-fn status_line_words(wide: f32) -> std::collections::HashMap<String, egui::Rect> {
+fn status_line_words(
+    wide: f32,
+    watch_status: Option<&str>,
+) -> std::collections::HashMap<String, egui::Rect> {
     let me = Uuid::from_u128(1);
     let mut panel = MatchPanel::new(
         StartedGame {
             table: Uuid::nil(),
             parent_table: None,
             game: Uuid::from_u128(9),
-            player: Some(me),
+            player: watch_status.is_none().then_some(me),
         },
         "Duel".into(),
         false,
     );
     panel.auto_pass_buttons = false;
+    panel.status = watch_status.map(str::to_owned);
     let view = GameView {
         turn: 1,
         step: "PRECOMBAT_MAIN".into(),
@@ -1151,6 +1155,20 @@ fn status_line_words(wide: f32) -> std::collections::HashMap<String, egui::Rect>
 }
 
 #[test]
+fn a_spectators_status_fits_beside_the_phases() {
+    let status =
+        "Precombat Main - Computer - mad 1 is waiting for the other player to resolve an ability";
+    let narrow = status_line_words(1120., Some(status));
+    let shown = narrow
+        .iter()
+        .find(|(text, _)| text.starts_with("Pre"))
+        .unwrap();
+    assert!(shown.0.ends_with('…'), "{shown:?}");
+    assert!(shown.1.right() + 9.0 <= 1120. - 8.0, "{shown:?}");
+    assert!(status_line_words(2000., Some(status)).contains_key(status));
+}
+
+#[test]
 fn the_game_actions_keep_their_order_at_the_right_whatever_the_window() {
     const ORDER: [&str; 5] = [
         "Auto-pass",
@@ -1161,7 +1179,7 @@ fn the_game_actions_keep_their_order_at_the_right_whatever_the_window() {
     ];
     // A game has 1120 points at the least: the status line takes about 870 of them.
     for (wide, own_line) in [(1600.0, false), (1120.0, true)] {
-        let words = status_line_words(wide);
+        let words = status_line_words(wide, None);
         let turn = words["Turn 1"];
         let rects: Vec<egui::Rect> = ORDER.iter().map(|word| words[*word]).collect();
         for rect in &rects {
