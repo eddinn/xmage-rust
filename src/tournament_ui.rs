@@ -16,7 +16,7 @@ use crate::deck_editor::land_cards;
 use crate::deck_grid::{DeckGrids, GridAction, Outcome};
 use crate::draft_log::DraftLog;
 use crate::lands;
-use crate::lobby_session::Request;
+use crate::lobby_session::{LimitedRecovery, Request};
 use crate::theme;
 use crate::tournament::{
     BASICS, DraftCard, DraftProgress, DraftStart, PickSuggestion, PrintingRef, TournamentStart,
@@ -1307,6 +1307,7 @@ pub struct LimitedEditor {
     basic_quantity: u16,
     last_edit: Option<Instant>,
     pending_save: Option<Uuid>,
+    interrupted: Option<LimitedRecovery>,
     warned: Option<Instant>,
     /// The deck and the pool in the stock editor's grids.
     grids: DeckGrids,
@@ -1373,6 +1374,7 @@ impl LimitedEditor {
             basic_quantity: 1,
             last_edit: None,
             pending_save: None,
+            interrupted: None,
             warned: None,
             grids: DeckGrids::remembered(store),
             analysis: None,
@@ -1385,6 +1387,21 @@ impl LimitedEditor {
         if self.pending_save == Some(save) {
             self.pending_save = None;
         }
+    }
+
+    pub fn interrupted(&mut self, state: LimitedRecovery) {
+        if self.sideboarding && !self.submitted {
+            self.interrupted = Some(state);
+            // Submit cancels the 450 ms autosave, so even a swap made just
+            // before clicking Submit needs a new save after a failed send.
+            if state == LimitedRecovery::Retry {
+                self.last_edit = Some(Instant::now());
+            }
+        }
+    }
+
+    pub fn needs_attention(&self) -> bool {
+        !self.submitted && self.interrupted.is_some() && self.deadline > Instant::now()
     }
 
     /// A reconnect can confirm a pairing from standings alone. Retry the
@@ -1406,6 +1423,9 @@ impl LimitedEditor {
             return false;
         }
         self.deadline = deadline;
+        if self.interrupted.is_some() {
+            self.interrupted(LimitedRecovery::Retry);
+        }
         // A dropped deckSave may never have reached XMage.
         if self.pending_save.is_some() || !self.deck.same_allocation(deck) {
             self.last_edit = Some(Instant::now());
@@ -1436,7 +1456,22 @@ impl LimitedEditor {
             return Ok(None);
         }
         // The stock deck editor warns a minute before time runs out.
-        countdown(ui, self.deadline, 60, &mut self.warned, false);
+        ui.horizontal_wrapped(|ui| {
+            countdown(ui, self.deadline, 60, &mut self.warned, false);
+            if let Some(state) = self.interrupted {
+                ui.colored_label(
+                    theme::palette().warning,
+                    match state {
+                        LimitedRecovery::Retry => {
+                            "Submission interrupted. Check your deck and submit again."
+                        }
+                        LimitedRecovery::Unconfirmed => {
+                            "Submission unconfirmed. Autosave paused while waiting for XMage."
+                        }
+                    },
+                );
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 crate::theme::singleline(ui, &mut self.query).hint_text("Find a card or printing"),
@@ -1619,9 +1654,12 @@ impl LimitedEditor {
             self.last_edit = Some(Instant::now());
         }
         let main = self.deck.section(Zone::Main).total();
-        ui.weak(format!("{main} main-deck cards · 40 minimum"));
+        let count = format!("{main} main-deck cards · 40 minimum");
+        if self.view != PoolView::List {
+            ui.weak(&count);
+        }
         let mut submit = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             submit = ui
                 .add_enabled(editing && main >= 40, egui::Button::new("Submit deck"))
                 .clicked();
@@ -1646,6 +1684,9 @@ impl LimitedEditor {
                         ));
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
+            }
+            if self.view == PoolView::List {
+                ui.weak(count);
             }
         });
         if submit {
@@ -1677,7 +1718,9 @@ impl LimitedEditor {
             }
             context.request_repaint_after(at - now);
         }
-        if let Some(last) = self.last_edit {
+        if self.interrupted != Some(LimitedRecovery::Unconfirmed)
+            && let Some(last) = self.last_edit
+        {
             let delay = Duration::from_millis(450).saturating_sub(last.elapsed());
             if delay.is_zero() {
                 validate_limited_pool(&self.original, &self.deck)?;
@@ -1839,7 +1882,23 @@ impl LimitedEditor {
         moved: &mut Option<(Zone, usize)>,
         removed: &mut Option<usize>,
     ) {
-        let height = (ui.available_height() - 96.0).max(240.0);
+        // Leave the tabs and submission controls on screen together. The
+        // columns have their own scrolling for long pools.
+        let controls = ui.text_style_height(&egui::TextStyle::Body)
+            + ui.spacing().interact_size.y
+            + 4.0 * ui.spacing().item_spacing.y;
+        // A short window may need page scrolling. Keep several rows
+        // usable in a long pool without reserving empty rows for a short one.
+        let rows = self
+            .deck
+            .section(Zone::Main)
+            .entries
+            .len()
+            .max(self.deck.section(Zone::Sideboard).entries.len())
+            .clamp(1, 4) as f32;
+        let minimum =
+            rows * ui.spacing().interact_size.y + (rows - 1.0) * ui.spacing().item_spacing.y;
+        let height = (ui.available_height() - controls).max(minimum);
         ui.columns(2, |columns| {
             for (column, (zone, title, action)) in columns.iter_mut().zip([
                 (Zone::Main, "Main deck", "To pool"),
@@ -1850,6 +1909,7 @@ impl LimitedEditor {
                 egui::ScrollArea::vertical()
                     .scroll_source(crate::theme::SCROLL)
                     .id_salt(("limited-editor", zone))
+                    .min_scrolled_height(height)
                     .auto_shrink([false, false])
                     .max_height(height)
                     .show_scroll(column, |ui| {
@@ -2196,6 +2256,54 @@ fn countdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_limited_sideboard_saves_the_last_edit_without_resubmitting() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let table = Uuid::from_u128(17);
+        let original = Deck::parse("40 [DOM:250] Plains\nSB: 2 [DOM:251] Island", "Limited")?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let ctx = egui::Context::default();
+        for repeated_offer in [true, false] {
+            let mut editor = LimitedEditor::new(table, deadline, original.clone(), true, &store);
+            editor.deck.move_copy(Zone::Sideboard, 0)?;
+            editor.last_edit = Some(Instant::now());
+            let edited = editor.deck.clone();
+            assert!(matches!(
+                editor.submit()?,
+                Some(Request::SubmitLimitedDeck { .. })
+            ));
+            assert!(editor.last_edit.is_none());
+            editor.interrupted(LimitedRecovery::Unconfirmed);
+            assert!(editor.needs_attention());
+            editor.last_edit = Some(Instant::now() - Duration::from_secs(1));
+            assert!(editor.timed_request(&ctx)?.is_none());
+            if repeated_offer {
+                assert!(editor.refresh_sideboard(table, deadline, &original));
+            } else {
+                editor.interrupted(LimitedRecovery::Retry);
+            }
+            assert_eq!(editor.deadline, deadline);
+            assert_eq!(editor.interrupted, Some(LimitedRecovery::Retry));
+            assert!(editor.last_edit.is_some());
+            editor.last_edit = Some(Instant::now() - Duration::from_secs(1));
+            let Some(Request::SaveLimitedDeck { save, deck, .. }) = editor.timed_request(&ctx)?
+            else {
+                panic!("no autosave")
+            };
+            assert_eq!(deck, edited);
+            editor.saved(save);
+            assert!(editor.needs_attention());
+            assert!(editor.timed_request(&ctx)?.is_none());
+            assert!(
+                matches!(editor.submit()?, Some(Request::SubmitLimitedDeck { deck,.. }) if deck == edited)
+            );
+            editor.submitted = true;
+            assert!(!editor.needs_attention());
+        }
+        Ok(())
+    }
 
     #[test]
     fn standings_only_reconnect_retries_a_lost_sideboard_save_even_after_reverting() -> Result<()> {

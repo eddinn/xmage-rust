@@ -2092,6 +2092,16 @@ impl Lobby {
                 chat_enabled,
             } => self.joined(seat, owner, chat_enabled),
             Event::Seats(details) => self.seats(details),
+            Event::LimitedInterrupted(table, state) => {
+                if let Some(editor) = self
+                    .tournaments
+                    .iter_mut()
+                    .filter_map(|e| e.limited.as_mut())
+                    .find(|e| e.table == table)
+                {
+                    editor.interrupted(state);
+                }
+            }
             Event::LimitedSaved(save) => {
                 for editor in self
                     .tournaments
@@ -2393,7 +2403,7 @@ impl Lobby {
                     .flatten()
                     .any(|entry| entry.tournament == Some(start.table));
                 event.chat.ready = chat_enabled;
-                self.show_tournament = self.current.is_none();
+                self.show_tournament = self.current.is_none() || self.restoring_limited_editor();
                 self.busy = false;
                 self.notice.clear();
             }
@@ -2810,6 +2820,17 @@ impl Lobby {
         }
     }
 
+    // Rejoining a tournament can replay both START_TOURNAMENT and another
+    // table's START_GAME. Neither should hide a timed editor behind a game.
+    fn restoring_limited_editor(&self) -> bool {
+        self.reconnect.is_some()
+            && self.show_tournament
+            && self.tournaments.iter().any(|e| {
+                Some(e.start.id) == self.selected_tournament
+                    && e.limited.as_ref().is_some_and(|editor| !editor.submitted)
+            })
+    }
+
     /// A game opens in front, taking the place of its match's finished game, with its table's
     /// format and name and the deck you joined with.
     fn open_game(
@@ -2887,7 +2908,8 @@ impl Lobby {
             }
             None => self.games.push(panel),
         }
-        if !self.selected_sideboard().is_some_and(Sideboard::pending) {
+        let rejoined = replaced == Some(start.game) && self.restoring_limited_editor();
+        if !rejoined && !self.selected_sideboard().is_some_and(Sideboard::pending) {
             self.current = Some(start.game);
             self.show_tournament = false;
         }
@@ -2999,6 +3021,15 @@ impl Lobby {
                         index + 1,
                         event.title().chars().take(24).collect::<String>()
                     )
+                };
+                let label = if event
+                    .limited
+                    .as_ref()
+                    .is_some_and(LimitedEditor::needs_attention)
+                {
+                    RichText::new(format!("{label} · check deck")).color(theme::palette().warning)
+                } else {
+                    RichText::new(label)
                 };
                 if ui
                     .add(egui::Button::new(label).selected(active).corner_radius(99))
@@ -8465,6 +8496,62 @@ mod session_tests {
             panic!("not a new match");
         };
         assert_eq!(deck.name, "Last table");
+    }
+
+    #[test]
+    fn reconnect_keeps_the_selected_limited_sideboard_over_a_replayed_game() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let id = Uuid::from_u128;
+        let open = |n| Event::OpenTournament {
+            start: crate::tournament::TournamentStart {
+                id: id(n),
+                table: id(n + 10),
+                player: Some(id(n + 20)),
+            },
+            chat_enabled: false,
+        };
+        let other = crate::game::StartedGame {
+            game: id(50),
+            table: id(31),
+            player: Some(id(21)),
+            parent_table: Some(id(11)),
+        };
+        lobby.on_tournament_event(&store, open(1));
+        lobby.on_tournament_event(&store, open(2));
+        lobby.open_game(other, false, None, None);
+        lobby.on_tournament_event(
+            &store,
+            Event::LimitedBuild {
+                tournament: id(2),
+                table: id(32),
+                deadline: Instant::now() + Duration::from_secs(90),
+                deck: Deck::new("Pool".into()),
+                sideboarding: true,
+            },
+        );
+        assert!(lobby.tournament_in_front());
+        lobby.connection_lost("Disconnected".into());
+        lobby.on_tournament_event(&store, open(2));
+        lobby.on_tournament_event(&store, open(1));
+        assert!(lobby.tournament_in_front());
+        lobby.open_game(other, false, None, None);
+        lobby.on_event(&egui::Context::default(), &store, Event::Reconnected);
+        assert!(lobby.tournament_in_front());
+        assert_eq!(lobby.selected_tournament, Some(id(2)));
+        lobby.open_game(
+            crate::game::StartedGame {
+                game: id(51),
+                table: id(32),
+                player: Some(id(22)),
+                parent_table: Some(id(12)),
+            },
+            false,
+            None,
+            None,
+        );
+        assert!(!lobby.tournament_in_front());
+        assert_eq!(lobby.current, Some(id(51)));
     }
 
     #[test]

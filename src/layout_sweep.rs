@@ -1925,6 +1925,53 @@ fn a_game_fits_every_window() {
 }
 
 #[test]
+fn limited_sideboard_list_keeps_submit_and_tournament_tabs_in_reach() {
+    use crate::lobby_session::LimitedRecovery;
+    use crate::tournament::TournamentStart;
+    let mut harness = Harness::new();
+    harness.resize(egui::vec2(1120., 760.));
+    harness.sign_in();
+    let id = Uuid::from_u128;
+    for n in [1, 2] {
+        harness.send(Event::OpenTournament {
+            start: TournamentStart {
+                id: id(n),
+                table: id(n + 10),
+                player: Some(id(n + 20)),
+            },
+            chat_enabled: true,
+        });
+        harness.send(Event::LimitedBuild {
+            tournament: id(n),
+            table: id(n + 30),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(180),
+            deck: crate::deck::Deck::parse(
+                "40 [NPH:54] Chancellor of the Dross\nSB: 50 [NPH:54] Chancellor of the Dross",
+                "Pool",
+            )
+            .unwrap(),
+            sideboarding: true,
+        });
+    }
+    harness.settle();
+    harness.click("List");
+    harness.send(Event::LimitedInterrupted(id(32), LimitedRecovery::Retry));
+    harness.settle();
+    assert!(harness.shows("Submission interrupted"));
+    assert_eq!(
+        harness
+            .labels()
+            .iter()
+            .filter(|s| s.contains("check deck"))
+            .count(),
+        1
+    );
+    let hidden = theme::hidden_by_scrolling(&harness.context);
+    assert!(hidden.is_empty(), "unexpected scrolling: {hidden:?}");
+    assert!(harness.shows("Submit deck"));
+}
+
+#[test]
 fn a_tournament_fits_every_window() {
     use crate::tournament::{
         DraftCard, DraftPick, DraftProgress, DraftStart, Pairing, PrintingRef, TournamentPlayer,

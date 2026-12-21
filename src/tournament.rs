@@ -725,45 +725,58 @@ impl TournamentPlayer {
     }
 }
 
+/// XMage clears the submitting player's marker before deck validation.
+/// Only the player's own marker authorizes resuming Limited autosaves.
+pub struct SideboardSeat {
+    pub editing: bool,
+    pub opponent_editing: bool,
+}
+
 impl TournamentView {
     /// XMage records a finished game for each pairing before sideboarding.
     /// Submission clears just that player's marker. A submitted seat can
     /// therefore be confirmed by an opponent still editing in the same pair.
-    pub fn confirms_sideboard(
+    pub fn sideboard_seat(
         &self,
         table: Uuid,
         game: Option<Uuid>,
         guest: &str,
-        submitted: bool,
-        submission_uncertain: bool,
-    ) -> bool {
+    ) -> Option<SideboardSeat> {
         if self.finished() || self.state != "Dueling" {
-            return false;
+            return None;
         }
-        let Some(last) = self.pairings.iter().rev().find(|p| p.table == Some(table)) else {
-            return false;
-        };
+        let last = self
+            .pairings
+            .iter()
+            .rev()
+            .find(|p| p.table == Some(table))?;
         if !last.state.starts_with("Finished")
             || game.is_some_and(|id| last.game != Some(id))
             || self.pairings.iter().any(|p| p.round > last.round)
         {
-            return false;
+            return None;
         }
         // MatchImpl separates the names with " - ". Match whole seats only.
         let mut seated = false;
-        let mut editing = false;
+        let mut seat = SideboardSeat {
+            editing: false,
+            opponent_editing: false,
+        };
         for name in last.players.split(" - ") {
             let Some(player) = self.players.iter().find(|p| !p.quit && p.name == name) else {
                 continue;
             };
             let own = player.name.eq_ignore_ascii_case(guest);
             seated |= own;
-            let expected_editor = submission_uncertain || (own != submitted);
-            if expected_editor && player.state == "Dueling (sideboarding)" {
-                editing = true;
+            if player.state == "Dueling (sideboarding)" {
+                if own {
+                    seat.editing = true;
+                } else {
+                    seat.opponent_editing = true;
+                }
             }
         }
-        seated && editing
+        seated.then_some(seat)
     }
 
     /// The whole tournament has ended, independently of any one player dropping out.

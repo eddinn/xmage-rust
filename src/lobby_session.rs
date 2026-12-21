@@ -164,9 +164,23 @@ pub enum ChatRoom {
 }
 
 impl Request {
-    /// A line already handed off by a tab needs an answer even if it races a restore.
-    fn reject_during_restore(&self, emit: &impl Fn(Event)) {
-        if let Some(room) = self.chat_room() {
+    /// A tab needs an answer even if its request races a restore.
+    fn reject_during_restore(&self, games: &[ActiveGame], emit: &impl Fn(Event)) {
+        if let Self::SubmitLimitedDeck { table, .. } = self {
+            // Rejecting a queued second click tells us nothing about the first
+            // submission. Keep its uncertainty until XMage confirms this seat.
+            let uncertain = games
+                .iter()
+                .any(|g| g.start.table == *table && g.submission_uncertain);
+            emit(Event::LimitedInterrupted(
+                *table,
+                if uncertain {
+                    LimitedRecovery::Unconfirmed
+                } else {
+                    LimitedRecovery::Retry
+                },
+            ));
+        } else if let Some(room) = self.chat_room() {
             emit(Event::ChatFailed(
                 room,
                 "Wait for XMage to restore your tables, then retry the message.".into(),
@@ -183,6 +197,14 @@ impl Request {
             _ => return None,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitedRecovery {
+    /// XMage may already have the deck. Never infer acceptance from the opponent.
+    Unconfirmed,
+    /// Our seat is still sideboarding. Save the edits and let the player submit again.
+    Retry,
 }
 
 pub enum Event {
@@ -243,6 +265,7 @@ pub enum Event {
         sideboarding: bool,
     },
     LimitedSaved(Uuid),
+    LimitedInterrupted(Uuid, LimitedRecovery),
     LimitedSubmitted(Uuid),
     LimitedClosed(Uuid),
     VerifiedDeck(StartedGame, Box<Deck>),
@@ -435,23 +458,47 @@ impl RunningTournament {
     /// Tournament pairings aren't registered as room seats. On reconnect
     /// XMage may repeat only the standings, especially after submission.
     /// Never create an offer or extend a deadline from the standings.
-    fn confirm_sideboards(&self, games: &mut [ActiveGame], guest: &str, view: &TournamentView) {
+    fn confirm_sideboards(
+        &self,
+        games: &mut [ActiveGame],
+        guest: &str,
+        view: &TournamentView,
+        emit: &impl Fn(Event),
+    ) {
         if self.ended || self.restoring || self.start.player.is_none() || view.id != self.start.id {
             return;
         }
         for game in games {
-            if game.restoring
-                && game.ended
-                && game.start.player.is_some()
-                && game.start.parent_table == Some(self.start.table)
-                && let Some(status) = game.sideboard
-                && view.confirms_sideboard(
+            let Some(status) = game.sideboard else {
+                continue;
+            };
+            let interrupted = status == MatchSideboard::Limited && game.submission_uncertain;
+            if !(game.restoring || interrupted)
+                || !game.ended
+                || game.start.player.is_none()
+                || game.start.parent_table != Some(self.start.table)
+            {
+                continue;
+            }
+            let Some(seat) = view.sideboard_seat(
+                game.start.table,
+                (!game.is_between_games()).then_some(game.start.game),
+                guest,
+            ) else {
+                continue;
+            };
+            // A lost submission may still be pending. In that case the server
+            // still expects our deck, even if it did not repeat SIDEBOARD.
+            if interrupted && seat.editing {
+                game.submission_uncertain = false;
+                emit(Event::LimitedInterrupted(
                     game.start.table,
-                    (!game.is_between_games()).then_some(game.start.game),
-                    guest,
-                    status == MatchSideboard::Submitted,
-                    game.submission_uncertain,
-                )
+                    LimitedRecovery::Retry,
+                ));
+            }
+            if (seat.editing && status != MatchSideboard::Submitted)
+                || (seat.opponent_editing
+                    && (status == MatchSideboard::Submitted || game.submission_uncertain))
             {
                 game.restoring = false;
             }
@@ -610,7 +657,11 @@ impl RunningTournament {
                 eprintln!("The submitted deck wasn't saved: {error}");
             }
             sent?;
-            self.deck = Some(deck);
+            // A pairing's edits apply to that match. Keep the tournament's
+            // registered deck for round one and later pairings.
+            if table == self.start.table {
+                self.deck = Some(deck);
+            }
             self.building = None;
             emit(Event::LimitedSubmitted(table));
         } else {
@@ -1001,6 +1052,9 @@ fn run(
                         forget_finished_watch(&mut location.games, id);
                     }
                     Ok(Request::Disconnect { .. }) | Err(_) => return Ok(()),
+                    Ok(request @ Request::SubmitLimitedDeck { .. }) => {
+                        request.reject_during_restore(&location.games, emit)
+                    }
                     Ok(_) => {}
                 }
             }
@@ -1178,12 +1232,13 @@ fn run_connected(
                 continue;
             }
             if state.restore_deadline.is_some() {
-                request.reject_during_restore(emit);
+                request.reject_during_restore(&location.games, emit);
                 continue;
             }
             if matches!(request, Request::Reconnect) {
                 continue;
             }
+            let submitting_limited = matches!(request, Request::SubmitLimitedDeck { .. });
             let room = request.chat_room();
             let updated = match &request {
                 Request::GamePreferences(updated) => Some(*updated),
@@ -1198,6 +1253,12 @@ fn run_connected(
                 request,
             );
             if let Err(error) = result {
+                // An older standings update may still be queued on the separate
+                // callback socket. Never use it to authorize writes after a lost
+                // submit reply. Rejoin before looking at another update.
+                if submitting_limited && error.is::<std::io::Error>() {
+                    return Err(error);
+                }
                 let message = format!("{error:#}");
                 emit(match room {
                     Some(room) => Event::ChatFailed(room, message),
@@ -1239,7 +1300,7 @@ fn refresh_tournaments(
         if let Some(view) = lookup(event.start.id)? {
             // The first standings lookup can race the sideboard notification.
             if let Some((games, guest)) = &mut seats {
-                event.confirm_sideboards(games, guest, &view);
+                event.confirm_sideboards(games, guest, &view, emit);
             }
             event.publish_view(view, emit);
         }
@@ -1718,7 +1779,7 @@ fn on_callback(
                 .iter_mut()
                 .find(|event| event.start.id == view.id)
             {
-                event.confirm_sideboards(games, guest, &view);
+                event.confirm_sideboards(games, guest, &view, emit);
                 event.publish_view(view, emit);
             }
         }
@@ -2010,7 +2071,7 @@ fn tournament_started(
     }
     let event = tournaments.last_mut().unwrap();
     if let Some(view) = client.tournament_view(start.id)? {
-        event.confirm_sideboards(games, guest, &view);
+        event.confirm_sideboards(games, guest, &view, emit);
         event.publish_view(view, emit);
     }
     Ok(())
@@ -2039,7 +2100,11 @@ fn game_started(
     });
     // The table you waited at gives the deck, and you no longer wait there.
     let seated = drop_seat(client, waiting, start.table);
-    let verify = previous.is_some_and(|i| games[i].submission_uncertain);
+    // A Limited timer can run out after an interrupted submit. Only the
+    // server knows which autosave made it into a game without an acknowledgement.
+    let verify = previous.is_some_and(|i| {
+        games[i].submission_uncertain || games[i].sideboard == Some(MatchSideboard::Limited)
+    });
     let deck = if verify || start.player.is_none() {
         None
     } else {
@@ -2564,14 +2629,19 @@ fn handle_request(
                 .iter_mut()
                 .find(|e| e.building.as_ref().is_some_and(|b| b.table == table))
                 .context("there is no active tournament")?;
-            let sent = event.save_deck(client, table, deck, &pool, true, emit);
+            let sent = event.save_deck(client, table, deck.clone(), &pool, true, emit);
             if let Some(game) = games
                 .iter_mut()
                 .find(|g| g.start.table == table && g.sideboard == Some(MatchSideboard::Limited))
             {
                 game.record_submission(&sent);
                 if sent.is_ok() {
-                    game.deck = event.deck.clone();
+                    game.deck = Some(deck);
+                } else if game.submission_uncertain {
+                    emit(Event::LimitedInterrupted(
+                        table,
+                        LimitedRecovery::Unconfirmed,
+                    ));
                 }
             }
             sent?;
@@ -3268,14 +3338,43 @@ mod tests {
     }
 
     #[test]
+    fn queued_limited_sideboard_submit_preserves_only_its_own_uncertainty() {
+        let mut game = ActiveGame::new(start(11, 12, true), None, None);
+        game.sideboard = Some(MatchSideboard::Limited);
+        let table = game.start.table;
+        let other = Uuid::from_u128(77);
+        let request = |table| Request::SubmitLimitedDeck {
+            table,
+            deck: Deck::new("edited".into()),
+            pool: Deck::new("pool".into()),
+        };
+        game.record_submission(&Err(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        )
+        .into()));
+        let games = [game];
+        let (send, received) = std::sync::mpsc::channel();
+        let emit = |e| send.send(e).unwrap();
+        request(table).reject_during_restore(&games, &emit);
+        request(other).reject_during_restore(&games, &emit);
+        assert!(
+            matches!(received.try_recv(), Ok(Event::LimitedInterrupted(t, LimitedRecovery::Unconfirmed)) if t == table)
+        );
+        assert!(
+            matches!(received.try_recv(), Ok(Event::LimitedInterrupted(t, LimitedRecovery::Retry)) if t == other)
+        );
+    }
+
+    #[test]
     fn chat_submitted_during_restore_is_returned_to_its_room() {
         let table = Uuid::from_u128(42);
         let (send, received) = std::sync::mpsc::channel();
-        Request::TableChat(table, "hello".into()).reject_during_restore(&|e| send.send(e).unwrap());
+        Request::TableChat(table, "hello".into())
+            .reject_during_restore(&[], &|e| send.send(e).unwrap());
         assert!(
             matches!(received.try_recv(), Ok(Event::ChatFailed(ChatRoom::Table(id), _)) if id == table)
         );
-        Request::Refresh.reject_during_restore(&|_| panic!("not chat"));
+        Request::Refresh.reject_during_restore(&[], &|_| panic!("not chat"));
     }
 
     fn running_tournament(n: u128, player: Option<Uuid>) -> RunningTournament {
@@ -3376,35 +3475,54 @@ mod tests {
             player("Anna", false),
             player("Bob", false),
         ];
-        blue.confirm_sideboards(&mut games, "Ann", &view);
-        blue.confirm_sideboards(&mut games, "Anna", &view);
+        blue.confirm_sideboards(&mut games, "Ann", &view, &|_| {});
+        blue.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(games.iter().all(|g| g.restoring), "unrelated sideboard");
         view.players[2] = player("Bob", true);
-        blue.confirm_sideboards(&mut games, "Anna", &view);
+        blue.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(!games[0].restoring && games[1].restoring);
         assert_eq!(games[0].sideboard, Some(MatchSideboard::Submitted));
 
         view.id = amber.start.id;
         view.pairings[0] = pairing(2);
-        amber.confirm_sideboards(&mut games, "Anna", &view);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(
             games[1].restoring,
             "opponent alone cannot confirm pending edits"
         );
         let lost = Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset).into());
         games[1].record_submission(&lost);
-        amber.confirm_sideboards(&mut games, "Anna", &view);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(!games[1].restoring && games[1].submission_uncertain);
         assert_eq!(games[1].sideboard, Some(MatchSideboard::Pending(deadline)));
         games[1].sideboarding();
         assert!(!games[1].submission_uncertain);
         games[1].prepare_restore();
         view.players[1] = player("Anna", true);
-        blue.confirm_sideboards(&mut games, "Anna", &view);
+        blue.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(games[1].restoring);
-        amber.confirm_sideboards(&mut games, "Anna", &view);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(!games[1].restoring);
         assert_eq!(games[1].sideboard, Some(MatchSideboard::Pending(deadline)));
+
+        // A missing submit can also be followed by only the opponent's marker.
+        // Keep autosaves blocked until XMage confirms our own seat is editing.
+        games[1].sideboard = Some(MatchSideboard::Limited);
+        games[1].record_submission(&lost);
+        games[1].prepare_restore();
+        view.players[1] = player("Anna", false);
+        let updates = std::cell::RefCell::new(Vec::new());
+        let emit = |e| updates.borrow_mut().push(e);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &emit);
+        assert!(updates.borrow().is_empty());
+        assert!(!games[1].restoring && games[1].submission_uncertain);
+        view.players[1] = player("Anna", true);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &emit);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &emit);
+        assert!(!games[1].submission_uncertain);
+        assert!(matches!(updates.into_inner().as_slice(),
+            [Event::LimitedInterrupted(table, LimitedRecovery::Retry)] if *table == games[1].start.table));
+        assert_eq!(games[0].sideboard, Some(MatchSideboard::Submitted));
 
         games[1].prepare_restore();
         games[1].sideboard = Some(MatchSideboard::Limited);
@@ -3412,11 +3530,11 @@ mod tests {
             game: Some(Uuid::from_u128(77)),
             ..pairing(2)
         });
-        amber.confirm_sideboards(&mut games, "Anna", &view);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(games[1].restoring, "the table has advanced to another game");
         view.pairings.pop();
         games[1].start.player = None;
-        amber.confirm_sideboards(&mut games, "Anna", &view);
+        amber.confirm_sideboards(&mut games, "Anna", &view, &|_| {});
         assert!(games[1].restoring, "a spectator has no seat");
         games[1].start.player = amber.start.player;
         let mut next = Some(view);

@@ -102,7 +102,9 @@ Under **Server**, choose **XMage Beta** (`beta.xmage.today:17171`, the public se
 
 If the connection drops, leave the client running. When XMage offers the same starting deck and sideboard for that game, you keep your pending swaps. The server clock keeps running. Check each swapped card in **List** before submitting. If the server sends a different split or you restart the app, check the cards again and reapply any missing swaps.
 
-In a tournament, XMage may send standings without reopening every sideboard. The client can keep the editor and its original deadline when the standings confirm your pairing is still sideboarding. If the connection drops during **Submit deck**, an open editor alone does not tell you whether XMage accepted the deck. Check the tournament standings. If your name still shows **sideboarding**, submit again before the timer expires. In the next game, check **View deck**.
+In a tournament, XMage may send standings without reopening every sideboard. The client can keep the editor and its original deadline when the standings confirm your pairing is still sideboarding. For Constructed matches, if the connection drops during **Submit deck**, check the tournament standings. If your name still shows **sideboarding**, submit again before the timer expires.
+
+**Limited tournaments.** The open editor stays in front when XMage restores an existing game. Open each tournament tab marked **check deck**. If the editor says **Submission interrupted**, check your cards and press **Submit deck** again before the timer expires. The client retries the autosave when XMage confirms you are still sideboarding. Saving does not submit your deck. If the editor says **Submission unconfirmed**, XMage may already have the deck. Autosaving pauses until XMage confirms you can still edit. When the game starts, use **View deck** to check which cards XMage accepted. The next pairing starts with your registered deck.
 
 The published rc.21 client has only one editor. A second offer can replace the first editor and lose its pending swaps.
 
