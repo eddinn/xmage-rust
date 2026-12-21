@@ -100,7 +100,11 @@ Under **Server**, choose **XMage Beta** (`beta.xmage.today:17171`, the public se
 
 **Sideboarding in simultaneous matches.** In development builds after rc.21, select the match tab marked **sideboard**. Tabs with the same game title are numbered. Each tab has its own timer, edits and **Pictures** or **List** view. **Reset changes** restores the starting split for that match. **Submit deck** changes its tab to **submitted**. Check the other tab before its time runs out.
 
-If the connection drops, leave the client running. When XMage offers the same starting deck and sideboard for that game, you keep your pending swaps. The server clock keeps running. Check each swapped card in **List** before submitting. If the server sends a different split or you restart the app, check the cards again and reapply any missing swaps. The published rc.21 client has only one editor. A second offer can replace the first editor and lose its pending swaps.
+If the connection drops, leave the client running. When XMage offers the same starting deck and sideboard for that game, you keep your pending swaps. The server clock keeps running. Check each swapped card in **List** before submitting. If the server sends a different split or you restart the app, check the cards again and reapply any missing swaps.
+
+In a tournament, XMage may send standings without reopening every sideboard. The client can keep the editor and its original deadline when the standings confirm your pairing is still sideboarding. If the connection drops during **Submit deck**, an open editor alone does not tell you whether XMage accepted the deck. Check the tournament standings. If your name still shows **sideboarding**, submit again before the timer expires. In the next game, check **View deck**.
+
+The published rc.21 client has only one editor. A second offer can replace the first editor and lose its pending swaps.
 
 **Tournament results.** Leave the standings open while playing another match. If you lose your connection during the last pairing, the client checks the tournament status when it reconnects. If the tournament has finished and the server no longer sends your individual result, the stale game tab closes. Read the result in the final standings. You can reopen them with **Lobby → Match history → Show** beside the tournament. The client cannot reconstruct a missing game summary from standings alone.
 

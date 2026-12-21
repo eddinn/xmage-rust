@@ -2001,6 +2001,13 @@ impl Lobby {
             }
             Event::ConnectionLost(message) => self.connection_lost(message),
             Event::Reconnected => {
+                for editor in self
+                    .tournaments
+                    .iter_mut()
+                    .filter_map(|e| e.limited.as_mut())
+                {
+                    editor.resume_sideboard_save();
+                }
                 self.reconnect = None;
                 self.busy = false;
             }
@@ -2085,6 +2092,33 @@ impl Lobby {
                 chat_enabled,
             } => self.joined(seat, owner, chat_enabled),
             Event::Seats(details) => self.seats(details),
+            Event::LimitedSaved(save) => {
+                for editor in self
+                    .tournaments
+                    .iter_mut()
+                    .filter_map(|e| e.limited.as_mut())
+                {
+                    editor.saved(save);
+                }
+            }
+            Event::LimitedClosed(table) => {
+                for event in &mut self.tournaments {
+                    if event
+                        .limited
+                        .as_ref()
+                        .is_some_and(|editor| editor.table == table)
+                    {
+                        event.limited = None;
+                    }
+                }
+            }
+            Event::VerifiedDeck(start, mut deck) => {
+                crate::tournament_ui::name_printings(&mut deck, store);
+                let deck = self.game_deck(store, start, Some(*deck));
+                if let Some(panel) = self.panel(start.game) {
+                    panel.set_deck(deck);
+                }
+            }
             event @ (Event::OpenTournament { .. }
             | Event::TournamentView(_)
             | Event::TournamentChat(..)
@@ -2452,6 +2486,15 @@ impl Lobby {
                     .iter_mut()
                     .find(|e| e.start.id == tournament)
                 {
+                    if sideboarding
+                        && event
+                            .limited
+                            .as_mut()
+                            .is_some_and(|editor| editor.refresh_sideboard(table, deadline, &deck))
+                    {
+                        self.busy = false;
+                        return;
+                    }
                     self.selected_tournament = Some(tournament);
                     event.draft = None;
                     event.limited = Some(LimitedEditor::new(
@@ -2850,11 +2893,13 @@ impl Lobby {
         }
         // The tournament's own match ends its draft and deck building; another table's leaves
         // them as they are.
-        if let Some(event) = self
-            .tournaments
-            .iter_mut()
-            .find(|e| Some(e.start.table) == start.parent_table)
+        if start.player.is_some()
+            && let Some(event) = self
+                .tournaments
+                .iter_mut()
+                .find(|e| Some(e.start.table) == start.parent_table)
         {
+            // A new round can start at a different pairing table.
             event.limited = None;
             event.draft = None;
         }
@@ -8420,6 +8465,63 @@ mod session_tests {
             panic!("not a new match");
         };
         assert_eq!(deck.name, "Last table");
+    }
+
+    #[test]
+    fn limited_sideboards_close_by_table_even_without_a_game_panel() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let id = Uuid::from_u128;
+        for n in [1, 2] {
+            lobby
+                .tournaments
+                .push(TournamentScreen::new(crate::tournament::TournamentStart {
+                    id: id(n),
+                    table: id(n + 10),
+                    player: Some(id(n + 20)),
+                }));
+            lobby.on_tournament_event(
+                &store,
+                Event::LimitedBuild {
+                    tournament: id(n),
+                    table: id(n + 30),
+                    deadline: Instant::now(),
+                    deck: Deck::new("Pool".into()),
+                    sideboarding: true,
+                },
+            );
+        }
+        lobby.open_game(
+            crate::game::StartedGame {
+                game: id(50),
+                table: id(51),
+                player: None,
+                parent_table: Some(id(11)),
+            },
+            false,
+            None,
+            None,
+        );
+        assert!(lobby.tournaments.iter().all(|e| e.limited.is_some()));
+        lobby.on_event(
+            &egui::Context::default(),
+            &store,
+            Event::LimitedClosed(id(31)),
+        );
+        assert!(lobby.tournaments[0].limited.is_none());
+        assert!(lobby.tournaments[1].limited.is_some());
+        lobby.open_game(
+            crate::game::StartedGame {
+                game: id(60),
+                table: id(61),
+                player: Some(id(62)),
+                parent_table: Some(id(12)),
+            },
+            false,
+            None,
+            None,
+        );
+        assert!(lobby.tournaments[1].limited.is_none(), "next round");
     }
 
     #[test]

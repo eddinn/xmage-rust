@@ -1968,6 +1968,7 @@ fn a_tournament_fits_every_window() {
         pairings: (0..8)
             .map(|index| Pairing {
                 round: 1,
+                game: None,
                 table: Some(Uuid::from_u128(800 + index)),
                 state: "Dueling".into(),
                 players: format!(

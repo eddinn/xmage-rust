@@ -90,6 +90,7 @@ pub enum Request {
     /// `pool` is the pool XMage first offered, as the editor kept it; after a client restart
     /// XMage offers the deck as last saved, which already holds any basics added.
     SaveLimitedDeck {
+        save: Uuid,
         table: Uuid,
         deck: Deck,
         pool: Deck,
@@ -241,7 +242,10 @@ pub enum Event {
         deck: Deck,
         sideboarding: bool,
     },
+    LimitedSaved(Uuid),
     LimitedSubmitted(Uuid),
+    LimitedClosed(Uuid),
+    VerifiedDeck(StartedGame, Box<Deck>),
     OpenGame {
         start: StartedGame,
         deck: Option<Box<Deck>>,
@@ -428,6 +432,32 @@ impl RunningTournament {
         self.building = None;
     }
 
+    /// Tournament pairings aren't registered as room seats. On reconnect
+    /// XMage may repeat only the standings, especially after submission.
+    /// Never create an offer or extend a deadline from the standings.
+    fn confirm_sideboards(&self, games: &mut [ActiveGame], guest: &str, view: &TournamentView) {
+        if self.ended || self.restoring || self.start.player.is_none() || view.id != self.start.id {
+            return;
+        }
+        for game in games {
+            if game.restoring
+                && game.ended
+                && game.start.player.is_some()
+                && game.start.parent_table == Some(self.start.table)
+                && let Some(status) = game.sideboard
+                && view.confirms_sideboard(
+                    game.start.table,
+                    (!game.is_between_games()).then_some(game.start.game),
+                    guest,
+                    status == MatchSideboard::Submitted,
+                    game.submission_uncertain,
+                )
+            {
+                game.restoring = false;
+            }
+        }
+    }
+
     fn publish_view(&mut self, view: TournamentView, emit: &impl Fn(Event)) {
         // XMage can send final standings without a separate TournamentOver.
         // Keep the tab, but never wait for the server to rejoin a finished event.
@@ -594,6 +624,8 @@ impl RunningTournament {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MatchSideboard {
     Pending(Instant),
+    /// The tournament owns the Limited pool, timer and submit action.
+    Limited,
     Submitted,
 }
 
@@ -610,6 +642,9 @@ struct ActiveGame {
     chat: Option<Uuid>,
     deck: Option<Deck>,
     sideboard: Option<MatchSideboard>,
+    /// An interrupted deckSubmit can have reached XMage. Never infer the
+    /// accepted split from a player's marker, which clears before validation.
+    submission_uncertain: bool,
     ended: bool,
     /// A completed match tab can stay open while a later round is in play.
     /// GAME_OVER alone also occurs before sideboarding.
@@ -673,6 +708,7 @@ impl ActiveGame {
             chat,
             deck,
             sideboard: None,
+            submission_uncertain: false,
             ended: false,
             finished_match: false,
             final_standings_at: None,
@@ -690,7 +726,19 @@ impl ActiveGame {
         // A drop can hide GAME_OVER. An offer confirms the game is over,
         // even though the match will continue at the same table.
         self.end_game();
+        self.submission_uncertain = false;
         self.restoring = false;
+    }
+
+    fn record_submission(&mut self, sent: &Result<()>) {
+        match sent {
+            Ok(()) => {
+                self.submission_uncertain = false;
+                self.sideboard = Some(MatchSideboard::Submitted);
+            }
+            Err(error) if error.is::<std::io::Error>() => self.submission_uncertain = true,
+            Err(_) => {}
+        }
     }
 
     /// XMage can restore a live game and announce the other table without
@@ -1075,6 +1123,7 @@ fn run_connected(
         if Instant::now() >= state.tournament_refresh_at {
             refresh_tournaments(
                 &mut location.tournaments,
+                Some((&mut location.games, guest)),
                 |id| client.tournament_view(id),
                 emit,
             )?;
@@ -1182,11 +1231,16 @@ fn run_connected(
 
 fn refresh_tournaments(
     tournaments: &mut [RunningTournament],
+    mut seats: Option<(&mut [ActiveGame], &str)>,
     mut lookup: impl FnMut(Uuid) -> Result<Option<TournamentView>>,
     emit: &impl Fn(Event),
 ) -> Result<()> {
     for event in tournaments.iter_mut().filter(|event| !event.ended) {
         if let Some(view) = lookup(event.start.id)? {
+            // The first standings lookup can race the sideboard notification.
+            if let Some((games, guest)) = &mut seats {
+                event.confirm_sideboards(games, guest, &view);
+            }
             event.publish_view(view, emit);
         }
     }
@@ -1308,7 +1362,7 @@ fn begin_restore(
     } = here;
     // An event may have finished while offline. Check for final standings
     // before requesting a watch or waiting for a player session to resume.
-    refresh_tournaments(tournaments, |id| client.tournament_view(id), emit)?;
+    refresh_tournaments(tournaments, None, |id| client.tournament_view(id), emit)?;
     restore_tournaments(
         tournaments,
         |table| client.request_watch_tournament(table),
@@ -1385,6 +1439,26 @@ fn end_restore(
         games,
         ..
     } = here;
+    for game in games
+        .iter()
+        .filter(|g| g.restoring && g.start.player.is_some() && g.sideboard.is_some())
+    {
+        // A Limited editor belongs to the event even when its finished
+        // game panel was already closed, or the player restarted between games.
+        if let Some(event) = tournaments
+            .iter_mut()
+            .find(|e| Some(e.start.table) == game.start.parent_table)
+        {
+            if event
+                .building
+                .as_ref()
+                .is_some_and(|pool| pool.table == game.start.table)
+            {
+                event.building = None;
+            }
+            emit(Event::LimitedClosed(game.start.table));
+        }
+    }
     let lost: Vec<Uuid> = games
         .iter()
         .filter(|game| game.restoring)
@@ -1644,6 +1718,7 @@ fn on_callback(
                 .iter_mut()
                 .find(|event| event.start.id == view.id)
             {
+                event.confirm_sideboards(games, guest, &view);
                 event.publish_view(view, emit);
             }
         }
@@ -1782,7 +1857,7 @@ fn on_callback(
                 emit(Event::GameResult(result));
             }
         }
-        Callback::DeckView(offer) => deck_view(games, emit, offer),
+        Callback::DeckView(offer) => deck_view(games, guest, emit, offer),
         Callback::SideboardView {
             table,
             game: game_id,
@@ -1886,6 +1961,7 @@ fn tournament_started(
         place,
         waiting,
         tournaments,
+        games,
         ..
     } = here;
     // Keep the seat, standings and pending watch available for retry until
@@ -1900,8 +1976,18 @@ fn tournament_started(
     }
     let chat = client.join_tournament_chat(start.id, guest)?;
     let mut deck = drop_seat(client, waiting, start.table).and_then(|seat| seat.deck);
+    let mut building = None;
     if let Some(index) = previous {
-        deck = deck.or(tournaments.remove(index).deck);
+        let old = tournaments.remove(index);
+        deck = deck.or(old.deck);
+        // Keep only a pairing's pool until its seat is checked below.
+        building = old.building.filter(|pool| {
+            games.iter().any(|g| {
+                g.start.table == pool.table
+                    && g.start.parent_table == Some(start.table)
+                    && g.sideboard == Some(MatchSideboard::Limited)
+            })
+        });
     }
     if matches!(place, Place::WaitingForWatch {table,..} if *table == start.table) {
         *place = Place::Lobby;
@@ -1910,7 +1996,7 @@ fn tournament_started(
         start,
         deck,
         draft: None,
-        building: None,
+        building,
         chat,
         ended: false,
         restoring: false,
@@ -1922,8 +2008,10 @@ fn tournament_started(
     if start.player.is_some() {
         client.join_tournament_session(start.id)?;
     }
+    let event = tournaments.last_mut().unwrap();
     if let Some(view) = client.tournament_view(start.id)? {
-        tournaments.last_mut().unwrap().publish_view(view, emit);
+        event.confirm_sideboards(games, guest, &view);
+        event.publish_view(view, emit);
     }
     Ok(())
 }
@@ -1951,20 +2039,19 @@ fn game_started(
     });
     // The table you waited at gives the deck, and you no longer wait there.
     let seated = drop_seat(client, waiting, start.table);
-    let deck = match seated {
-        Some(seat) => seat.deck,
-        None => previous
-            .and_then(|index| games[index].deck.clone())
+    let verify = previous.is_some_and(|i| games[i].submission_uncertain);
+    let deck = if verify || start.player.is_none() {
+        None
+    } else {
+        seated
+            .and_then(|seat| seat.deck)
+            .or_else(|| previous.and_then(|i| games[i].deck.clone()))
             .or_else(|| {
                 tournaments
-                    .iter_mut()
+                    .iter()
                     .find(|event| Some(event.start.table) == start.parent_table)
-                    .and_then(|event| {
-                        event.building = None;
-                        event.draft = None;
-                        event.deck.clone()
-                    })
-            }),
+                    .and_then(|event| event.deck.clone())
+            })
     };
     let from_place = matches!(place, Place::WaitingForWatch { table, .. } if *table == start.table);
     if let Some(chat) = previous.and_then(|index| games[index].chat) {
@@ -2012,6 +2099,7 @@ fn game_started(
     }
     let game_parent = start.parent_table;
     let mut game = ActiveGame::new(start, chat, deck);
+    game.submission_uncertain = verify;
     emit(Event::OpenGame {
         start,
         // The worker has the accepted deck for this seat, including any sideboarding.
@@ -2055,15 +2143,41 @@ fn game_started(
         .find(|event| Some(event.start.table) == game_parent)
     {
         event.restoring = false;
+        if start.player.is_some() {
+            event.draft = None;
+            event.building = None;
+        }
+    }
+    if verify
+        && let Some(player) = start.player
+        && let Err(error) = client.game_action(start.game, PlayerAction::ViewDeck(player))
+    {
+        emit(Event::Notice(format!(
+            "Could not verify the submitted deck. Use View deck. {error:#}"
+        )));
     }
     Ok(())
 }
 
 /// A deck XMage shows from a game: yours or another player's, as a card list.
-fn deck_view(games: &[ActiveGame], emit: &impl Fn(Event), offer: PoolOffer) {
-    let Some(game) = games.iter().find(|game| game.start.table == offer.table) else {
+fn deck_view(games: &mut [ActiveGame], guest: &str, emit: &impl Fn(Event), offer: PoolOffer) {
+    let Some(game) = games
+        .iter_mut()
+        .find(|game| game.start.table == offer.table)
+    else {
         return;
     };
+    if game.submission_uncertain
+        && !game.ended
+        && game.start.player.is_some()
+        && offer.name.eq_ignore_ascii_case(guest)
+        && let Ok(deck) = offer.deck()
+    {
+        game.submission_uncertain = false;
+        game.deck = Some(deck.clone());
+        emit(Event::VerifiedDeck(game.start, Box::new(deck)));
+        return;
+    }
     // XMage names the viewed deck after its player.
     let own = game.start.player.is_some_and(|player| {
         game.view.as_ref().is_some_and(|view| {
@@ -2111,13 +2225,22 @@ fn sideboard_offer(emit: &impl Fn(Event), here: Where<'_>, offer: PoolOffer) -> 
         event.begin_build(offer, true, emit)?;
         // A Limited build is held by the tournament, but it also confirms the
         // player's match at this table when no game-start callback is sent.
-        if let Some(game) = games.iter_mut().find(|g| {
-            g.start.table == pairing.table
-                && g.start.player.is_some()
-                && g.start.parent_table == pairing.parent_table
-        }) {
-            game.sideboarding();
-        }
+        let index = games
+            .iter()
+            .position(|g| {
+                g.start.table == pairing.table
+                    && g.start.player.is_some()
+                    && g.start.parent_table == pairing.parent_table
+            })
+            .unwrap_or_else(|| {
+                games.push(ActiveGame::between_games(
+                    pairing.table,
+                    pairing.parent_table,
+                ));
+                games.len() - 1
+            });
+        games[index].sideboarding();
+        games[index].sideboard = Some(MatchSideboard::Limited);
         retire_previous_pairing(games, &pairing, emit);
         return Ok(());
     }
@@ -2416,19 +2539,42 @@ fn handle_request(
                 .context("there is no active tournament")?
                 .mark(client, draft, position, card)?;
         }
-        Request::SaveLimitedDeck { table, deck, pool } => {
+        Request::SaveLimitedDeck {
+            save,
+            table,
+            deck,
+            pool,
+        } => {
+            // Do not write over a submission that may already be accepted.
+            if games
+                .iter()
+                .any(|g| g.start.table == table && g.submission_uncertain)
+            {
+                return Ok(());
+            }
             tournaments
                 .iter_mut()
                 .find(|e| e.building.as_ref().is_some_and(|b| b.table == table))
                 .context("there is no active tournament")?
                 .save_deck(client, table, deck, &pool, false, emit)?;
+            emit(Event::LimitedSaved(save));
         }
         Request::SubmitLimitedDeck { table, deck, pool } => {
-            tournaments
+            let event = tournaments
                 .iter_mut()
                 .find(|e| e.building.as_ref().is_some_and(|b| b.table == table))
-                .context("there is no active tournament")?
-                .save_deck(client, table, deck, &pool, true, emit)?;
+                .context("there is no active tournament")?;
+            let sent = event.save_deck(client, table, deck, &pool, true, emit);
+            if let Some(game) = games
+                .iter_mut()
+                .find(|g| g.start.table == table && g.sideboard == Some(MatchSideboard::Limited))
+            {
+                game.record_submission(&sent);
+                if sent.is_ok() {
+                    game.deck = event.deck.clone();
+                }
+            }
+            sent?;
         }
         Request::RefreshTournament(id) => {
             let event = tournaments
@@ -2578,9 +2724,10 @@ fn handle_request(
                     .is_some_and(|original| original.same_pool(&deck)),
                 "sideboarding must keep the submitted card pool"
             );
-            client.submit_sideboard(active.start.table, &deck)?;
+            let sent = client.submit_sideboard(active.start.table, &deck);
+            active.record_submission(&sent);
+            sent?;
             active.deck = Some(deck);
-            active.sideboard = Some(MatchSideboard::Submitted);
             emit(Event::SideboardSubmitted(game));
         }
         Request::QuitMatch(game) => {
@@ -2595,6 +2742,7 @@ fn handle_request(
                 // game starts without waiting for the timer; that game is quit once it begins.
                 if let (Some(deck), Some(MatchSideboard::Pending(deadline))) =
                     (&active.deck, active.sideboard)
+                    && !active.submission_uncertain
                     && Instant::now() < deadline
                 {
                     let _ = client.submit_sideboard(active.start.table, deck);
@@ -3148,6 +3296,141 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_sideboard_submission_checks_the_players_own_deck_at_the_same_table() {
+        let mut game = ActiveGame::new(start(44, 44, true), None, None);
+        game.submission_uncertain = true;
+        let mut games = [game];
+        let offer = |n, name: &str| PoolOffer {
+            table: start(n, n, true).table,
+            name: name.into(),
+            pool: [
+                vec![crate::tournament::PrintingRef {
+                    set: "ZNR".into(),
+                    number: "189".into(),
+                }],
+                vec![],
+            ],
+            seconds: 0,
+            limited: false,
+            parent: None,
+        };
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |event| events.borrow_mut().push(event);
+        deck_view(&mut games, "Anna", &emit, offer(43, "Anna"));
+        deck_view(&mut games, "Anna", &emit, offer(44, "Ann"));
+        assert!(games[0].submission_uncertain && games[0].deck.is_none());
+        events.borrow_mut().clear();
+        deck_view(&mut games, "Anna", &emit, offer(44, "Anna"));
+        assert!(!games[0].submission_uncertain && games[0].deck.is_some());
+        assert!(matches!(
+            events.into_inner().as_slice(),
+            [Event::VerifiedDeck(..)]
+        ));
+    }
+
+    #[test]
+    fn standings_confirm_only_the_active_sideboarding_pair_in_each_tournament() {
+        use crate::tournament::{Pairing, TournamentPlayer};
+        let blue = running_tournament(1, Some(Uuid::from_u128(31)));
+        let amber = running_tournament(2, Some(Uuid::from_u128(32)));
+        let seat = |n, event: &RunningTournament, status| {
+            let mut start = start(n, n, true);
+            start.parent_table = Some(event.start.table);
+            let mut game = ActiveGame::new(start, None, None);
+            game.sideboarding();
+            game.sideboard = Some(status);
+            game.prepare_restore();
+            game
+        };
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut games = [
+            seat(1, &blue, MatchSideboard::Submitted),
+            seat(2, &amber, MatchSideboard::Pending(deadline)),
+        ];
+        let player = |name: &str, editing| TournamentPlayer {
+            quit: false,
+            name: name.into(),
+            state: if editing {
+                "Dueling (sideboarding)"
+            } else {
+                "Dueling"
+            }
+            .into(),
+            record: String::new(),
+            points: 0,
+            flag: String::new(),
+            history: String::new(),
+        };
+        let pairing = |n| Pairing {
+            round: 1,
+            table: Some(start(n, n, true).table),
+            game: Some(start(n, n, true).game),
+            state: "Finished (00:01:02)".into(),
+            players: "Anna - Bob".into(),
+            result: String::new(),
+        };
+        let mut view = TournamentView::for_test(blue.start.id, "Dueling");
+        view.pairings.push(pairing(1));
+        view.players = vec![
+            player("Ann", true),
+            player("Anna", false),
+            player("Bob", false),
+        ];
+        blue.confirm_sideboards(&mut games, "Ann", &view);
+        blue.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(games.iter().all(|g| g.restoring), "unrelated sideboard");
+        view.players[2] = player("Bob", true);
+        blue.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(!games[0].restoring && games[1].restoring);
+        assert_eq!(games[0].sideboard, Some(MatchSideboard::Submitted));
+
+        view.id = amber.start.id;
+        view.pairings[0] = pairing(2);
+        amber.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(
+            games[1].restoring,
+            "opponent alone cannot confirm pending edits"
+        );
+        let lost = Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset).into());
+        games[1].record_submission(&lost);
+        amber.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(!games[1].restoring && games[1].submission_uncertain);
+        assert_eq!(games[1].sideboard, Some(MatchSideboard::Pending(deadline)));
+        games[1].sideboarding();
+        assert!(!games[1].submission_uncertain);
+        games[1].prepare_restore();
+        view.players[1] = player("Anna", true);
+        blue.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(games[1].restoring);
+        amber.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(!games[1].restoring);
+        assert_eq!(games[1].sideboard, Some(MatchSideboard::Pending(deadline)));
+
+        games[1].prepare_restore();
+        games[1].sideboard = Some(MatchSideboard::Limited);
+        view.pairings.push(Pairing {
+            game: Some(Uuid::from_u128(77)),
+            ..pairing(2)
+        });
+        amber.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(games[1].restoring, "the table has advanced to another game");
+        view.pairings.pop();
+        games[1].start.player = None;
+        amber.confirm_sideboards(&mut games, "Anna", &view);
+        assert!(games[1].restoring, "a spectator has no seat");
+        games[1].start.player = amber.start.player;
+        let mut next = Some(view);
+        refresh_tournaments(
+            &mut [amber],
+            Some((&mut games, "Anna")),
+            |_| Ok(next.take()),
+            &|_| {},
+        )
+        .unwrap();
+        assert!(!games[1].restoring);
+    }
+
+    #[test]
     fn final_standings_retire_only_the_player_pairing_that_missed_its_result() {
         let id = Uuid::from_u128;
         let mut event = running_tournament(1, Some(id(3)));
@@ -3233,6 +3516,7 @@ mod tests {
         let delivered = std::cell::Cell::new(false);
         refresh_tournaments(
             &mut events,
+            None,
             |tournament| {
                 assert_eq!(tournament, id(2));
                 let mut view = TournamentView::for_test(tournament, "Dueling");
@@ -3353,7 +3637,7 @@ mod tests {
         let mut deadline = Some(Instant::now() + START_TIMEOUT);
         let events = std::cell::RefCell::new(Vec::new());
         let emit = |event| events.borrow_mut().push(event);
-        let offer = PoolOffer {
+        let offer = || PoolOffer {
             table: start.table,
             parent: Some(parent),
             seconds: 180,
@@ -3367,7 +3651,7 @@ mod tests {
             ],
             limited: true,
         };
-        sideboard_offer(&emit, location.here(), offer).unwrap();
+        sideboard_offer(&emit, location.here(), offer()).unwrap();
         assert!(location.games[0].ended && location.games[0].pending_requests.is_empty());
         assert!(all_restored(&location.games, &location.tournaments));
         finish_restore(&location, &mut deadline, &emit);
@@ -3387,6 +3671,14 @@ mod tests {
         finish_restore(&location, &mut deadline, &emit);
         finish_restore(&location, &mut deadline, &emit);
         assert!(deadline.is_none());
+        // A restart while between games has no old panel or active game.
+        location.games.clear();
+        sideboard_offer(&|_| {}, location.here(), offer()).unwrap();
+        let game = &mut location.games[0];
+        assert!(game.is_between_games());
+        assert_eq!(game.sideboard, Some(MatchSideboard::Limited));
+        game.record_submission(&Ok(()));
+        assert_eq!(game.sideboard, Some(MatchSideboard::Submitted));
         assert!(matches!(
             events.into_inner().as_slice(),
             [

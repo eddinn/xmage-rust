@@ -1306,6 +1306,7 @@ pub struct LimitedEditor {
     query: String,
     basic_quantity: u16,
     last_edit: Option<Instant>,
+    pending_save: Option<Uuid>,
     warned: Option<Instant>,
     /// The deck and the pool in the stock editor's grids.
     grids: DeckGrids,
@@ -1371,12 +1372,45 @@ impl LimitedEditor {
             query: String::new(),
             basic_quantity: 1,
             last_edit: None,
+            pending_save: None,
             warned: None,
             grids: DeckGrids::remembered(store),
             analysis: None,
             lands: None,
             submit_at: None,
         }
+    }
+
+    pub fn saved(&mut self, save: Uuid) {
+        if self.pending_save == Some(save) {
+            self.pending_save = None;
+        }
+    }
+
+    /// A reconnect can confirm a pairing from standings alone. Retry the
+    /// most recent unacknowledged save, including a swap back to the original.
+    pub fn resume_sideboard_save(&mut self) {
+        if self.sideboarding && !self.submitted && self.pending_save.is_some() {
+            self.last_edit = Some(Instant::now());
+        }
+    }
+
+    /// Replaying the same sideboard must not reset unsaved swaps, search
+    /// text or the selected view. A new server allocation wins.
+    pub fn refresh_sideboard(&mut self, table: Uuid, deadline: Instant, deck: &Deck) -> bool {
+        if self.table != table
+            || !self.sideboarding
+            || self.submitted
+            || !self.original.same_allocation(deck)
+        {
+            return false;
+        }
+        self.deadline = deadline;
+        // A dropped deckSave may never have reached XMage.
+        if self.pending_save.is_some() || !self.deck.same_allocation(deck) {
+            self.last_edit = Some(Instant::now());
+        }
+        true
     }
 
     fn show(
@@ -1648,7 +1682,10 @@ impl LimitedEditor {
             if delay.is_zero() {
                 validate_limited_pool(&self.original, &self.deck)?;
                 self.last_edit = None;
+                let save = Uuid::new_v4();
+                self.pending_save = Some(save);
                 return Ok(Some(Request::SaveLimitedDeck {
+                    save,
                     table: self.table,
                     deck: self.deck.clone(),
                     pool: self.original.clone(),
@@ -2159,6 +2196,74 @@ fn countdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standings_only_reconnect_retries_a_lost_sideboard_save_even_after_reverting() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let table = Uuid::from_u128(14);
+        let original = Deck::parse("40 [DOM:250] Plains\nSB: 2 [DOM:251] Island", "Limited")?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut editor = LimitedEditor::new(table, deadline, original.clone(), true, &store);
+        let save = |editor: &mut LimitedEditor| -> Result<_> {
+            assert!(editor.last_edit.is_some());
+            editor.last_edit = Some(Instant::now() - Duration::from_secs(1));
+            let Some(Request::SaveLimitedDeck { save, deck, .. }) =
+                editor.timed_request(&egui::Context::default())?
+            else {
+                panic!("expected a save")
+            };
+            Ok((save, deck))
+        };
+        editor.deck.move_copy(Zone::Main, 0)?;
+        editor.last_edit = Some(Instant::now());
+        let (first, _) = save(&mut editor)?;
+        editor.resume_sideboard_save();
+        let (_, retry) = save(&mut editor)?;
+        assert_eq!(retry, editor.deck);
+        editor.deck = original.clone();
+        editor.last_edit = Some(Instant::now());
+        save(&mut editor)?;
+        editor.saved(first);
+        editor.resume_sideboard_save();
+        let (last, retry) = save(&mut editor)?;
+        assert_eq!(retry, original);
+        assert_eq!(editor.deadline, deadline);
+        editor.saved(last);
+        editor.resume_sideboard_save();
+        assert!(editor.last_edit.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_limited_sideboard_preserves_pending_changes_only_for_its_original_split()
+    -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let table = Uuid::from_u128(14);
+        let original = Deck::parse("40 [DOM:250] Plains\nSB: 2 [DOM:251] Island", "Limited")?;
+        let now = Instant::now();
+        let mut editor = LimitedEditor::new(table, now, original.clone(), true, &store);
+        editor.deck.move_copy(Zone::Main, 0)?;
+        editor.deck.move_copy(Zone::Sideboard, 0)?;
+        editor.query = "Island".into();
+        let edited = editor.deck.clone();
+        let deadline = now + Duration::from_secs(60);
+        assert!(editor.refresh_sideboard(table, deadline, &original));
+        assert_eq!(editor.deadline, deadline);
+        assert_eq!(editor.deck, edited);
+        assert_eq!(editor.query, "Island");
+        assert!(editor.last_edit.is_some());
+        editor.last_edit = Some(now - Duration::from_secs(1));
+        assert!(
+            matches!(editor.timed_request(&egui::Context::default())?, Some(Request::SaveLimitedDeck {deck, ..}) if deck == edited)
+        );
+        assert!(!editor.refresh_sideboard(Uuid::nil(), now, &original));
+        assert!(!editor.refresh_sideboard(table, now, &edited));
+        editor.submitted = true;
+        assert!(!editor.refresh_sideboard(table, now, &original));
+        Ok(())
+    }
 
     #[test]
     fn limited_search_filters_both_grids_without_changing_the_submitted_pool() -> Result<()> {

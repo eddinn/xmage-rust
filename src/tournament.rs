@@ -726,6 +726,46 @@ impl TournamentPlayer {
 }
 
 impl TournamentView {
+    /// XMage records a finished game for each pairing before sideboarding.
+    /// Submission clears just that player's marker. A submitted seat can
+    /// therefore be confirmed by an opponent still editing in the same pair.
+    pub fn confirms_sideboard(
+        &self,
+        table: Uuid,
+        game: Option<Uuid>,
+        guest: &str,
+        submitted: bool,
+        submission_uncertain: bool,
+    ) -> bool {
+        if self.finished() || self.state != "Dueling" {
+            return false;
+        }
+        let Some(last) = self.pairings.iter().rev().find(|p| p.table == Some(table)) else {
+            return false;
+        };
+        if !last.state.starts_with("Finished")
+            || game.is_some_and(|id| last.game != Some(id))
+            || self.pairings.iter().any(|p| p.round > last.round)
+        {
+            return false;
+        }
+        // MatchImpl separates the names with " - ". Match whole seats only.
+        let mut seated = false;
+        let mut editing = false;
+        for name in last.players.split(" - ") {
+            let Some(player) = self.players.iter().find(|p| !p.quit && p.name == name) else {
+                continue;
+            };
+            let own = player.name.eq_ignore_ascii_case(guest);
+            seated |= own;
+            let expected_editor = submission_uncertain || (own != submitted);
+            if expected_editor && player.state == "Dueling (sideboarding)" {
+                editing = true;
+            }
+        }
+        seated && editing
+    }
+
     /// The whole tournament has ended, independently of any one player dropping out.
     pub fn finished(&self) -> bool {
         self.end.is_some() || self.state == "Finished"
@@ -781,6 +821,7 @@ impl TournamentView {
 #[derive(Debug)]
 pub struct Pairing {
     pub round: i64,
+    pub game: Option<Uuid>,
     pub table: Option<Uuid>,
     pub state: String,
     pub players: String,
@@ -816,6 +857,7 @@ impl TournamentView {
             for game in round.field("games")?.list_items()? {
                 pairings.push(Pairing {
                     round: number(game, "roundNum")?,
+                    game: optional_uuid(game, "gameId")?,
                     table: optional_uuid(game, "tableId")?,
                     state: display(game, "state"),
                     players: display(game, "players"),
