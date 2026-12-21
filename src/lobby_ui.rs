@@ -2698,6 +2698,11 @@ impl Lobby {
     /// A game closed: the next open game comes to the front, or the tournament when the game
     /// was one of its rounds.
     fn game_closed(&mut self, context: &egui::Context, game: Uuid, to_tournament: Option<Uuid>) {
+        // A restored sideboard may have no game panel, or cover another tab.
+        let was_current = match &self.sideboard {
+            Some(board) => board.game == game && !self.tournament_in_front(),
+            None => self.current == Some(game) && !self.show_tournament,
+        };
         self.games.retain(|panel| panel.game() != game);
         if self.current == Some(game) {
             self.current = self.games.last().map(MatchPanel::game);
@@ -2712,7 +2717,8 @@ impl Lobby {
         if matches!(self.leave_match, Some(LeaveMatch::Game(leaving)) if leaving == game) {
             self.leave_match = None;
         }
-        if let Some(id) = to_tournament
+        if was_current
+            && let Some(id) = to_tournament
             && self.tournaments.iter().any(|e| e.start.id == id)
         {
             self.selected_tournament = Some(id);
@@ -7376,6 +7382,45 @@ mod session_tests {
     }
 
     #[test]
+    fn retiring_a_missing_pairing_only_shows_standings_if_it_was_in_front() {
+        let (_directory, mut lobby) = lobby();
+        let context = egui::Context::default();
+        let id = Uuid::from_u128;
+        lobby
+            .tournaments
+            .push(TournamentScreen::new(crate::tournament::TournamentStart {
+                id: id(1),
+                table: id(2),
+                player: Some(id(3)),
+            }));
+        let pairing = crate::game::StartedGame {
+            game: id(4),
+            table: id(5),
+            player: Some(id(3)),
+            parent_table: Some(id(2)),
+        };
+        lobby.open_game(pairing, false, None, None);
+        lobby.open_game(
+            crate::game::StartedGame {
+                game: id(6),
+                table: id(7),
+                parent_table: None,
+                ..pairing
+            },
+            false,
+            None,
+            None,
+        );
+        lobby.game_closed(&context, id(4), Some(id(1)));
+        assert_eq!(lobby.current, Some(id(6)));
+        assert!(!lobby.tournament_in_front());
+        lobby.open_game(pairing, false, None, None);
+        lobby.game_closed(&context, id(4), Some(id(1)));
+        assert!(lobby.tournament_in_front());
+        assert_eq!(lobby.selected_tournament, Some(id(1)));
+    }
+
+    #[test]
     fn finished_rounds_stay_readable_without_being_quit_or_blocking_disconnect() {
         let (_directory, mut lobby) = lobby();
         let (session, _, requests) = Session::detached();
@@ -7562,6 +7607,17 @@ mod session_tests {
             1,
             "exit asks first, as with any table"
         );
+        let id = Uuid::from_u128;
+        lobby
+            .tournaments
+            .push(TournamentScreen::new(crate::tournament::TournamentStart {
+                id: id(1),
+                table: id(2),
+                player: Some(id(3)),
+            }));
+        lobby.game_closed(&egui::Context::default(), game, Some(id(1)));
+        assert_eq!(lobby.selected_tournament, Some(id(1)));
+        assert!(lobby.tournament_in_front());
     }
 
     #[test]

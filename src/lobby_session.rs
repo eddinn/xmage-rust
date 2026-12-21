@@ -27,6 +27,8 @@ const LOBBY_REFRESH: Duration = Duration::from_secs(4);
 const TOURNAMENT_REFRESH: Duration = Duration::from_secs(2);
 const SEAT_REFRESH: Duration = Duration::from_millis(1400);
 const WORKER_TICK: Duration = Duration::from_millis(100);
+// Final standings can overtake a queued END_GAME_INFO on reconnect.
+const RESULT_GRACE: Duration = Duration::from_millis(500);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub enum Request {
@@ -605,6 +607,8 @@ struct ActiveGame {
     /// A completed match tab can stay open while a later round is in play.
     /// GAME_OVER alone also occurs before sideboarding.
     finished_match: bool,
+    /// First time the callback queue drained with the tournament already over.
+    final_standings_at: Option<Instant>,
     /// After a reconnect, until XMage announces the game again.
     restoring: bool,
 }
@@ -664,6 +668,7 @@ impl ActiveGame {
             sideboard_deadline: None,
             ended: false,
             finished_match: false,
+            final_standings_at: None,
             restoring: false,
         }
     }
@@ -685,6 +690,14 @@ impl ActiveGame {
         self.chat = None;
         self.prompt = None;
         self.restoring = !self.finished_match;
+        self.final_standings_at = None;
+    }
+
+    fn received_result(&mut self, match_over: bool) {
+        self.finished_match = match_over;
+        if match_over {
+            self.restoring = false;
+        }
     }
 
     fn update(&mut self, event: GameEvent, emit: &impl Fn(Event)) {
@@ -1034,8 +1047,22 @@ fn run_connected(
 
     loop {
         client.keepalive()?;
+        // A tournament may finish after the first reconnect lookup, without
+        // another callback. Keep polling standings during the restore too.
+        if Instant::now() >= state.tournament_refresh_at {
+            refresh_tournaments(
+                &mut location.tournaments,
+                |id| client.tournament_view(id),
+                emit,
+            )?;
+            state.tournament_refresh_at = Instant::now() + TOURNAMENT_REFRESH;
+        }
+
         for _ in 0..16 {
             let Some(event) = client.next_callback(Duration::ZERO)? else {
+                if state.restore_deadline.is_some() {
+                    retire_final_pairings(location, Instant::now(), emit);
+                }
                 break;
             };
             on_callback(client, guest, emit, location.here(), &mut state, event)?;
@@ -1109,15 +1136,6 @@ fn run_connected(
             }
             state.refresh_at = Instant::now();
             state.seats_refresh_at = Instant::now();
-        }
-
-        if state.restore_deadline.is_none() && Instant::now() >= state.tournament_refresh_at {
-            refresh_tournaments(
-                &mut location.tournaments,
-                |id| client.tournament_view(id),
-                emit,
-            )?;
-            state.tournament_refresh_at = Instant::now() + TOURNAMENT_REFRESH;
         }
 
         match state.restore_deadline {
@@ -1289,6 +1307,33 @@ fn begin_restore(
     })?;
     state.restore_deadline = Some(Instant::now() + START_TIMEOUT);
     Ok(())
+}
+
+fn retire_final_pairings(location: &mut Location, now: Instant, emit: &impl Fn(Event)) {
+    // A player can miss both GAME_OVER and END_GAME_INFO. Final standings
+    // prove the pairing is gone. Close only its stale screen without
+    // quitting or inventing a game summary. Earlier results stay readable.
+    location.games.retain_mut(|game| {
+        if game.restoring
+            && game.start.player.is_some()
+            && let Some(parent) = game.start.parent_table.filter(|id| !id.is_nil())
+            && let Some(event) = location
+                .tournaments
+                .iter()
+                .find(|event| event.ended && event.start.table == parent)
+        {
+            let since = *game.final_standings_at.get_or_insert(now);
+            if now.duration_since(since) < RESULT_GRACE {
+                return true;
+            }
+            emit(Event::GameClosed {
+                game: game.start.game,
+                to_tournament: Some(event.start.id),
+            });
+            return false;
+        }
+        true
+    });
 }
 
 fn finish_restore(location: &Location, deadline: &mut Option<Instant>, emit: &impl Fn(Event)) {
@@ -1700,7 +1745,7 @@ fn on_callback(
         }
         Callback::GameResult(result) => {
             if let Some(game) = games.iter_mut().find(|g| g.start.game == result.game) {
-                game.finished_match = result.match_over();
+                game.received_result(result.match_over());
                 emit(Event::GameResult(result));
             }
         }
@@ -3040,6 +3085,78 @@ mod tests {
             ended: false,
             restoring: false,
         }
+    }
+
+    #[test]
+    fn final_standings_retire_only_the_player_pairing_that_missed_its_result() {
+        let id = Uuid::from_u128;
+        let mut event = running_tournament(1, Some(id(3)));
+        event.restoring = true;
+        let pairing = |n, player| {
+            let mut s = start(n, n, player);
+            s.parent_table = Some(id(11));
+            ActiveGame::new(s, None, None)
+        };
+        let mut earlier = pairing(1, true);
+        earlier.end_game();
+        earlier.finished_match = true;
+        let mut other = pairing(4, true);
+        other.start.parent_table = Some(id(12));
+        let mut location = Location {
+            place: Place::Lobby,
+            waiting: vec![],
+            tournaments: vec![event],
+            games: vec![earlier, pairing(2, true), pairing(3, false), other],
+            left_between_games: LeftBetweenGames::default(),
+        };
+        let mut deadline = Some(Instant::now() + START_TIMEOUT);
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |e| events.borrow_mut().push(e);
+        restore_games(&mut location.games, |_| Ok(true), &emit).unwrap();
+        let now = Instant::now();
+        retire_final_pairings(&mut location, now, &emit);
+        assert!(events.borrow().is_empty());
+        location.tournaments[0].publish_view(TournamentView::for_test(id(1), "Finished"), &emit);
+        retire_final_pairings(&mut location, now, &emit);
+        assert_eq!(location.games.len(), 4);
+        retire_final_pairings(&mut location, now + RESULT_GRACE, &emit);
+        finish_restore(&location, &mut deadline, &emit);
+        assert!(deadline.is_some());
+        assert_eq!(location.games.len(), 3);
+        assert!(location.games[0].finished_match);
+        assert!(location.games[1].restoring && location.games[2].restoring);
+        location.games[1].restoring = false;
+        location.games[2].restoring = false;
+        finish_restore(&location, &mut deadline, &emit);
+        assert!(deadline.is_none());
+        assert!(matches!(events.into_inner().as_slice(),
+            [Event::TournamentView(_), Event::GameClosed { game, to_tournament: Some(t) }, Event::Reconnected]
+                if *game == start(2,2,true).game && *t == id(1)
+        ));
+    }
+
+    #[test]
+    fn a_late_match_result_after_final_standings_keeps_the_game_open() {
+        let mut event = running_tournament(1, Some(Uuid::from_u128(3)));
+        event.finish();
+        let mut pairing = start(1, 1, true);
+        pairing.parent_table = Some(event.start.table);
+        let mut game = ActiveGame::new(pairing, None, None);
+        game.prepare_restore();
+        let mut location = Location {
+            place: Place::Lobby,
+            waiting: vec![],
+            tournaments: vec![event],
+            games: vec![game],
+            left_between_games: LeftBetweenGames::default(),
+        };
+        let now = Instant::now();
+        let no_close = |_| panic!("lost a result");
+        retire_final_pairings(&mut location, now, &no_close);
+        location.games[0].received_result(true);
+        retire_final_pairings(&mut location, now + RESULT_GRACE, &no_close);
+        assert!(location.games[0].finished_match);
+        assert!(all_restored(&location.games, &location.tournaments));
     }
 
     #[test]

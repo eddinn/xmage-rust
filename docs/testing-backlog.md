@@ -8,6 +8,14 @@ fix. Kept since 2026-11-28.
 
 ### Published packages
 
+#### 0.2.0-rc.20
+
+This candidate includes the [finished standings fix](https://github.com/eddinn/xmage-rust/commit/ff78a411dd9f50eed8ddce363bb30a517e269189) and handles a missing result in a completed tournament.
+
+- [ ] Verify the three published packages and reopen copies of rc.19 profiles.
+- [ ] Disconnect players before their own last pairing result. Verify the final standings, previous results and subsequent play on each desktop.
+- [ ] Complete several days of play without a new fix before releasing 0.2.0.
+
 #### 0.2.0-rc.19
 
 The [rc.19 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.19) was built from `6ab7d8e` on 2026-12-21. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/50843495725) passed 488 Linux, 485 Windows and 487 macOS tests. The optional installed-picture test passed separately on Linux.
@@ -26,8 +34,6 @@ The [rc.19 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.
 - [x] Played another four-seat Swiss tournament in the development builds using Chancellor of the Dross to exercise opening-hand triggers. All three clients recovered after a simultaneous connection loss in round one. Arch also recovered the live standings after finishing both pairings while the last match was still in progress.
 - [x] Windows lost by drawing from an empty library on turn 109. Mac was offline when that last pairing ended and recovered the final standings on reconnect. We then left the event open for a separate best-of-three. All three clients recovered during game one and again during sideboarding within five seconds of the server accepting their connections. The two players kept their sideboard clocks and Mac kept its finished spectator view. The standings tab stayed open past the old 15-second timeout on every desktop.
 - [x] Mac recovered live spectating in game two. Arch won the match 2–0 through triggered abilities. No player conceded in either test session.
-- [ ] Check the case where a player loses the connection before receiving the result of their own final pairing. If XMage does not reannounce the game, its tab may still wait for the reconnect timeout.
-- [ ] Complete several days of play without a new fix before releasing 0.2.0.
 
 #### 0.2.0-rc.18
 
