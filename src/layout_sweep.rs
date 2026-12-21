@@ -3078,6 +3078,115 @@ fn the_match_chat_shows_its_lines_in_the_least_room() {
     }
 }
 
+#[test]
+fn identical_islands_can_be_picked_and_unpicked_separately() {
+    use crate::game::{
+        Answer, GameCard, GameEvent, GamePlayer, GamePrompt, GameUpdate, GameView, StartedGame,
+    };
+    use crate::lobby_session::Request;
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    let me = Uuid::from_u128(1);
+    let game = Uuid::from_u128(79);
+    harness.send(Event::OpenGame {
+        deck: None,
+        start: StartedGame {
+            table: Uuid::from_u128(1002),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let [a, b] = [Uuid::from_u128(501), Uuid::from_u128(502)];
+    let view = std::sync::Arc::new(GameView {
+        player: Some(me),
+        players: vec![
+            GamePlayer {
+                id: me,
+                name: "You".into(),
+                life: 20,
+                battlefield: [a, b]
+                    .map(|id| GameCard {
+                        id,
+                        name: "Island".into(),
+                        types: "LAND".into(),
+                        tapped: true,
+                        ..GameCard::default()
+                    })
+                    .to_vec(),
+                ..GamePlayer::default()
+            },
+            GamePlayer {
+                id: Uuid::from_u128(2),
+                name: "Them".into(),
+                life: 20,
+                ..GamePlayer::default()
+            },
+        ],
+        ..GameView::default()
+    });
+    let event = |message_id, kind| {
+        Event::Game(GameEvent {
+            game,
+            message_id,
+            view: view.clone(),
+            kind,
+            links: Vec::new(),
+        })
+    };
+    harness.send(event(1, GameUpdate::Init));
+    harness.resize(egui::vec2(1120., 760.));
+    for (number, chosen, index, expect) in
+        [(2, vec![], 0, a), (3, vec![a], 1, b), (4, vec![a, b], 0, a)]
+    {
+        harness.send(event(
+            number,
+            GameUpdate::Prompt(GamePrompt::Target {
+                message: "Select lands to untap".into(),
+                targets: [a, b]
+                    .into_iter()
+                    .filter(|id| !chosen.contains(id))
+                    .collect(),
+                chosen,
+                cards: vec![],
+                required: true,
+            }),
+        ));
+        harness.run(vec![egui::Event::PointerMoved(egui::pos2(5., 5.))]);
+        harness.settle();
+        let mut spots: Vec<_> = drawn_texts(&harness)
+            .into_iter()
+            .filter(|(_, name)| name == "Island")
+            .map(|(rect, _)| rect.center())
+            .collect();
+        spots.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(spots.len(), 2, "{spots:?}");
+        assert!(
+            spots[1].x - spots[0].x > 20.,
+            "prompt {number} separate targets {spots:?}"
+        );
+        harness.click_at(spots[index]);
+        let picked: Vec<_> = harness
+            ._requests
+            .as_ref()
+            .unwrap()
+            .try_iter()
+            .filter_map(|request| match request {
+                Request::Answer {
+                    answer: Answer::Choose(id),
+                    ..
+                } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picked, [expect], "prompt {number} at {spots:?}");
+        harness.send(Event::Answered(game, number));
+    }
+}
+
 /// A press on a hand card that Escape or another button cancels plays nothing when the left
 /// button is let go; a plain click plays it. Seen on 2026-12-09 on Windows: Escape mid-press
 /// on Fire // Ice, and the release still cast it (egui's own click ignored the Escape).

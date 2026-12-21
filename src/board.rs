@@ -862,7 +862,7 @@ pub fn seat_height(
     seat: &GamePlayer,
     top: bool,
     open_zones: &[usize],
-    role: &impl Fn(Uuid) -> u8,
+    role: &impl Fn(Uuid) -> PileRole,
 ) -> f32 {
     let mut too_wide = false;
     let permanents: f32 = rows(seat, top, role)
@@ -2569,11 +2569,25 @@ pub struct Slot<'a> {
     pub section: u8,
 }
 
+/// Only permanents with the same role may share a pile. A target needs its own
+/// click area, including after selection so it can be unpicked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PileRole {
+    Normal,
+    Attacker,
+    Blocker,
+    Target(Uuid),
+}
+
 /// Arranges a seat's permanents in two rows, with lands at the edge nearest the player. The other
 /// row holds three sections from the left: creatures, then commanders, planeswalkers and
 /// battles, then artifacts, enchantments and the rest (the owner's layout, 2026-11-30/12-01). Seats drawn above the
-/// local player are mirrored. `role` tells piles apart by their part in combat.
-pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> Vec<Vec<Slot<'a>>> {
+/// local player are mirrored. `role` separates combatants and individual targets.
+pub fn rows<'a>(
+    seat: &'a GamePlayer,
+    top: bool,
+    role: impl Fn(Uuid) -> PileRole,
+) -> Vec<Vec<Slot<'a>>> {
     rows_with(seat, top, role, seat_look().nonland_same_row)
 }
 
@@ -2584,7 +2598,7 @@ pub fn rows<'a>(seat: &'a GamePlayer, top: bool, role: impl Fn(Uuid) -> u8) -> V
 pub fn rows_with<'a>(
     seat: &'a GamePlayer,
     top: bool,
-    role: impl Fn(Uuid) -> u8,
+    role: impl Fn(Uuid) -> PileRole,
     same_row: bool,
 ) -> Vec<Vec<Slot<'a>>> {
     let by_id: HashMap<Uuid, &GameCard> = seat
@@ -2666,7 +2680,7 @@ fn place<'a>(
     row: &mut Vec<Slot<'a>>,
     card: &'a GameCard,
     attachments: Vec<&'a GameCard>,
-    role: &impl Fn(Uuid) -> u8,
+    role: &impl Fn(Uuid) -> PileRole,
 ) {
     if attachments.is_empty()
         && let Some(slot) = row.iter_mut().find(|slot| {
@@ -2694,7 +2708,7 @@ fn place<'a>(
     });
 }
 
-fn same_pile(first: &GameCard, card: &GameCard, role: &impl Fn(Uuid) -> u8) -> bool {
+fn same_pile(first: &GameCard, card: &GameCard, role: &impl Fn(Uuid) -> PileRole) -> bool {
     first.name == card.name
         && first.set == card.set
         && first.number == card.number
@@ -3448,7 +3462,7 @@ mod tests {
             ],
             ..GamePlayer::default()
         };
-        let row: Vec<(&str, u8)> = rows(&seat, false, |_| 0)[0]
+        let row: Vec<(&str, u8)> = rows(&seat, false, |_| PileRole::Normal)[0]
             .iter()
             .map(|slot| (slot.pile[0].name.as_str(), slot.section))
             .collect();
@@ -3523,7 +3537,7 @@ mod tests {
                 })
                 .collect()
         };
-        let bottom = rows(&seat, false, |_| 0);
+        let bottom = rows(&seat, false, |_| PileRole::Normal);
         assert_eq!(
             names(&bottom),
             vec![
@@ -3542,11 +3556,11 @@ mod tests {
             bottom[0][3].section == 0 && bottom[0][4].section == 2,
             "the Relic goes in a section of its own"
         );
-        let top = rows(&seat, true, |_| 0);
+        let top = rows(&seat, true, |_| PileRole::Normal);
         assert_eq!(top[0][0].pile[0].name, "Forest");
         // With stock's box off, the others take a row of their own, in stock's order:
         // creatures, lands, others at the bottom; lands, others, creatures at the top.
-        let own = rows_with(&seat, false, |_| 0, false);
+        let own = rows_with(&seat, false, |_| PileRole::Normal, false);
         assert_eq!(
             names(&own),
             vec![
@@ -3560,12 +3574,49 @@ mod tests {
                 vec![vec!["Relic"]],
             ]
         );
-        let own_top = rows_with(&seat, true, |_| 0, false);
+        let own_top = rows_with(&seat, true, |_| PileRole::Normal, false);
         assert_eq!(own_top[1][0].pile[0].name, "Relic");
         assert_eq!(own_top[2][0].pile[0].name, "Bear");
         // Attackers never share a pile with creatures that stay home.
-        let split = rows(&seat, false, |id| u8::from(id == Uuid::from_u64_pair(0, 2)));
+        let split = rows(&seat, false, |id| {
+            if id == Uuid::from_u64_pair(0, 2) {
+                PileRole::Attacker
+            } else {
+                PileRole::Normal
+            }
+        });
         assert_eq!(split[0][0].pile.len(), 1);
+    }
+
+    #[test]
+    fn selectable_islands_get_separate_click_areas_only_while_targeting() {
+        let seat = GamePlayer {
+            battlefield: (1..=4)
+                .map(|id| GameCard {
+                    tapped: true,
+                    ..card(id, "Island", "LAND")
+                })
+                .collect(),
+            ..GamePlayer::default()
+        };
+        let targets = [seat.battlefield[0].id, seat.battlefield[1].id];
+        for top in [true, false] {
+            let split = rows(&seat, top, |id| {
+                if targets.contains(&id) {
+                    PileRole::Target(id)
+                } else {
+                    PileRole::Normal
+                }
+            });
+            assert_eq!(
+                split[0]
+                    .iter()
+                    .map(|slot| slot.pile.len())
+                    .collect::<Vec<_>>(),
+                [1, 1, 2]
+            );
+            assert_eq!(rows(&seat, top, |_| PileRole::Normal)[0][0].pile.len(), 4);
+        }
     }
 
     #[test]
@@ -3584,7 +3635,7 @@ mod tests {
             battlefield: vec![land(3, true), land(1, false), land(2, false)],
             ..GamePlayer::default()
         };
-        let rows = rows(&seat, false, |_| 0);
+        let rows = rows(&seat, false, |_| PileRole::Normal);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].len(), 1, "one pile");
         let ids: Vec<u64> = rows[0][0]
@@ -3694,7 +3745,7 @@ mod tests {
         };
         let measure = |zones: &'static [usize]| {
             let seat = &seat;
-            move |width, area| seat_height(width, area, seat, true, zones, &|_| 0)
+            move |width, area| seat_height(width, area, seat, true, zones, &|_| PileRole::Normal)
         };
         let roomy = fit_width(Vec2::new(2400.0, 400.0), measure(&[]));
         let tight = fit_width(Vec2::new(1200.0, 350.0), measure(&[]));

@@ -575,13 +575,24 @@ pub enum Verdict {
     /// Only the size is off, as the stock panel's "partly valid".
     Incomplete,
     NotLegal,
-    /// The catalogue has no legality data yet.
+    /// The catalogue lacks data needed to check the deck.
     Unknown,
 }
 
 pub struct Check {
     pub verdict: Verdict,
     pub problems: Vec<Problem>,
+    /// Missing catalogue data is displayed separately from confirmed violations.
+    pub missing: Vec<String>,
+}
+
+impl Check {
+    pub fn details(&self) -> impl Iterator<Item = &str> {
+        self.problems
+            .iter()
+            .map(|problem| problem.text.as_str())
+            .chain(self.missing.iter().map(String::as_str))
+    }
 }
 
 fn deck_problem(text: String, size: bool) -> Problem {
@@ -618,17 +629,23 @@ pub fn deck_rules(
                 // The sets XMage has the card in, as its validators read them; a two-faced
                 // card by its front name.
                 card.sets = if let Some(stock) = crate::stock_cards::find(&entry.name) {
-                    stock.sets.clone()
+                    Some(stock.sets.clone())
                 } else {
                     store
                         .printings_oldest_first(&entry.name)
-                        .map(|printings| {
-                            printings
-                                .iter()
-                                .map(|printing| printing.set_code.to_uppercase())
-                                .collect()
+                        .ok()
+                        .and_then(|printings| {
+                            if printings.is_empty() {
+                                // Distinguish an unsupported printing from a partial catalogue.
+                                store.card_named(&entry.name, false).ok().flatten()?;
+                            }
+                            Some(
+                                printings
+                                    .iter()
+                                    .map(|printing| printing.set_code.to_uppercase())
+                                    .collect(),
+                            )
                         })
-                        .unwrap_or_default()
                 };
                 rules.insert(entry.name.clone(), card);
             }
@@ -643,10 +660,8 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
     let Some(rules) = rules else {
         return Check {
             verdict: Verdict::Unknown,
-            problems: vec![deck_problem(
-                "Refresh the card catalogue to check formats.".into(),
-                false,
-            )],
+            problems: Vec::new(),
+            missing: vec!["Refresh the card catalogue to check formats.".into()],
         };
     };
     let main = deck.section(Zone::Main);
@@ -663,37 +678,47 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
             None => copies.push((&entry.name, u64::from(entry.quantity))),
         }
     }
+    let mut missing = Vec::new();
     let singleton = format.kind != Kind::Constructed;
     for (name, total) in &copies {
-        let Some(card) = rules.get(*name) else {
+        let banned = format.local.is_some_and(|local| local.banned(name));
+        if banned {
             problems.push(card_problem(
                 name,
-                format!("{name} has no legality data in the catalogue."),
+                format!("{name} is banned in {}.", format.name),
             ));
+        }
+        let Some(card) = rules.get(*name) else {
+            if !banned {
+                missing.push(format!("{name} has no legality data in the catalogue."));
+            }
             continue;
         };
         if let Some(local) = format.local {
-            if local.banned(name) {
-                problems.push(card_problem(
-                    name,
-                    format!("{name} is banned in {}.", format.name),
-                ));
-            } else if let Some(sets) = local.sets() {
-                // As stock's: legal when any printing of the card is from a set it allows.
-                if card.sets.is_empty() {
-                    problems.push(card_problem(
+            if !banned && local != Local::CanadianHighlander {
+                match card.sets.as_deref() {
+                    None => missing.push(format!(
+                        "{name} has no printings in the catalogue to check."
+                    )),
+                    Some([]) => problems.push(card_problem(
                         name,
-                        format!("{name} has no printings in the catalogue to check."),
-                    ));
-                } else if !card.sets.iter().any(|set| sets.contains(set)) {
-                    problems.push(card_problem(
-                        name,
-                        format!(
-                            "{name} isn't legal in {}: none of its printings is from a set \
+                        format!("{name} has no printing on the local XMage list."),
+                    )),
+                    Some(prints)
+                        if local
+                            .sets()
+                            .is_some_and(|sets| !prints.iter().any(|set| sets.contains(set))) =>
+                    {
+                        problems.push(card_problem(
+                            name,
+                            format!(
+                                "{name} isn't legal in {}: none of its printings is from a set \
                              the format allows.",
-                            format.name
-                        ),
-                    ));
+                                format.name
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
                 }
             }
         } else {
@@ -748,7 +773,10 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
                 .filter(|(name, _)| {
                     rules
                         .get(*name)
-                        .is_some_and(|card| !card.sets.iter().any(|set| sets.contains(set)))
+                        .and_then(|card| card.sets.as_ref())
+                        .is_some_and(|prints| {
+                            !prints.is_empty() && !prints.iter().any(|set| sets.contains(set))
+                        })
                 })
                 .map(|(name, _)| *name)
                 .collect()
@@ -833,30 +861,49 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
                 .filter(|entry| rules.get(&entry.name).is_some_and(|card| card.companion))
                 .map(|entry| u64::from(entry.quantity))
                 .sum::<u64>();
-            let leaders = side_total - companions;
+            // Unknown cards might be leaders or a companion. Keep any error that
+            // holds for every possible companion count.
+            let unknown_side: u64 = sideboard
+                .entries
+                .iter()
+                .filter(|entry| !rules.contains_key(&entry.name))
+                .map(|entry| u64::from(entry.quantity))
+                .sum();
             let size = if format.kind == Kind::Commander {
                 100
             } else {
                 60
             };
-            let wanted = size + companions.min(1);
             let total = main_total + side_total;
-            if total != wanted {
+            let leaders_ok = |count| match format.kind {
+                Kind::Commander => (1..=2).contains(&count),
+                Kind::Brawl => count == 1,
+                _ => count == 2 || count == 4,
+            };
+            let possible = companions..=companions + u64::from(unknown_side > 0 && companions == 0);
+            let mut sizes: Vec<_> = possible
+                .filter(|&n| n <= 1 && leaders_ok(side_total - n))
+                .map(|n| size + n)
+                .collect();
+            let bad_side = sizes.is_empty();
+            if bad_side {
+                sizes.push(size + companions.min(1));
+            }
+            if !sizes.contains(&total) {
+                let wanted = if sizes.len() == 1 {
+                    crate::theme::counted(sizes[0], "card", "cards")
+                } else {
+                    format!("{} or {} cards", sizes[0], sizes[1])
+                };
                 problems.push(deck_problem(
                     format!(
-                        "The deck needs {} with its {}; it has {total}.",
-                        crate::theme::counted(wanted, "card", "cards"),
+                        "The deck needs {wanted} with its {}. It has {total}.",
                         leader_word(format.kind)
                     ),
-                    total < wanted,
+                    total < sizes[0],
                 ));
             }
-            let leaders_ok = match format.kind {
-                Kind::Commander => (1..=2).contains(&leaders),
-                Kind::Brawl => leaders == 1,
-                _ => leaders == 2 || leaders == 4,
-            };
-            if !leaders_ok || companions > 1 {
+            if bad_side {
                 problems.push(deck_problem(
                     match format.kind {
                         Kind::Oathbreaker => "The sideboard holds the oathbreaker and its signature spell (two of each with partners).".into(),
@@ -868,6 +915,14 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
                     false,
                 ));
             }
+            // If one missing card must be the companion to make the deck size
+            // and leader count work, it cannot add colours or choose a Background.
+            let unknown_leader = unknown_side > 0
+                && !(unknown_side == 1
+                    && companions == 0
+                    && total == size + 1
+                    && !bad_side
+                    && sizes.contains(&total));
             // Each card leading can lead, and two lead together only as partners or a
             // commander that chooses a Background with one (known after a catalogue refresh).
             let leading: Vec<(&str, crate::catalogue::Leader)> = sideboard
@@ -879,7 +934,20 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
                 })
                 .collect();
             if matches!(format.kind, Kind::Commander | Kind::Brawl) {
-                let chooser = leading.iter().any(|(_, leader)| leader.chooses_background);
+                let mut chooser =
+                    unknown_leader || leading.iter().any(|(_, leader)| leader.chooses_background);
+                for entry in &sideboard.entries {
+                    if let Some(card) = rules.get(&entry.name)
+                        && !card.companion
+                        && card.leader.is_none()
+                    {
+                        missing.push(format!(
+                            "{} has no leader data in the catalogue.",
+                            entry.name
+                        ));
+                        chooser = true;
+                    }
+                }
                 for (name, leader) in &leading {
                     let can = match format.kind {
                         Kind::Brawl => leader.brawler,
@@ -915,7 +983,7 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
                 .filter(|card| !card.companion)
                 .flat_map(|card| card.identity.chars())
                 .collect();
-            if leaders > 0 {
+            if !unknown_leader && side_total > companions {
                 for entry in &main.entries {
                     if let Some(card) = rules.get(&entry.name)
                         && let Some(outside) = card
@@ -937,14 +1005,20 @@ pub fn check(deck: &Deck, format: &Format, rules: Option<&HashMap<String, CardRu
         }
     }
 
-    let verdict = if problems.is_empty() {
+    let verdict = if problems.is_empty() && !missing.is_empty() {
+        Verdict::Unknown
+    } else if problems.is_empty() {
         Verdict::Legal
     } else if problems.iter().all(|problem| problem.size) {
         Verdict::Incomplete
     } else {
         Verdict::NotLegal
     };
-    Check { verdict, problems }
+    Check {
+        verdict,
+        problems,
+        missing,
+    }
 }
 
 fn leader_word(kind: Kind) -> &'static str {
@@ -971,7 +1045,7 @@ mod tests {
             copies,
             companion: false,
             leader: None,
-            sets: Vec::new(),
+            sets: None,
         }
     }
 
@@ -979,17 +1053,13 @@ mod tests {
     fn printed(sets: &[&str]) -> CardRules {
         CardRules {
             copies: None,
-            sets: sets.iter().map(|set| (*set).to_owned()).collect(),
+            sets: (!sets.is_empty()).then(|| sets.iter().map(|set| (*set).to_owned()).collect()),
             ..CardRules::default()
         }
     }
 
     fn texts(check: &Check) -> Vec<&str> {
-        check
-            .problems
-            .iter()
-            .map(|problem| problem.text.as_str())
-            .collect()
+        check.details().collect()
     }
 
     #[test]
@@ -1153,6 +1223,108 @@ mod tests {
     }
 
     #[test]
+    fn partial_catalogues_do_not_turn_missing_rules_into_bans_or_hide_known_errors() {
+        let cards = HashMap::from([
+            (
+                "Island".into(),
+                rules(&[("legacy", "legal"), ("commander", "legal")], "U", Some(0)),
+            ),
+            (
+                "Counterspell".into(),
+                rules(&[("legacy", "legal")], "U", None),
+            ),
+            (
+                "Black Lotus".into(),
+                rules(&[("legacy", "banned")], "", None),
+            ),
+        ]);
+        let legacy =
+            |entries: &[(&str, u16)]| check(&deck(entries, &[]), &format("Legacy"), Some(&cards));
+        let unknown = legacy(&[("Island", 56), ("Snap", 4)]);
+        assert_eq!(unknown.verdict, Verdict::Unknown);
+        assert!(unknown.problems.is_empty());
+        assert_eq!(
+            texts(&unknown),
+            ["Snap has no legality data in the catalogue."]
+        );
+        for entry in [("Counterspell", 5), ("Black Lotus", 1)] {
+            let bad = legacy(&[("Island", 55), ("Snap", 4), entry]);
+            assert_eq!(bad.verdict, Verdict::NotLegal);
+            assert_eq!(bad.problems.len(), 1);
+            assert_eq!(bad.missing.len(), 1);
+            assert_eq!(bad.problems[0].card.as_deref(), Some(entry.0));
+        }
+        let commander = deck(&[("Island", 99)], &[("Talrand, Sky Summoner", 1)]);
+        assert_eq!(
+            check(&commander, &format("Commander"), Some(&cards)).verdict,
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn missing_printings_and_unknown_leaders_preserve_independent_checks() {
+        let cards = HashMap::from([
+            (
+                "Island".into(),
+                rules(&[("commander", "legal")], "U", Some(0)),
+            ),
+            (
+                "Llanowar Elves".into(),
+                CardRules {
+                    leader: Some(crate::catalogue::Leader::of(
+                        "Creature — Elf Druid",
+                        "",
+                        "1 / 1",
+                    )),
+                    ..rules(&[("commander", "legal")], "G", None)
+                },
+            ),
+        ]);
+        for name in ["Frontier", "Historical Type 2"] {
+            let result = check(&deck(&[("Island", 60)], &[]), &format(name), Some(&cards));
+            assert_eq!(result.verdict, Verdict::Unknown);
+            assert!(result.problems.is_empty());
+        }
+        let unsupported = HashMap::from([(
+            "Island".into(),
+            CardRules {
+                sets: Some(Vec::new()),
+                ..cards["Island"].clone()
+            },
+        )]);
+        let result = check(
+            &deck(&[("Island", 60)], &[]),
+            &format("Frontier"),
+            Some(&unsupported),
+        );
+        assert_eq!(result.verdict, Verdict::NotLegal);
+        assert!(result.missing.is_empty());
+        let banned = check(
+            &deck(&[("Island", 59), ("Chaos Orb", 1)], &[]),
+            &format("Frontier"),
+            Some(&cards),
+        );
+        assert_eq!(banned.verdict, Verdict::NotLegal);
+        assert_eq!(banned.problems[0].text, "Chaos Orb is banned in Frontier.");
+        let lead = |n, side: &[(&str, u16)]| {
+            check(
+                &deck(&[("Island", n)], side),
+                &format("Commander"),
+                Some(&cards),
+            )
+        };
+        assert_eq!(lead(40, &[("Unknown", 1)]).verdict, Verdict::Incomplete);
+        assert_eq!(
+            lead(97, &[("A", 1), ("B", 1), ("C", 1), ("D", 1)]).verdict,
+            Verdict::NotLegal
+        );
+        let invalid = lead(98, &[("Llanowar Elves", 1), ("Unknown", 1)]);
+        assert_eq!(invalid.verdict, Verdict::NotLegal);
+        assert_eq!(invalid.problems.len(), 1);
+        assert!(invalid.problems[0].text.contains("can't be your commander"));
+    }
+
+    #[test]
     fn constructed_decks_check_size_copies_bans_and_restrictions() {
         let everywhere = [
             ("modern", "legal"),
@@ -1255,6 +1427,18 @@ mod tests {
             result.problems[0].text,
             "Counterspell is outside the commander's colours (U)."
         );
+        assert_eq!(result.problems[0].card.as_deref(), Some("Counterspell"));
+
+        let old = deck(&[("Mountain", 99)], &[("Krenko, Mob Boss", 1)]);
+        let result = check(&old, &format("Commander"), Some(&cards));
+        assert_eq!(result.verdict, Verdict::Unknown);
+        assert!(result.missing[0].contains("leader data"));
+        let companion = deck(
+            &[("Mountain", 98), ("Counterspell", 1)],
+            &[("Krenko, Mob Boss", 1), ("Unknown", 1)],
+        );
+        let result = check(&companion, &format("Commander"), Some(&cards));
+        assert_eq!(result.verdict, Verdict::NotLegal);
         assert_eq!(result.problems[0].card.as_deref(), Some("Counterspell"));
 
         // Which cards can lead, once the catalogue knows.

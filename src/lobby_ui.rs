@@ -1198,10 +1198,10 @@ impl DeckPicker {
             ),
         };
         let label = ui.label(RichText::new(text).small().color(colour));
-        if !check.problems.is_empty() {
+        if !check.problems.is_empty() || !check.missing.is_empty() {
             label.on_hover_ui(|ui| {
-                for problem in &check.problems {
-                    ui.label(&problem.text);
+                for detail in check.details() {
+                    ui.label(detail);
                 }
             });
         }

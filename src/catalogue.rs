@@ -1857,13 +1857,14 @@ pub struct CardRules {
     pub copies: Option<u16>,
     pub companion: bool,
     /// How the card may lead a Commander or Brawl deck; none in rules kept by clients before
-    /// 2026-12-06 until **Refresh catalogue**, and then no check is made.
+    /// 2026-12-06 until **Refresh catalogue** supplies the leader data.
     #[serde(default)]
     pub leader: Option<Leader>,
     /// The sets the card is printed in, by upper-case code, for the formats checked here by
-    /// XMage's set rules; read with the deck's rules, not stored.
+    /// XMage's set rules. None means no catalogue evidence. An empty list means the
+    /// local XMage list has no matching printing. Read with the deck's rules.
     #[serde(skip)]
-    pub sets: Vec<String>,
+    pub sets: Option<Vec<String>>,
 }
 
 impl CardRules {
@@ -2278,7 +2279,7 @@ impl SourcePrinting {
                         &text,
                         faces.first().map_or("", |face| face.stats.as_str()),
                     )),
-                    sets: Vec::new(),
+                    sets: None,
                 },
             )
         });

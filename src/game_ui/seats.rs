@@ -146,9 +146,6 @@ impl BoardInteraction<'_> {
         // are mirrored so every player's lands face their own edge.
         let bottom = seats.len().saturating_sub(1);
         let regions = board::seat_regions(area, seats.len(), LAYOUT_GAP);
-        let (attackers, blockers) = (self.attackers, self.blockers);
-        let role =
-            |id: Uuid| u8::from(attackers.contains(&id)) + 2 * u8::from(blockers.contains(&id));
         let mut smallest = f32::INFINITY;
         for (index, (seat, region)) in seats.iter().zip(&regions).enumerate() {
             let top = index != bottom;
@@ -248,7 +245,9 @@ impl BoardInteraction<'_> {
             let width = board::fit_width_within(
                 field.size(),
                 board::battlefield_widths(),
-                |width, inner| board::seat_height(width, inner, seat, top, &open, &role),
+                |width, inner| {
+                    board::seat_height(width, inner, seat, top, &open, &|id| self.pile_role(id))
+                },
             );
             smallest = smallest.min(width);
             self.width = width;
@@ -1471,6 +1470,24 @@ impl BoardInteraction<'_> {
         });
     }
 
+    /// Keep measurement and drawing in sync when a target prompt opens or closes.
+    fn pile_role(&self, id: Uuid) -> board::PileRole {
+        use board::PileRole;
+        if matches!(
+            self.prompt.map(|p| &p.kind),
+            Some(GamePrompt::Target { .. })
+        ) && self.legal(id)
+        {
+            PileRole::Target(id)
+        } else if self.attackers.contains(&id) {
+            PileRole::Attacker
+        } else if self.blockers.contains(&id) {
+            PileRole::Blocker
+        } else {
+            PileRole::Normal
+        }
+    }
+
     pub(super) fn permanents(
         &mut self,
         ui: &mut egui::Ui,
@@ -1482,16 +1499,7 @@ impl BoardInteraction<'_> {
             ui.weak("No permanents");
             return;
         }
-        let role = |id: Uuid| {
-            if self.attackers.contains(&id) {
-                1
-            } else if self.blockers.contains(&id) {
-                2
-            } else {
-                0
-            }
-        };
-        let mut rows = board::rows(seat, top, role);
+        let mut rows = board::rows(seat, top, |id| self.pile_role(id));
         // A bottom seat is laid out from its edge upward, so its rows come in reverse.
         if !top {
             rows.reverse();

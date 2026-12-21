@@ -1320,11 +1320,12 @@ impl Editor {
                         Verdict::NotLegal => format!("Not legal in {}", format.name),
                         Verdict::Unknown => format!("{}: unknown", format.name),
                     });
-                    for problem in check.problems.iter().take(20) {
-                        ui.label(&problem.text);
+                    for detail in check.details().take(20) {
+                        ui.label(detail);
                     }
-                    if check.problems.len() > 20 {
-                        ui.weak(format!("and {} more", check.problems.len() - 20));
+                    let count = check.problems.len() + check.missing.len();
+                    if count > 20 {
+                        ui.weak(format!("and {} more", count - 20));
                     }
                     // Where the verdict comes from, when not the catalogue's legality data.
                     if format.local.is_some() {
@@ -1401,8 +1402,15 @@ impl Editor {
             .as_ref()
             .and_then(|name| FORMATS.iter().position(|format| format.name == name))
             && let Some(check) = self.checks.get(index)
-            && !check.problems.is_empty()
         {
+            if !check.missing.is_empty() {
+                ui.weak("Refresh the catalogue to check missing legality data.")
+                    .on_hover_ui(|ui| {
+                        for detail in check.missing.iter().take(20) {
+                            ui.label(detail);
+                        }
+                    });
+            }
             let colour = if check.verdict == Verdict::Incomplete {
                 theme::palette().warning
             } else {
@@ -3302,14 +3310,7 @@ fn wall_tiles(store: &Store, saved: &[DeckSummary]) -> Result<Vec<WallTile>> {
         // As MTG Arena marks a deck box that can't be played in its format.
         let verdict = chosen.map(|format| {
             let check = legality::check(&deck, format, legality::deck_rules(store, &deck).as_ref());
-            (
-                check.verdict,
-                check
-                    .problems
-                    .into_iter()
-                    .map(|problem| problem.text)
-                    .collect(),
-            )
+            (check.verdict, check.details().map(str::to_owned).collect())
         });
         tiles.push(WallTile {
             id: summary.id.clone(),
