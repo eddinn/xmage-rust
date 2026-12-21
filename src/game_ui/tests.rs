@@ -811,23 +811,8 @@ fn a_game_message_after_a_scrolled_one_opens_at_its_top() {
     }
 }
 
-#[test]
-fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
-    let mut panel = MatchPanel::new(
-        StartedGame {
-            table: Uuid::nil(),
-            parent_table: None,
-            game: Uuid::from_u128(9),
-            player: Some(Uuid::from_u128(1)),
-        },
-        "Duel".into(),
-        false,
-    );
-    assert!(panel.match_over(), "no summary yet: taken as over");
-    assert!(panel.has_live_table());
-    panel.ended = true;
-    assert!(panel.has_live_table(), "the summary has not arrived yet");
-    let result = |mine: i64, theirs: i64| crate::game::GameResult {
+fn test_result(mine: i64, theirs: i64) -> crate::game::GameResult {
+    crate::game::GameResult {
         game: Uuid::from_u128(9),
         won: false,
         game_info: String::new(),
@@ -851,11 +836,213 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
                 local,
             })
             .collect(),
+    }
+}
+
+#[test]
+fn rewinding_commander_damage_never_shows_a_later_hit() {
+    let me = Uuid::from_u128(1);
+    let mut recording = crate::replay::Recording::new("Commander");
+    for (turn, amount) in [(1, None), (2, Some(2)), (3, None), (4, Some(4))] {
+        let mut seat = GamePlayer {
+            id: me,
+            name: "Ann".into(),
+            ..Default::default()
+        };
+        if let Some(amount) = amount {
+            seat.battlefield.push(GameCard {
+                name: "Isamaru".into(),
+                rules: format!("Commander did {amount} combat damage to player Bob."),
+                ..Default::default()
+            });
+        }
+        recording.record_view(&Arc::new(GameView {
+            turn,
+            players: vec![
+                seat,
+                GamePlayer {
+                    id: Uuid::from_u128(2),
+                    name: "Bob".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }));
+    }
+    let panel = MatchPanel::from_replay(recording.clone());
+    let steps = &panel.recording.steps;
+    assert_eq!(steps[3].view.commander_damage[0].2, 4);
+    assert_eq!(
+        steps[2].view.commander_damage[0].2, 2,
+        "last hit before the card was hidden"
+    );
+    assert!(steps[0].view.commander_damage.is_empty());
+
+    // A hit and a move to a hidden zone within one step. The last view alone
+    // could not recover it. The saved snapshot can.
+    let mut damage = CommanderDamage::default();
+    let mut hit = recording.steps[1].view.clone();
+    damage.record(&mut hit);
+    let mut hidden = Arc::new(GameView {
+        turn: 2,
+        ..Default::default()
+    });
+    damage.record(&mut hidden);
+    let mut saved = crate::replay::Recording::new("Hidden");
+    saved.record_view(&hit);
+    saved.record_view(&hidden);
+    assert_eq!(saved.steps.len(), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hidden.xreplay");
+    saved.save(&path).unwrap();
+    let opened = MatchPanel::from_replay(crate::replay::Recording::open(&path).unwrap());
+    assert_eq!(opened.recording.steps[0].view.commander_damage[0].2, 2);
+
+    let mut later = recording.steps[3].view.clone();
+    Arc::make_mut(&mut later).step = "COMBAT_DAMAGE".into();
+    damage.record(&mut later);
+    let mut restart = Arc::new(GameView {
+        turn: 4,
+        step: "UNTAP".into(),
+        ..Default::default()
+    });
+    let mut extra = Arc::clone(&restart);
+    damage.record(&mut extra);
+    assert_eq!(
+        extra.commander_damage[0].2, 4,
+        "an extra untap is not a rollback"
+    );
+    damage.note_log(&ChatEvent {
+        room: Uuid::nil(),
+        message_id: 1,
+        kind: "GAME".into(),
+        sender: String::new(),
+        message: "Player request: Rolling back to start of turn 4".into(),
+        sound: None,
+        time: None,
+        turn: None,
+        colour: None,
+    });
+    // The old combat view may still be in flight when the GAME line arrives.
+    damage.record(&mut later);
+    Arc::make_mut(&mut restart).step = "UPKEEP".into();
+    damage.record(&mut restart);
+    assert_eq!(restart.commander_damage[0].2, 2);
+    let mut earlier = Arc::new(GameView {
+        turn: 2,
+        ..Default::default()
+    });
+    damage.record(&mut earlier);
+    assert!(earlier.commander_damage.is_empty());
+}
+
+#[test]
+fn rollback_approval_names_the_requester_once() {
+    let game = Uuid::from_u128(9);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game,
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Commander".into(),
+        false,
+    );
+    panel.receive_request(UserRequest {
+        game,
+        message_id: 1,
+        title: "Request by Ann".into(),
+        requester: "Bob".into(),
+        message: "Allow rollback to the start of the current turn?".into(),
+        buttons: vec![("Accept".into(), Some(PlayerAction::ApproveRollback))],
+    });
+    let approval = panel.requests.front().unwrap();
+    assert_eq!(approval.title, "Rollback request");
+    assert_eq!(approval.requester, "Bob");
+}
+
+#[test]
+fn an_eliminated_player_keeps_watching_without_a_stale_prompt() {
+    let me = Uuid::from_u128(1);
+    let game = Uuid::from_u128(9);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        "Commander".into(),
+        false,
+    );
+    let update = |id, turn, left, kind| GameEvent {
+        game,
+        message_id: id,
+        view: Arc::new(GameView {
+            turn,
+            players: vec![GamePlayer {
+                id: me,
+                left,
+                life: 4,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        kind,
+        links: Vec::new(),
     };
-    panel.result = Some(result(0, 1));
+    let ask = || {
+        GameUpdate::Prompt(GamePrompt::Select {
+            message: "Pass".into(),
+            combat: None,
+            special: None,
+        })
+    };
+    panel.update(update(1, 20, false, ask()));
+    assert!(panel.waiting_for_you());
+    panel.update(update(2, 21, true, GameUpdate::View));
+    assert_eq!(panel.eliminated_on, Some(21));
+    panel.update(update(3, 20, false, ask()));
+    assert_eq!(panel.eliminated_on, None, "rollback restored the player");
+    assert!(panel.waiting_for_you());
+    panel.update(update(4, 21, true, GameUpdate::View));
+    panel.update(update(1, 20, false, ask()));
+    assert!(!panel.waiting_for_you());
+    assert!(!panel.take_attention());
+    assert!(panel.has_live_table());
+    panel.update(update(5, 26, true, GameUpdate::End("Game ended".into())));
+    panel.receive_result(GameResult {
+        game_info: "You lost the game on turn 26.".into(),
+        ..test_result(0, 2)
+    });
+    assert_eq!(
+        panel.result.as_ref().unwrap().game_info,
+        "You lost on turn 21. The game ended on turn 26."
+    );
+    assert_eq!(panel.stats.unwrap().turns, 26);
+}
+
+#[test]
+fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    assert!(panel.match_over(), "no summary yet: taken as over");
+    assert!(panel.has_live_table());
+    panel.ended = true;
+    assert!(panel.has_live_table(), "the summary has not arrived yet");
+    panel.result = Some(test_result(0, 1));
     assert!(!panel.match_over(), "1-0 of best of three: a game follows");
     assert!(panel.has_live_table(), "still sideboarding");
-    panel.result = Some(result(0, 2));
+    panel.result = Some(test_result(0, 2));
     assert!(panel.match_over());
     assert!(panel.finished_match());
     assert!(!panel.has_live_table(), "the prior round is still open");
@@ -863,7 +1050,7 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
     panel.result = Some(crate::game::GameResult {
         match_info: "You won the match!".into(),
         additional_info: "Rude has quit the match. ".into(),
-        ..result(1, 1)
+        ..test_result(1, 1)
     });
     assert!(panel.match_over(), "won because the other player quit");
     assert!(!panel.has_live_table());

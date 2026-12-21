@@ -64,6 +64,8 @@ pub struct Positions {
     pub zones: HashMap<(Uuid, &'static str), Rect>,
     /// Each seat's library count, where drawn cards come from.
     pub libraries: HashMap<Uuid, Rect>,
+    /// First commander damage total, above the library count and below the priority ring.
+    pub commander_totals: HashMap<Uuid, Rect>,
     pub hovered: Option<Uuid>,
     /// The card the player asked to inspect this frame, with a right-click.
     pub inspected: Option<Uuid>,

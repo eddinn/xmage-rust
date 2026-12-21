@@ -1,8 +1,8 @@
 //! A game in numbers for the result window, as XMage Nexus closes a game with its statistics:
-//! turns, damage dealt and life lost, spells cast, creatures that died on each side, and your
+//! turns, life lost by each side, spells cast, creatures that died on each side, and your
 //! star, the creature of yours that attacked most. Counted from the views the client recorded
-//! (the last view of each step), so it reads what the views show: damage is life lost by the
-//! opponents, whatever its cause. Spells and deaths are counted by the game panel as each view
+//! (the last view of each step). A life total can drop for any reason, including payment
+//! of a cost or damage from a third player. Spells and deaths are counted by the game panel as each view
 //! and log line arrives, since most spells are cast and resolved within one step, and a
 //! creature cast and killed in the same main phase shows in no step's last view.
 use std::collections::{HashMap, HashSet};
@@ -16,7 +16,7 @@ use crate::game::GameView;
 pub struct MatchStats {
     pub turns: i64,
     /// Life the opponents lost.
-    pub damage_dealt: i64,
+    pub opponents_life_lost: i64,
     pub life_lost: i64,
     pub life_gained: i64,
     /// Spells you cast: cards from your hand that reached the stack.
@@ -59,7 +59,7 @@ pub fn stats(
                     stats.life_gained += change;
                 }
             } else if change < 0 {
-                stats.damage_dealt -= change;
+                stats.opponents_life_lost -= change;
             }
         }
         let mine: HashSet<Uuid> = after
@@ -212,7 +212,7 @@ mod tests {
             stats,
             MatchStats {
                 turns: 5,
-                damage_dealt: 4,
+                opponents_life_lost: 4,
                 life_lost: 2,
                 life_gained: 1,
                 spells_cast: 1,

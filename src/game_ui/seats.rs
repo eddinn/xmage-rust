@@ -1041,6 +1041,29 @@ impl BoardInteraction<'_> {
             .players
             .insert(seat.id, identity.union(life_row));
 
+        // Combat damage from each commander, toward the 21 that loses the game: amber from 12,
+        // red from 18, as XMage Nexus warns. Keep the total and owner ahead of the
+        // long card name and above the scrollable list of zones in a four-seat game.
+        for (_, commander, amount) in self
+            .commander_damage
+            .iter()
+            .filter(|(target, _, _)| *target == seat.id)
+        {
+            let tone = match amount {
+                18.. => theme::DANGER,
+                12.. => theme::WARNING,
+                _ => theme::MUTED,
+            };
+            let full = format!("{amount}/21 · {commander}");
+            let shown = theme::pill_fitting(ui, &full, ui.available_width());
+            let pill = theme::pill(ui, shown, tone).on_hover_text(full);
+            self.draw
+                .positions
+                .commander_totals
+                .entry(seat.id)
+                .or_insert(pill.rect);
+        }
+
         let library = std::cell::Cell::new(None);
         let counts = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -1082,20 +1105,6 @@ impl BoardInteraction<'_> {
                 .iter()
                 .map(|name| (name.clone(), theme::INFO)),
         );
-        // Combat damage from each commander, toward the 21 that loses the game: amber from 12,
-        // red from 18, as XMage Nexus warns.
-        for (_, commander, amount) in self
-            .commander_damage
-            .iter()
-            .filter(|(target, _, _)| *target == seat.id)
-        {
-            let tone = match amount {
-                18.. => theme::DANGER,
-                12.. => theme::WARNING,
-                _ => theme::MUTED,
-            };
-            marks.push((format!("{commander} {amount}/21"), tone));
-        }
         if seat.wins_needed > 1 {
             marks.push((
                 format!("Wins {}/{}", seat.wins, seat.wins_needed),

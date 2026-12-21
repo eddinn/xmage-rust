@@ -621,6 +621,10 @@ pub struct GameView {
     pub stack: Vec<GameCard>,
     pub playable: HashSet<Uuid>,
     pub combat: Vec<CombatGroup>,
+    /// Client-side snapshot for rewind and saved games. The target, commander label
+    /// and damage remain available even if a card was hidden later in the same step.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commander_damage: Vec<(Uuid, String, i64)>,
     pub zones: Vec<CardZone>,
     pub special: bool,
     pub rollback_allowed: bool,
@@ -1038,6 +1042,7 @@ impl GameView {
             stack: decode_cards(value.field("stack")?)?,
             playable,
             combat,
+            commander_damage: Vec::new(),
             zones,
             special: field_bool(value, "special"),
             rollback_allowed: field_bool(value, "rollbackTurnsAllowed"),

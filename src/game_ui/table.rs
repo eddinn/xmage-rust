@@ -124,16 +124,15 @@ impl MatchPanel {
         self.motion.begin(now);
         self.note_changes(view, now);
         let local = view.players.iter().find(|entry| Some(entry.id) == player);
-        let enabled = player.is_some()
+        let menus = player.is_some() && !self.ended && !self.local_out();
+        let enabled = menus
             && !busy
-            && !self.ended
             && self.settings.is_none()
             && self.confirmation.is_none()
             && self.requests.is_empty();
         // The menus and action buttons stay usable while an answer is out: their items are
         // always the same, each turned off on its own when it can't be used. Dialogs above
         // them are modal and block them anyway.
-        let menus = player.is_some() && !self.ended;
         self.top_line(ui, view, busy, menus, local, action);
         ui.add_space(4.0);
 
@@ -341,7 +340,7 @@ impl MatchPanel {
                 let marks = local.map(|entry| StopMarks {
                     preferences: self.preferences,
                     own_turn: entry.name == view.active_player,
-                    editable: !busy && !self.ended,
+                    editable: !busy && menus,
                 });
                 let strip = ui.scope(|ui| phase_strip(ui, &view.step, marks));
                 let width = strip.response.rect.width();
@@ -604,6 +603,9 @@ impl MatchPanel {
                 ui.weak("A replay: the game as it was saved.");
             } else if self.rewind.is_some() {
                 ui.weak("Looking back. The game goes on meanwhile.");
+            } else if !self.ended && local.is_some_and(|seat| seat.left) {
+                ui.strong("You are out of the game.");
+                ui.weak("Watching the remaining players.");
             } else if let Some(status) = &self.status {
                 ui.label(status);
             } else if clock.is_none() {
@@ -619,7 +621,7 @@ impl MatchPanel {
             }
             // An auto-pass under way, which Cancel auto-pass (or its key) stops.
             if !self.ended
-                && let Some(skip) = local.and_then(|entry| entry.skip)
+                && let Some(skip) = local.filter(|seat| !seat.left).and_then(|entry| entry.skip)
             {
                 ui.label(RichText::new(format!("Auto-pass: {}", skip.label())).color(theme::INFO));
             }
@@ -748,15 +750,7 @@ impl MatchPanel {
         let slides = std::mem::take(&mut self.pending_slides);
         let mut board = BoardInteraction {
             hidden: HashSet::new(),
-            commander_damage: {
-                let mut known: Vec<(Uuid, String, i64)> = self
-                    .commander_damage
-                    .values()
-                    .map(|(target, name, amount)| (*target, name.clone(), *amount))
-                    .collect();
-                known.sort_by(|a, b| a.1.cmp(&b.1));
-                known
-            },
+            commander_damage: view.commander_damage.clone(),
             fresh,
             landed,
             player,
@@ -775,7 +769,7 @@ impl MatchPanel {
             clock_elapsed: frame.clock_elapsed,
             menus: SeatMenus {
                 player_actions: frame.menus,
-                hand_requests: !self.ended,
+                hand_requests: !self.ended && !frame.local.is_some_and(|seat| seat.left),
                 modes: self.modes.unwrap_or_default(),
                 shown: view
                     .shown_hands
@@ -870,7 +864,14 @@ impl MatchPanel {
         } else {
             self.priority_move = None;
         }
-        let counts = holder.and_then(|id| positions.libraries.get(&id)).copied();
+        let counts = holder
+            .and_then(|id| {
+                positions
+                    .commander_totals
+                    .get(&id)
+                    .or_else(|| positions.libraries.get(&id))
+            })
+            .copied();
         let rect = priority_outline(*rect, counts);
         // Keep the soft glow above the counts too.
         let mut clip = ui.clip_rect();
@@ -1885,10 +1886,15 @@ impl MatchPanel {
         action: &mut Option<MatchAction>,
     ) {
         let priority = self.has_priority_prompt();
-        ui.add_enabled_ui(enabled, |ui| {
+        let out = local.is_some_and(|seat| seat.left);
+        let watching = out && !self.ended && self.rewind.is_none();
+        ui.add_enabled_ui(enabled || watching, |ui| {
             crate::theme::menu_button(ui, "Game actions", |ui| {
                 self.game_menu(ui, view, local, action);
             });
+            if out {
+                return;
+            }
             if ui
                 .add(egui::Button::new("Full control").selected(self.full_control))
                 .on_hover_text(format!(
@@ -2024,6 +2030,10 @@ impl MatchPanel {
             self.open_hints();
             ui.close();
         }
+        if local.is_some_and(|seat| seat.left) {
+            self.match_options(ui, action);
+            return;
+        }
         // As the stock cheat button, only on a server in test mode and only for a player.
         if self.test_mode
             && !self.watching()
@@ -2088,6 +2098,10 @@ impl MatchPanel {
             self.confirmation = Some(PlayerAction::Concede);
             ui.close();
         }
+        self.match_options(ui, action);
+    }
+
+    fn match_options(&mut self, ui: &mut egui::Ui, action: &mut Option<MatchAction>) {
         if ui
             .button("Leave match…")
             .on_hover_text("Leave the match; XMage can record it as a loss.")
@@ -2127,6 +2141,10 @@ impl MatchPanel {
         let Some(local) = local else {
             return;
         };
+        if local.left && !self.ended && self.rewind.is_none() {
+            self.game_menu(ui, view, Some(local), action);
+            return;
+        }
         ui.add_enabled_ui(menus, |ui| {
             let confirm = self
                 .prompt

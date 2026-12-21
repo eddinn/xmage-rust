@@ -3705,7 +3705,7 @@ fn the_tables_menu_is_reached_whole_in_a_small_window() {
     harness.send(Event::Game(GameEvent {
         game,
         message_id: 1,
-        view,
+        view: view.clone(),
         kind: GameUpdate::Init,
         links: Vec::new(),
     }));
@@ -3775,6 +3775,48 @@ fn the_tables_menu_is_reached_whole_in_a_small_window() {
         }
         harness.key(egui::Key::Escape);
         assert!(!harness.labels().iter().any(|label| label == LAST));
+    }
+
+    // Out of a multiplayer game, the same menus keep viewing and leaving available.
+    harness.resize(egui::vec2(1120.0, 560.0));
+    let mut out = (*view).clone();
+    out.players[0].left = true;
+    out.players.push(player(Uuid::from_u128(3), "Third"));
+    out.active_player = "Opponent".into();
+    out.priority_player = "Opponent".into();
+    harness.send(Event::Game(GameEvent {
+        game,
+        message_id: 2,
+        view: std::sync::Arc::new(out),
+        kind: GameUpdate::View,
+        links: Vec::new(),
+    }));
+    harness.settle();
+    let screen = harness.context.input(|input| input.content_rect());
+    for context_menu in [false, true] {
+        if context_menu {
+            harness.right_click_at(screen.center() - egui::vec2(screen.width() * 0.15, 20.0));
+        } else {
+            harness.click("Game actions");
+        }
+        harness.settle();
+        let labels = harness.labels();
+        assert!(screen.contains_rect(harness.rect_of(LAST)));
+        let found = harness.problems();
+        assert!(found.is_empty(), "eliminated player menu: {found:#?}");
+        for label in ["Leave match…", "Mute opponents", "You are out of the game."] {
+            assert!(
+                labels.iter().any(|text| text == label),
+                "missing {label} in {labels:?}"
+            );
+        }
+        for label in ["Hold priority", "Auto-pass", "Full control", "Concede"] {
+            assert!(
+                !labels.iter().any(|text| text == label),
+                "unexpected {label}"
+            );
+        }
+        harness.key(egui::Key::Escape);
     }
 }
 

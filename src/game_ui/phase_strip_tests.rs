@@ -468,18 +468,18 @@ fn commander_damage_is_read_from_the_commanders_rules() {
     };
     let nil = Uuid::nil();
     assert_eq!(
-        commander_damage(&view),
+        commander_damage(&view, &mut HashMap::new()),
         [
             (
                 Uuid::from_u128(2),
                 nil,
-                "Atraxa, Praetors' Voice".to_owned(),
+                "Ann · Atraxa, Praetors' Voice".to_owned(),
                 13
             ),
             (
                 Uuid::from_u128(3),
                 nil,
-                "Atraxa, Praetors' Voice".to_owned(),
+                "Ann · Atraxa, Praetors' Voice".to_owned(),
                 4
             ),
         ]
@@ -490,12 +490,39 @@ fn commander_damage_is_read_from_the_commanders_rules() {
     second.rules = "Commander did 7 combat damage to player Bob.".into();
     let mut two = view;
     two.players[2].graveyard.push(second);
-    let bob: Vec<i64> = commander_damage(&two)
+    let bob: Vec<i64> = commander_damage(&two, &mut HashMap::new())
         .into_iter()
         .filter(|(target, ..)| *target == Uuid::from_u128(2))
         .map(|(.., amount)| amount)
         .collect();
     assert_eq!(bob, [13, 7]);
+    let mut stolen = two.players[2].graveyard.pop().unwrap();
+    stolen.owner = "Cleo".into();
+    two.players[0].battlefield.push(stolen);
+    let labels: Vec<_> = commander_damage(&two, &mut HashMap::new())
+        .into_iter()
+        .filter(|(target, ..)| *target == Uuid::from_u128(2))
+        .map(|(_, _, label, _)| label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Cleo · Atraxa, Praetors' Voice",
+            "Ann · Atraxa, Praetors' Voice"
+        ]
+    );
+    let mut attached = two.players[0].battlefield.pop().unwrap();
+    attached.controller = std::mem::take(&mut attached.owner);
+    two.players[0].battlefield.push(attached);
+    let mut owners = HashMap::new();
+    assert_eq!(commander_damage(&two, &mut owners)[0].2, labels[0]);
+    let mut returned = two.players[0].battlefield.pop().unwrap();
+    returned.controller.clear();
+    two.hand.push(returned);
+    assert_eq!(
+        commander_damage(&two, &mut owners).last().unwrap().2,
+        labels[0]
+    );
 }
 
 #[test]

@@ -1343,6 +1343,7 @@ pub(super) fn identity_text(
             .size()
             .x;
         let shown = match line {
+            Some(_) if seat.left && width > ui.available_width() => "Out".to_owned(),
             Some(time) if width > ui.available_width() => time,
             _ => full.clone(),
         };

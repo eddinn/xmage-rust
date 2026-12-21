@@ -422,12 +422,88 @@ pub(super) fn library_split(message: &str) -> Option<(&'static str, &'static str
     }
 }
 
+type DamageTotals = HashMap<(Uuid, Uuid), (String, i64)>;
+
+/// Totals stay visible when a commander moves into a hidden zone. The owner
+/// stays the same even if the card changes controllers.
+#[derive(Default)]
+pub(super) struct CommanderDamage {
+    owners: HashMap<Uuid, String>,
+    totals: DamageTotals,
+    turn_starts: VecDeque<(i64, DamageTotals)>,
+    restarting: Option<i64>,
+}
+
+impl CommanderDamage {
+    /// GameImpl.rollbackTurnsExecution announces the restore before play resumes.
+    /// A second untap step alone can be an extra phase in a perfectly normal turn.
+    pub(super) fn note_log(&mut self, line: &ChatEvent) {
+        if line.kind == "GAME"
+            && let Some(number) = line
+                .message
+                .trim()
+                .strip_prefix("Player request: Rolling back to start of turn ")
+            && let Ok(target) = number.parse::<i64>()
+        {
+            // The final combat view can follow this line. Wait for the restored
+            // turn before replacing totals, or that view puts the hit back.
+            self.restarting = Some(target);
+        }
+    }
+
+    pub(super) fn record(&mut self, view: &mut Arc<GameView>) {
+        // XMage offers rollback to the start of this turn or one of the prior three.
+        // Restore hidden cards too. A commander may have no damage line after rollback.
+        let current = self.turn_starts.back().map(|(turn, _)| *turn);
+        let restarted = self.restarting == Some(view.turn)
+            && matches!(
+                view.step.as_str(),
+                "UNTAP" | "UPKEEP" | "DRAW" | "PRECOMBAT_MAIN"
+            );
+        if restarted || current.is_some_and(|turn| view.turn < turn) {
+            self.restarting = None;
+            self.turn_starts.retain(|(turn, _)| *turn <= view.turn);
+            self.totals = self
+                .turn_starts
+                .back()
+                .filter(|(turn, _)| *turn == view.turn)
+                .map(|(_, totals)| totals.clone())
+                .unwrap_or_default();
+        }
+        if self
+            .turn_starts
+            .back()
+            .is_none_or(|(turn, _)| *turn != view.turn)
+        {
+            self.turn_starts.push_back((view.turn, self.totals.clone()));
+            if self.turn_starts.len() > 4 {
+                self.turn_starts.pop_front();
+            }
+        }
+        for (target, card, label, amount) in commander_damage(view, &mut self.owners) {
+            self.totals.insert((target, card), (label, amount));
+        }
+        if !self.totals.is_empty() || !view.commander_damage.is_empty() {
+            let mut rows: Vec<_> = self
+                .totals
+                .iter()
+                .map(|(&(target, _), (label, amount))| (target, label.clone(), *amount))
+                .collect();
+            rows.sort_by(|a, b| a.1.cmp(&b.1));
+            Arc::make_mut(view).commander_damage = rows;
+        }
+    }
+}
+
 /// Combat damage each commander dealt each player in a Commander game, read from the lines
 /// XMage's `CommanderInfoWatcher` adds to a commander's rules ("Commander did 7 combat damage
 /// to player Bob."), in every zone the view shows but the stack (where a spell has an object of
-/// its own): the player, the commander's card, its name, the amount. Two commanders of one name
+/// its own): the player, the commander's card, its label, the amount. Two commanders of one name
 /// stay apart, by their cards.
-pub(super) fn commander_damage(view: &GameView) -> Vec<(Uuid, Uuid, String, i64)> {
+pub(super) fn commander_damage(
+    view: &GameView,
+    owners: &mut HashMap<Uuid, String>,
+) -> Vec<(Uuid, Uuid, String, i64)> {
     let mut found: Vec<(Uuid, Uuid, String, i64)> = Vec::new();
     let cards = view
         .players
@@ -437,9 +513,10 @@ pub(super) fn commander_damage(view: &GameView) -> Vec<(Uuid, Uuid, String, i64)
                 .chain(&seat.command)
                 .chain(&seat.graveyard)
                 .chain(&seat.exile)
+                .map(move |card| (card, seat.name.as_str()))
         })
-        .chain(&view.hand);
-    for card in cards {
+        .chain(view.hand.iter().map(|card| (card, "")));
+    for (card, seat) in cards {
         for line in card.rules.lines() {
             let Some((_, rest)) = line.split_once(" did ") else {
                 continue;
@@ -459,7 +536,22 @@ pub(super) fn commander_damage(view: &GameView) -> Vec<(Uuid, Uuid, String, i64)
                 .iter()
                 .any(|(id, commander, _, _)| *id == target.id && *commander == card.id)
             {
-                found.push((target.id, card.id, card.name.clone(), amount));
+                // Use the owner when control changes. Do not assign a revealed card
+                // to the viewer just because it is in the hand they see.
+                let owner = match card.owner.as_str() {
+                    "" if !card.controller.is_empty() => &card.controller,
+                    "" => seat,
+                    "only controlled" => "",
+                    name => name,
+                };
+                if !owner.is_empty() {
+                    owners.entry(card.id).or_insert_with(|| owner.to_owned());
+                }
+                let label = match owners.get(&card.id) {
+                    Some(owner) => format!("{owner} · {}", card.name),
+                    None => card.name.clone(),
+                };
+                found.push((target.id, card.id, label, amount));
             }
         }
     }

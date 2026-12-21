@@ -106,6 +106,8 @@ pub struct MatchPanel {
     title: String,
     view: Option<Arc<GameView>>,
     view_id: Option<i64>,
+    /// Live transition, independent of the bounded replay history. Unknown if we joined late.
+    eliminated_on: Option<i64>,
     prompt: Option<Prompt>,
     status: Option<String>,
     ended: bool,
@@ -284,9 +286,7 @@ pub struct MatchPanel {
     /// with the spell they came from.
     pending_slides: Vec<Uuid>,
     pending_drops: Vec<(Uuid, egui::Rect)>,
-    /// Combat damage by each commander to each player, by (player, commander card), kept while
-    /// the commander is where its text isn't shown (its library, another hand, the stack).
-    commander_damage: HashMap<(Uuid, Uuid), (Uuid, String, i64)>,
+    commander_damage: CommanderDamage,
     /// Priority passing between two seats, and when, for the ring to fade in on the new holder.
     priority_move: Option<(Uuid, Uuid, std::time::Instant)>,
     /// Your deck's cards' type lines by name, read from the catalogue once.
@@ -553,6 +553,7 @@ impl MatchPanel {
             chat_enabled,
             view: None,
             view_id: None,
+            eliminated_on: None,
             prompt: None,
             status: None,
             ended: false,
@@ -639,7 +640,7 @@ impl MatchPanel {
             library_open: false,
             mechanics_open: false,
             priority_move: None,
-            commander_damage: HashMap::new(),
+            commander_damage: CommanderDamage::default(),
             casts: Vec::new(),
             pending_slides: Vec::new(),
             pending_drops: Vec::new(),
@@ -706,7 +707,24 @@ impl MatchPanel {
     }
 
     /// A replay opened from a file, shown from its first step.
-    pub fn from_replay(recording: crate::replay::Recording) -> Self {
+    pub fn from_replay(mut recording: crate::replay::Recording) -> Self {
+        // Older files kept only the visible cards. Reconstruct in chronological
+        // order so moving the slider backwards cannot show a later hit.
+        if recording
+            .steps
+            .iter()
+            .all(|step| step.view.commander_damage.is_empty())
+        {
+            let mut damage = CommanderDamage::default();
+            let mut lines = recording.log.iter().enumerate().peekable();
+            for step in &mut recording.steps {
+                damage.record(&mut step.view);
+                // Each recorded step includes log lines received before the next view.
+                while let Some((_, line)) = lines.next_if(|(i, _)| *i < step.log) {
+                    damage.note_log(line);
+                }
+            }
+        }
         let player = recording.steps.last().and_then(|step| step.view.player);
         let start = StartedGame {
             table: Uuid::nil(),
@@ -807,6 +825,16 @@ impl MatchPanel {
         self.start.player.is_none()
     }
 
+    // A player who is out still receives live views and the match result. Keep
+    // their identity for the result, but retire their last outstanding question.
+    fn local_out(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| {
+            view.players
+                .iter()
+                .any(|seat| Some(seat.id) == self.start.player && seat.left)
+        })
+    }
+
     pub fn update(&mut self, mut event: GameEvent) {
         if self.start.game != event.game || self.ended {
             return;
@@ -889,11 +917,19 @@ impl MatchPanel {
                     sounds::play(sound);
                 }
             }
-            for (target, commander, name, amount) in commander_damage(&event.view) {
-                self.commander_damage
-                    .insert((target, commander), (target, name, amount));
-            }
+            self.commander_damage.record(&mut event.view);
             if let (Some(previous), Some(me)) = (&self.view, self.start.player) {
+                if let Some(now) = event.view.players.iter().find(|seat| seat.id == me) {
+                    if !now.left {
+                        self.eliminated_on = None;
+                    } else if previous
+                        .players
+                        .iter()
+                        .any(|seat| seat.id == me && !seat.left)
+                    {
+                        self.eliminated_on = Some(event.view.turn);
+                    }
+                }
                 let (mine, theirs) = crate::match_stats::deaths(previous, &event.view, me);
                 self.creatures_died.0 += mine;
                 self.creatures_died.1 += theirs;
@@ -904,12 +940,20 @@ impl MatchPanel {
             self.recording.record_view(&event.view);
             self.follow_turns(&event.view, matches!(event.kind, GameUpdate::Prompt(_)));
         }
+        let out = self.local_out();
+        if out {
+            self.prompt = None;
+            self.attention = false;
+            self.auto_paying = false;
+            self.cancelling_attack = None;
+            self.cancel_next = None;
+        }
         match event.kind {
             GameUpdate::Init => {
                 sounds::play(Sound::GameStarted);
                 self.started = true;
             }
-            GameUpdate::Prompt(kind) => {
+            GameUpdate::Prompt(kind) if !out => {
                 self.attention = true;
                 // The same choice of targets again, right after Done: answered Done again.
                 self.done_again = self
@@ -991,7 +1035,17 @@ impl MatchPanel {
         }
     }
 
-    pub fn receive_request(&mut self, request: UserRequest) {
+    pub fn receive_request(&mut self, mut request: UserRequest) {
+        // GameSessionPlayer puts the recipient in the stock rollback title.
+        // The separate relatedUserName already identifies the actual requester.
+        if request.title.starts_with("Request by ")
+            && request
+                .buttons
+                .iter()
+                .any(|(_, action)| matches!(action, Some(PlayerAction::ApproveRollback)))
+        {
+            request.title = "Rollback request".into();
+        }
         // The same request sent again takes its own place; a new one waits its turn.
         match self
             .requests
@@ -1094,14 +1148,13 @@ impl MatchPanel {
         self.error = Some(self.error_report(&message, now));
     }
 
-    pub fn receive_result(&mut self, result: GameResult) {
+    pub fn receive_result(&mut self, mut result: GameResult) {
         if result.game == self.start.game {
             sounds::play(if result.won {
                 Sound::PlayerWon
             } else {
                 Sound::PlayerLost
             });
-            self.result = Some(result);
             self.result_open = true;
             if let Some(me) = self.start.player {
                 let steps: Vec<Arc<GameView>> = self
@@ -1112,7 +1165,21 @@ impl MatchPanel {
                     .collect();
                 self.stats =
                     crate::match_stats::stats(&steps, me, self.spells_cast, self.creatures_died);
+                // Stock uses the final turn even for players eliminated earlier.
+                // Keep custom results (including loss reasons) verbatim.
+                if !result.won
+                    && let Some(stats) = &self.stats
+                    && let Some(turn) = self.eliminated_on
+                    && turn < stats.turns
+                    && result.game_info == format!("You lost the game on turn {}.", stats.turns)
+                {
+                    result.game_info = format!(
+                        "You lost on turn {turn}. The game ended on turn {}.",
+                        stats.turns
+                    );
+                }
             }
+            self.result = Some(result);
         }
     }
 
@@ -1435,6 +1502,7 @@ impl MatchPanel {
         }
         event.message = plain_text(&event.message);
         if game {
+            self.commander_damage.note_log(&event);
             self.recording.record_log(&event);
         }
         entries.push_back(event);
@@ -1501,7 +1569,11 @@ impl MatchPanel {
         ui.horizontal_wrapped(|ui| {
             ui.heading(&self.title)
                 .on_hover_text(format!("Game {}", self.start.game));
-            if !self.watching() && !self.replay && ui.button("Phase stops").clicked() {
+            if !self.watching()
+                && !self.local_out()
+                && !self.replay
+                && ui.button("Phase stops").clicked()
+            {
                 self.settings = Some(preferences);
             }
             ui.toggle_value(&mut self.chat_open, "Chat and log");
@@ -1564,6 +1636,7 @@ impl MatchPanel {
             if self.auto_pass_buttons
                 && let Some(player) = self.start.player
                 && !self.ended
+                && !self.local_out()
                 && !self.replay
                 && self.rewind.is_none()
             {
@@ -1899,7 +1972,7 @@ impl MatchPanel {
     /// "Waiting for Computer 1 · 0:23" while someone else holds priority, and whether they
     /// have taken a minute or more.
     fn waiting_clock(&self, view: &GameView) -> Option<(String, bool)> {
-        if self.ended || self.prompt.is_some() || self.rewind.is_some() {
+        if self.ended || self.local_out() || self.prompt.is_some() || self.rewind.is_some() {
             return None;
         }
         let (name, since) = self.waiting_for.as_ref()?;

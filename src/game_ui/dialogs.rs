@@ -968,7 +968,10 @@ impl MatchPanel {
                                 ui.end_row();
                             };
                             row("Turns", stats.turns.to_string());
-                            row("Damage dealt", stats.damage_dealt.to_string());
+                            row(
+                                "Life lost by opponents",
+                                stats.opponents_life_lost.to_string(),
+                            );
                             row(
                                 "Life lost",
                                 if stats.life_gained > 0 {
