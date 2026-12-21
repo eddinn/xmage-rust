@@ -73,8 +73,7 @@ impl TournamentScreen {
         self.from_history
             || self.result.is_some()
             || self.view.as_ref().is_some_and(|view| {
-                view.end.is_some()
-                    || view.state == "Finished"
+                view.finished()
                     || (self.start.player.is_some()
                         && view
                             .players

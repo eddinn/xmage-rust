@@ -419,6 +419,22 @@ struct PoolBuild {
 }
 
 impl RunningTournament {
+    fn finish(&mut self) {
+        self.ended = true;
+        self.restoring = false;
+        self.draft = None;
+        self.building = None;
+    }
+
+    fn publish_view(&mut self, view: TournamentView, emit: &impl Fn(Event)) {
+        // XMage can send final standings without a separate TournamentOver.
+        // Keep the tab, but never wait for the server to rejoin a finished event.
+        if view.finished() {
+            self.finish();
+        }
+        emit(Event::TournamentView(view));
+    }
+
     fn begin_build(
         &mut self,
         offer: PoolOffer,
@@ -1096,11 +1112,11 @@ fn run_connected(
         }
 
         if state.restore_deadline.is_none() && Instant::now() >= state.tournament_refresh_at {
-            for event in location.tournaments.iter().filter(|event| !event.ended) {
-                if let Some(view) = client.tournament_view(event.start.id)? {
-                    emit(Event::TournamentView(view));
-                }
-            }
+            refresh_tournaments(
+                &mut location.tournaments,
+                |id| client.tournament_view(id),
+                emit,
+            )?;
             state.tournament_refresh_at = Instant::now() + TOURNAMENT_REFRESH;
         }
 
@@ -1121,6 +1137,19 @@ fn run_connected(
             }
         }
     }
+}
+
+fn refresh_tournaments(
+    tournaments: &mut [RunningTournament],
+    mut lookup: impl FnMut(Uuid) -> Result<Option<TournamentView>>,
+    emit: &impl Fn(Event),
+) -> Result<()> {
+    for event in tournaments.iter_mut().filter(|event| !event.ended) {
+        if let Some(view) = lookup(event.start.id)? {
+            event.publish_view(view, emit);
+        }
+    }
+    Ok(())
 }
 
 /// A spectator request that XMage already rejected cannot produce a start callback.
@@ -1236,6 +1265,9 @@ fn begin_restore(
         games,
         ..
     } = here;
+    // An event may have finished while offline. Check for final standings
+    // before requesting a watch or waiting for a player session to resume.
+    refresh_tournaments(tournaments, |id| client.tournament_view(id), emit)?;
     restore_tournaments(
         tournaments,
         |table| client.request_watch_tournament(table),
@@ -1529,16 +1561,17 @@ fn on_callback(
                 start,
             )?;
         }
-        Callback::TournamentView(view)
-            if tournaments.iter().any(|event| event.start.id == view.id) =>
-        {
-            emit(Event::TournamentView(view));
+        Callback::TournamentView(view) => {
+            if let Some(event) = tournaments
+                .iter_mut()
+                .find(|event| event.start.id == view.id)
+            {
+                event.publish_view(view, emit);
+            }
         }
         Callback::TournamentOver { id, message } => {
             if let Some(event) = tournaments.iter_mut().find(|event| event.start.id == id) {
-                event.ended = true;
-                event.draft = None;
-                event.building = None;
+                event.finish();
                 emit(Event::TournamentOver(id, message));
             }
         }
@@ -1812,7 +1845,7 @@ fn tournament_started(
         client.join_tournament_session(start.id)?;
     }
     if let Some(view) = client.tournament_view(start.id)? {
-        emit(Event::TournamentView(view));
+        tournaments.last_mut().unwrap().publish_view(view, emit);
     }
     Ok(())
 }
@@ -2321,13 +2354,13 @@ fn handle_request(
         }
         Request::RefreshTournament(id) => {
             let event = tournaments
-                .iter()
+                .iter_mut()
                 .find(|event| event.start.id == id)
                 .context("there is no active tournament")?;
             let view = client
                 .tournament_view(event.start.id)?
                 .context("XMage has closed the tournament standings")?;
-            emit(Event::TournamentView(view));
+            event.publish_view(view, emit);
         }
         Request::TournamentChat(id, message) => {
             let chat = tournaments
@@ -2992,10 +3025,9 @@ mod tests {
         Request::Refresh.reject_during_restore(&|_| panic!("not chat"));
     }
 
-    #[test]
-    fn rejected_spectator_restores_close_only_the_rejected_tab() {
+    fn running_tournament(n: u128, player: Option<Uuid>) -> RunningTournament {
         let id = Uuid::from_u128;
-        let event = |n, player| RunningTournament {
+        RunningTournament {
             start: TournamentStart {
                 id: id(n),
                 table: id(n + 10),
@@ -3007,13 +3039,53 @@ mod tests {
             chat: Some(id(99)),
             ended: false,
             restoring: false,
-        };
-        let mut completed = event(4, Some(id(44)));
+        }
+    }
+
+    #[test]
+    fn final_standings_without_tournament_over_survive_reconnect() {
+        let id = Uuid::from_u128;
+        let mut events = vec![
+            running_tournament(1, Some(id(11))),
+            running_tournament(2, None),
+        ];
+        // A player saw final standings just before losing the connection.
+        events[0].publish_view(TournamentView::for_test(id(1), "Finished"), &|_| {});
+        // The watched event ended while offline, before its state label caught up.
+        events[1].restoring = true;
+        let delivered = std::cell::Cell::new(false);
+        refresh_tournaments(
+            &mut events,
+            |tournament| {
+                assert_eq!(tournament, id(2));
+                let mut view = TournamentView::for_test(tournament, "Dueling");
+                view.end = Some(1234);
+                Ok(Some(view))
+            },
+            &|e| delivered.set(matches!(e, Event::TournamentView(v) if v.finished())),
+        )
+        .unwrap();
+        assert!(delivered.get());
+        assert!(events.iter().all(|e| e.ended && !e.restoring));
+        restore_tournaments(
+            &mut events,
+            |_| panic!("rewatched a finished event"),
+            &|_| panic!("closed a finished tab"),
+        )
+        .unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(all_restored(&[], &events));
+    }
+
+    #[test]
+    fn rejected_spectator_restores_close_only_the_rejected_tab() {
+        let id = Uuid::from_u128;
+        let mut completed = running_tournament(4, Some(id(44)));
         completed.ended = true;
         let mut tournaments = vec![
-            event(1, None),
-            event(2, Some(id(22))),
-            event(3, None),
+            running_tournament(1, None),
+            running_tournament(2, Some(id(22))),
+            running_tournament(3, None),
             completed,
         ];
         let closed = std::cell::RefCell::new(Vec::new());

@@ -726,6 +726,30 @@ impl TournamentPlayer {
 }
 
 impl TournamentView {
+    /// The whole tournament has ended, independently of any one player dropping out.
+    pub fn finished(&self) -> bool {
+        self.end.is_some() || self.state == "Finished"
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(id: Uuid, state: &str) -> Self {
+        Self {
+            id,
+            name: String::new(),
+            mode: String::new(),
+            state: state.into(),
+            info: String::new(),
+            watching_allowed: true,
+            players: vec![],
+            pairings: vec![],
+            start: None,
+            end: None,
+            step_elapsed: None,
+            construction_seconds: 0,
+            received: Instant::now(),
+        }
+    }
+
     /// The stock State field: "Constructing (time left)", "Dueling (time used)" or
     /// "Drafting (time used)", then the running info after a comma.
     pub fn state_line(&self, now: Instant) -> String {

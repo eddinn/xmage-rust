@@ -2345,6 +2345,11 @@ impl Lobby {
             }
             Event::TournamentView(view) => {
                 if let Some(event) = self.tournaments.iter_mut().find(|e| e.start.id == view.id) {
+                    if view.finished() && event.in_activity() {
+                        event.draft = None;
+                        event.limited = None;
+                        self.busy = false;
+                    }
                     event.view = Some(view);
                 }
             }
@@ -8062,6 +8067,43 @@ mod session_tests {
             panic!("not a new match");
         };
         assert_eq!(deck.name, "Last table");
+    }
+
+    #[test]
+    fn final_standings_replace_a_pending_limited_editor_without_tournament_over() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let id = Uuid::from_u128;
+        lobby
+            .tournaments
+            .push(TournamentScreen::new(crate::tournament::TournamentStart {
+                id: id(1),
+                table: id(2),
+                player: Some(id(3)),
+            }));
+        lobby.on_tournament_event(
+            &store,
+            Event::LimitedBuild {
+                tournament: id(1),
+                table: id(4),
+                deadline: Instant::now(),
+                deck: Deck::new("Pool".into()),
+                sideboarding: true,
+            },
+        );
+        lobby.on_tournament_event(&store, Event::LimitedSubmitted(id(4)));
+        lobby.busy = true;
+        let standings = |state| {
+            Event::TournamentView(crate::tournament::TournamentView::for_test(id(1), state))
+        };
+        lobby.on_tournament_event(&store, standings("Dueling"));
+        assert_eq!(lobby.tournament_page(), "tournament-deck");
+        assert!(lobby.busy);
+        lobby.on_tournament_event(&store, standings("Finished"));
+        assert!(!lobby.busy);
+        assert!(lobby.tournaments[0].finished("Guest"));
+        assert!(!lobby.tournaments[0].in_activity());
+        assert_eq!(lobby.tournament_page(), "tournament-screen");
     }
 
     #[test]
