@@ -6,6 +6,18 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
+### Development checks after rc.21
+
+#### Overlapping sideboards
+
+- [x] Reproduced the bug on the published rc.21 desktop clients against an isolated stock XMage 1.4.63-V2 server. Arch Linux played Windows 11 Pro twice. macOS Tahoe on Intel played a fourth Linux client twice. Each seat had two simultaneous best-of-three matches with identical titles and the same test deck. The Mac pair received both offers. A single editor covered both tabs, including the still-live game on Arch and Windows. All three interrupted clients lost their pending swap.
+- [x] With one editor per match, the first retest kept both sets of edits. An extra reconnect after one match advanced exposed a second bug. Arch and Mac received both table notifications but no repeated offer. The 15-second restore timeout dropped the other editor. A further reconnect reopened it without the edits. Manual recovery left those two players with 61 main and 14 sideboard cards. We repeated the run from clean copies of the profiles.
+- [x] Tested the final development builds on all three desktops. Dropped each connection while one game was live, again with both decks unsubmitted, after Arch and Mac had submitted the first deck, and after the first match advanced to game two. The fourth seat stayed connected. Both tabs kept their own swaps. The pending card rows and List controls matched pixel for pixel across reconnects. Submitted decks stayed locked.
+- [x] On the last interruption Windows received both table notifications and a game start without a repeat sideboard offer. The remaining editor stayed open past the old timeout. The timer kept counting down. All three clients submitted without reapplying swaps. In game two, XMage’s **View deck** confirmed 58 Chancellors of the Dross and two Mountains in the first match, 59 and one in the second. Both kept 60 cards in the main deck and 15 in the sideboard.
+- [x] All four final matches finished 2–0 through life loss. Each player won one match. Across the baseline, first retest and final run we completed 12 matches and 25 games without concessions. After sign-out and exit, both saved deck files in every final profile still matched their originals.
+- [x] The full suites passed 497 tests on Linux, 494 on Windows and 496 on macOS. All 31 layout tests passed at 70% fitted on each platform. The installed-picture test passed separately on Linux.
+- [ ] Check reconnects during sideboarding in simultaneous tournament pairings. Stock XMage does not register pairing tables as standalone room seats. This run covered standalone matches.
+
 ### Published packages
 
 #### 0.2.0-rc.21
@@ -19,7 +31,6 @@ The [rc.21 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.
 - [x] Reapplied the swap, switched to Pictures and interrupted the three connections again. Each reconnected automatically after two failed retries, with Pictures still selected and the timer counting down. Switched back to List and verified the pending edits, then submitted them. In game two, **View deck** returned 59 Chancellors and one Mountain in the main deck, plus one Chancellor and 14 Mountains in the sideboard on all three reconnected clients. The fourth seat submitted the original split. Windows and Mac each won 2–0 through life loss.
 - [x] Repeated the original Spark Race case. Arch moved one Spark Elemental out of its main deck and Windows moved one in. Both started with 38. We interrupted both players and the Mac spectator. The players recovered with 37 and 39 copies respectively. Both submitted without reapplying their edits. XMage confirmed those counts in game two. Mac retained its finished spectator tab and could watch the next game.
 - [x] After game two, XMage offered 37 and 39 Spark Elementals. A further swap left 36 and 40. Another reconnect kept the new edits. **Reset changes** restored 37 and 39, and **View deck** confirmed those counts in game three. Windows won the match 2–1 through combat. The games ended on turns 8, 7 and 13. All three desktops agreed on the results. All seven games on rc.21 ended without a concession. After sign-out and exit, each saved Spark Race file matched the original byte for byte.
-- [ ] Check overlapping sideboard offers from two matches. The lobby currently has one match sideboard editor, so a second offer can replace pending edits in the first.
 - [ ] Complete several days of play without a new fix before releasing 0.2.0.
 
 #### 0.2.0-rc.20

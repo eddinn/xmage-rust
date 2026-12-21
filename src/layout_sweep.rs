@@ -3687,10 +3687,58 @@ fn a_sideboard_that_fits_does_not_scroll() {
             "{width} × {height}: needless bars {bars:?}"
         );
     }
-    // The Lobby shows the sideboard too, as after a reconnect: inside the Lobby's own page it
-    // gave that page a bar for nothing (seen on archvillain at 70 % fitted, 2026-12-13).
+    // The editor used to cover the lobby and every other game. Make sure
+    // we can leave it, switch between identical titles and return without
+    // putting the editor inside the lobby's own scrolling page.
     harness.click("Lobby");
     harness.settle();
+    assert!(!harness.viewer.lobby.sideboarding());
+    assert!(!harness.labels().iter().any(|label| label == "Empty."));
+    let other = Uuid::from_u128(78);
+    harness.send(Event::OpenGame {
+        deck: None,
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1001),
+            parent_table: None,
+            game: other,
+            player: Some(Uuid::from_u128(2)),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let second =
+        crate::deck::Deck::parse("60 [M10:230] Mountain\nSB: 1 [10E:368] Island\n", "Second")
+            .unwrap();
+    harness.send(Event::Sideboard {
+        game: other,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        deck: second,
+    });
+    for index in [1, 2, 1] {
+        let tab = harness
+            .labels()
+            .into_iter()
+            .find(|label| {
+                label.starts_with(&format!("{index} · ")) && label.ends_with(" · sideboard")
+            })
+            .expect("numbered match tab");
+        harness.click(&tab);
+        harness.settle();
+        assert!(harness.viewer.lobby.sideboarding());
+        assert_eq!(
+            harness.labels().iter().any(|label| label == "Empty."),
+            index == 1
+        );
+    }
+    // Restoring between games can also give us an offer without a panel.
+    harness.click("Lobby");
+    harness.settle();
+    harness.send(Event::Sideboard {
+        game: Uuid::from_u128(1002),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        deck: crate::deck::Deck::parse("60 [M10:230] Mountain", "Restored").unwrap(),
+    });
+    assert!(harness.viewer.lobby.sideboarding());
     for (width, height) in [(1920.0, 1054.0), (1920.0, 1080.0)] {
         harness.resize(egui::vec2(width, height));
         harness.run(Vec::new());

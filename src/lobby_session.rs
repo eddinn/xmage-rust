@@ -590,6 +590,13 @@ impl RunningTournament {
     }
 }
 
+/// A submitted sideboard is still an open seat, but must never be resubmitted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MatchSideboard {
+    Pending(Instant),
+    Submitted,
+}
+
 struct ActiveGame {
     start: StartedGame,
     last_prompt: Option<i64>,
@@ -602,7 +609,7 @@ struct ActiveGame {
     view_id: Option<i64>,
     chat: Option<Uuid>,
     deck: Option<Deck>,
-    sideboard_deadline: Option<Instant>,
+    sideboard: Option<MatchSideboard>,
     ended: bool,
     /// A completed match tab can stay open while a later round is in play.
     /// GAME_OVER alone also occurs before sideboarding.
@@ -665,7 +672,7 @@ impl ActiveGame {
             view_id: None,
             chat,
             deck,
-            sideboard_deadline: None,
+            sideboard: None,
             ended: false,
             finished_match: false,
             final_standings_at: None,
@@ -684,6 +691,22 @@ impl ActiveGame {
         // even though the match will continue at the same table.
         self.end_game();
         self.restoring = false;
+    }
+
+    /// XMage can restore a live game and announce the other table without
+    /// repeating its SIDEBOARD. Only confirm an existing editor for our seat.
+    /// Keep its deadline and submission state. A later offer still takes precedence.
+    fn confirm_sideboard(&mut self, table: Uuid, state: &str, seated: bool) {
+        if self.restoring
+            && self.start.table == table
+            && self.start.player.is_some()
+            && self.ended
+            && self.sideboard.is_some()
+            && seated
+            && state == "SIDEBOARDING"
+        {
+            self.restoring = false;
+        }
     }
 
     fn prepare_restore(&mut self) {
@@ -1570,12 +1593,22 @@ fn on_callback(
         // XMage also announces each tournament pairing's table this way; those aren't seats to
         // wait at. A restored seat comes before its tournament (User.onReconnect: tables first).
         Callback::Joined(seat)
-            if (state.restore_deadline.is_some() && seat_at(waiting, seat.table).is_some())
+            if (state.restore_deadline.is_some()
+                && (seat_at(waiting, seat.table).is_some()
+                    || games.iter().any(|g| {
+                        g.restoring && g.start.table == seat.table && g.sideboard.is_some()
+                    })))
                 || (matches!(place, Place::Lobby) && tournaments.is_empty()) =>
         {
             let Some(details) = client.waiting_table(seat.table)? else {
                 return Ok(());
             };
+            if state.restore_deadline.is_some() && details.table.id == seat.table {
+                let seated = details.players.iter().flatten().any(|name| name == guest);
+                for game in games.iter_mut() {
+                    game.confirm_sideboard(seat.table, &details.table.state, seated);
+                }
+            }
             if !details.table.is_waiting() {
                 return Ok(());
             }
@@ -2125,7 +2158,7 @@ fn sideboard_offer(emit: &impl Fn(Event), here: Where<'_>, offer: PoolOffer) -> 
                 }
                 game.deck.get_or_insert_with(|| deck.clone());
                 let deadline = Instant::now() + Duration::from_secs(u64::from(offer.seconds));
-                game.sideboard_deadline = Some(deadline);
+                game.sideboard = Some(MatchSideboard::Pending(deadline));
                 emit(Event::Sideboard {
                     game: game.start.game,
                     deadline,
@@ -2534,9 +2567,9 @@ fn handle_request(
         }
         Request::SubmitSideboard { game, deck } => {
             let active = open_game(games, game)?;
-            let deadline = active
-                .sideboard_deadline
-                .context("XMage is not accepting a sideboard submission")?;
+            let Some(MatchSideboard::Pending(deadline)) = active.sideboard else {
+                anyhow::bail!("XMage is not accepting a sideboard submission");
+            };
             ensure!(Instant::now() < deadline, "the sideboard timer has expired");
             ensure!(
                 active
@@ -2547,7 +2580,7 @@ fn handle_request(
             );
             client.submit_sideboard(active.start.table, &deck)?;
             active.deck = Some(deck);
-            active.sideboard_deadline = None;
+            active.sideboard = Some(MatchSideboard::Submitted);
             emit(Event::SideboardSubmitted(game));
         }
         Request::QuitMatch(game) => {
@@ -2560,7 +2593,8 @@ fn handle_request(
                 // Between games XMage holds no game to quit. The deck goes in now, as XMage
                 // itself submits it for a player who leaves while sideboarding, so the next
                 // game starts without waiting for the timer; that game is quit once it begins.
-                if let (Some(deck), Some(deadline)) = (&active.deck, active.sideboard_deadline)
+                if let (Some(deck), Some(MatchSideboard::Pending(deadline))) =
+                    (&active.deck, active.sideboard)
                     && Instant::now() < deadline
                 {
                     let _ = client.submit_sideboard(active.start.table, deck);
@@ -2817,6 +2851,32 @@ mod tests {
         let mut stand_in = ActiveGame::between_games(between.start.table, None);
         stand_in.prepare_restore();
         assert!(stand_in.restoring);
+    }
+
+    #[test]
+    fn a_verified_sideboarding_seat_recovers_only_its_existing_editor_without_a_repeat_offer() {
+        let start = start(1, 1, true);
+        let mut game = ActiveGame::new(start, None, Some(Deck::new("Duel".into())));
+        game.sideboarding();
+        game.prepare_restore();
+        game.confirm_sideboard(start.table, "SIDEBOARDING", true);
+        assert!(game.restoring, "a table cannot create a missing offer");
+        for status in [
+            MatchSideboard::Pending(Instant::now() + Duration::from_secs(30)),
+            MatchSideboard::Submitted,
+        ] {
+            game.sideboard = Some(status);
+            game.prepare_restore();
+            game.confirm_sideboard(Uuid::nil(), "SIDEBOARDING", true);
+            game.confirm_sideboard(start.table, "DUELING", true);
+            game.confirm_sideboard(start.table, "SIDEBOARDING", false);
+            assert!(game.restoring, "wrong table, state or player");
+            game.confirm_sideboard(start.table, "SIDEBOARDING", true);
+            assert!(!game.restoring);
+            assert_eq!(game.sideboard, Some(status));
+            game.prepare_restore();
+            assert!(game.restoring, "each reconnect requires confirmation");
+        }
     }
 
     #[test]
@@ -3399,7 +3459,10 @@ mod tests {
                 .as_ref()
                 .is_some_and(|kept| kept.same_pool(deck))
         );
-        assert!(games[0].sideboard_deadline.is_some());
+        assert!(matches!(
+            games[0].sideboard,
+            Some(MatchSideboard::Pending(_))
+        ));
         // XMage restored the match without starting its game: it is no longer lost.
         assert!(games[0].ended && !games[0].restoring);
 
@@ -3447,7 +3510,10 @@ mod tests {
         assert!(!all_restored(&games, &tournaments));
         assert!(games.remove(0).restoring);
         assert!(games[0].is_between_games() && games[0].ended);
-        assert!(games[0].deck.is_some() && games[0].sideboard_deadline.is_some());
+        assert!(
+            games[0].deck.is_some()
+                && matches!(games[0].sideboard, Some(MatchSideboard::Pending(_)))
+        );
         // The match's next game at that table takes its place.
         assert!(accepts_start(
             &Place::Lobby,

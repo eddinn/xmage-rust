@@ -131,7 +131,8 @@ pub struct Lobby {
     /// The deck open in Decks while it is saved (`Editor::saved_deck_id`), which Play vs
     /// computer plays when no deck is chosen beside it.
     open_deck: Option<String>,
-    sideboard: Option<Sideboard>,
+    /// One editor per game, including tables restored between games without a panel.
+    sideboards: Vec<Sideboard>,
     leave_match: Option<LeaveMatch>,
     /// What the create form's Settings menu did, and whether it failed.
     form_notice: Held<(String, bool)>,
@@ -514,6 +515,7 @@ struct Sideboard {
     deck: Deck,
     deadline: Instant,
     submitted: bool,
+    attention: bool,
     /// Whether the deck and sideboard show as card pictures, as MTG Arena shows them, or as
     /// the stock lists.
     pictures: bool,
@@ -524,6 +526,10 @@ struct Sideboard {
 }
 
 impl Sideboard {
+    fn pending(&self) -> bool {
+        !self.submitted && self.deadline > Instant::now()
+    }
+
     /// The page scrolls as a whole when the window is too small for its parts, each area
     /// keeping a usable height.
     fn show(
@@ -1338,7 +1344,7 @@ impl Lobby {
             play_deck: store.setting(PLAY_DECK)?.unwrap_or(None),
             play_decks: store.decks()?,
             open_deck: None,
-            sideboard: None,
+            sideboards: Vec::new(),
             leave_match: None,
             form_notice: Held::default(),
             quick_start: false,
@@ -1434,16 +1440,29 @@ impl Lobby {
             attention();
             self.notice.set((message, false));
         }
+        let mut feedback = self.take_sideboard_attention(in_front);
         for panel in &mut self.games {
-            if panel.take_attention() && !(in_front && self.current == Some(panel.game())) {
-                crate::sounds::play(crate::sounds::Sound::FeedbackNeeded);
-                if !focused {
-                    context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                        egui::UserAttentionType::Informational,
-                    ));
-                }
+            feedback |= panel.take_attention() && !(in_front && self.current == Some(panel.game()));
+        }
+        if feedback {
+            crate::sounds::play(crate::sounds::Sound::FeedbackNeeded);
+            if !focused {
+                attention();
             }
         }
+    }
+
+    /// One alert per batch of fresh background offers. A reconnect replaying
+    /// the same split only refreshes its deadline.
+    fn take_sideboard_attention(&mut self, in_front: bool) -> bool {
+        let visible = self.current.filter(|_| in_front && self.sideboarding());
+        let mut feedback = false;
+        for board in &mut self.sideboards {
+            feedback |= std::mem::take(&mut board.attention)
+                && board.pending()
+                && visible != Some(board.game);
+        }
+        feedback
     }
 
     pub fn game_preferences(&self) -> GamePreferences {
@@ -1716,7 +1735,7 @@ impl Lobby {
         self.selected_tournament = None;
         self.tournament_closed = false;
         self.show_tournament = false;
-        self.sideboard = None;
+        self.sideboards.clear();
         self.leave_match = None;
         self.dialog = None;
         self.submitted = None;
@@ -1740,12 +1759,20 @@ impl Lobby {
         }
     }
 
-    /// A match restored while sideboarding, between games: it has no game screen yet, only
-    /// its sideboard, and is still a table you play at.
-    fn sideboarding_only(&self) -> Option<Uuid> {
-        self.sideboard
-            .as_ref()
-            .map(|sideboard| sideboard.game)
+    fn sideboard(&self, game: Uuid) -> Option<&Sideboard> {
+        self.sideboards.iter().find(|board| board.game == game)
+    }
+
+    fn selected_sideboard(&self) -> Option<&Sideboard> {
+        self.sideboard(self.current?)
+    }
+
+    /// After "Wait for me" XMage may restore only an offer, with the table ID
+    /// standing in for a game. These tables still need tabs and leave requests.
+    fn sideboarding_only(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.sideboards
+            .iter()
+            .map(|board| board.game)
             .filter(|game| !self.games.iter().any(|panel| panel.game() == *game))
     }
 
@@ -1753,7 +1780,7 @@ impl Lobby {
     fn active_tables(&self) -> usize {
         self.waiting.len()
             + self.games.iter().filter(|p| p.has_live_table()).count()
-            + usize::from(self.sideboarding_only().is_some())
+            + self.sideboarding_only().count()
             + self
                 .tournaments
                 .iter()
@@ -2101,15 +2128,8 @@ impl Lobby {
                     self.tournament_closed = false;
                 }
                 self.show_tournament = false;
-                // A match still open keeps its sideboarding (one restored beside a tournament
-                // that wasn't).
-                if !self.sideboard.as_ref().is_some_and(|sideboard| {
-                    self.games
-                        .iter()
-                        .any(|panel| panel.game() == sideboard.game)
-                }) {
-                    self.sideboard = None;
-                }
+                // Returned can be for an unrelated spectator view or tournament.
+                // GameClosed retires the corresponding editor, even without a panel.
                 self.leave_match = None;
                 self.busy = false;
                 self.notice.put(message.map(|message| (message, false)));
@@ -2658,8 +2678,8 @@ impl Lobby {
             } => {
                 // A reconnect repeats the offer, not the swaps still being edited.
                 // Keep those edits only while the original split is still current.
-                if let Some(board) = &mut self.sideboard
-                    && board.game == game
+                let slot = self.sideboards.iter().position(|board| board.game == game);
+                if let Some(board) = slot.map(|index| &mut self.sideboards[index])
                     && !board.submitted
                     && board.original.same_allocation(&deck)
                 {
@@ -2679,23 +2699,30 @@ impl Lobby {
                     deck.fill_missing_names(&previous.deck);
                 }
                 crate::tournament_ui::name_printings(&mut deck, store);
-                self.sideboard = Some(Sideboard {
+                let board = Sideboard {
                     game,
                     original: deck.clone(),
                     deck,
                     deadline,
                     submitted: false,
+                    attention: true,
                     pictures: true,
                     needs: [f32::INFINITY; 2],
                     details: Default::default(),
-                });
+                };
+                if let Some(index) = slot {
+                    self.sideboards[index] = board;
+                } else {
+                    self.sideboards.push(board);
+                    // Don't interrupt another match, or change tabs as offers replay.
+                    if self.current.is_none() && !self.waiting() {
+                        self.current = Some(game);
+                    }
+                }
             }
             Event::SideboardSubmitted(game) => {
                 self.busy = false;
-                if let Some(sideboard) = self
-                    .sideboard
-                    .as_mut()
-                    .filter(|sideboard| sideboard.game == game)
+                if let Some(sideboard) = self.sideboards.iter_mut().find(|board| board.game == game)
                 {
                     sideboard.submitted = true;
                 }
@@ -2708,21 +2735,17 @@ impl Lobby {
     /// A game closed: the next open game comes to the front, or the tournament when the game
     /// was one of its rounds.
     fn game_closed(&mut self, context: &egui::Context, game: Uuid, to_tournament: Option<Uuid>) {
-        // A restored sideboard may have no game panel, or cover another tab.
-        let was_current = match &self.sideboard {
-            Some(board) => board.game == game && !self.tournament_in_front(),
-            None => self.current == Some(game) && !self.show_tournament,
-        };
+        let was_current = self.current == Some(game) && !self.tournament_in_front();
         self.games.retain(|panel| panel.game() != game);
+        self.sideboards.retain(|board| board.game != game);
         if self.current == Some(game) {
-            self.current = self.games.last().map(MatchPanel::game);
-        }
-        if self
-            .sideboard
-            .as_ref()
-            .is_some_and(|sideboard| sideboard.game == game)
-        {
-            self.sideboard = None;
+            self.current = self
+                .sideboards
+                .iter()
+                .find(|board| board.pending())
+                .map(|board| board.game)
+                .or_else(|| self.games.last().map(MatchPanel::game))
+                .or_else(|| self.sideboards.last().map(|board| board.game));
         }
         if matches!(self.leave_match, Some(LeaveMatch::Game(leaving)) if leaving == game) {
             self.leave_match = None;
@@ -2738,6 +2761,7 @@ impl Lobby {
         self.busy = false;
         if (self.close_after_disconnect || self.disconnect_after_quit)
             && !self.games.iter().any(MatchPanel::has_live_table)
+            && self.sideboards.is_empty()
         {
             self.disconnect(context);
         }
@@ -2803,6 +2827,16 @@ impl Lobby {
         if start.player.is_some() {
             panel.set_deck(deck);
         }
+        // Only this table advances. A panel-less restore uses the table ID
+        // until the worker opens the first real game for that seat.
+        let replaced = previous.map(|index| self.games[index].game());
+        if start.player.is_some() {
+            self.sideboards.retain(|board| {
+                Some(board.game) != replaced
+                    && board.game != start.table
+                    && board.game != start.game
+            });
+        }
         match previous {
             Some(index) => {
                 panel.restore_chat(&mut self.games[index]);
@@ -2810,7 +2844,10 @@ impl Lobby {
             }
             None => self.games.push(panel),
         }
-        self.current = Some(start.game);
+        if !self.selected_sideboard().is_some_and(Sideboard::pending) {
+            self.current = Some(start.game);
+            self.show_tournament = false;
+        }
         // The tournament's own match ends its draft and deck building; another table's leaves
         // them as they are.
         if let Some(event) = self
@@ -2820,14 +2857,6 @@ impl Lobby {
         {
             event.limited = None;
             event.draft = None;
-        }
-        self.show_tournament = false;
-        if self
-            .sideboard
-            .as_ref()
-            .is_some_and(|sideboard| sideboard.game == start.game || previous.is_some())
-        {
-            self.sideboard = None;
         }
         self.busy = false;
         self.notice.clear();
@@ -2860,7 +2889,9 @@ impl Lobby {
     /// Lobby's own page it filled that page, a fraction over, and gave it a bar for nothing
     /// (seen on archvillain after a reconnect at 70 % fitted, 2026-12-13).
     pub fn sideboarding(&self) -> bool {
-        self.reconnect.is_none() && self.sideboard.is_some() && !self.tournament_in_front()
+        self.reconnect.is_none()
+            && self.selected_sideboard().is_some()
+            && !self.tournament_in_front()
     }
 
     fn panel(&mut self, game: Uuid) -> Option<&mut MatchPanel> {
@@ -2891,7 +2922,8 @@ impl Lobby {
             .is_some_and(|event| {
                 !self.tournament_closed
                     && (self.show_tournament || (self.current.is_none() && !room_chosen))
-                    && (self.sideboard.is_none() || (self.show_tournament && event.in_activity()))
+                    && (self.selected_sideboard().is_none()
+                        || (self.show_tournament && event.in_activity()))
             })
     }
 
@@ -2958,27 +2990,57 @@ impl Lobby {
                     room = Some(table);
                 }
             }
-            for panel in &self.games {
-                let mut label = panel.title().to_owned();
-                if panel.finished_tab() {
-                    label.push_str(" · finished");
-                } else if panel.watching() {
-                    label.push_str(" · watching");
+            let mut match_tab = |game, mut label: String, mut waiting| {
+                if let Some(board) = self.sideboard(game) {
+                    label.push_str(if board.submitted {
+                        " · submitted"
+                    } else {
+                        " · sideboard"
+                    });
+                    waiting = board.pending();
                 }
                 let mut text = RichText::new(label);
-                if panel.waiting_for_you() {
+                if waiting {
                     text = text.color(theme::palette().warning);
                 }
-                let selected = !self.tournament_in_front() && self.current == Some(panel.game());
+                let selected = !self.tournament_in_front() && self.current == Some(game);
                 let tab = ui.add(egui::Button::new(text).selected(selected).corner_radius(99));
-                let tab = if panel.waiting_for_you() {
+                let tab = if waiting {
                     tab.on_hover_text("XMage is waiting for your answer")
                 } else {
                     tab
                 };
                 if tab.clicked() {
-                    chosen = Some(Some(panel.game()));
+                    chosen = Some(Some(game));
                 }
+            };
+            for (index, panel) in self.games.iter().enumerate() {
+                let mut label = panel.title().to_owned();
+                if self
+                    .games
+                    .iter()
+                    .any(|other| other.game() != panel.game() && other.title() == panel.title())
+                {
+                    label = format!("{} · {label}", index + 1);
+                }
+                if panel.finished_tab() {
+                    label.push_str(" · finished");
+                } else if panel.watching() {
+                    label.push_str(" · watching");
+                }
+                match_tab(panel.game(), label, panel.waiting_for_you());
+            }
+            for (index, game) in self.sideboarding_only().enumerate() {
+                let title = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.tables.iter().find(|table| table.id == game))
+                    .map_or("Match", Table::display_name);
+                match_tab(
+                    game,
+                    format!("{} · {title}", self.games.len() + index + 1),
+                    false,
+                );
             }
         });
         ui.add_space(6.0);
@@ -3027,7 +3089,7 @@ impl Lobby {
             .find(|e| Some(e.start.id) == self.selected_tournament)
         {
             Some(event) if self.tournament_in_front() => event.page(),
-            Some(_) if self.sideboard.is_some() => "tournament-sideboard",
+            Some(_) if self.selected_sideboard().is_some() => "tournament-sideboard",
             _ => "tournament-screen",
         }
     }
@@ -3127,16 +3189,28 @@ impl Lobby {
             }
             return;
         }
-        if !self.games.is_empty() || !self.waiting.is_empty() || !self.tournaments.is_empty() {
+        if !self.games.is_empty()
+            || !self.sideboards.is_empty()
+            || !self.waiting.is_empty()
+            || !self.tournaments.is_empty()
+        {
             self.game_tabs(ui);
         }
         if self.tournament_in_front() {
             self.show_tournament_panel(ui, store, images);
             return;
         }
-        if let Some(sideboard) = &mut self.sideboard {
+        if let Some(sideboard) = self
+            .sideboards
+            .iter_mut()
+            .find(|board| Some(board.game) == self.current)
+        {
             Self::notice_strip(&mut self.notice, ui, true, "lobby-notice");
-            let action = sideboard.show(ui, self.busy, store, images);
+            let action = ui
+                .push_id(sideboard.game, |ui| {
+                    sideboard.show(ui, self.busy, store, images)
+                })
+                .inner;
             // The result of the game just ended stays in front until it is closed.
             if let Some(panel) = self
                 .games
@@ -3386,10 +3460,17 @@ impl Lobby {
             .find(|e| Some(e.start.id) == self.selected_tournament)
             .expect("tournament screen has a session");
         let id = event.start.id;
-        if !self.games.is_empty() && !event.in_activity() && ui.button("Back to match").clicked() {
+        if (!self.games.is_empty() || !self.sideboards.is_empty())
+            && !event.in_activity()
+            && ui.button("Back to match").clicked()
+        {
             self.show_tournament = false;
             if self.current.is_none() {
-                self.current = self.games.last().map(MatchPanel::game);
+                self.current = self
+                    .games
+                    .last()
+                    .map(MatchPanel::game)
+                    .or_else(|| self.sideboards.last().map(|board| board.game));
             }
             ui.ctx().request_repaint();
         }
@@ -3402,7 +3483,7 @@ impl Lobby {
                     self.busy,
                     store,
                     images,
-                    self.games.is_empty(),
+                    self.games.is_empty() && self.sideboards.is_empty(),
                     &self.guest,
                 )
             })
@@ -7331,7 +7412,7 @@ mod session_tests {
             original.clone(),
             now + Duration::from_secs(90),
         );
-        let board = lobby.sideboard.as_mut().unwrap();
+        let board = lobby.sideboards.first_mut().unwrap();
         board.deck = swapped.clone();
         board.pictures = false;
         lobby.connection_lost("offline".into());
@@ -7341,7 +7422,7 @@ mod session_tests {
         repeated.section_mut(Zone::Main).entries[0].name = "[10E:368]".into();
         let deadline = now + Duration::from_secs(60);
         offer(&mut lobby, game, repeated, deadline);
-        let board = lobby.sideboard.as_ref().unwrap();
+        let board = lobby.sideboard(game).unwrap();
         assert_eq!(board.deck, swapped);
         assert_eq!(board.original, original);
         assert!(!board.pictures);
@@ -7349,18 +7430,160 @@ mod session_tests {
 
         // A new split wins even if the combined pool is identical.
         offer(&mut lobby, game, swapped.clone(), deadline);
-        let board = lobby.sideboard.as_mut().unwrap();
+        let board = lobby.sideboards.first_mut().unwrap();
         assert_eq!(board.original, swapped);
         board.deck = original.clone();
         lobby.on_game_event(&context, &store, Event::SideboardSubmitted(game));
         offer(&mut lobby, game, swapped.clone(), deadline);
-        let board = lobby.sideboard.as_mut().unwrap();
+        let board = lobby.sideboards.first_mut().unwrap();
         assert!(!board.submitted);
         assert_eq!(board.deck, swapped);
 
         board.deck = original;
         offer(&mut lobby, Uuid::from_u128(12), swapped.clone(), deadline);
-        assert_eq!(lobby.sideboard.as_ref().unwrap().deck, swapped);
+        assert_eq!(lobby.sideboard(Uuid::from_u128(12)).unwrap().deck, swapped);
+        assert_eq!(lobby.sideboards.len(), 2);
+    }
+
+    #[test]
+    fn overlapping_offers_keep_edits_and_focus_by_match_through_reconnect_and_advance() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let context = egui::Context::default();
+        let id = Uuid::from_u128;
+        let open = |lobby: &mut Lobby, game, table| {
+            lobby.open_game(
+                crate::game::StartedGame {
+                    game,
+                    table,
+                    player: Some(id(10)),
+                    parent_table: None,
+                },
+                false,
+                Some("Game".into()),
+                None,
+            );
+        };
+        let original =
+            Deck::parse("60 [10E:368] Island\nSB: 15 [10E:373] Swamp\n", "Duel").unwrap();
+        let mut once = original.clone();
+        let swap = |deck: &mut Deck| {
+            deck.move_copy(Zone::Main, 0).unwrap();
+            deck.move_copy(Zone::Sideboard, 0).unwrap();
+        };
+        swap(&mut once);
+        let mut twice = once.clone();
+        swap(&mut twice);
+        let now = Instant::now();
+        let offer = |lobby: &mut Lobby, game, deck, secs| {
+            lobby.on_game_event(
+                &context,
+                &store,
+                Event::Sideboard {
+                    game,
+                    deck,
+                    deadline: now + Duration::from_secs(secs),
+                },
+            );
+        };
+        let (a, b) = (id(1), id(2));
+        open(&mut lobby, a, id(11));
+        open(&mut lobby, b, id(12));
+        offer(&mut lobby, a, original.clone(), 150);
+        assert_eq!(lobby.current, Some(b));
+        assert!(!lobby.sideboarding(), "the other game is still live");
+        assert!(lobby.take_sideboard_attention(true));
+        assert!(!lobby.take_sideboard_attention(true));
+        lobby.current = Some(a);
+        assert!(lobby.sideboarding());
+        lobby.sideboards[0].deck = once.clone();
+        lobby.sideboards[0].pictures = false;
+        open(&mut lobby, b, id(12));
+        assert_eq!(lobby.selected_sideboard().unwrap().deck, once);
+        offer(&mut lobby, b, original.clone(), 180);
+        lobby.sideboards[1].deck = twice.clone();
+        lobby.current = Some(b);
+        assert!(!lobby.take_sideboard_attention(true), "already visible");
+        lobby.connection_lost("offline".into());
+        offer(&mut lobby, b, original.clone(), 111);
+        offer(&mut lobby, a, original, 75);
+        lobby.on_event(&context, &store, Event::Reconnected);
+        assert_eq!(lobby.active_tables(), 2);
+        assert_eq!(lobby.sideboards.len(), 2);
+        assert!(!lobby.take_sideboard_attention(false), "same offers");
+        let first = lobby.sideboard(a).unwrap();
+        assert_eq!(first.deck, once);
+        assert!(!first.pictures);
+        assert_eq!(first.deadline, now + Duration::from_secs(75));
+        let second = lobby.selected_sideboard().unwrap();
+        assert_eq!(second.deck, twice);
+        assert!(second.pictures);
+        assert_eq!(second.deadline, now + Duration::from_secs(111));
+        offer(&mut lobby, a, twice.clone(), 61);
+        assert_eq!(lobby.sideboard(a).unwrap().original, twice);
+        assert!(lobby.take_sideboard_attention(true), "changed allocation");
+        lobby.on_game_event(&context, &store, Event::SideboardSubmitted(a));
+        assert!(lobby.sideboard(a).unwrap().submitted);
+        assert!(!lobby.sideboard(b).unwrap().submitted);
+        open(&mut lobby, id(3), id(11));
+        assert!(lobby.sideboard(a).is_none());
+        assert_eq!(lobby.current, Some(b));
+        assert_eq!(lobby.selected_sideboard().unwrap().deck, twice);
+        lobby.on_game_event(&context, &store, Event::SideboardSubmitted(b));
+        open(&mut lobby, id(3), id(11));
+        assert_eq!(lobby.current, Some(id(3)), "submitted editor yields focus");
+        lobby.current = Some(b);
+        offer(&mut lobby, b, twice, 0);
+        open(&mut lobby, id(3), id(11));
+        assert_eq!(lobby.current, Some(id(3)), "expired editor yields focus");
+        assert!(!lobby.take_sideboard_attention(false));
+        lobby.game_closed(&context, b, None);
+        assert_eq!(lobby.current, Some(id(3)));
+        assert!(lobby.sideboards.is_empty());
+    }
+
+    #[test]
+    fn two_restored_sideboards_survive_an_unrelated_return_and_quit_separately() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let context = egui::Context::default();
+        let (session, _events, requests) = Session::detached();
+        lobby.sign_in_detached(session, "localhost:17171", "Player");
+        let tables = [Uuid::from_u128(4), Uuid::from_u128(5)];
+        for game in tables {
+            lobby.on_game_event(
+                &context,
+                &store,
+                Event::Sideboard {
+                    game,
+                    deck: Deck::new("Deck".into()),
+                    deadline: Instant::now(),
+                },
+            );
+        }
+        lobby.on_event(
+            &context,
+            &store,
+            Event::Returned {
+                message: None,
+                tournament_gone: false,
+            },
+        );
+        assert_eq!(lobby.current, Some(tables[0]));
+        assert_eq!(lobby.sideboarding_only().collect::<Vec<_>>(), tables);
+        assert_eq!(lobby.active_tables(), 2);
+        lobby.quit_all(&context, Leaving::Disconnect);
+        for table in tables {
+            assert!(matches!(requests.try_recv(), Ok(Request::QuitMatch(id)) if id == table));
+        }
+        lobby.game_closed(&context, tables[0], None);
+        assert_eq!(lobby.current, Some(tables[1]));
+        assert!(requests.try_recv().is_err());
+        lobby.game_closed(&context, tables[1], None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Disconnect { keep_games: false })
+        ));
     }
 
     #[test]
@@ -7400,8 +7623,7 @@ mod session_tests {
             );
             assert_eq!(
                 restored
-                    .sideboard
-                    .as_ref()
+                    .sideboard(table)
                     .unwrap()
                     .deck
                     .section(Zone::Main)
@@ -7658,21 +7880,21 @@ mod session_tests {
 
     #[test]
     fn a_restored_sideboarding_counts_as_a_table_to_leave() {
-        let (_directory, mut lobby) = lobby();
+        let (directory, mut lobby) = lobby();
         assert_eq!(lobby.active_tables(), 0);
         // Restored between games: the sideboard is open with no game screen behind it.
         let game = Uuid::from_u128(4);
-        lobby.sideboard = Some(Sideboard {
-            game,
-            original: crate::deck::Deck::new("Deck".into()),
-            deck: crate::deck::Deck::new("Deck".into()),
-            deadline: Instant::now(),
-            submitted: false,
-            pictures: true,
-            needs: [f32::INFINITY; 2],
-            details: Default::default(),
-        });
-        assert_eq!(lobby.sideboarding_only(), Some(game));
+        lobby.on_game_event(
+            &egui::Context::default(),
+            &Store::open(directory.path()).unwrap(),
+            Event::Sideboard {
+                game,
+                deck: Deck::new("Deck".into()),
+                deadline: Instant::now(),
+            },
+        );
+        assert_eq!(lobby.current, Some(game));
+        assert_eq!(lobby.sideboarding_only().collect::<Vec<_>>(), [game]);
         assert_eq!(
             lobby.active_tables(),
             1,
@@ -7933,11 +8155,14 @@ mod session_tests {
             deck: crate::deck::Deck::new("Match".into()),
             deadline: Instant::now(),
             submitted: false,
+            attention: true,
             pictures: true,
             needs: [f32::INFINITY; 2],
             details: Default::default(),
         };
-        lobby.sideboard = Some(sideboarding(open));
+        lobby.sideboards.push(sideboarding(open));
+        lobby.sideboards.push(sideboarding(closed));
+        lobby.game_closed(&egui::Context::default(), closed, None);
         lobby.on_event(
             &egui::Context::default(),
             &store,
@@ -7946,8 +8171,9 @@ mod session_tests {
                 tournament_gone: true,
             },
         );
-        assert!(lobby.sideboard.is_some());
-        lobby.sideboard = Some(sideboarding(closed));
+        assert!(lobby.sideboard(open).is_some());
+        assert!(lobby.sideboard(closed).is_none());
+        lobby.game_closed(&egui::Context::default(), open, None);
         lobby.on_event(
             &egui::Context::default(),
             &store,
@@ -7956,7 +8182,7 @@ mod session_tests {
                 tournament_gone: true,
             },
         );
-        assert!(lobby.sideboard.is_none());
+        assert!(lobby.sideboards.is_empty());
         // Nor after the connection dropped, or ended, while it waited.
         lobby.quick_start = true;
         lobby.connection_lost("Connection lost.".into());
@@ -8315,12 +8541,13 @@ mod session_tests {
         assert!(!lobby.tournament_in_front(), "the chosen waiting room");
         // A match's sideboarding beside it: the draft's clock runs, so its tab wins.
         lobby.shown_table = None;
-        lobby.sideboard = Some(Sideboard {
+        lobby.sideboards.push(Sideboard {
             game: Uuid::from_u128(30),
             original: crate::deck::Deck::new("Match".into()),
             deck: crate::deck::Deck::new("Match".into()),
             deadline: Instant::now(),
             submitted: false,
+            attention: true,
             pictures: true,
             needs: [f32::INFINITY; 2],
             details: Default::default(),
@@ -8338,7 +8565,7 @@ mod session_tests {
         lobby.show_tournament = true;
         assert!(!lobby.tournament_in_front());
         // A spectator view that didn't open leaves your tournament as it is.
-        lobby.sideboard = None;
+        lobby.sideboards.clear();
         lobby.on_event(
             &egui::Context::default(),
             &store,
