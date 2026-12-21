@@ -10,9 +10,23 @@ fix. Kept since 2026-11-28.
 
 #### 0.2.0-rc.19
 
-This candidate includes the [reconnect and spectator fixes](https://github.com/eddinn/xmage-rust/commit/b78fd509e9c7b262a47b16f9d9f42ef630c9c38e) tested in the development builds below.
+The [rc.19 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.19) was built from `6ab7d8e` on 2026-12-21. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/50843495725) passed 488 Linux, 485 Windows and 487 macOS tests. The optional installed-picture test passed separately on Linux.
 
-- [ ] Verify the three published archives, upgrade an rc.18 profile on each desktop and repeat the reconnect and spectator checks.
+- [x] Verified the SHA-256 digest of each published archive and the extracted program on its test machine. Each client imported a card into a fresh catalogue and produced the same 43-class protocol schema. Both the picture index checksum and gzip integrity check passed.
+- [x] Launched the downloaded client on Arch Linux, Windows 11 and macOS Tahoe on Intel. Each opened a copy of its rc.18 profile with the original guest name and a 60-card deck with 15 sideboard cards. The universal Mac binary includes x86-64 and arm64. The Apple silicon workflow runner started the app binary and imported a card. Interactive Apple silicon play remains unverified.
+- [x] Tested against an isolated stock XMage 1.4.63-V2 server. Mac recovered its waiting-room seat after a lost connection. During round two of a four-seat Swiss tournament, all three desktops recovered their seven cards and the keep prompt with round one still open. The hand images matched pixel for pixel. In round three, Arch and Mac recovered the payment prompt for Spark Elemental. Windows recovered priority while the spell was on the stack.
+- [x] All six Swiss pairings finished without a concession. Arch and Windows then played a separate best-of-three with Mac watching. Arch won 2–0 through combat on turns 9 and 14. Both players swapped a card between games. The saved files matched their rc.18 originals byte for byte after exit.
+- [x] Mac closed its finished spectator tab after game one. Reconnecting during game two kept that tab closed. Mac could watch again on request. Match history showed both results on all three platforms. Disconnect returned directly to sign-in.
+- [x] **Found a reconnect issue in the downloads.** With the completed tournament still open, Mac recovered its spectator view and both players recovered sideboarding, but all three lost the standings tab after a 15-second wait. Both players saw an incorrect warning about the active table. **Match history → Show** reopened the standings on all three desktops.
+
+**Development builds after rc.19** · [Reconnect fix](https://github.com/eddinn/xmage-rust/commit/ff78a411dd9f50eed8ddce363bb30a517e269189)
+
+- [x] The client now recognizes final standings without a separate tournament-over callback, checks for a tournament ending while offline and returns from a draft or Limited editor to the final standings. Regression tests cover the connection worker and the Limited editor. The fix is absent from the published rc.19 files.
+- [x] Passed 490 Linux, 487 Windows and 489 macOS tests. The optional installed-picture test passed separately on Linux. All 31 layout tests passed at 70% scale on each platform.
+- [x] Played another four-seat Swiss tournament in the development builds using Chancellor of the Dross to exercise opening-hand triggers. All three clients recovered after a simultaneous connection loss in round one. Arch also recovered the live standings after finishing both pairings while the last match was still in progress.
+- [x] Windows lost by drawing from an empty library on turn 109. Mac was offline when that last pairing ended and recovered the final standings on reconnect. We then left the event open for a separate best-of-three. All three clients recovered during game one and again during sideboarding within five seconds of the server accepting their connections. The two players kept their sideboard clocks and Mac kept its finished spectator view. The standings tab stayed open past the old 15-second timeout on every desktop.
+- [x] Mac recovered live spectating in game two. Arch won the match 2–0 through triggered abilities. No player conceded in either test session.
+- [ ] Check the case where a player loses the connection before receiving the result of their own final pairing. If XMage does not reannounce the game, its tab may still wait for the reconnect timeout.
 - [ ] Complete several days of play without a new fix before releasing 0.2.0.
 
 #### 0.2.0-rc.18
