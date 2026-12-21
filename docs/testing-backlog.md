@@ -8,6 +8,15 @@ fix. Kept since 2026-11-28.
 
 ### Published packages
 
+#### 0.2.0-rc.19
+
+This candidate includes the [reconnect and spectator fixes](https://github.com/eddinn/xmage-rust/commit/b78fd509e9c7b262a47b16f9d9f42ef630c9c38e) tested in the development builds below.
+
+- [ ] Verify the three published archives, upgrade an rc.18 profile on each desktop and repeat the reconnect and spectator checks.
+- [ ] Complete several days of play without a new fix before releasing 0.2.0.
+
+#### 0.2.0-rc.18
+
 On 2026-12-21 the [rc.18 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.18)
 was built from `daf4f9e`. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/50816841524)
 passed 480 Linux, 477 Windows and 479 macOS tests. The optional installed-picture test passed separately on Linux.
@@ -30,8 +39,6 @@ passed 480 Linux, 477 Windows and 479 macOS tests. The optional installed-pictur
 - [x] Finished a 1–0 match and a 2–0 match with repeatable opening triggers from Chancellor of the Dross. Interrupted an Arch player, an Arch spectator and a Mac player. Cut both players’ connections during sideboarding. Windows and Mac regained their decks and submitted them for game two.
 - [x] Repeated the tournament case in a four-seat, two-round Swiss event. Dropped each desktop’s connection during the round-two opening decision with the first result still open. All three kept the earlier result and regained the same seven cards and the keep prompt. Screenshots confirmed recovery within four seconds of the server accepting each reconnect. This excludes the time offline and the automatic retry delay.
 - [x] The full test suites passed on Linux (488), Windows (485) and macOS (487). Each also passed 31 layout checks at 70% with Fit to window. The optional installed-picture test passed separately on Linux.
-
-- [ ] Repeat the package checks on the next release candidate. The few days of play without a new fix required for 0.2.0 are still outstanding.
 
 ### Stability before 0.2.0
 
