@@ -1378,7 +1378,7 @@ impl Editor {
                     self.wall_tiles = None;
                     self.notice.set((
                         format!(
-                            "{fixed} printing{} changed to ones XMage has. Save to keep them.",
+                            "Switched to {fixed} listed printing{}. Save the deck to keep your changes.",
                             if fixed == 1 { "" } else { "s" }
                         ),
                         false,
@@ -3754,10 +3754,8 @@ pub fn land_cards(deck: &Deck, store: &Store) -> Result<Vec<LandCard>> {
     Ok(cards)
 }
 
-/// A hash of the deck's cards, to tell when its numbers or legality need working out again.
-/// Whether XMage has every printing of a deck: a quiet line when it does, a warning with
-/// **Use printings XMage has** when it doesn't, and the cards XMage hasn't at all. Returns
-/// whether the button was clicked.
+/// Compare printings with the local XMage list, which can be incomplete or out of date.
+/// Returns whether the user chose to switch to the suggested printings.
 pub fn xmage_line(
     ui: &mut egui::Ui,
     missing: Option<&[crate::catalogue::MissingPrinting]>,
@@ -3768,7 +3766,7 @@ pub fn xmage_line(
     let palette = theme::palette();
     if missing.is_empty() {
         ui.label(
-            RichText::new("XMage has every printing")
+            RichText::new("All printings are on the local XMage list")
                 .small()
                 .color(palette.muted),
         )
@@ -3782,8 +3780,13 @@ pub fn xmage_line(
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
-                    "⚠ XMage hasn't {} of these printings; the server would refuse the deck.",
-                    fixable.len()
+                    "⚠ The local XMage list lacks {} {}. The server may reject this deck.",
+                    fixable.len(),
+                    if fixable.len() == 1 {
+                        "printing"
+                    } else {
+                        "printings"
+                    }
                 ))
                 .small()
                 .color(palette.warning),
@@ -3799,10 +3802,8 @@ pub fn xmage_line(
                 }
             });
             clicked = ui
-                .small_button("Use printings XMage has")
-                .on_hover_text(
-                    "The same cards from sets XMage has, core sets and expansions first.",
-                )
+                .small_button("Use listed printings")
+                .on_hover_text("The same cards from listed sets, core sets and expansions first.")
                 .clicked();
         });
     }
@@ -3810,18 +3811,18 @@ pub fn xmage_line(
         let names: Vec<&str> = absent.iter().map(|card| card.name.as_str()).collect();
         ui.label(
             RichText::new(format!(
-                "⚠ Not in XMage yet: {}. The server would refuse the deck with {}.",
-                names.join(", "),
-                if absent.len() == 1 { "it" } else { "them" }
+                "⚠ The local XMage list doesn’t include {}. The server may reject this deck.",
+                names.join(", ")
             ))
             .small()
-            .color(palette.danger),
-        );
+            .color(palette.warning),
+        )
+        .on_hover_text("The local list may be incomplete or out of date.");
     }
     clicked
 }
 
-/// Switches every printing XMage hasn't to the one it has; returns how many changed.
+/// Applies the suggested replacements and returns the number of printings changed.
 pub fn fix_printings(
     deck: &mut Deck,
     missing: &[crate::catalogue::MissingPrinting],
@@ -3836,6 +3837,7 @@ pub fn fix_printings(
     Ok(fixed)
 }
 
+/// A hash of the deck's cards, to tell when its numbers or legality need working out again.
 fn deck_fingerprint(deck: &Deck) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for zone in [Zone::Main, Zone::Sideboard] {

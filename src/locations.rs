@@ -672,8 +672,14 @@ pub fn another_client_runs() -> bool {
 /// pictures file when it sits beside the catalogue, and the draft logs. Either everything
 /// moves or nothing does; pictures in a folder of their own stay there.
 pub fn move_one_folder(old: &Path, layout: &Layout) -> Result<()> {
+    move_if_idle(old, layout, another_client_runs())
+}
+
+// Keep the invite listener probe out of temporary-folder tests. A desktop running
+// on the same machine has no relationship to those folders.
+fn move_if_idle(old: &Path, layout: &Layout, another_client: bool) -> Result<()> {
     anyhow::ensure!(
-        !another_client_runs(),
+        !another_client,
         "another XMage Rust window is open; close it first"
     );
     settle_database(&old.join("catalogue.sqlite3"))?;
@@ -810,6 +816,20 @@ mod tests {
     }
 
     #[test]
+    fn a_running_client_stops_a_move_before_it_touches_the_install() -> Result<()> {
+        let old = tempfile::tempdir()?;
+        let new = tempfile::tempdir()?;
+        let layout = Layout::under(new.path());
+        let database = old.path().join("catalogue.sqlite3");
+        std::fs::write(&database, b"still in use")?;
+        let error = move_if_idle(old.path(), &layout, true).unwrap_err();
+        assert!(error.to_string().contains("another XMage Rust window"));
+        assert_eq!(std::fs::read(database)?, b"still in use");
+        assert!(!layout.catalogue.join("catalogue.sqlite3").exists());
+        Ok(())
+    }
+
+    #[test]
     fn an_old_install_moves_into_a_layout() -> Result<()> {
         let old = tempfile::tempdir()?;
         for name in ["catalogue.sqlite3", "pictures.sqlite3"] {
@@ -823,7 +843,7 @@ mod tests {
         std::fs::write(old.path().join("draft-logs/one.draft"), b"d")?;
         let new = tempfile::tempdir()?;
         let layout = Layout::under(new.path());
-        move_one_folder(old.path(), &layout)?;
+        move_if_idle(old.path(), &layout, false)?;
         for (folder, name) in [
             (&layout.catalogue, "catalogue.sqlite3"),
             (&layout.pictures, "pictures.sqlite3"),
@@ -859,7 +879,7 @@ mod tests {
         // A draft log of that name is there already: the move stops.
         std::fs::create_dir_all(&layout.logs)?;
         std::fs::write(layout.logs.join("one.draft"), b"other")?;
-        assert!(move_one_folder(old.path(), &layout).is_err());
+        assert!(move_if_idle(old.path(), &layout, false).is_err());
         assert!(old.path().join("catalogue.sqlite3").is_file(), "put back");
         assert!(!layout.catalogue.join("catalogue.sqlite3").exists());
         Ok(())

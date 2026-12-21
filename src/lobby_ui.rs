@@ -1237,12 +1237,13 @@ const PLAY_DECK: &str = "play-deck";
 
 /// A deck format list with a search field, since servers offer dozens of formats.
 fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[String]) {
-    crate::combo_box::ComboBox::from_id_salt(id)
+    let search_id = ui.make_persistent_id((id, "search"));
+    let list = crate::combo_box::ComboBox::from_id_salt(id)
         .selected_text(selected.as_str())
         .width(300.0)
         .height(340.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            let search_id = egui::Id::new((id, "search"));
             let mut search = ui
                 .data_mut(|data| data.get_temp::<String>(search_id))
                 .unwrap_or_default();
@@ -1254,15 +1255,23 @@ fn format_choice(ui: &mut egui::Ui, id: &str, selected: &mut String, formats: &[
             if !field.has_focus() && search.is_empty() {
                 field.request_focus();
             }
-            let needle = search.to_lowercase();
+            let needle = search.trim().to_lowercase();
             for format in formats
                 .iter()
                 .filter(|format| needle.is_empty() || format.to_lowercase().contains(&needle))
             {
-                ui.selectable_value(selected, format.clone(), format);
+                if ui
+                    .selectable_value(selected, format.clone(), format)
+                    .clicked()
+                {
+                    ui.close();
+                }
             }
             ui.data_mut(|data| data.insert_temp(search_id, search));
         });
+    if list.inner.is_none() {
+        ui.data_mut(|data| data.remove::<String>(search_id));
+    }
 }
 
 /// Whether a seat's name is one of the computers a table of this client seats, "Computer 1"

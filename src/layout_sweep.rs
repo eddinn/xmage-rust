@@ -1090,6 +1090,45 @@ impl Harness {
 }
 
 #[test]
+fn format_search_accepts_a_click_and_resets_after_selection() {
+    let mut harness = Harness::new();
+    harness.settle();
+    harness.sign_in();
+    harness.click("Create match");
+    harness.click("Limited");
+    let field = drawn_texts(&harness)
+        .into_iter()
+        .find(|(_, text)| text == "Find a format")
+        .expect("format search field")
+        .0;
+    harness.click_at(field.center());
+    assert!(
+        harness.shows("Constructed - Vintage"),
+        "clicking in the search field closed the format list"
+    );
+    harness.run(vec![egui::Event::Text("vintage".into())]);
+    harness.settle();
+    assert!(!harness.shows("Constructed - Standard"));
+    harness.click("Constructed - Vintage");
+    assert!(harness.shows("Constructed - Vintage"));
+    assert!(!harness.shows("Limited"));
+    harness.click("Constructed - Vintage");
+    assert!(
+        harness.shows("Limited"),
+        "the previous filter survived reopening"
+    );
+    harness.run(vec![egui::Event::Text("standard".into())]);
+    harness.settle();
+    assert!(!harness.shows("Limited"));
+    harness.click("Deck format");
+    harness.click("Constructed - Vintage");
+    assert!(
+        harness.shows("Limited"),
+        "dismissing the list kept its filter"
+    );
+}
+
+#[test]
 fn the_lobby_fits_every_window() {
     let mut harness = Harness::new();
     let mut found = Vec::new();
