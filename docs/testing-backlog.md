@@ -17,6 +17,22 @@ passed 480 Linux, 477 Windows and 479 macOS tests. The optional installed-pictur
 - [x] Played a single game and a best-of-three through the published clients on stock XMage 1.4.63-V2. The matches ended 1–0 and 2–0 through life loss. Checked spectator views, ordered chat, a mulligan, sideboarding and both results in match history. These were short, repeatable games.
 - [x] All three original server recordings failed the gzip integrity check. Verified timeout recovery on Arch. With separate readable recordings all three clients reached frames 1, 11, 10 and 11 in sequence, then played through frame 19. Restored the original recordings and checked their hashes.
 
+#### Further play on the published rc.18 packages, 2026-12-21
+
+- [x] Verified the three package hashes and ran the supplied desktop applications against an isolated stock XMage 1.4.63-V2 server. Arch Linux, Windows 11 and macOS Tahoe on Intel occupied three seats alongside the server’s computer player. Three-round Swiss finished all six pairings. Single elimination finished both semifinals and the final. Arch beat Mac on turn 8 with 5 life left. Each pairing required one win.
+- [x] Windows beat Arch 2–1 after losing the first game. Both players exchanged a card during sideboarding. Mac watched all three games. Mac then beat Arch 1–0 while Windows watched. All 11 matches (13 games) ended in combat without concessions or timeouts. These were repeatable stress decks with Mountains and Spark Elementals. See the separate gameplay checks below for constructed decks.
+- [x] Arch returned to the same opening hand through **Wait for me**. Interrupting Windows in Swiss round two and macOS in round three returned the live hands and decisions. Windows also recovered the sideboard and a spectator view after network interruptions.
+- **Two issues in the downloads.** After an earlier match or watch, reconnect could wait for the full 15-second deadline and falsely report that a game or the active table was missing. Also, a finished spectator tab counted as an active table when disconnecting on Windows and macOS.
+
+#### Development builds after rc.18
+
+- [x] Tested local builds with the [reconnect fixes](https://github.com/eddinn/xmage-rust/commit/b78fd509e9c7b262a47b16f9d9f42ef630c9c38e) on all three desktops in separate profiles. Finished matches and tournaments no longer delay the active game. An ended watch no longer counts as a live table when disconnecting. A watch closed after game one stayed closed through a reconnect in game two and could be reopened from the lobby.
+- [x] Finished a 1–0 match and a 2–0 match with repeatable opening triggers from Chancellor of the Dross. Interrupted an Arch player, an Arch spectator and a Mac player. Cut both players’ connections during sideboarding. Windows and Mac regained their decks and submitted them for game two.
+- [x] Repeated the tournament case in a four-seat, two-round Swiss event. Dropped each desktop’s connection during the round-two opening decision with the first result still open. All three kept the earlier result and regained the same seven cards and the keep prompt. Screenshots confirmed recovery within four seconds of the server accepting each reconnect. This excludes the time offline and the automatic retry delay.
+- [x] The full test suites passed on Linux (488), Windows (485) and macOS (487). Each also passed 31 layout checks at 70% with Fit to window. The optional installed-picture test passed separately on Linux.
+
+- [ ] Repeat the package checks on the next release candidate. The few days of play without a new fix required for 0.2.0 are still outstanding.
+
 ### Stability before 0.2.0
 
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
