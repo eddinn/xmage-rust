@@ -8,6 +8,15 @@ fix. Kept since 2026-11-28.
 
 ### Published packages
 
+#### 0.2.0-rc.21
+
+This candidate includes the [sideboard reconnect fix](https://github.com/eddinn/xmage-rust/commit/8d93eb7108820b4e2fc9b4221dd856d45749d941).
+
+- [ ] Verify the published packages on Arch Linux, Windows 11 and macOS and reopen copies of rc.20 profiles.
+- [ ] On each desktop, disconnect with unsubmitted swaps between games. Check each printing in both sections, the view, countdown, **Reset changes**, submission and the next game.
+- [ ] Check overlapping sideboard offers from two matches. The lobby currently has one match sideboard editor, so a second offer can replace pending edits in the first.
+- [ ] Complete several days of play without a new fix before releasing 0.2.0.
+
 #### 0.2.0-rc.20
 
 The [rc.20 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.20) was built from `53bf974` on 2026-12-21. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/50854542204) passed 493 Linux, 490 Windows and 492 macOS tests. The installed-picture test passed separately on Linux. All 31 small-window layout tests passed at 70% scale on Linux.
@@ -20,8 +29,6 @@ The [rc.20 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.
 - [x] All six Swiss pairings finished without a concession. In a separate best-of-three, Arch beat Windows 2–1 through combat on turns 9, 7 and 9. Mac watched and recovered its spectator view during game one. Match history agreed across all three clients. The tournament standings stayed open. After disconnect and exit, the saved decks matched their rc.19 originals byte for byte.
 - [x] Found a separate issue in rc.20 between games one and two. Arch moved one Spark Elemental out of its main deck and Windows moved one in. When both disconnected before submitting, XMage restored the timer and both clients reverted to 38 copies from 37 and 39. We reapplied the changes and submitted them before game two.
 - [x] Tested the [sideboard fix](https://github.com/eddinn/xmage-rust/commit/8d93eb7108820b4e2fc9b4221dd856d45749d941) separately on development builds. We swapped a Chancellor for a Mountain, then disconnected Arch and Windows in one match and Mac in another. All three kept the unsent swap and List view as the countdown continued. Arch and Mac submitted the edited decks after reconnecting. Windows used **Reset changes** and submitted the original split. Both matches went on to game two. These builds passed 494 Linux, 491 Windows and 493 macOS tests, all 31 layout tests at 70% scale on each platform and the separate installed-picture test on Linux.
-- [ ] Verify the sideboard fix in the next published candidate. Disconnect before submitting, then check the split, remaining time, **Reset changes** and the start of the next game.
-- [ ] Complete several days of play without a new fix before releasing 0.2.0.
 
 #### 0.2.0-rc.19
 
