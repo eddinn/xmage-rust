@@ -6,6 +6,10 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
+The [0.2.0-rc.18 release notes](releases/v0.2.0-rc.18.md) cover the changes since rc.17.
+The development builds were tested on Arch Linux, Windows 11 and macOS Tahoe (Intel).
+Check the published archives separately on each system, including their checksums and desktop startup.
+
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:
 
