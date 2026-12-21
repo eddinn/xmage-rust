@@ -2656,6 +2656,16 @@ impl Lobby {
                 deadline,
                 mut deck,
             } => {
+                // A reconnect repeats the offer, not the swaps still being edited.
+                // Keep those edits only while the original split is still current.
+                if let Some(board) = &mut self.sideboard
+                    && board.game == game
+                    && !board.submitted
+                    && board.original.same_allocation(&deck)
+                {
+                    board.deadline = deadline;
+                    return;
+                }
                 // A restored match may have only set and number in the offer.
                 // Keep XMage's allocation, filling labels from our original deck.
                 if let Some(panel) = self.panel(game) {
@@ -7290,6 +7300,67 @@ mod session_tests {
         restored.forget_session = true;
         restored.on_event(&context, &store, Event::Ended(None));
         assert!(restored.game_deck(&store, start, None).is_none());
+    }
+
+    #[test]
+    fn sideboard_reoffer_keeps_pending_swaps_only_for_the_same_game_and_split() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let context = egui::Context::default();
+        let game = Uuid::from_u128(11);
+        let original =
+            Deck::parse("60 [10E:368] Island\nSB: 15 [10E:373] Swamp\n", "Duel").unwrap();
+        let mut swapped = original.clone();
+        swapped.move_copy(Zone::Main, 0).unwrap();
+        swapped.move_copy(Zone::Sideboard, 0).unwrap();
+        let now = Instant::now();
+        let offer = |lobby: &mut Lobby, game, deck, deadline| {
+            lobby.on_game_event(
+                &context,
+                &store,
+                Event::Sideboard {
+                    game,
+                    deadline,
+                    deck,
+                },
+            );
+        };
+        offer(
+            &mut lobby,
+            game,
+            original.clone(),
+            now + Duration::from_secs(90),
+        );
+        let board = lobby.sideboard.as_mut().unwrap();
+        board.deck = swapped.clone();
+        board.pictures = false;
+        lobby.connection_lost("offline".into());
+
+        let mut repeated = original.clone();
+        repeated.id = Uuid::new_v4().to_string();
+        repeated.section_mut(Zone::Main).entries[0].name = "[10E:368]".into();
+        let deadline = now + Duration::from_secs(60);
+        offer(&mut lobby, game, repeated, deadline);
+        let board = lobby.sideboard.as_ref().unwrap();
+        assert_eq!(board.deck, swapped);
+        assert_eq!(board.original, original);
+        assert!(!board.pictures);
+        assert_eq!(board.deadline, deadline);
+
+        // A new split wins even if the combined pool is identical.
+        offer(&mut lobby, game, swapped.clone(), deadline);
+        let board = lobby.sideboard.as_mut().unwrap();
+        assert_eq!(board.original, swapped);
+        board.deck = original.clone();
+        lobby.on_game_event(&context, &store, Event::SideboardSubmitted(game));
+        offer(&mut lobby, game, swapped.clone(), deadline);
+        let board = lobby.sideboard.as_mut().unwrap();
+        assert!(!board.submitted);
+        assert_eq!(board.deck, swapped);
+
+        board.deck = original;
+        offer(&mut lobby, Uuid::from_u128(12), swapped.clone(), deadline);
+        assert_eq!(lobby.sideboard.as_ref().unwrap().deck, swapped);
     }
 
     #[test]

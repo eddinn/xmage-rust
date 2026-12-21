@@ -201,8 +201,22 @@ impl Deck {
     }
 
     pub(crate) fn pool(&self) -> BTreeMap<(String, &str), u64> {
+        Self::printing_counts(self.main.entries.iter().chain(&self.sideboard.entries))
+    }
+
+    /// Compare the split XMage offered, ignoring entry order and display names.
+    pub(crate) fn same_allocation(&self, other: &Self) -> bool {
+        [Zone::Main, Zone::Sideboard].into_iter().all(|zone| {
+            Self::printing_counts(self.section(zone).entries.iter())
+                == Self::printing_counts(other.section(zone).entries.iter())
+        })
+    }
+
+    fn printing_counts<'a>(
+        entries: impl Iterator<Item = &'a Entry>,
+    ) -> BTreeMap<(String, &'a str), u64> {
         let mut counts = BTreeMap::new();
-        for entry in self.main.entries.iter().chain(&self.sideboard.entries) {
+        for entry in entries {
             *counts
                 .entry((entry.set_code.to_ascii_uppercase(), entry.number.as_str()))
                 .or_insert(0) += u64::from(entry.quantity);
