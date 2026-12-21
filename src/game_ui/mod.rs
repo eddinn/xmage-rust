@@ -755,14 +755,17 @@ impl MatchPanel {
         self.replay
     }
 
-    /// A result for the final game settles the match even if its tab stays
-    /// open for review. End alone can precede a sideboard offer.
-    pub fn finished_match(&self) -> bool {
+    /// A player may be about to sideboard. Spectators receive no match
+    /// summary and their watch ends with this game, even in a best-of-three.
+    pub fn finished_tab(&self) -> bool {
+        if self.watching() {
+            return self.ended && !self.is_replay();
+        }
         self.result.is_some() && self.match_over()
     }
 
     pub fn has_live_table(&self) -> bool {
-        !self.is_replay() && !self.finished_match()
+        !self.is_replay() && !self.finished_tab()
     }
 
     /// Whether a question arrived since the last call, for the stock "feedback needed" sound.
@@ -1121,14 +1124,7 @@ impl MatchPanel {
     /// GameEndView: "You won the match!", "<name> won the match!"), and a player may have the
     /// wins it needs. Without a summary, after an ended game, it is taken as over.
     pub fn match_over(&self) -> bool {
-        self.result.as_ref().is_none_or(|result| {
-            result.match_info.ends_with(" won the match!")
-                || (result.wins_needed > 0
-                    && result
-                        .players
-                        .iter()
-                        .any(|player| player.wins >= result.wins_needed))
-        })
+        self.result.as_ref().is_none_or(GameResult::match_over)
     }
 
     /// A game error from the server, kept as stock's error report: the header, the server's

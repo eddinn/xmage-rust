@@ -1177,6 +1177,13 @@ pub struct ResultPlayer {
 }
 
 impl GameResult {
+    /// A game can end before sideboarding. Only the match summary tells us
+    /// that no further game is due, including a win when the others quit.
+    pub fn match_over(&self) -> bool {
+        self.match_info.ends_with(" won the match!")
+            || (self.wins_needed > 0 && self.players.iter().any(|p| p.wins >= self.wins_needed))
+    }
+
     pub fn decode(game: Uuid, value: &Value) -> Result<Self> {
         ensure!(
             value.class_name() == "mage.view.GameEndView",

@@ -1024,6 +1024,24 @@ fn an_eliminated_player_keeps_watching_without_a_stale_prompt() {
 }
 
 #[test]
+fn a_watched_game_ends_without_a_match_summary() {
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::from_u128(1),
+            parent_table: None,
+            game: Uuid::from_u128(2),
+            player: None,
+        },
+        "Duel".into(),
+        false,
+    );
+    assert!(panel.has_live_table());
+    panel.ended = true;
+    assert!(panel.finished_tab());
+    assert!(!panel.has_live_table());
+}
+
+#[test]
 fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
     let mut panel = MatchPanel::new(
         StartedGame {
@@ -1044,7 +1062,7 @@ fn an_ended_game_closes_its_match_only_when_a_player_has_the_wins() {
     assert!(panel.has_live_table(), "still sideboarding");
     panel.result = Some(test_result(0, 2));
     assert!(panel.match_over());
-    assert!(panel.finished_match());
+    assert!(panel.finished_tab());
     assert!(!panel.has_live_table(), "the prior round is still open");
     // 1-1, the other player quit: XMage names the winner, as seen live on 2026-12-08.
     panel.result = Some(crate::game::GameResult {

@@ -2939,7 +2939,7 @@ impl Lobby {
             }
             for panel in &self.games {
                 let mut label = panel.title().to_owned();
-                if panel.finished_match() {
+                if panel.finished_tab() {
                     label.push_str(" · finished");
                 } else if panel.watching() {
                     label.push_str(" · watching");
@@ -3196,6 +3196,9 @@ impl Lobby {
             }
             match action {
                 Some(MatchAction::Close) => {
+                    if watching && let Err(error) = self.request(Request::CloseFinishedWatch(id)) {
+                        self.report(error);
+                    }
                     self.games.remove(index);
                     self.current = None;
                 }

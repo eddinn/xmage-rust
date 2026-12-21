@@ -69,6 +69,18 @@ struct Remote {
     pings: VecDeque<Duration>,
 }
 
+/// XMage answered the RPC with an exception. The transport is still usable.
+#[derive(Debug)]
+struct ServerRejection(String);
+
+impl std::fmt::Display for ServerRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ServerRejection {}
+
 fn response_result(response: &Value) -> Result<Object> {
     ensure!(
         response.class_name() == INVOCATION_RESPONSE,
@@ -80,11 +92,11 @@ fn response_result(response: &Value) -> Result<Object> {
             .field("detailMessage")
             .and_then(Value::text)
             .unwrap_or("");
-        bail!(
+        bail!(ServerRejection(format!(
             "XMage rejected the request ({}): {}",
             result.class_name(),
             message.escape_debug()
-        );
+        )));
     }
     Ok(result.clone())
 }
@@ -95,6 +107,15 @@ fn succeeded(result: &Value) -> Result<bool> {
         "expected a boolean XMage response"
     );
     Ok(result.field("value")?.integer()? != 0)
+}
+
+/// Refusals affect this watch alone. Retry the connection on lost transport.
+fn watch_response(response: Result<Object>) -> Result<bool> {
+    match response {
+        Ok(value) => succeeded(&value),
+        Err(error) if error.is::<ServerRejection>() => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 impl Remote {
@@ -598,6 +619,14 @@ impl Client {
     }
 
     pub fn watch_table(&mut self, table: Uuid) -> Result<()> {
+        ensure!(
+            self.request_watch_table(table)?,
+            "XMage declined the request to watch this table"
+        );
+        Ok(())
+    }
+
+    pub fn request_watch_table(&mut self, table: Uuid) -> Result<bool> {
         let session = self.rpc.session_id.clone();
         let response = self.rpc.call(
             "roomWatchTable",
@@ -606,39 +635,35 @@ impl Client {
                 (UUID, jwrite::uuid(self.room)),
                 (UUID, jwrite::uuid(table)),
             ],
-        )?;
-        ensure!(
-            succeeded(&response)?,
-            "XMage declined the request to watch this table"
         );
-        Ok(())
+        watch_response(response)
     }
 
     /// Shows a tournament, as the stock lobby's Show does (`roomWatchTournament`).
     pub fn watch_tournament(&mut self, table: Uuid) -> Result<()> {
-        let session = self.rpc.session_id.clone();
-        let response = self.rpc.call(
-            "roomWatchTournament",
-            vec![(STRING, Out::Text(&session)), (UUID, jwrite::uuid(table))],
-        )?;
         ensure!(
-            succeeded(&response)?,
+            self.request_watch_tournament(table)?,
             "XMage declined the request to show this tournament"
         );
         Ok(())
     }
 
-    pub fn watch_game(&mut self, game: Uuid) -> Result<()> {
+    pub fn request_watch_tournament(&mut self, table: Uuid) -> Result<bool> {
+        let session = self.rpc.session_id.clone();
+        let response = self.rpc.call(
+            "roomWatchTournament",
+            vec![(STRING, Out::Text(&session)), (UUID, jwrite::uuid(table))],
+        );
+        watch_response(response)
+    }
+
+    pub fn watch_game(&mut self, game: Uuid) -> Result<bool> {
         let session = self.rpc.session_id.clone();
         let response = self.rpc.call(
             "gameWatchStart",
             vec![(UUID, jwrite::uuid(game)), (STRING, Out::Text(&session))],
-        )?;
-        ensure!(
-            succeeded(&response)?,
-            "XMage declined the game watch request"
         );
-        Ok(())
+        watch_response(response)
     }
 
     /// The six void methods in MageServer, including the stock Skip Forward's ten moves.
@@ -1411,7 +1436,27 @@ fn refusal(title: &str, message: &str) -> String {
 
 #[cfg(test)]
 mod refusal_tests {
-    use super::refusal;
+    use super::*;
+
+    #[test]
+    fn exception_rejects_one_watch_but_a_lost_connection_is_retried() {
+        let response = Value::test_object(
+            INVOCATION_RESPONSE,
+            None,
+            vec![
+                ("isException", Value::Integer(1)),
+                (
+                    "result",
+                    Value::test_object("mage.MageException", None, vec![], vec![]),
+                ),
+            ],
+            vec![],
+        );
+        let reply = response_result(&response).context("XMage call roomWatchTable");
+        assert!(!watch_response(reply).unwrap());
+        assert!(watch_response(Err(anyhow::anyhow!("socket closed"))).is_err());
+        assert!(watch_response(response_result(&Value::Null)).is_err());
+    }
 
     #[test]
     fn a_banned_join_says_why() {

@@ -141,6 +141,8 @@ pub enum Request {
     },
     /// Leave a match you play in, or stop watching a game.
     QuitMatch(Uuid),
+    /// Forget a spectator tab after GAME_OVER. There is no live watch to stop.
+    CloseFinishedWatch(Uuid),
     Reconnect,
     /// End the connection. With `keep_games`, the stock "Wait for me": your tables, games
     /// and tournament stay as they are, and XMage keeps your session a few minutes for a
@@ -292,7 +294,11 @@ pub struct Session {
 
 enum Place {
     Lobby,
-    WaitingForWatch { table: Uuid, deadline: Instant },
+    WaitingForWatch {
+        table: Uuid,
+        tournament: bool,
+        deadline: Instant,
+    },
 }
 
 /// Where the user is in the lobby, a running tournament, and every game open at once: games
@@ -580,6 +586,9 @@ struct ActiveGame {
     deck: Option<Deck>,
     sideboard_deadline: Option<Instant>,
     ended: bool,
+    /// A completed match tab can stay open while a later round is in play.
+    /// GAME_OVER alone also occurs before sideboarding.
+    finished_match: bool,
     /// After a reconnect, until XMage announces the game again.
     restoring: bool,
 }
@@ -607,18 +616,18 @@ impl ActiveGame {
     /// A match XMage restored while it is sideboarding, between games: XMage keeps no game of
     /// it, so this stands for the next one (its id is the table's) until that one starts.
     fn between_games(table: Uuid, parent_table: Option<Uuid>) -> Self {
-        let mut game = Self::new(
-            StartedGame {
-                table,
-                game: table,
-                player: Some(Uuid::nil()),
-                parent_table,
-            },
-            None,
-            None,
-        );
+        let mut game = Self::new(Self::sideboard_start(table, parent_table), None, None);
         game.ended = true;
         game
+    }
+
+    fn sideboard_start(table: Uuid, parent_table: Option<Uuid>) -> StartedGame {
+        StartedGame {
+            table,
+            game: table,
+            player: Some(Uuid::nil()),
+            parent_table,
+        }
     }
 
     fn is_between_games(&self) -> bool {
@@ -638,8 +647,28 @@ impl ActiveGame {
             deck,
             sideboard_deadline: None,
             ended: false,
+            finished_match: false,
             restoring: false,
         }
+    }
+
+    fn end_game(&mut self) {
+        self.ended = true;
+        self.prompt = None;
+        self.pending_requests.clear();
+    }
+
+    fn sideboarding(&mut self) {
+        // A drop can hide GAME_OVER. An offer confirms the game is over,
+        // even though the match will continue at the same table.
+        self.end_game();
+        self.restoring = false;
+    }
+
+    fn prepare_restore(&mut self) {
+        self.chat = None;
+        self.prompt = None;
+        self.restoring = !self.finished_match;
     }
 
     fn update(&mut self, event: GameEvent, emit: &impl Fn(Event)) {
@@ -673,11 +702,7 @@ impl ActiveGame {
                 self.last_prompt = Some(event.message_id);
                 self.prompt = Some((event.message_id, prompt.clone(), Arc::clone(&event.view)));
             }
-            GameUpdate::End(_) => {
-                self.ended = true;
-                self.prompt = None;
-                self.pending_requests.clear();
-            }
+            GameUpdate::End(_) => self.end_game(),
             _ => {}
         }
         emit(Event::Game(event));
@@ -872,6 +897,9 @@ fn run(
             loop {
                 match requests.recv() {
                     Ok(Request::Reconnect) => break,
+                    Ok(Request::CloseFinishedWatch(id)) => {
+                        forget_finished_watch(&mut location.games, id);
+                    }
                     Ok(Request::Disconnect { .. }) | Err(_) => return Ok(()),
                     Ok(_) => {}
                 }
@@ -937,8 +965,6 @@ struct Connection {
     early_draft: VecDeque<DraftProgress>,
     /// While XMage restores what you had open after a reconnect: when to stop waiting for it.
     restore_deadline: Option<Instant>,
-    /// Whether a watched game is being opened again after a reconnect.
-    reopening_watch: bool,
 }
 
 impl Location {
@@ -985,10 +1011,9 @@ fn run_connected(
         early_views: VecDeque::new(),
         early_draft: VecDeque::new(),
         restore_deadline: None,
-        reopening_watch: false,
     };
     if restoring {
-        begin_restore(client, emit, location.here(), &mut state);
+        begin_restore(client, emit, location.here(), &mut state)?;
     }
 
     loop {
@@ -1000,6 +1025,9 @@ fn run_connected(
             on_callback(client, guest, emit, location.here(), &mut state, event)?;
         }
 
+        // A callback can restore one table while the others are still pending.
+        // Only release the UI once, after processing all kinds of callbacks.
+        finish_restore(location, &mut state.restore_deadline, emit);
         for game in state.replays.expired(Instant::now()) {
             finish_replay(
                 client,
@@ -1026,6 +1054,12 @@ fn run_connected(
             // live tables restore would leave the tab waiting for a callback forever.
             if let Request::Replay(game, command) = request {
                 send_replay(client, &mut state.replays, emit, game, command);
+                continue;
+            }
+            if let Request::CloseFinishedWatch(id) = request {
+                if let Some(chat) = forget_finished_watch(&mut location.games, id) {
+                    let _ = client.leave_chat(chat);
+                }
                 continue;
             }
             if state.restore_deadline.is_some() {
@@ -1093,34 +1127,108 @@ fn run_connected(
 /// Remove just that tab before deciding whether to wait for any other tables.
 fn restore_tournaments(
     tournaments: &mut Vec<RunningTournament>,
-    mut watch: impl FnMut(Uuid) -> Result<()>,
+    mut watch: impl FnMut(Uuid) -> Result<bool>,
+    emit: &impl Fn(Event),
+) -> Result<()> {
+    let mut i = 0;
+    while i < tournaments.len() {
+        let event = &mut tournaments[i];
+        event.chat = None;
+        event.restoring = !event.ended;
+        if event.restoring && event.start.player.is_none() && !watch(event.start.table)? {
+            emit(Event::TournamentClosed(event.start.id));
+            emit(Event::Notice(
+                "XMage declined the request to reopen tournament standings.".into(),
+            ));
+            tournaments.remove(i);
+        } else {
+            event.draft = None;
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Closing a result must not watch the following game on the next reconnect.
+/// Only an ended spectator tab can be removed this way, never a player's match.
+fn forget_finished_watch(games: &mut Vec<ActiveGame>, id: Uuid) -> Option<Uuid> {
+    let index = games
+        .iter()
+        .position(|g| g.start.game == id && g.ended && g.start.player.is_none())?;
+    games.remove(index).chat
+}
+
+/// A spectator can still be watching a best-of-three between games. Only
+/// a definitive refusal retires a watch. Propagate transport errors so
+/// the next reconnect can try the same watches again.
+fn restore_games(
+    games: &mut Vec<ActiveGame>,
+    mut watch: impl FnMut(Uuid) -> Result<bool>,
+    emit: &impl Fn(Event),
+) -> Result<()> {
+    let mut i = 0;
+    while i < games.len() {
+        let game = &mut games[i];
+        game.prepare_restore();
+        if game.restoring && game.start.player.is_none() && !watch(game.start.table)? {
+            game.restoring = false;
+            // Watchers receive GAME_OVER but no match summary. Keep an
+            // ended view and retry next time. XMage also declines watches
+            // during sideboarding, before the next game starts.
+            if !game.ended {
+                emit(Event::GameClosed {
+                    game: game.start.game,
+                    to_tournament: None,
+                });
+                emit(Event::Notice(
+                    "XMage declined the request to reopen a watched game.".into(),
+                ));
+                games.remove(i);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// A player can have only one pairing in a tournament round. A new
+/// pairing proves a prior one ended even if the outage hid its result.
+/// Retire that stale screen without sending a quit or inventing a score.
+fn retire_previous_pairing(
+    games: &mut Vec<ActiveGame>,
+    start: &StartedGame,
     emit: &impl Fn(Event),
 ) {
-    tournaments.retain_mut(|event| {
-        if event.start.player.is_none()
-            && let Err(error) = watch(event.start.table)
+    let Some(parent) = start.parent_table.filter(|id| !id.is_nil()) else {
+        return;
+    };
+    if start.player.is_none() {
+        return;
+    }
+    games.retain(|game| {
+        if game.restoring
+            && game.start.player.is_some()
+            && game.start.parent_table == Some(parent)
+            && game.start.table != start.table
         {
-            emit(Event::TournamentClosed(event.start.id));
-            emit(Event::Notice(format!(
-                "Could not reopen tournament standings. {error:#}"
-            )));
+            emit(Event::GameClosed {
+                game: game.start.game,
+                to_tournament: None,
+            });
             return false;
         }
-        event.restoring = true;
-        event.chat = None;
-        event.draft = None;
         true
     });
 }
 
-/// After a reconnect: everything you had open waits for XMage to announce it again, watched
-/// games and tournaments are asked for, and a deadline is set for the rest.
+/// Reopen watches and wait only for tables that can still be active.
 fn begin_restore(
     client: &mut Client,
     emit: &impl Fn(Event),
     here: Where<'_>,
     state: &mut Connection,
-) {
+) -> Result<()> {
     let Where {
         place,
         waiting,
@@ -1128,46 +1236,37 @@ fn begin_restore(
         games,
         ..
     } = here;
-    restore_tournaments(tournaments, |table| client.watch_tournament(table), emit);
-    // Every open game waits for XMage to announce it again; watched games are asked for.
-    for game in games.iter_mut() {
-        game.chat = None;
-        game.prompt = None;
-        game.restoring = true;
-        if game.start.player.is_none()
-            && let Err(error) = client.watch_table(game.start.table)
-        {
-            emit(Event::Notice(format!(
-                "Could not reopen a watched game. {error:#}"
-            )));
-        }
-    }
+    restore_tournaments(
+        tournaments,
+        |table| client.request_watch_tournament(table),
+        emit,
+    )?;
+    restore_games(games, |table| client.request_watch_table(table), emit)?;
     // Every table you wait at waits for XMage to seat you again.
     for seat in waiting.iter_mut() {
         seat.start_deadline = None;
         seat.chat = None;
         seat.restored = false;
     }
-    if !games.is_empty() || !waiting.is_empty() || !tournaments.is_empty() {
-        state.restore_deadline = Some(Instant::now() + START_TIMEOUT);
-    }
-    match place {
-        Place::Lobby => {
-            if games.is_empty() && waiting.is_empty() && tournaments.is_empty() {
-                emit(Event::Reconnected);
-            }
+    resume_watch(place, tournaments.is_empty(), emit, |table, tournament| {
+        if tournament {
+            client.request_watch_tournament(table)
+        } else {
+            client.request_watch_table(table)
         }
-        Place::WaitingForWatch { table, .. } => {
-            if !state.reopening_watch {
-                let table = *table;
-                state.reopening_watch =
-                    resume_watch(client, place, table, tournaments.is_empty(), emit);
-                // A declined watch does not mean the other tables have been restored.
-                if !state.reopening_watch && state.restore_deadline.is_none() {
-                    emit(Event::Reconnected);
-                }
-            }
-        }
+    })?;
+    state.restore_deadline = Some(Instant::now() + START_TIMEOUT);
+    Ok(())
+}
+
+fn finish_restore(location: &Location, deadline: &mut Option<Instant>, emit: &impl Fn(Event)) {
+    if deadline.is_some()
+        && matches!(location.place, Place::Lobby)
+        && location.waiting.iter().all(|seat| seat.restored)
+        && all_restored(&location.games, &location.tournaments)
+    {
+        *deadline = None;
+        emit(Event::Reconnected);
     }
 }
 
@@ -1285,12 +1384,7 @@ fn refresh_place(
     here: Where<'_>,
     state: &mut Connection,
 ) -> Result<()> {
-    let Where {
-        place,
-        waiting,
-        tournaments,
-        ..
-    } = here;
+    let Where { place, waiting, .. } = here;
     match place {
         Place::Lobby => {
             // Views of a game starting at a table you wait at may come before XMage
@@ -1310,14 +1404,6 @@ fn refresh_place(
                 emit(Event::Rejected(
                     "XMage did not open the requested spectator view.".into(),
                 ));
-                if state.reopening_watch {
-                    state.reopening_watch = false;
-                    emit(Event::Returned {
-                        message: Some("XMage did not reopen the spectator view.".into()),
-                        tournament_gone: tournaments.is_empty(),
-                    });
-                    emit(Event::Reconnected);
-                }
             } else {
                 state.refresh_at = *deadline;
             }
@@ -1419,13 +1505,6 @@ fn on_callback(
             let deck = seat_at(waiting, seat.table).and_then(|index| waiting[index].deck.take());
             enter_waiting(client, guest, waiting, seat, deck, emit);
             emit(Event::Seats(details));
-            if state.restore_deadline.is_some()
-                && waiting.iter().all(|seat| seat.restored)
-                && all_restored(games, tournaments)
-            {
-                state.restore_deadline = None;
-                emit(Event::Reconnected);
-            }
         }
         Callback::TournamentStarted(start)
             if seat_at(waiting, start.table).is_some()
@@ -1447,7 +1526,6 @@ fn on_callback(
                     games,
                     left_between_games,
                 },
-                state,
                 start,
             )?;
         }
@@ -1587,10 +1665,11 @@ fn on_callback(
         {
             emit(Event::GameError(game, message));
         }
-        Callback::GameResult(result)
-            if games.iter().any(|active| active.start.game == result.game) =>
-        {
-            emit(Event::GameResult(result));
+        Callback::GameResult(result) => {
+            if let Some(game) = games.iter_mut().find(|g| g.start.game == result.game) {
+                game.finished_match = result.match_over();
+                emit(Event::GameResult(result));
+            }
         }
         Callback::DeckView(offer) => deck_view(games, emit, offer),
         Callback::SideboardView {
@@ -1676,7 +1755,6 @@ fn on_callback(
                 games,
                 left_between_games,
             },
-            state,
             offer,
         )?,
         _ => {}
@@ -1691,33 +1769,32 @@ fn tournament_started(
     guest: &str,
     emit: &impl Fn(Event),
     here: Where<'_>,
-    state: &mut Connection,
     start: TournamentStart,
 ) -> Result<()> {
     let Where {
         place,
         waiting,
         tournaments,
-        games,
         ..
     } = here;
-    let mut deck = drop_seat(client, waiting, start.table).and_then(|seat| seat.deck);
-    if let Some(index) = tournaments
+    // Keep the seat, standings and pending watch available for retry until
+    // the chat RPC succeeds, even if the connection drops a second time.
+    let previous = tournaments
         .iter()
-        .position(|event| event.start.id == start.id)
+        .position(|event| event.start.id == start.id);
+    if let Some(index) = previous
+        && let Some(chat) = tournaments[index].chat.take()
     {
-        let previous = tournaments.remove(index);
-        if deck.is_none() {
-            deck = previous.deck.clone();
-        }
-        if let Some(chat) = previous.chat {
-            let _ = client.leave_chat(chat);
-        }
+        let _ = client.leave_chat(chat);
+    }
+    let chat = client.join_tournament_chat(start.id, guest)?;
+    let mut deck = drop_seat(client, waiting, start.table).and_then(|seat| seat.deck);
+    if let Some(index) = previous {
+        deck = deck.or(tournaments.remove(index).deck);
     }
     if matches!(place, Place::WaitingForWatch {table,..} if *table == start.table) {
         *place = Place::Lobby;
     }
-    let chat = client.join_tournament_chat(start.id, guest)?;
     tournaments.push(RunningTournament {
         start,
         deck,
@@ -1736,13 +1813,6 @@ fn tournament_started(
     }
     if let Some(view) = client.tournament_view(start.id)? {
         emit(Event::TournamentView(view));
-    }
-    if all_restored(games, tournaments)
-        && waiting.iter().all(|s| s.restored)
-        && (state.restore_deadline.take().is_some() || state.reopening_watch)
-    {
-        state.reopening_watch = false;
-        emit(Event::Reconnected);
     }
     Ok(())
 }
@@ -1799,7 +1869,7 @@ fn game_started(
         }
     };
     if start.player.is_none() {
-        if let Err(error) = client.watch_game(start.game) {
+        if !client.watch_game(start.game)? {
             if let Some(chat) = chat {
                 let _ = client.leave_chat(chat);
             }
@@ -1813,18 +1883,15 @@ fn game_started(
                     to_tournament: None,
                 });
             }
-            if state.reopening_watch {
-                state.reopening_watch = false;
+            if from_place && state.restore_deadline.is_some() {
                 emit(Event::Returned {
                     message: None,
                     tournament_gone: tournaments.is_empty(),
                 });
-                if all_restored(games, tournaments) && waiting.iter().all(|seat| seat.restored) {
-                    state.restore_deadline = None;
-                    emit(Event::Reconnected);
-                }
             }
-            emit(Event::Rejected(format!("{error:#}")));
+            emit(Event::Rejected(
+                "XMage declined the game watch request".into(),
+            ));
             return Ok(());
         }
     } else {
@@ -1870,19 +1937,13 @@ fn game_started(
     if from_place {
         *place = Place::Lobby;
     }
+    retire_previous_pairing(games, &start, emit);
     // A game of the tournament shows the tournament is still there.
     if let Some(event) = tournaments
         .iter_mut()
         .find(|event| Some(event.start.table) == game_parent)
     {
         event.restoring = false;
-    }
-    if all_restored(games, tournaments)
-        && waiting.iter().all(|s| s.restored)
-        && (state.restore_deadline.take().is_some() || state.reopening_watch)
-    {
-        state.reopening_watch = false;
-        emit(Event::Reconnected);
     }
     Ok(())
 }
@@ -1922,15 +1983,9 @@ fn deck_view(games: &[ActiveGame], emit: &impl Fn(Event), offer: PoolOffer) {
 
 /// Sideboarding: a limited tournament's deck building between rounds, or a match's
 /// sideboarding between games.
-fn sideboard_offer(
-    emit: &impl Fn(Event),
-    here: Where<'_>,
-    state: &mut Connection,
-    offer: PoolOffer,
-) -> Result<()> {
+fn sideboard_offer(emit: &impl Fn(Event), here: Where<'_>, offer: PoolOffer) -> Result<()> {
     let Where {
         place,
-        waiting,
         tournaments,
         games,
         ..
@@ -1941,13 +1996,18 @@ fn sideboard_offer(
             .find(|event| Some(event.start.table) == offer.parent && event.start.player.is_some())
     {
         event.restoring = false;
+        let pairing = ActiveGame::sideboard_start(offer.table, offer.parent);
         event.begin_build(offer, true, emit)?;
-        if all_restored(games, tournaments)
-            && waiting.iter().all(|s| s.restored)
-            && state.restore_deadline.take().is_some()
-        {
-            emit(Event::Reconnected);
+        // A Limited build is held by the tournament, but it also confirms the
+        // player's match at this table when no game-start callback is sent.
+        if let Some(game) = games.iter_mut().find(|g| {
+            g.start.table == pairing.table
+                && g.start.player.is_some()
+                && g.start.parent_table == pairing.parent_table
+        }) {
+            game.sideboarding();
         }
+        retire_previous_pairing(games, &pairing, emit);
         return Ok(());
     }
     // Restored after Wait for me while the match was sideboarding: XMage restores no game of
@@ -1977,7 +2037,7 @@ fn sideboard_offer(
             Ok(deck) => {
                 // XMage restores a match that is sideboarding without starting its game; one of
                 // the tournament shows the tournament is still there.
-                game.restoring = false;
+                game.sideboarding();
                 let parent = game.start.parent_table;
                 if let Some(event) = tournaments
                     .iter_mut()
@@ -1993,9 +2053,8 @@ fn sideboard_offer(
                     deadline,
                     deck,
                 });
-                if !tournament_lost(tournaments) && state.restore_deadline.take().is_some() {
-                    emit(Event::Reconnected);
-                }
+                let pairing = game.start;
+                retire_previous_pairing(games, &pairing, emit);
             }
             Err(error) => emit(Event::Notice(format!("{error:#}"))),
         }
@@ -2003,27 +2062,25 @@ fn sideboard_offer(
     Ok(())
 }
 
+/// A watch interrupted before its first callback has no game or tournament tab yet.
 fn resume_watch(
-    client: &mut Client,
     place: &mut Place,
-    table: Uuid,
     tournament_gone: bool,
     emit: &impl Fn(Event),
-) -> bool {
-    if let Err(error) = client.watch_table(table) {
+    watch: impl FnOnce(Uuid, bool) -> Result<bool>,
+) -> Result<()> {
+    if let Place::WaitingForWatch {
+        table, tournament, ..
+    } = place
+        && !watch(*table, *tournament)?
+    {
         *place = Place::Lobby;
         emit(Event::Returned {
-            message: Some(format!("Could not reopen the spectator view. {error:#}")),
+            message: Some("XMage declined the request to reopen the spectator view.".into()),
             tournament_gone,
         });
-        false
-    } else {
-        *place = Place::WaitingForWatch {
-            table,
-            deadline: Instant::now() + START_TIMEOUT,
-        };
-        true
     }
+    Ok(())
 }
 
 fn handle_request(
@@ -2180,6 +2237,7 @@ fn handle_request(
             }
             *place = Place::WaitingForWatch {
                 table,
+                tournament: entry.tournament,
                 deadline: Instant::now() + START_TIMEOUT,
             };
         }
@@ -2193,6 +2251,7 @@ fn handle_request(
             client.watch_table(table)?;
             *place = Place::WaitingForWatch {
                 table,
+                tournament: false,
                 deadline: Instant::now() + START_TIMEOUT,
             };
         }
@@ -2219,6 +2278,7 @@ fn handle_request(
             client.watch_table(table)?;
             *place = Place::WaitingForWatch {
                 table,
+                tournament: false,
                 deadline: Instant::now() + START_TIMEOUT,
             };
         }
@@ -2450,7 +2510,10 @@ fn handle_request(
                     .map(|e| e.start.id),
             });
         }
-        Request::Replay(..) | Request::Reconnect | Request::Disconnect { .. } => {
+        Request::Replay(..)
+        | Request::Reconnect
+        | Request::CloseFinishedWatch(_)
+        | Request::Disconnect { .. } => {
             unreachable!("handled before other requests")
         }
         match_request => {
@@ -2655,6 +2718,169 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_only_waits_for_live_pairings_and_unfinished_matches() {
+        let mut finished = ActiveGame::new(start(1, 1, true), Some(Uuid::nil()), None);
+        finished.ended = true;
+        finished.finished_match = true;
+        let mut live = ActiveGame::new(start(2, 2, true), None, None);
+        finished.prepare_restore();
+        live.prepare_restore();
+        assert!(finished.chat.is_none());
+        assert!(all_restored(std::slice::from_ref(&finished), &[]));
+        assert!(live.restoring);
+        live.restoring = false;
+        assert!(all_restored(&[finished, live], &[]));
+
+        // GAME_OVER precedes both END_GAME_INFO and a possible sideboard offer.
+        let mut between = ActiveGame::new(start(3, 3, true), None, None);
+        between.ended = true;
+        between.prepare_restore();
+        assert!(between.restoring);
+        let mut stand_in = ActiveGame::between_games(between.start.table, None);
+        stand_in.prepare_restore();
+        assert!(stand_in.restoring);
+    }
+
+    #[test]
+    fn a_second_disconnect_keeps_all_unconfirmed_watches_for_retry() {
+        let mut games: Vec<_> = (1..=3)
+            .map(|n| ActiveGame::new(start(n, n, false), None, None))
+            .collect();
+        games[1].ended = true;
+        let emit = |_| panic!("a network failure is not a refusal");
+        let failure = restore_games(
+            &mut games,
+            |table| {
+                ensure!(table != start(2, 2, false).table, "connection reset");
+                Ok(true)
+            },
+            &emit,
+        );
+        assert!(failure.is_err());
+        assert_eq!(games.len(), 3);
+        let mut retried = vec![];
+        restore_games(
+            &mut games,
+            |t| {
+                retried.push(t);
+                Ok(true)
+            },
+            &emit,
+        )
+        .unwrap();
+        assert_eq!(retried.len(), 3);
+        assert!(games.iter().all(|g| g.restoring && !g.finished_match));
+    }
+
+    #[test]
+    fn closing_a_finished_watch_does_not_restore_it_or_leave_a_player_match() {
+        let mut games: Vec<_> = (1..=3)
+            .map(|n| ActiveGame::new(start(n, n, n == 3), Some(Uuid::from_u128(n.into())), None))
+            .collect();
+        games[0].end_game();
+        games[2].end_game();
+        for n in 1..=3 {
+            let removed_chat = forget_finished_watch(&mut games, start(n, n, n == 3).game);
+            assert_eq!(removed_chat, (n == 1).then_some(Uuid::from_u128(1)));
+        }
+        let mut asked = vec![];
+        restore_games(
+            &mut games,
+            |table| {
+                asked.push(table);
+                Ok(true)
+            },
+            &|_| panic!(),
+        )
+        .unwrap();
+        assert_eq!(asked, [start(2, 2, false).table]);
+        assert_eq!(games.len(), 2);
+        assert!(games[1].restoring);
+    }
+
+    #[test]
+    fn declined_watches_dont_block_a_reconnect_or_discard_a_completed_view() {
+        let mut games: Vec<_> = (1..=3)
+            .map(|n| ActiveGame::new(start(n, n, false), None, None))
+            .collect();
+        games[0].ended = true;
+        games[2].ended = true;
+        let mut asked = vec![];
+        let closed = std::cell::RefCell::new(Vec::new());
+        let emit = |event| {
+            if let Event::GameClosed { game, .. } = event {
+                closed.borrow_mut().push(game)
+            }
+        };
+        restore_games(
+            &mut games,
+            |table| {
+                asked.push(table);
+                Ok(table == start(3, 3, false).table)
+            },
+            &emit,
+        )
+        .unwrap();
+        assert_eq!(asked.len(), 3);
+        assert_eq!(closed.borrow().as_slice(), [start(2, 2, false).game]);
+        assert_eq!(games.len(), 2);
+        assert!(all_restored(&games[..1], &[]));
+        assert!(
+            games[1].restoring,
+            "the watched table can still have another game"
+        );
+        // On the next reconnect the first table can be playing game two.
+        asked.clear();
+        restore_games(
+            &mut games,
+            |table| {
+                asked.push(table);
+                Ok(table == start(1, 1, false).table)
+            },
+            &emit,
+        )
+        .unwrap();
+        assert_eq!(asked, [start(1, 1, false).table, start(3, 3, false).table]);
+        assert!(games[0].restoring && !games[1].restoring);
+        assert_eq!(games.len(), 2);
+    }
+
+    #[test]
+    fn a_new_pairing_retires_only_the_missing_player_game_in_that_tournament() {
+        let pairing = |n, parent, player| {
+            let mut s = start(n, n, player);
+            s.parent_table = Some(Uuid::from_u128(parent));
+            let mut g = ActiveGame::new(s, None, None);
+            g.prepare_restore();
+            g
+        };
+        let mut games = vec![
+            pairing(1, 10, true),
+            pairing(2, 20, true),
+            pairing(3, 10, false),
+            pairing(4, 10, true),
+            pairing(5, 10, true),
+        ];
+        games[4].restoring = false;
+        let mut next = games[3].start;
+        let closed = std::cell::RefCell::new(Vec::new());
+        let emit = |event| {
+            if let Event::GameClosed { game, .. } = event {
+                closed.borrow_mut().push(game)
+            }
+        };
+        retire_previous_pairing(&mut games, &start(6, 6, true), &emit);
+        let watched = pairing(7, 10, false).start;
+        retire_previous_pairing(&mut games, &watched, &emit);
+        assert!(closed.borrow().is_empty());
+        next.game = Uuid::from_u128(42);
+        retire_previous_pairing(&mut games, &next, &emit);
+        assert_eq!(closed.into_inner(), [start(1, 1, true).game]);
+        assert_eq!(games.len(), 4);
+        assert!(!all_restored(&games, &[]));
+    }
+
+    #[test]
     fn games_open_beside_each_other_and_a_match_moves_to_its_next_game() {
         let lobby = Place::Lobby;
         let mut games = vec![ActiveGame::new(start(1, 1, true), None, None)];
@@ -2676,6 +2902,7 @@ mod tests {
             &start(4, 4, false)
         ));
         let watching = Place::WaitingForWatch {
+            tournament: false,
             table: Uuid::from_u64_pair(1, 4),
             deadline: Instant::now(),
         };
@@ -2781,26 +3008,46 @@ mod tests {
             ended: false,
             restoring: false,
         };
-        let mut tournaments = vec![event(1, None), event(2, Some(id(22))), event(3, None)];
+        let mut completed = event(4, Some(id(44)));
+        completed.ended = true;
+        let mut tournaments = vec![
+            event(1, None),
+            event(2, Some(id(22))),
+            event(3, None),
+            completed,
+        ];
         let closed = std::cell::RefCell::new(Vec::new());
         let mut watched = Vec::new();
+        let failure = restore_tournaments(
+            &mut tournaments,
+            |_| anyhow::bail!("connection reset"),
+            &|_| panic!("premature close"),
+        );
+        assert!(failure.is_err());
+        assert_eq!(tournaments.len(), 4);
         restore_tournaments(
             &mut tournaments,
             |table| {
                 watched.push(table);
-                ensure!(table != id(11), "no longer available");
-                Ok(())
+                Ok(table != id(11))
             },
             &|event| {
                 if let Event::TournamentClosed(id) = event {
                     closed.borrow_mut().push(id);
                 }
             },
-        );
+        )
+        .unwrap();
         assert_eq!(watched, [id(11), id(13)]);
         assert_eq!(closed.into_inner(), [id(1)]);
-        assert_eq!(tournaments.len(), 2);
-        assert!(tournaments.iter().all(|e| e.restoring && e.chat.is_none()));
+        assert_eq!(tournaments.len(), 3);
+        assert!(
+            tournaments
+                .iter()
+                .all(|e| e.restoring != e.ended && e.chat.is_none())
+        );
+        assert!(tournaments[2].ended);
+        assert!(all_restored(&[], &tournaments[2..]));
         for e in &mut tournaments {
             e.restoring = false;
         }
@@ -2822,6 +3069,89 @@ mod tests {
     }
 
     #[test]
+    fn limited_sideboarding_confirms_the_pairing_but_cannot_complete_a_pending_watch() {
+        let parent = Uuid::from_u128(42);
+        let mut start = start(1, 1, true);
+        start.parent_table = Some(parent);
+        let mut game = ActiveGame::new(start, None, None);
+        game.pending_requests.push((7, vec![None]));
+        game.prepare_restore();
+        let event = RunningTournament {
+            start: TournamentStart {
+                id: Uuid::from_u128(43),
+                table: parent,
+                player: start.player,
+            },
+            deck: None,
+            draft: None,
+            building: None,
+            chat: None,
+            ended: false,
+            restoring: true,
+        };
+        let watch = Uuid::from_u128(50);
+        let mut location = Location {
+            place: Place::WaitingForWatch {
+                table: watch,
+                tournament: true,
+                deadline: Instant::now(),
+            },
+            waiting: vec![],
+            games: vec![game],
+            tournaments: vec![event],
+            left_between_games: LeftBetweenGames::default(),
+        };
+        let mut deadline = Some(Instant::now() + START_TIMEOUT);
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |event| events.borrow_mut().push(event);
+        let offer = PoolOffer {
+            table: start.table,
+            parent: Some(parent),
+            seconds: 180,
+            name: "Limited".into(),
+            pool: [
+                vec![crate::tournament::PrintingRef {
+                    set: "ZNR".into(),
+                    number: "189".into(),
+                }],
+                vec![],
+            ],
+            limited: true,
+        };
+        sideboard_offer(&emit, location.here(), offer).unwrap();
+        assert!(location.games[0].ended && location.games[0].pending_requests.is_empty());
+        assert!(all_restored(&location.games, &location.tournaments));
+        finish_restore(&location, &mut deadline, &emit);
+        assert!(deadline.is_some());
+        assert!(
+            resume_watch(&mut location.place, false, &emit, |_, _| anyhow::bail!(
+                "reset"
+            ))
+            .is_err()
+        );
+        resume_watch(&mut location.place, false, &emit, |table, tournament| {
+            assert!(tournament);
+            assert_eq!(table, watch);
+            Ok(false)
+        })
+        .unwrap();
+        finish_restore(&location, &mut deadline, &emit);
+        finish_restore(&location, &mut deadline, &emit);
+        assert!(deadline.is_none());
+        assert!(matches!(
+            events.into_inner().as_slice(),
+            [
+                Event::LimitedBuild {
+                    sideboarding: true,
+                    ..
+                },
+                Event::Returned { .. },
+                Event::Reconnected
+            ]
+        ));
+    }
+
+    #[test]
     fn a_sideboard_offer_after_a_restart_is_built_from_xmages_list() {
         // Restored after the client started again: the game is open, its submitted deck gone.
         let mut place = Place::Lobby;
@@ -2829,27 +3159,6 @@ mod tests {
         let mut tournaments = Vec::new();
         let mut games = vec![ActiveGame::new(start(1, 1, true), None, None)];
         games[0].restoring = true;
-        let mut state = Connection {
-            replays: Sessions::default(),
-            snapshot: LobbySnapshot {
-                tables: Vec::new(),
-                game_modes: Vec::new(),
-                tournament_modes: Vec::new(),
-                cubes: Vec::new(),
-                deck_formats: Vec::new(),
-                computer_kinds: Vec::new(),
-                draft_bot_available: false,
-                test_mode: false,
-            },
-            lobby_chat: None,
-            refresh_at: Instant::now(),
-            seats_refresh_at: Instant::now(),
-            tournament_refresh_at: Instant::now(),
-            early_views: VecDeque::new(),
-            early_draft: VecDeque::new(),
-            restore_deadline: None,
-            reopening_watch: false,
-        };
         let printing = |set: &str, number: &str| crate::tournament::PrintingRef {
             set: set.into(),
             number: number.into(),
@@ -2874,7 +3183,7 @@ mod tests {
             games: &mut games,
             left_between_games: &mut LeftBetweenGames::default(),
         };
-        sideboard_offer(&emit, here, &mut state, offer).expect("the offer is taken");
+        sideboard_offer(&emit, here, offer).expect("the offer is taken");
         let events = events.into_inner();
         let [Event::Sideboard { game, deck, .. }] = events.as_slice() else {
             panic!("the sideboard screen opens, and nothing else is said");
@@ -2903,17 +3212,25 @@ mod tests {
         );
         assert!(games[0].sideboard_deadline.is_some());
         // XMage restored the match without starting its game: it is no longer lost.
-        assert!(!games[0].restoring);
+        assert!(games[0].ended && !games[0].restoring);
 
+        // An offer at one table must not unlock an unrelated game still being restored.
+        let mut other = ActiveGame::new(start(8, 8, true), None, None);
+        other.prepare_restore();
         // Restored between games: XMage gives no game back, only the offer. The sideboarding
         // opens all the same, held by a stand-in that the next game replaces.
-        let mut games = Vec::new();
+        let parent = Uuid::from_u128(42);
+        let mut previous = ActiveGame::new(start(6, 6, true), None, None);
+        previous.start.parent_table = Some(parent);
+        previous.prepare_restore();
+        let stale = previous.start.game;
+        let mut games = vec![other, previous];
         let events = std::cell::RefCell::new(Vec::new());
         let emit = |event| events.borrow_mut().push(event);
         let table = Uuid::from_u64_pair(1, 7);
         let offer = PoolOffer {
             table,
-            parent: None,
+            parent: Some(parent),
             seconds: 180,
             name: "Between games".into(),
             pool: [vec![printing("ZNR", "189")], Vec::new()],
@@ -2926,12 +3243,20 @@ mod tests {
             games: &mut games,
             left_between_games: &mut LeftBetweenGames::default(),
         };
-        sideboard_offer(&emit, here, &mut state, offer).expect("the offer is taken");
+        sideboard_offer(&emit, here, offer).expect("the offer is taken");
         let events = events.into_inner();
-        let [Event::Sideboard { game, .. }] = events.as_slice() else {
-            panic!("the sideboard screen opens, with no notice");
+        let [
+            Event::Sideboard { game, .. },
+            Event::GameClosed { game: old, .. },
+        ] = events.as_slice()
+        else {
+            panic!("open the sideboard and retire only the previous pairing");
         };
+        assert_eq!(*old, stale);
+        assert_eq!(games.len(), 2);
         assert_eq!(*game, table);
+        assert!(!all_restored(&games, &tournaments));
+        assert!(games.remove(0).restoring);
         assert!(games[0].is_between_games() && games[0].ended);
         assert!(games[0].deck.is_some() && games[0].sideboard_deadline.is_some());
         // The match's next game at that table takes its place.
@@ -2944,7 +3269,7 @@ mod tests {
                 table,
                 game: Uuid::from_u64_pair(2, 9),
                 player: Some(Uuid::from_u64_pair(3, 1)),
-                parent_table: None,
+                parent_table: Some(parent),
             }
         ));
     }
