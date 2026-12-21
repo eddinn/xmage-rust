@@ -8,6 +8,8 @@ The entries below describe what was present at the time of each audit. The follo
 
 ## Release check against 1.4.63-V2, 2026-12-21
 
+The [published rc.18 checks](testing-backlog.md#published-packages) cover the downloadable builds. The earlier dated sections below record findings as they stood during development. For example, the original audit predates the four server replay handlers.
+
 - Compared the names in `ClientCallbackMethod.java` with the handlers in `src/wire.rs` and `src/game.rs`. All 42 network callback names are present, including all four replay callbacks. The 43rd entry, `GAME_REDRAW_GUI`, is a Swing event local to the Java client.
 - Compared the 70 method names in `MageServer.java` with the calls in `src/client.rs` and `src/server_replay.rs`. The client names 58. The other 12 are the separate administrator login and nine administrator operations, plus `serverAddFeedbackMessage` and `serverGetPromotionMessages`. Both player-facing omissions are deliberate choices recorded in the rc.12 review.
 - Ran `tools/xmage-release/drift.py` against the stock server libraries. The 43 classes and 92 enum values sent by this client matched. The release file allowlist self-test passed. These comparisons check the interface. They cannot establish that every card, server setting or ordering of events works.

@@ -12,16 +12,18 @@ Screenshots taken in the archvillain test VM (Arch Linux, KDE Plasma on Wayland)
 
 ## Install
 
-The client runs on Windows, macOS, and Linux. Download the package for your system from the [releases page](https://github.com/eddinn/xmage-rust/releases) or [mtg.eddinn.net](https://mtg.eddinn.net/); the releases so far are pre-releases for testing (0.1.0-beta onward). Since 0.1.11-beta each package's name carries its version, as `xmage-rust-0.1.11-beta-windows-x86_64.zip`; earlier ones were named without it. The [Build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/build.yml) on the GitHub mirror packages each platform when a `v*` tag is pushed, publishes them as a release, and can be started by hand for packages without one. Each package is tested on its own system before it is published: the test suite runs, and the packaged program starts and makes a catalogue. When a newer release is out, the client links it in its header (**Preferences** → **Game** can turn the check off); a beta also hears of later betas. Each package holds one ready executable, with nothing else to install: no Rust, and no Java (only an XMage server needs Java). The packages are built with the `dist` profile, the whole program optimized as one unit and without debug symbols: the Linux executable is 20.6 MB (10.1 MB packed) and the Windows one about 15 MB.
+Download the package for your system from [mtg.eddinn.net](https://mtg.eddinn.net/) or [GitHub Releases](https://github.com/eddinn/xmage-rust/releases). The name includes the version and platform. Check the version in the lobby footer after launch. The client runs without Rust or Java installed.
+
+The [build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/build.yml) runs the tests and starts each packaged client before publication. The Mac build includes both Intel and Apple silicon. The [package checks](testing-backlog.md#published-packages) describe which desktop environments were tested.
 
 **Windows.** Unzip `xmage-rust-<version>-windows-x86_64.zip` and open `xmage-rust.exe`. The file carries the app icon. Windows may warn about an app from an unknown publisher, since the build isn't signed. Run the same file from PowerShell or Command Prompt with `--lobby` or `--once` to print to that window.
 
 **macOS.** Unzip `xmage-rust-<version>-macos-universal.zip` and move **XMage Rust** to Applications. The app runs natively on Apple silicon and Intel Macs. The build isn't signed or notarized, so macOS blocks it the first time: try to open it, then go to **System Settings** → **Privacy & Security**, click **Open Anyway**, and confirm with **Open**; macOS then opens it as usual. Apple describes these steps in [Safely open apps on your Mac](https://support.apple.com/en-us/102445). Control-click and **Open** skipped this before macOS 15 Sequoia, where [Apple removed it](https://developer.apple.com/news/?id=saqachfa); on macOS 14 and earlier it still works. Games were played on an Intel Mac running macOS Tahoe 26 (2026-12-07, before 0.2.0-rc.7). On Apple silicon, each release's build on GitHub's macOS 15 runner runs the test suite and starts the packaged app, which makes its catalogue.
 
-**Linux.** Unpack the archive and run `xmage-rust`. At each start the client puts its icon in `~/.local/share/icons/hicolor` and a menu entry, `~/.local/share/applications/xmage-rust.desktop`, pointing at itself, when they are missing; the entry follows the program if you move it. Under Wayland the desktop takes the window's icon from that entry, so without it the window shows a generic icon (seen on 2026-11-29 under KDE Plasma: a generic "W" before, the client's icon in the title bar and taskbar after). An entry you write yourself is left alone, as with these steps, which also put the program in `~/.local/bin` (shown for 0.1.11-beta; use the name of the file you downloaded):
+**Linux.** Unpack the archive and run `xmage-rust`. At each start the client puts its icon in `~/.local/share/icons/hicolor` and a menu entry, `~/.local/share/applications/xmage-rust.desktop`, pointing at itself, when they are missing; the entry follows the program if you move it. Under Wayland the desktop takes the window's icon from that entry, so without it the window shows a generic icon (seen on 2026-11-29 under KDE Plasma: a generic "W" before, the client's icon in the title bar and taskbar after). An entry you write yourself is left alone, as with these steps, which also put the program in `~/.local/bin`. Replace the example archive name below with the name of your download.
 
 ```sh
-mkdir -p xmage-rust && tar -xzf xmage-rust-0.1.11-beta-linux-x86_64.tar.gz -C xmage-rust
+mkdir -p xmage-rust && tar -xzf xmage-rust-0.2.0-rc.18-linux-x86_64.tar.gz -C xmage-rust
 cd xmage-rust
 install -Dm755 xmage-rust ~/.local/bin/xmage-rust
 install -Dm644 xmage-rust.png ~/.local/share/icons/hicolor/256x256/apps/xmage-rust.png
@@ -34,6 +36,14 @@ sed "s|^Exec=.*|Exec=$HOME/.local/bin/xmage-rust|" xmage-rust.desktop > ~/.local
 A line along the bottom of every screen but a game shows the client's version and links its [GitHub page](https://github.com/eddinn/xmage-rust); report a bug or suggest an idea there under **Issues**. The stock client's **Feedback** form isn't offered: it goes to the server's operators, not to this project (the owner, 2026-12-12).
 
 Messages the client gives, such as "Deck saved locally." or a refused join, show on a line kept for them under a screen's title or buttons, so nothing below moves when one comes or goes. One that tells you something fades out after 10 seconds; an error stays until you close it with its ×. A message too long for the line is cut short; rest the pointer on it to read it whole. Seen on archvillain on 2026-12-08: "Deck saved locally." showed in full for 9 seconds, faded in the last, and was gone at 10, and the **Deck name** row under it never moved.
+
+## Upgrade
+
+1. In **Preferences** → **Cards and folders**, check where the client keeps your catalogue, decks, pictures and replays. Close the client before copying any files.
+2. Back up the data folders and configuration. Keep the existing data and `xmage-rust.json` in place. If you use a portable installation, unpack the download into a separate folder first, then replace the program files in the old folder. If you installed the Linux executable in `~/.local/bin`, repeat `install -Dm755 xmage-rust ~/.local/bin/xmage-rust` from the newly unpacked folder so your menu opens the new version. On macOS replace the app in Applications. If you start with `--data-dir`, pass the same directory again.
+3. Check the version in the lobby footer, then open a saved deck and check its main deck and sideboard. If the catalogue looks empty, check the selected folder before downloading it again.
+
+The header links to a newer release when one is available. Release candidates also see newer candidates. Stable builds skip pre-releases. Change this check in **Preferences** → **Game**. The client never installs an update for you.
 
 ## Files and folders
 

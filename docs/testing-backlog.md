@@ -6,9 +6,18 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
-The [0.2.0-rc.18 release notes](releases/v0.2.0-rc.18.md) cover the changes since rc.17.
-The development builds were tested on Arch Linux, Windows 11 and macOS Tahoe (Intel).
-Check the published archives separately on each system, including their checksums and desktop startup.
+### Published packages
+
+On 2026-12-21 the [rc.18 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.18)
+was built from `daf4f9e`. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/50816841524)
+passed 480 Linux, 477 Windows and 479 macOS tests. The optional installed-picture test passed separately on Linux.
+
+- [x] After publication, checked the SHA-256 digest of each archive on its destination machine. Started the packaged clients on Arch Linux, Windows 11 and macOS Tahoe on Intel. The Apple silicon runner also started the universal binary and imported a card. Interactive Apple silicon play remains unverified.
+- [x] Imported a card into a fresh catalogue on each platform. Reopened an rc.17 profile in rc.18 and compared the saved deck files byte for byte. All three kept two main-deck cards and one sideboard card. The rc.17 update notice appeared on Arch.
+- [x] Played a single game and a best-of-three through the published clients on stock XMage 1.4.63-V2. The matches ended 1–0 and 2–0 through life loss. Checked spectator views, ordered chat, a mulligan, sideboarding and both results in match history. These were short, repeatable games.
+- [x] All three original server recordings failed the gzip integrity check. Verified timeout recovery on Arch. With separate readable recordings all three clients reached frames 1, 11, 10 and 11 in sequence, then played through frame 19. Restored the original recordings and checked their hashes.
+
+### Stability before 0.2.0
 
 Features are frozen since 2026-12-05: only fixes until the main release. A release candidate is made once these
 are seen working, and the main release follows a few days of play with nothing to fix:

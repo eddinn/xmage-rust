@@ -20,13 +20,15 @@ Download the package for your system from the [releases page](https://github.com
 
 The builds aren't signed yet, so Windows and macOS may warn about an unknown publisher. On the first start, the client asks where to keep its files: beside the program, in your user folder, or anywhere you choose.
 
+**Upgrading from an earlier candidate?** Close the old client and keep your data folder. If you store data beside the executable, back up that folder, unpack the new build elsewhere, then copy the program files into the existing folder. Keep using that folder for your decks and catalogue. See the [upgrade instructions](docs/guide.md#upgrade) and [package test results](docs/testing-backlog.md#published-packages).
+
 ## Features
 
 - **Play** on any XMage 1.4.63-V2 server, as a guest, or with an account on a server that has accounts turned on: matches against people or the computer, and Constructed, Draft, Sealed and Jumpstart tournaments.
 - **One-click Play vs computer** with your chosen deck.
 - **A modern game table**: card pictures, tapped cards turned sideways, arrows for attacks and targets, a hand dock with one main button (Space), and smooth animations.
 - **Helpers**: auto-pay for mana, phase stops, full control, keyboard shortcuts, a turn recap, a deck tracker and the odds of your next draw.
-- **Rewind and replays**: look back over a game step by step, and save it to watch again.
+- **Replays** let you rewind a game, save your own view as `.xreplay` or watch a readable recording from **Match history**.
 - **Several games and tournaments at once**, played or watched, each in its own tab.
 - **Chat with cards and links**: write `[[Scute Swarm]]` in any chat to show the card on hover, and click links to open them in your browser.
 - **Card catalogue** with XMage custom sets, Scryfall downloads, search and filters.
