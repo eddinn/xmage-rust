@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use eframe::egui::{self, RichText};
 
 use crate::card_images::CardImages;
-use crate::catalogue::{DeckSummary, Face, Printing, Store};
+use crate::catalogue::{DeckSummary, Face, MissingPrinting, Printing, Store};
 use crate::commander_power::{BracketCards, PowerLevel};
 use crate::deck::{Deck, Entry, Zone};
 use crate::deck_generator;
@@ -260,7 +260,7 @@ pub struct Editor {
     /// The deck's EDH power level and bracket findings, as of `checked`.
     commander: Option<Box<(PowerLevel, BracketCards)>>,
     /// The deck's printings XMage's card list lacks, for the deck as it was when checked.
-    xmage: Option<(u64, Option<Vec<crate::catalogue::MissingPrinting>>)>,
+    xmage: Option<(u64, Option<Vec<MissingPrinting>>)>,
     /// The format the deck is built for, as an MTG Arena deck has one: its badge is chosen and
     /// its problems mark the cards.
     format: Option<String>,
@@ -3754,12 +3754,28 @@ pub fn land_cards(deck: &Deck, store: &Store) -> Result<Vec<LandCard>> {
     Ok(cards)
 }
 
+/// A deck and its sideboard can contain the same printing. Show each proposed
+/// replacement once and name each card with no alternative once, in deck order.
+fn printing_warnings(missing: &[MissingPrinting]) -> (Vec<&MissingPrinting>, Vec<&str>) {
+    let mut printings = HashSet::new();
+    let mut names = HashSet::new();
+    let mut fixable = Vec::new();
+    let mut absent = Vec::new();
+    for card in missing {
+        if card.replacement.is_some() {
+            if printings.insert((card.set.to_ascii_uppercase(), &card.number)) {
+                fixable.push(card);
+            }
+        } else if names.insert(card.name.as_str()) {
+            absent.push(card.name.as_str());
+        }
+    }
+    (fixable, absent)
+}
+
 /// Compare printings with the local XMage list, which can be incomplete or out of date.
 /// Returns whether the user chose to switch to the suggested printings.
-pub fn xmage_line(
-    ui: &mut egui::Ui,
-    missing: Option<&[crate::catalogue::MissingPrinting]>,
-) -> bool {
+pub fn xmage_line(ui: &mut egui::Ui, missing: Option<&[MissingPrinting]>) -> bool {
     let Some(missing) = missing else {
         return false;
     };
@@ -3773,8 +3789,7 @@ pub fn xmage_line(
         .on_hover_text("The server finds each card by its set and collector number.");
         return false;
     }
-    let (fixable, absent): (Vec<_>, Vec<_>) =
-        missing.iter().partition(|card| card.replacement.is_some());
+    let (fixable, absent) = printing_warnings(missing);
     let mut clicked = false;
     if !fixable.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -3808,11 +3823,10 @@ pub fn xmage_line(
         });
     }
     if !absent.is_empty() {
-        let names: Vec<&str> = absent.iter().map(|card| card.name.as_str()).collect();
         ui.label(
             RichText::new(format!(
                 "⚠ The local XMage list doesn’t include {}. The server may reject this deck.",
-                names.join(", ")
+                absent.join(", ")
             ))
             .small()
             .color(palette.warning),
@@ -3822,19 +3836,16 @@ pub fn xmage_line(
     clicked
 }
 
-/// Applies the suggested replacements and returns the number of printings changed.
-pub fn fix_printings(
-    deck: &mut Deck,
-    missing: &[crate::catalogue::MissingPrinting],
-) -> Result<usize> {
-    let mut fixed = 0;
+/// Replace every occurrence in both sections, counting each source printing once.
+pub fn fix_printings(deck: &mut Deck, missing: &[MissingPrinting]) -> Result<usize> {
+    let mut fixed = HashSet::new();
     for card in missing {
         if let Some((set, number)) = &card.replacement {
             deck.reprint(card.zone, (&card.set, &card.number), (set, number))?;
-            fixed += 1;
+            fixed.insert((card.set.to_ascii_uppercase(), &card.number));
         }
     }
-    Ok(fixed)
+    Ok(fixed.len())
 }
 
 /// A hash of the deck's cards, to tell when its numbers or legality need working out again.
@@ -3999,6 +4010,46 @@ fn missing_printings(store: &Store, deck: &Deck) -> Result<HashSet<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printing_warnings_are_unique_but_replacements_reach_both_sections() -> Result<()> {
+        let mut deck = Deck::parse(
+            "22 [DOM:262] Mountain\n38 [5DN:79] Spark Elemental\n\
+             SB: 8 [dom:262] Mountain\nSB: 7 [5DN:79] Spark Elemental\n",
+            "Race",
+        )?;
+        let missing: Vec<_> = [Zone::Main, Zone::Sideboard]
+            .into_iter()
+            .flat_map(|zone| {
+                deck.section(zone)
+                    .entries
+                    .iter()
+                    .map(move |entry| MissingPrinting {
+                        zone,
+                        set: entry.set_code.clone(),
+                        number: entry.number.clone(),
+                        name: entry.name.clone(),
+                        replacement: (entry.name == "Mountain")
+                            .then(|| ("DOM".into(), "263".into())),
+                    })
+            })
+            .collect();
+        let (fixable, absent) = printing_warnings(&missing);
+        assert_eq!(fixable.len(), 1);
+        assert_eq!(absent, ["Spark Elemental"]);
+        assert_eq!(fix_printings(&mut deck, &missing)?, 1);
+        for (zone, mountains, total) in [(Zone::Main, 22, 60), (Zone::Sideboard, 8, 15)] {
+            let section = deck.section(zone);
+            assert_eq!(section.total(), total);
+            assert!(
+                section
+                    .entries
+                    .iter()
+                    .any(|entry| entry.number == "263" && entry.quantity == mountains)
+            );
+        }
+        Ok(())
+    }
 
     /// The look the tests draw with: the default, but animations Full rather than following
     /// the system. The level is global, and a system asking for reduced motion (as CI's
