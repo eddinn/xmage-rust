@@ -646,7 +646,7 @@ impl Client {
         let session = self.rpc.session_id.clone();
         let mut args = vec![(UUID, jwrite::uuid(game)), (STRING, Out::Text(&session))];
         if command == crate::server_replay::Command::Skip {
-            args.push(("int", jwrite::integer(10)));
+            args.push(("int", jwrite::integer(crate::server_replay::SKIP_MOVES)));
         }
         self.rpc.call(command.method(), args)?;
         Ok(())

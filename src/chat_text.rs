@@ -628,3 +628,117 @@ mod tests {
         assert_eq!(parts(&long), vec![Part::Text(&long)]);
     }
 }
+
+/// Session.java numbers callbacks from one again after reconnect. Keep prior chat
+/// visible under local IDs so it cannot hide new messages with the same server IDs.
+pub(crate) fn archive(lines: &mut std::collections::VecDeque<crate::wire::ChatEvent>) {
+    for (index, line) in lines.iter_mut().enumerate() {
+        line.message_id = -(index as i64) - 1;
+    }
+}
+
+/// A full history evicts old lines, so its length alone cannot identify a new reply.
+pub(crate) fn local_id(lines: &std::collections::VecDeque<crate::wire::ChatEvent>) -> i64 {
+    lines
+        .iter()
+        .map(|line| line.message_id)
+        .min()
+        .unwrap_or(0)
+        .min(0)
+        - 1
+}
+
+/// The text being edited belongs to the keyboard. An acknowledgement, even for an
+/// identical message, must only affect the submitted line at the front of the queue.
+#[derive(Default)]
+pub(crate) struct Outbox {
+    pub draft: String,
+    lines: std::collections::VecDeque<String>,
+    sending: bool,
+    failed: bool,
+}
+
+impl Outbox {
+    pub fn submit(&mut self) {
+        if !self.draft.trim().is_empty() {
+            self.lines.push_back(std::mem::take(&mut self.draft));
+        }
+    }
+
+    pub fn emote(&mut self, phrase: &str) {
+        self.lines.push_back(phrase.to_owned());
+    }
+
+    pub fn take_next(&mut self) -> Option<String> {
+        if self.sending || self.failed {
+            return None;
+        }
+        let line = self.lines.front()?.clone();
+        self.sending = true;
+        Some(line)
+    }
+
+    pub fn sent(&mut self) {
+        if std::mem::take(&mut self.sending) {
+            self.lines.pop_front();
+        }
+    }
+
+    pub fn interrupted(&mut self) {
+        if std::mem::take(&mut self.sending) {
+            self.failed = true;
+        }
+    }
+
+    pub(crate) fn unconfirmed(&self) -> Option<&str> {
+        self.lines
+            .front()
+            .filter(|_| self.failed)
+            .map(String::as_str)
+    }
+
+    /// The server may already have received a line when the connection drops.
+    /// Only retry it on an explicit click, preserving both the draft and send order.
+    pub fn show_failure(&mut self, ui: &mut egui::Ui) {
+        if let Some(line) = self.unconfirmed().map(str::to_owned) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Send unconfirmed").on_hover_text(line);
+                if ui.button("Retry").clicked() {
+                    self.failed = false;
+                } else if ui.button("Discard").clicked() {
+                    self.lines.pop_front();
+                    self.failed = false;
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn typing_ahead_keeps_each_line_separate_and_in_order() {
+    let mut chat = Outbox::default();
+    chat.draft.push_str("One");
+    chat.submit();
+    assert_eq!(chat.take_next().as_deref(), Some("One"));
+    chat.draft.push_str("One");
+    chat.sent();
+    assert_eq!(chat.draft, "One");
+    chat.submit();
+    chat.draft.push_str("Two");
+    chat.submit();
+    chat.draft.push_str("Three");
+    chat.emote("Hello!");
+    for line in ["One", "Two", "Hello!"] {
+        assert_eq!(chat.take_next().as_deref(), Some(line));
+        assert!(chat.take_next().is_none());
+        chat.sent();
+    }
+    assert_eq!(chat.draft, "Three");
+    chat.submit();
+    assert_eq!(chat.take_next().as_deref(), Some("Three"));
+    chat.draft.push_str("Four");
+    chat.interrupted();
+    assert!(chat.take_next().is_none());
+    assert_eq!(chat.draft, "Four");
+    assert_eq!(chat.lines[0], "Three");
+}

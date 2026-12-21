@@ -150,7 +150,38 @@ pub enum Request {
     },
 }
 
+#[derive(Clone, Copy)]
+pub enum ChatRoom {
+    Lobby,
+    Table(Uuid),
+    Tournament(Uuid),
+    Game(Uuid),
+}
+
+impl Request {
+    /// A line already handed off by a tab needs an answer even if it races a restore.
+    fn reject_during_restore(&self, emit: &impl Fn(Event)) {
+        if let Some(room) = self.chat_room() {
+            emit(Event::ChatFailed(
+                room,
+                "Wait for XMage to restore your tables, then retry the message.".into(),
+            ));
+        }
+    }
+
+    pub fn chat_room(&self) -> Option<ChatRoom> {
+        Some(match self {
+            Self::LobbyChat(_) => ChatRoom::Lobby,
+            Self::TableChat(table, _) => ChatRoom::Table(*table),
+            Self::TournamentChat(id, _) => ChatRoom::Tournament(*id),
+            Self::GameChat { game, .. } => ChatRoom::Game(*game),
+            _ => return None,
+        })
+    }
+}
+
 pub enum Event {
+    ChatFailed(ChatRoom, String),
     Connected(LobbySnapshot),
     /// The XMage session this connection holds, to give back to restore it after a restart.
     Session(String),
@@ -997,9 +1028,14 @@ fn run_connected(
                 send_replay(client, &mut state.replays, emit, game, command);
                 continue;
             }
-            if state.restore_deadline.is_some() || matches!(request, Request::Reconnect) {
+            if state.restore_deadline.is_some() {
+                request.reject_during_restore(emit);
                 continue;
             }
+            if matches!(request, Request::Reconnect) {
+                continue;
+            }
+            let room = request.chat_room();
             let updated = match &request {
                 Request::GamePreferences(updated) => Some(*updated),
                 _ => None,
@@ -1013,7 +1049,11 @@ fn run_connected(
                 request,
             );
             if let Err(error) = result {
-                emit(Event::Rejected(format!("{error:#}")));
+                let message = format!("{error:#}");
+                emit(match room {
+                    Some(room) => Event::ChatFailed(room, message),
+                    None => Event::Rejected(message),
+                });
             } else if let Some(updated) = updated {
                 *preferences = updated;
             }
@@ -1122,6 +1162,10 @@ fn begin_restore(
                 let table = *table;
                 state.reopening_watch =
                     resume_watch(client, place, table, tournaments.is_empty(), emit);
+                // A declined watch does not mean the other tables have been restored.
+                if !state.reopening_watch && state.restore_deadline.is_none() {
+                    emit(Event::Reconnected);
+                }
             }
         }
     }
@@ -1775,7 +1819,10 @@ fn game_started(
                     message: None,
                     tournament_gone: tournaments.is_empty(),
                 });
-                emit(Event::Reconnected);
+                if all_restored(games, tournaments) && waiting.iter().all(|seat| seat.restored) {
+                    state.restore_deadline = None;
+                    emit(Event::Reconnected);
+                }
             }
             emit(Event::Rejected(format!("{error:#}")));
             return Ok(());
@@ -1969,7 +2016,6 @@ fn resume_watch(
             message: Some(format!("Could not reopen the spectator view. {error:#}")),
             tournament_gone,
         });
-        emit(Event::Reconnected);
         false
     } else {
         *place = Place::WaitingForWatch {
@@ -2706,6 +2752,17 @@ mod tests {
             std::slice::from_ref(&waiting_for_xmage)
         ));
         assert!(all_restored(&games, &[]));
+    }
+
+    #[test]
+    fn chat_submitted_during_restore_is_returned_to_its_room() {
+        let table = Uuid::from_u128(42);
+        let (send, received) = std::sync::mpsc::channel();
+        Request::TableChat(table, "hello".into()).reject_during_restore(&|e| send.send(e).unwrap());
+        assert!(
+            matches!(received.try_recv(), Ok(Event::ChatFailed(ChatRoom::Table(id), _)) if id == table)
+        );
+        Request::Refresh.reject_during_restore(&|_| panic!("not chat"));
     }
 
     #[test]

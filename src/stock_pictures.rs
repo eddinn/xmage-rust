@@ -43,7 +43,7 @@ struct Indexed {
 }
 
 static INDEXES: Mutex<Option<HashMap<PathBuf, Indexed>>> = Mutex::new(None);
-const RECHECK: Duration = Duration::from_secs(3);
+pub(crate) const RECHECK: Duration = Duration::from_secs(3);
 
 /// The setting naming the stock picture folder.
 pub const SETTING: &str = "stock-picture-folder";

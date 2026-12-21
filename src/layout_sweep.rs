@@ -3001,6 +3001,15 @@ fn a_double_click_picks_a_draft_card() {
 /// and the hint: seen on Windows on 2026-12-09, a greeting showed as half a line.
 #[test]
 fn the_match_chat_shows_its_lines_in_the_least_room() {
+    check_match_chat(false, &["Good luck, have fun.", "And to you."]);
+}
+
+#[test]
+fn a_mute_does_not_push_the_latest_message_out_of_the_match_chat() {
+    check_match_chat(true, &["One", "Two", "Three", "Four"]);
+}
+
+fn check_match_chat(mute: bool, lines: &[&str]) {
     use crate::game::{GameEvent, GamePlayer, GameUpdate, GameView};
     let mut harness = Harness::new();
     harness.settle();
@@ -3008,7 +3017,8 @@ fn the_match_chat_shows_its_lines_in_the_least_room() {
     harness.resize(theme::GAME_ROOM);
     let (me, other, game) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(77));
     harness.send(Event::OpenGame {
-        deck: None,
+        deck: mute
+            .then(|| Box::new(crate::deck::Deck::parse("1 [DOM:262] Mountain", "Spark").unwrap())),
         start: crate::game::StartedGame {
             table: Uuid::from_u128(1000),
             parent_table: None,
@@ -3038,17 +3048,19 @@ fn the_match_chat_shows_its_lines_in_the_least_room() {
         kind: GameUpdate::Init,
         links: Vec::new(),
     }));
-    for (index, line) in ["Good luck, have fun.", "And to you."]
-        .into_iter()
-        .enumerate()
-    {
+    if mute {
+        harness.settle();
+        harness.click("Emotes");
+        harness.click("Mute opponents");
+    }
+    for (index, &line) in lines.iter().enumerate() {
         harness.send(Event::GameChat(
             game,
             ChatEvent {
                 room: Uuid::nil(),
                 message_id: index as i64,
                 kind: "TALK".into(),
-                sender: "Them".into(),
+                sender: if mute { "You" } else { "Them" }.into(),
                 message: line.into(),
                 time: None,
                 turn: None,
@@ -3058,7 +3070,7 @@ fn the_match_chat_shows_its_lines_in_the_least_room() {
         ));
     }
     harness.settle();
-    for line in ["Good luck, have fun.", "And to you."] {
+    for &line in &lines[if mute { lines.len() - 1 } else { 0 }..] {
         let mut found = false;
         for clipped in &harness.output.as_ref().expect("a frame").shapes {
             let mut texts = Vec::new();
@@ -3961,17 +3973,74 @@ fn server_replay_opens_steps_and_stops_without_leaving_a_match() {
         };
     requested(&h, Command::Open);
     let frame = crowded_view(Uuid::from_u128(1), Uuid::from_u128(2));
-    for (name, command) in [
-        ("Next", Command::Next),
-        ("Previous", Command::Previous),
-        ("Skip forward 10", Command::Skip),
+    h.send(Event::ReplayFrame(game, frame.clone()));
+    h.settle();
+    assert!(
+        h.nodes()
+            .iter()
+            .any(|(label, _, _, disabled)| label == "Previous" && *disabled)
+    );
+    h.click("Next");
+    requested(&h, Command::Next);
+    for (name, align, step) in [
+        ("Previous", Command::Previous, Command::Previous),
+        ("Skip forward 10", Command::Next, Command::Skip),
     ] {
         h.send(Event::ReplayFrame(game, frame.clone()));
         h.click(name);
-        requested(&h, command);
+        requested(&h, align);
+        h.send(Event::ReplayFrame(game, frame.clone()));
+        h.settle();
+        requested(&h, step);
     }
     h.click("Close replay");
     requested(&h, Command::Stop);
     h.send(Event::ReplayFrame(game, frame));
     assert!(!h.viewer.lobby.in_game());
+}
+
+#[test]
+fn a_long_yes_no_question_leaves_its_answers_in_sight() {
+    use crate::game::{GameEvent, GamePrompt, GameUpdate};
+    let mut h = Harness::new();
+    h.settle();
+    h.sign_in();
+    h.resize(theme::GAME_ROOM);
+    let me = Uuid::from_u128(1);
+    let game = Uuid::from_u128(77);
+    h.send(Event::OpenGame {
+        deck: None,
+        start: crate::game::StartedGame {
+            table: Uuid::from_u128(1000),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    let view = crowded_view(me, Uuid::from_u128(2));
+    let question = GamePrompt::Question {
+        message: "Whenever Myr Battlesphere attacks, you may tap X untapped Myr you control. If you do, Myr Battlesphere gets +X/+0 until end of turn and deals X damage to the player or planeswalker it’s attacking.".into(),
+        yes: "Yes".into(), no: "No".into(), auto_answer: Some("Myr Battlesphere".into()),
+        original_id: Some(Uuid::from_u128(9)),
+    };
+    for (message_id, kind) in [(1, GameUpdate::Init), (2, GameUpdate::Prompt(question))] {
+        h.send(Event::Game(GameEvent {
+            game,
+            message_id,
+            view: view.clone(),
+            kind,
+            links: Vec::new(),
+        }));
+    }
+    h.settle();
+    h.click("No");
+    assert!(
+        h._requests
+            .as_ref()
+            .unwrap()
+            .try_iter()
+            .any(|r| matches!(r, Request::Answer { .. }))
+    );
 }

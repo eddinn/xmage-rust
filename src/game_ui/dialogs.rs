@@ -624,8 +624,9 @@ impl MatchPanel {
         if !self.log_selected {
             // Never turned off and always under the same id, so whatever happens in the game
             // the keyboard stays in the box while you type.
+            self.outbox.show_failure(ui);
             let input = ui.add(
-                crate::theme::singleline(ui, &mut self.chat_input)
+                crate::theme::singleline(ui, &mut self.outbox.draft)
                     .id(egui::Id::new(CHAT_INPUT))
                     .char_limit(500)
                     .hint_text("Message"),
@@ -636,7 +637,7 @@ impl MatchPanel {
                 .horizontal(|ui| {
                     let send = ui
                         .add_enabled(
-                            !self.chat_input.trim().is_empty(),
+                            !self.outbox.draft.trim().is_empty(),
                             egui::Button::new("Send"),
                         )
                         .clicked();
@@ -644,7 +645,7 @@ impl MatchPanel {
                         crate::theme::menu_button(ui, "Emotes", |ui| {
                             for phrase in EMOTES {
                                 if ui.button(phrase).clicked() {
-                                    self.chat_queued = Some(phrase.to_owned());
+                                    self.outbox.emote(phrase);
                                     ui.close();
                                 }
                             }
@@ -656,16 +657,19 @@ impl MatchPanel {
                     send
                 })
                 .inner;
-            ui.label(
-                RichText::new(crate::chat_text::HINT)
-                    .small()
-                    .color(theme::MUTED),
-            );
+            // The mute and retry notices take the hint's place in the smallest dock.
+            if !self.muted && self.muted_players.is_empty() && self.outbox.unconfirmed().is_none() {
+                ui.label(
+                    RichText::new(crate::chat_text::HINT)
+                        .small()
+                        .color(theme::MUTED),
+                );
+            }
             let enter = input.lost_focus() && ui.input(|state| state.key_pressed(Key::Enter));
-            if (send || enter) && !self.chat_input.trim().is_empty() {
+            if (send || enter) && !self.outbox.draft.trim().is_empty() {
                 // Sent at the end of this frame, or once the server has answered a request
                 // still out.
-                self.chat_queued = Some(self.chat_input.clone());
+                self.outbox.submit();
                 input.request_focus();
             }
         }
@@ -686,11 +690,15 @@ impl MatchPanel {
         } else if !self.log_selected && !self.muted_players.is_empty() {
             let mut names: Vec<&str> = self.muted_players.iter().map(String::as_str).collect();
             names.sort_unstable();
-            ui.weak(format!("Muted: {}", names.join(", ")));
+            let label = format!("Muted: {}", names.join(", "));
+            ui.add(egui::Label::new(RichText::new(&label).weak()).truncate())
+                .on_hover_text(label);
         }
         egui::ScrollArea::vertical()
             .scroll_source(crate::theme::SCROLL)
             .id_salt(("match-activity-scroll", self.log_selected))
+            // The default minimum can place the last line outside the card's clip.
+            .min_scrolled_height(0.0)
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show_scroll(ui, |ui| {

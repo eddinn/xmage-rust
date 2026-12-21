@@ -568,13 +568,28 @@ impl MatchPanel {
         let _ = choice_scroll(&mut prompt_ui, game, question, |ui| {
             if let Some(prompt) = &mut self.prompt {
                 // The objects it names show their card on hover, as in the stock dialogs.
-                linked_text(
-                    ui,
-                    (&prompt.shown_message(), &prompt.links),
-                    (&prompt.view, None, &self.hands, &self.seen),
-                    (store, images),
-                    |text| RichText::new(text).strong(),
-                );
+                let mut words = |ui: &mut egui::Ui| {
+                    linked_text(
+                        ui,
+                        (&prompt.shown_message(), &prompt.links),
+                        (&prompt.view, None, &self.hands, &self.seen),
+                        (store, images),
+                        |text| RichText::new(text).strong(),
+                    )
+                };
+                if matches!(prompt.kind, GamePrompt::Question { .. }) {
+                    // Myr Battlesphere's rules can fill the whole dock. Let the words
+                    // scroll independently, leaving the Yes/No row and Always in sight.
+                    egui::ScrollArea::vertical()
+                        .id_salt((game, "question-words", prompt.id))
+                        .scroll_source(crate::theme::SCROLL)
+                        .min_scrolled_height(20.0)
+                        .max_height((column.height() - 80.0).max(20.0))
+                        .auto_shrink([false, true])
+                        .show_scroll(ui, words);
+                } else {
+                    words(ui);
+                }
                 prompt.controls(
                     ui,
                     player_id,
@@ -823,21 +838,25 @@ impl MatchPanel {
         if let Some(request) = board.request {
             *action = Some(MatchAction::Player(request));
         }
-        match board.talk {
-            Some(SeatTalk::Mute(name, true)) => {
-                self.muted_players.insert(name);
-            }
-            Some(SeatTalk::Mute(name, false)) => {
-                self.muted_players.remove(&name);
-            }
-            // The lobby keeps the ignore list; its reply shows in this chat.
-            Some(SeatTalk::Ignore(name, on)) => {
-                let command = if on { "/ignore" } else { "/unignore" };
-                *action = Some(MatchAction::Chat(format!("{command} {name}")));
-            }
-            None => {}
+        if let Some(talk) = board.talk {
+            self.seat_talk(talk, action);
         }
         felt
+    }
+
+    pub(super) fn seat_talk(&mut self, talk: SeatTalk, action: &mut Option<MatchAction>) {
+        match talk {
+            SeatTalk::Mute(name, true) => {
+                self.muted_players.insert(name);
+            }
+            SeatTalk::Mute(name, false) => {
+                self.muted_players.remove(&name);
+            }
+            // The lobby keeps the ignore list. This reply never acknowledges a typed line.
+            SeatTalk::Ignore(name, on) => {
+                *action = Some(MatchAction::Ignore(name, on));
+            }
+        }
     }
 
     /// The priority ring: on the name and life of the player with priority, fading in where

@@ -37,7 +37,9 @@ Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (20
 - [x] macOS Tahoe White Weenie beat Arch Linux Burn on turn 14 at 13 life while Windows watched. Selected one of two Human tokens for Searing Blood, searched for equipment with Stoneforge Mystic, ordered triggers, grew two Pridemates and dealt the final two damage with Sword of Fire and Ice.
 - [x] macOS beat Windows on turn 15 at 27 life. On Windows, selected one tapped Island for Snap, unselected it, chose both and saw them untap. Also bounced Thraben Inspector in response to equip and picked two of three tapped Islands. On Arch, reopened the first game as a player and the third as a spectator from local recordings and sought to the last step of each. The server logged a missing state bookmark in the first two games. All three server recordings failed gzip validation.
 - [x] A partial catalogue now distinguishes missing data from confirmed deck violations. Verified the Legacy refresh hint on the create and join screens. A UI test clicks two tapped Islands separately and then unpicks the first.
-- [ ] Verify server replay playback, multi-game selection and seeking with a readable recording. Stock 1.4.63-V2 advertised replays in the test lobby, but all 20 saved game files failed gzip validation. The server logged an unexpected end of the ZLIB stream in `GameReplay.loadGame`. The client timed out and could still refresh the lobby and match history.
+- [x] Restored two simultaneous games after **Wait for me**, a client restart and guest reconnect on Arch Linux. Both hands and pending actions returned. Finished the duel against Windows 11 on turn 5 and the match against macOS Tahoe 0–2 after sideboarding. No concessions or timeouts. These were deliberately repetitive Limited stress decks in a private stock 1.4.63-V2 lobby.
+- [x] A 20-creature attack with Plant, Myr and Insect tokens, Fervor, both Hornet Queens, Avenger of Zendikar, Myr Battlesphere and Craterhoof Behemoth dealt 430 damage. The long Battlesphere question hid all answers until scrolled. The text now scrolls above the buttons. The minimum game window test clicks **No** directly.
+- [x] Server replay selection and seeking on all three desktops. The stock server truncated all six new recordings, in addition to the 20 earlier failures. Kept the originals and used three valid, numbered test recordings with the same game IDs in the isolated lab. Opened Game 1 and Game 2 of one match and the only game of another. Verified frame 1 → 11 → 10 → 11, pause, resume, the end at 19 and Close replay. Server file creation remains outside client scope. The previous timeout and lobby recovery check still applies. Separately, the server logged a missing undo bookmark during Show and Tell. Play continued normally.
 - [x] The owner's review of rc.16 (the audit's section of that name): no scroll arrows, menus taller than the
       window scrolling, the two-line players list, and Create match's buttons in sight with its options open. Seen on
       Linux (archvillain) on 2026-12-15.
@@ -45,7 +47,7 @@ Everything planned for 0.2.0-rc.1 was seen, and it was the release candidate (20
       hand cards rising through a card's details. Both fixes seen on macOS and Linux.
 - [x] The same on Windows 11 (2026-12-15), with both later fixes. Nothing new found.
 - [x] The review's fix: a click on the scroll bar of a list or menu keeps it open. Seen on Linux on 2026-12-15.
-- [ ] The same on Windows and macOS.
+- [x] Clicked the list scrollbar on Windows 11 and macOS Tahoe. The list scrolled and stayed open on each.
 - [x] A cost to attack could not be paid (the owner's report of 2026-12-14, a game against a human with Propaganda):
       after **Yes** to "Pay {2} to attack?", the payment showed only **Cancel payment**, no land was lit, and a click on
       a land sent nothing. XMage lists nothing playable while attackers are declared (its "silent" step), and the
@@ -381,7 +383,14 @@ Found after 0.2.0-rc.8 (2026-12-07) and fixed:
 The published 0.2.0-rc.9 was checked on archvillain on 2026-12-07: its checksum matched the release's, the
 installed rc.5 announced it, and in it the floor and keys, the deck editor's, My decks' and the catalogue's rows
 and a game against the computer (an X spell, its target, auto-pay, a concede) worked. Found there and fixed:
-- [ ] A dialog whose heading is its widest line drew the heading under its close X, as the game result's "You
+
+The following nine entries record the completed rc.10 dialog fixes and review rounds.
+The original desktop checks and their exceptions are retained below. In the 2026-12-21
+pass the long **Join** heading wrapped clear of the X on Windows and macOS, and the game
+results did so on all three. The server-sent card list heading and stacked server dialogs
+still rely on the layout tests.
+
+- [x] A dialog whose heading is its widest line drew the heading under its close X, as the game result's "You
       lost the game on turn 3." in a 760 × 560 window (the X sits over the dialog's top-right corner, and the
       dialog is only as wide as its content). It was so before rc.9 too, at any window size. Every dialog's
       heading now keeps room as wide as the X at its end, and a long one wraps short of it. Test: the game
@@ -391,7 +400,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       headings missed (a card list the server shows, and Join on a table with a long name), now the same. Not
       seen live: those two (a card list comes only when the server sends one, Join needs another player's
       table); both have a set width, as the test's second case.
-- [ ] Review round 1, Codex BLOCK (the same two headings, and): a dialog of a set width wider than the window
+- [x] Review round 1, Codex BLOCK (the same two headings, and): a dialog of a set width wider than the window
       (the file name dialog's 495 points with 380 to show them in, a 760 pixel window at 200 % without Fit to
       window) ran past the window's edge, and the X, kept in the window, sat over its heading. Such dialogs are
       now no wider than the window less 64 points, as the card details already were. Test: a 495 point dialog
@@ -399,7 +408,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       the X where egui put it. Seen on archvillain: Import at 200 % without Fit to window in the standard
       window (560 points) 496 points wide with its X in the corner; Generate's popular decks at 760 × 560 and
       100 % without Fit to window 696 points wide, both columns readable.
-- [ ] Found on the way, fixed by the owner's choice (2026-12-07, "Both"): at a large interface size without
+- [x] Found on the way, fixed by the owner's choice (2026-12-07, "Both"): at a large interface size without
       Fit to window a window had fewer than 760 × 560 points, the least window at 100 %, and its screens no
       longer fit (200 % at 760 × 560: 380 × 280 points, the tabs ran off the bar and Preferences out of reach,
       the deck editor cut off); and Generate's popular decks at 760 × 560 and 100 % without Fit to window ran
@@ -418,7 +427,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       height with a scroll bar, scrolled to Use this deck and Cancel, and Random deck back to its own size
       without one; at 70 % with Fit to window: Test hand, Add basic lands and its set list, Create match,
       Keyboard shortcuts, Concede, the game result and Leave this match as before, each on its lines.
-- [ ] Review round 2: Fable APPROVE with five small ones, Codex BLOCK on two of the same and a third. Fixed: the
+- [x] Review round 2: Fable APPROVE with five small ones, Codex BLOCK on two of the same and a third. Fixed: the
       X covered the top of a scrolling dialog's bar, so a click on its top end closed the dialog (the bar now
       starts below the X); a dialog opened where the last one of its id had been scrolled to (a dialog now
       opens at its top); the guide said every dialog was within the window (only those of a set width
@@ -427,7 +436,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       a scrolling dialog (fails without the bar's rect), and a dialog scrolled down, closed and opened again
       shows its heading (fails without the reset). Seen on archvillain at 760 × 560 and 100 % without Fit to
       window: Generate's bar below its X, and scrolled to Cancel, closed and opened, at its top.
-- [ ] Review round 3, both BLOCK on the same two, asked to find every bug: the X of a dialog beneath another
+- [x] Review round 3, both BLOCK on the same two, asked to find every bug: the X of a dialog beneath another
       (Phase stops under a game message) showed over the upper one's backdrop and closed the lower dialog
       from underneath, which was so before rc.9 too (now only the topmost dialog has an X); and a game
       message after a scrolled tall one opened scrolled down, the queued messages sharing one dialog (each
@@ -438,7 +447,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       (fails with one dialog for both). Seen on archvillain at 70 % with Fit to window: Add basic lands with
       its X, which closes it. Not seen live: two dialogs at once (no way to have the server send a message
       while Phase stops is open on demand), resting on the test.
-- [ ] Review round 4: Fable APPROVE with three notes, Codex BLOCK on five. Fixed: two game messages of the same
+- [x] Review round 4: Fable APPROVE with three notes, Codex BLOCK on five. Fixed: two game messages of the same
       words in a row shared one dialog, so OK on the first seemed to do nothing and the second could open scrolled
       down (the next message's dialog is never the last one's; two take turns, so what egui keeps of them doesn't
       grow with every message); a list inside a dialog opened where it was left (the card details, Phase stops,
@@ -454,7 +463,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       archvillain at 760 × 560 and 100 % without Fit to window: the card details of "Brims" Barone with the name
       above the bar, scrolled to Image download link with the name in view, closed with Escape and opened again at
       the top, and a click on the bar's top end keeps them open; at 70 %, opened from a row again after Escape.
-- [ ] Review round 5: Fable BLOCK on two. Fixed: a dialog opened again was offered the size its id last had, so a
+- [x] Review round 5: Fable BLOCK on two. Fixed: a dialog opened again was offered the size its id last had, so a
       long game message after a short one, or the game result after a shorter one, wrapped to the old width (a
       dialog is now measured afresh each time it opens, as the first time); a list shown again inside its open
       dialog, as the Lands set list or a match rejection, kept its scroll (each list now starts at its top
@@ -463,7 +472,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       list test also hides and shows its list inside the open dialog (fails without the reset). Seen on
       archvillain at 70 % with Fit to window: Add basic lands, its set list scrolled to Duskmourn, closed with a
       click on From set and opened again at its top; the dialog closed with Escape and opened again at its size.
-- [ ] Review round 6: Codex BLOCK on three from round 5 (two already fixed above: the four lists in helpers, lists
+- [x] Review round 6: Codex BLOCK on three from round 5 (two already fixed above: the four lists in helpers, lists
       shown after their dialog opened), Fable APPROVE with two notes. Fixed: a dialog's contents had other ids in
       and out of its scroll area, so when the window's size made a dialog start or stop scrolling, a list in it
       went back to its top and a text field lost its focus (the contents now keep one id). Not changed: each
@@ -472,15 +481,15 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       scrolls, the list where it was (fails without the one id: 400 back to 0). Seen on archvillain at 100 %
       without Fit to window: Generate's popular decks scrolled to The Rock, the window maximized so the dialog
       stops scrolling, the list still at The Rock.
-- [ ] Review round 7: Codex and Fable both APPROVE the series, no findings.
+- [x] Review round 7: Codex and Fable both APPROVE the series, no findings.
 
 ## Files and folders
 
 - [x] Stock XMage pictures on Windows: Preferences → Folders → Stock XMage pictures pointed at
       `D:\Stuff\xmage` (the reader was checked against those zips from Linux only). Seen by the owner on
       Windows, 2026-11-28.
-- [ ] A picture the stock client saves as a loose file shows without a restart (set folders are
-      listed again every 3 seconds since 2026-11-28).
+- [x] With downloads off, the Arch catalogue showed a text tile for Enter the Infinite. Copied the loose GTC picture into the stock folder. Its picture appeared at the same size without a click or restart. The worker retries only local files for a stock miss.
+
 - [x] Moving the catalogue to another folder (Preferences → Folders → Catalogue and settings). Seen by the
       owner on Windows, 2026-11-28: twice through Preferences and once by hand.
 - [x] The deck editor's Save as… dialog. Seen by the owner on Windows: the deck saved as is listed in the
@@ -545,8 +554,9 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
       pass; a computer's seat menu shows Mute and Ignore greyed.
 - [x] The rollbacks greyed with their reason while another player has priority (the computer answers too fast
       to catch it). Seen by the owner while playing, as he recalls, 2026-12-05.
-- [ ] The lobby and waiting-room chat keeping the keyboard while a request is out.
-- [ ] Remove… on a server with real players, and in a table of three or more, where the others must join again.
+- [x] Delayed lobby and waiting-room replies on all three desktops. Enter kept focus and the next draft stayed separate after delivery. macOS VM input repeated an extra letter, so the exact clean-text checks used Arch and Windows. Also cut the Arch connection while a line was pending. Retry delivered that line and the next in order, and left the draft intact.
+- [x] Repeated the best-of-three on the desktop with Windows watching game one. The Mac player won 2–0 again. Cut the Arch connection during game one with a chat message pending. The same hand, mute, draft and chat returned. The mute carried into game two and the old draft stayed in game one. The mute status pushed the latest message below the chat panel at 1120 × 760. A layout test reproduced the clipping and now checks that the last line fits. Replayed this case in a fourth live match with a per-player mute. All three desktops showed the fourth line in full. Mac won the one-game match against Arch with Windows watching. All six games finished normally.
+- [x] **Remove…** at a three-human table. The owner reopened it without the Mac guest, Windows rejoined and the server rejected the removed guest.
 - [x] Damage on a creature: the badge shows the toughness left in red (0/2 with 1 damage reads 0/1) and the
       printed toughness returns in the next turn. Seen on archvillain, 2026-11-30, in games against the
       computer: Shock on my own Wall of Stone read 0/6 in red, and 0/8 again in the next turn; Shock on an
@@ -560,9 +570,7 @@ and a game against the computer (an X spell, its target, auto-pay, a concede) wo
 
 ## Your hand
 
-- [ ] A big hand (say 30 cards): cards overlap showing about half of each, the hand scrolls sideways (wheel, bar),
-      and the hovered card grows and pops up out of the row. Seen on archvillain, 2026-11-29, with a replay whose
-      hand was made 45 cards; not yet in a real game with a big hand, nor dragging a card while scrolled.
+- [x] In a live game on Arch, Enter the Infinite drew the hand to 53 and left 52 after putting one card back. Scrolled by wheel and thumb, enlarged a hovered card, then dragged Show and Tell across the scrolled hand. Its neighbours moved and the new order held after the drop.
 
 - [x] Sorting the hand by drag and drop: the other cards slide apart to open the dragged card's place, and it
       glides in on the drop. Seen on archvillain, 2026-11-30, moving a Shock to the front of a 7-card hand. Seen by

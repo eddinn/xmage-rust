@@ -6,11 +6,21 @@ On 2026-12-08 the owner asked whether the client has every function of the stock
 
 The entries below describe what was present at the time of each audit. The follow-up against stock 1.4.63-V2 adds independent tournament tabs, **Show** for finished tournaments and **Replay** where the server offers saved games. The local replay file remains available offline. The catalogue includes the release's custom sets. The deck editor now uses XMage's card pools, Penny Dreadful list, colour identities, rules and X costs for known cards. The owner’s display and interaction choices remain in place.
 
+## Release check against 1.4.63-V2, 2026-12-21
+
+- Compared the names in `ClientCallbackMethod.java` with the handlers in `src/wire.rs` and `src/game.rs`. All 42 network callback names are present, including all four replay callbacks. The 43rd entry, `GAME_REDRAW_GUI`, is a Swing event local to the Java client.
+- Compared the 70 method names in `MageServer.java` with the calls in `src/client.rs` and `src/server_replay.rs`. The client names 58. The other 12 are the separate administrator login and nine administrator operations, plus `serverAddFeedbackMessage` and `serverGetPromotionMessages`. Both player-facing omissions are deliberate choices recorded in the rc.12 review.
+- Ran `tools/xmage-release/drift.py` against the stock server libraries. The 43 classes and 92 enum values sent by this client matched. The release file allowlist self-test passed. These comparisons check the interface. They cannot establish that every card, server setting or ordering of events works.
+- Rechecked the [desktop backlog](testing-backlog.md) with three guest clients and isolated profiles. The Arch Linux desktop ran under Xvfb, Windows 11 in the interactive session and macOS Tahoe on Intel. The clients used Rust throughout. The stock JVM and an offline recording fixture generator ran on the lab server host.
+- Stock `GameController.saveGame` closes the underlying file ahead of the gzip writer. All six live recordings ended prematurely. With readable fixtures, the real server delivered all four callbacks. `GameReplay.previous` decrements before reading and `next` increments after reading, so the client now consumes the duplicate on a change of direction. `ReplaySession.next(n)` reads one state after discarding n, so the client requests nine for a ten-state jump.
+- After the fixes, the full suites passed on Linux (480), Windows 11 (477) and Intel macOS (479). Each also passed 31 layout tests at 70% with Fit to window enabled. The installed stock picture test passed separately on Linux. Startup checks imported a printing and read the schema on all three platforms.
+- The next release still needs a clean play period. The automatic path from a future upstream release through the mirror and published packages remains unobserved. No upstream change was simulated on the release branch.
+
 ## Scope
 
 The owner's rule (2026-12-08): this project does not ship a server, so server-specific work is not ours. The audit covers the player client and everything the client sends to or receives from the server. The stock admin console (`Mage.Server.Console`, a separate program) and server-side behaviour are out of scope.
 
-## How it was done
+## Original audit method and results, 2026-12-08
 
 - **Source:** the stock client at tag `xmage_1.4.63V2` (commit c5a5215): 293 Java files, 87,149 lines in `Mage.Client/src/main/java`, plus the view classes in `Mage.Common/src/main/java/mage/view`.
 - **Groups:** the files were split into ten groups with no overlap, from preferences to card drawing. Each group was read whole by a research helper. For every user-visible function, the helper recorded where stock does it and where this client does, with a verdict. The ten tables hold 1,138 rows.

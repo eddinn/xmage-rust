@@ -101,10 +101,18 @@ impl ArtKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Lookup {
+    Normal,
+    StockOnly,
+}
+
+type Job = (ArtKey, Lookup);
+
 enum Slot {
-    Pending,
-    /// No picture: none to find, or, with a time, a download that failed until then.
-    Missing(Option<Instant>),
+    Pending(Lookup),
+    /// A visible miss can retry locally without repeating a failed web lookup.
+    Missing(Option<(Instant, Lookup)>),
     Ready {
         texture: TextureHandle,
         used: u64,
@@ -168,7 +176,7 @@ pub struct CardImages {
     /// Whether [`Self::missing`] tells of missing pictures (Preferences).
     pub show_missing: bool,
     directory: PathBuf,
-    worker: Option<(Sender<ArtKey>, Receiver<Finished>)>,
+    worker: Option<(Sender<Job>, Receiver<Finished>)>,
     slots: HashMap<ArtKey, Slot>,
     frame: u64,
     wanted: Arc<Mutex<Wanted>>,
@@ -225,7 +233,7 @@ impl CardImages {
             let (requests, queue) = mpsc::channel();
             let (fetches, fetch_queue) = mpsc::channel();
             let (finished, results) = mpsc::channel();
-            let start = |name: &str, queue: Receiver<ArtKey>, fetches: Option<Sender<ArtKey>>| {
+            let start = |name: &str, queue: Receiver<Job>, fetches: Option<Sender<Job>>| {
                 let directory = self.directory.clone();
                 let context = context.clone();
                 let wanted = Arc::clone(&self.wanted);
@@ -268,8 +276,10 @@ impl CardImages {
                     Some(image)
                 }
                 Outcome::Failed => {
-                    self.slots
-                        .insert(key, Slot::Missing(Some(Instant::now() + RETRY_AFTER)));
+                    self.slots.insert(
+                        key,
+                        Slot::Missing(Some((Instant::now() + RETRY_AFTER, Lookup::Normal))),
+                    );
                     continue;
                 }
                 // Never sent: the worker hands it on.
@@ -292,7 +302,12 @@ impl CardImages {
                         used: self.frame,
                     }
                 }
-                None => Slot::Missing(None),
+                None => Slot::Missing(crate::stock_pictures::in_use().then(|| {
+                    (
+                        Instant::now() + crate::stock_pictures::RECHECK,
+                        Lookup::StockOnly,
+                    )
+                })),
             };
             self.slots.insert(key, slot);
         }
@@ -310,8 +325,7 @@ impl CardImages {
             .map(|mut wanted| std::mem::replace(&mut wanted.download, download) != download)
             .unwrap_or(false);
         if changed && download {
-            self.slots
-                .retain(|_, slot| !matches!(slot, Slot::Missing(_)));
+            self.retry_missing();
         }
     }
 
@@ -368,10 +382,11 @@ impl CardImages {
             })
             .unwrap_or_default();
         self.slots
-            .retain(|key, slot| matches!(slot, Slot::Pending) || !which(key));
+            .retain(|key, slot| matches!(slot, Slot::Pending(_)) || !which(key));
         // Waited for until the stale result comes, so no second request races it.
         for key in on_the_way {
-            self.slots.insert(key.clone(), Slot::Pending);
+            self.slots
+                .insert(key.clone(), Slot::Pending(Lookup::Normal));
             self.stale.insert(key);
         }
         self.retry.retain(|key, _| !which(key));
@@ -379,8 +394,14 @@ impl CardImages {
 
     /// Lets cards without a picture look again, as after a download of pictures.
     pub fn retry_missing(&mut self) {
-        self.slots
-            .retain(|_, slot| !matches!(slot, Slot::Missing(_)));
+        // A stock-only lookup may predate the download. Ignore its answer and let
+        // the next frame try the local catalogue as well, without racing two loads.
+        self.slots.retain(|key, slot| {
+            if matches!(slot, Slot::Pending(Lookup::StockOnly)) {
+                self.stale.insert(key.clone());
+            }
+            !matches!(slot, Slot::Missing(_))
+        });
     }
 
     /// The card's picture for drawing `pixels` screen pixels wide: a copy made for that width
@@ -413,7 +434,12 @@ impl CardImages {
         } else {
             ArtKey::of(card, width)
         };
-        key.is_none_or(|key| matches!(self.slots.get(&key), Some(Slot::Missing(_))))
+        key.is_none_or(|key| {
+            matches!(
+                self.slots.get(&key),
+                Some(Slot::Missing(_) | Slot::Pending(Lookup::StockOnly))
+            )
+        })
     }
 
     /// The Magic card back for drawing `pixels` screen pixels wide, as the stock client shows
@@ -472,7 +498,7 @@ impl CardImages {
         if let Ok(mut wanted) = self.wanted.lock() {
             wanted.cards.insert(key.clone(), self.frame);
         }
-        let _ = requests.send(key.clone());
+        let _ = requests.send((key.clone(), Lookup::Normal));
     }
 
     /// The copy of the same picture closest to `key`'s width: the narrowest wider one, else
@@ -513,9 +539,16 @@ impl CardImages {
     }
 
     fn texture_of(&mut self, key: ArtKey) -> Option<TextureHandle> {
-        if let Some(Slot::Missing(Some(retry))) = self.slots.get(&key)
-            && Instant::now() >= *retry
-        {
+        let mut lookup = Lookup::Normal;
+        if let Some(Slot::Missing(Some((retry, source)))) = self.slots.get(&key) {
+            let remaining = retry.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                if let Some(context) = &self.context {
+                    context.request_repaint_after(remaining);
+                }
+                return None;
+            }
+            lookup = *source;
             self.slots.remove(&key);
         }
         match self.slots.get_mut(&key) {
@@ -523,7 +556,7 @@ impl CardImages {
                 *used = self.frame;
                 Some(texture.clone())
             }
-            Some(Slot::Pending) => {
+            Some(Slot::Pending(_)) => {
                 if let Ok(mut wanted) = self.wanted.lock()
                     && let Some(seen) = wanted.cards.get_mut(&key)
                 {
@@ -537,8 +570,8 @@ impl CardImages {
                 if let Ok(mut wanted) = self.wanted.lock() {
                     wanted.cards.insert(key.clone(), self.frame);
                 }
-                if requests.send(key.clone()).is_ok() {
-                    self.slots.insert(key, Slot::Pending);
+                if requests.send((key.clone(), lookup)).is_ok() {
+                    self.slots.insert(key, Slot::Pending(lookup));
                 }
                 None
             }
@@ -577,12 +610,12 @@ impl CardImages {
 
 fn work(
     directory: &std::path::Path,
-    queue: &Receiver<ArtKey>,
+    queue: &Receiver<Job>,
     finished: &Sender<Finished>,
     context: &egui::Context,
     wanted: &Mutex<Wanted>,
     // Where a picture that needs the network goes; none for the worker that fetches.
-    fetches: Option<&Sender<ArtKey>>,
+    fetches: Option<&Sender<Job>>,
 ) {
     let mut store = Store::open(directory).ok();
     // The card back is kept as a file in the pictures folder, beside the pictures file.
@@ -594,7 +627,7 @@ fn work(
     // Pictures whose larger size couldn't be fetched, and until when it isn't tried again.
     let mut no_larger = NoLarger::default();
     let mut loaded = 0_usize;
-    while let Ok(key) = queue.recv() {
+    while let Ok((key, lookup)) = queue.recv() {
         // The size limit is kept at the first picture and every 40 after it; a failed trim only
         // means it is tried again.
         let limit = wanted.lock().map_or(0, |wanted| wanted.cache_limit);
@@ -618,6 +651,18 @@ fn work(
             })
             .unwrap_or((false, PictureSource::default(), "en".to_owned()));
         let outcome = match &store {
+            _ if lookup == Lookup::StockOnly => {
+                let bytes = if key.back {
+                    crate::stock_pictures::card_back()
+                } else {
+                    stock_picture(&key)
+                };
+                Outcome::Image(
+                    bytes
+                        .as_deref()
+                        .and_then(|bytes| texture_image(bytes, key.width)),
+                )
+            }
             _ if key.back => load_back(
                 &pictures,
                 key.width,
@@ -643,7 +688,7 @@ fn work(
             None => Outcome::Image(None),
         };
         let outcome = match (outcome, fetches) {
-            (Outcome::Fetch, Some(fetches)) => match fetches.send(key.clone()) {
+            (Outcome::Fetch, Some(fetches)) => match fetches.send((key.clone(), Lookup::Normal)) {
                 Ok(()) => continue,
                 Err(_) => Outcome::Failed,
             },
@@ -1255,6 +1300,68 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_stock_miss_is_rechecked_without_downloads() {
+        let mut images = CardImages::new(std::env::temp_dir());
+        let (requests, queue) = mpsc::channel();
+        let (_finished, results) = mpsc::channel();
+        images.worker = Some((requests, results));
+        let key = ArtKey {
+            set: "GTC".into(),
+            number: "34".into(),
+            name: "Enter the Infinite".into(),
+            token: false,
+            variant: 0,
+            width: 150,
+            back: false,
+        };
+        for mode in [Lookup::StockOnly, Lookup::Normal] {
+            images.slots.insert(
+                key.clone(),
+                Slot::Missing(Some((Instant::now() + RETRY_AFTER, mode))),
+            );
+            assert!(images.texture_of(key.clone()).is_none());
+            assert!(queue.try_recv().is_err());
+            images
+                .slots
+                .insert(key.clone(), Slot::Missing(Some((Instant::now(), mode))));
+            images.texture_of(key.clone());
+            images.texture_of(key.clone());
+            assert_eq!(queue.try_recv().unwrap(), (key.clone(), mode));
+            assert!(queue.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_download_during_a_stock_check_refreshes_the_local_picture() {
+        let context = egui::Context::default();
+        let mut images = CardImages::new(std::env::temp_dir());
+        let (requests, queue) = mpsc::channel();
+        let (finished, results) = mpsc::channel();
+        images.worker = Some((requests, results));
+        let card = GameCard {
+            face_down: true,
+            ..Default::default()
+        };
+        let key = ArtKey::card_back(150);
+        images.slots.insert(
+            key.clone(),
+            Slot::Missing(Some((Instant::now(), Lookup::StockOnly))),
+        );
+        images.card_back(150.0);
+        assert_eq!(queue.try_recv().unwrap().1, Lookup::StockOnly);
+        assert!(!images.missing(&card, 150.0));
+        images.show_missing = true;
+        assert!(images.missing(&card, 150.0));
+        images.retry_missing();
+        images.card_back(150.0);
+        assert!(queue.try_recv().is_err());
+        finished.send((key.clone(), Outcome::Image(None))).unwrap();
+        images.poll(&context);
+        images.card_back(150.0);
+        assert_eq!(queue.try_recv().unwrap(), (key, Lookup::Normal));
+    }
+
+    #[test]
     fn cards_off_the_screen_are_not_wanted() {
         let key = |name: &str| ArtKey {
             set: "M19".into(),
@@ -1344,7 +1451,7 @@ mod tests {
         // The hover's picture shows it only while its own copy is made.
         let shown = images.texture_fixed(&card, 240.0).unwrap();
         assert_eq!(shown.id(), texture.id());
-        assert_eq!(queue.try_recv().unwrap().width, 240);
+        assert_eq!(queue.try_recv().unwrap().0.width, 240);
     }
 
     #[test]
@@ -1540,7 +1647,11 @@ mod tests {
         assert!(queue.try_recv().is_err(), "not yet");
         images.retry.insert(key.clone(), Instant::now());
         assert!(images.texture_fixed(&card, 240.0).is_some(), "still shown");
-        assert_eq!(queue.try_recv().ok(), Some(key.clone()), "asked for again");
+        assert_eq!(
+            queue.try_recv().ok(),
+            Some((key.clone(), Lookup::Normal)),
+            "asked for again"
+        );
         // That copy, asked for in English, comes after the language changed: dropped and
         // asked for again in German.
         images.set_language("de");
@@ -1557,7 +1668,7 @@ mod tests {
         assert!(images.texture_fixed(&card, 240.0).is_none());
         assert_eq!(
             queue.try_recv().ok(),
-            Some(key.clone()),
+            Some((key.clone(), Lookup::Normal)),
             "asked for in German"
         );
         images.forget("m15", "118");

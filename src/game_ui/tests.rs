@@ -2096,3 +2096,73 @@ fn auto_pay_pays_a_cost_to_attack_with_nothing_listed_playable() {
     let land = prompt.auto_pay(me).expect("Auto-pay offered");
     assert!([Uuid::from_u128(11), Uuid::from_u128(12)].contains(&land));
 }
+
+#[test]
+fn a_seat_menu_reply_does_not_confirm_a_pending_line_and_mutes_survive_restore() {
+    let start = crate::game::StartedGame {
+        table: Uuid::from_u128(14),
+        game: Uuid::from_u128(15),
+        player: Some(Uuid::from_u128(16)),
+        parent_table: None,
+    };
+    let mut before = MatchPanel::new(start, "Duel".into(), true);
+    before.outbox.draft = "Hello".into();
+    before.outbox.submit();
+    assert!(before.outbox.take_next().is_some());
+    let mut action = None;
+    before.seat_talk(SeatTalk::Mute("Opponent".into(), true), &mut action);
+    before.seat_talk(SeatTalk::Ignore("Other".into(), true), &mut action);
+    assert!(matches!(action, Some(MatchAction::Ignore(name, true)) if name=="Other"));
+    before.chat_reply("Ignored".into());
+    before.outbox.interrupted();
+    let mut after = MatchPanel::new(start, "Duel".into(), true);
+    after.restore_chat(&mut before);
+    assert_eq!(after.outbox.unconfirmed(), Some("Hello"));
+    assert!(after.muted_players.contains("Opponent"));
+    assert_eq!(after.chat[0].message, "Ignored");
+}
+
+#[test]
+fn restored_game_chat_accepts_reused_ids_and_only_mutes_follow_the_match() {
+    let start = crate::game::StartedGame {
+        table: Uuid::from_u128(14),
+        game: Uuid::from_u128(15),
+        player: Some(Uuid::from_u128(16)),
+        parent_table: None,
+    };
+    let panel = |start| MatchPanel::new(start, "Duel".into(), true);
+    let line = |text: &str| ChatEvent {
+        room: start.game,
+        message_id: 5,
+        kind: "TALK".into(),
+        sender: "Player".into(),
+        message: text.into(),
+        time: None,
+        turn: None,
+        colour: None,
+        sound: None,
+    };
+    let mut first = panel(start);
+    first.receive_chat(line("Earlier"));
+    first.muted = true;
+    first.muted_players.insert("Opponent".into());
+    let mut restored = panel(start);
+    restored.restore_chat(&mut first);
+    restored.receive_chat(line("Later"));
+    restored.receive_chat(line("Later"));
+    assert_eq!(restored.chat.len(), 2);
+    assert_eq!(restored.chat[1].message, "Later");
+    let mut next = panel(crate::game::StartedGame {
+        game: Uuid::from_u128(17),
+        ..start
+    });
+    next.restore_chat(&mut restored);
+    assert!(next.chat.is_empty());
+    assert!(next.muted && next.muted_players.contains("Opponent"));
+    let mut other = panel(crate::game::StartedGame {
+        table: Uuid::from_u128(18),
+        ..start
+    });
+    other.restore_chat(&mut next);
+    assert!(!other.muted && other.muted_players.is_empty());
+}

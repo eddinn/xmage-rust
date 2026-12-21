@@ -20,7 +20,7 @@ use crate::lobby::{
     MULLIGANS, MatchDraft, MatchOptions, MatchRules, Range, RoomRoster, SKILL_LEVELS,
     TABLE_FILTERS, Table, TableFilter, WaitingTable,
 };
-use crate::lobby_session::{Event, Request, Session};
+use crate::lobby_session::{ChatRoom, Event, Request, Session};
 use crate::native_file::{self, Answer, DECK_FILES, Filter, Pending, TEXT_FILES};
 use crate::notice::Held;
 use crate::theme;
@@ -355,30 +355,20 @@ struct Waiting {
 pub(crate) struct RoomChat {
     ready: bool,
     messages: VecDeque<ChatEvent>,
-    input: String,
-    /// A message sent while the client waited for the server's answer to another request:
-    /// it goes once that answer is in, so the box is never turned off under your typing.
-    queued: Option<String>,
-    /// The message out to the server; the box is cleared on its answer only while it still
-    /// holds that text.
-    in_flight: Option<String>,
+    outbox: crate::chat_text::Outbox,
     show_status: bool,
 }
 
 impl RoomChat {
-    /// The server took the message out: the box empties unless you have typed on.
-    fn sent(&mut self) {
-        if let Some(sent) = self.in_flight.take()
-            && self.input.trim() == sent.trim()
-        {
-            self.input.clear();
-        }
+    fn connection_lost(&mut self) {
+        self.outbox.interrupted();
+        crate::chat_text::archive(&mut self.messages);
     }
 
     /// A reply from this device, such as to /ignore, shown without the server.
     fn reply(&mut self, text: String) {
-        self.input.clear();
-        let id = -(self.messages.len() as i64) - 1;
+        self.outbox.sent();
+        let id = crate::chat_text::local_id(&self.messages);
         self.receive(ChatEvent {
             room: Uuid::nil(),
             message_id: id,
@@ -472,11 +462,12 @@ impl RoomChat {
                     }
                 }
             });
+        self.outbox.show_failure(ui);
         let send = ui
             .horizontal(|ui| {
                 // Never turned off and always under the same id, so the keyboard stays in
                 // the box while requests come and go.
-                let mut field = crate::theme::singleline(ui, &mut self.input)
+                let mut field = crate::theme::singleline(ui, &mut self.outbox.draft)
                     .id(egui::Id::new((id, "input")))
                     .char_limit(500)
                     .hint_text(placeholder);
@@ -485,7 +476,7 @@ impl RoomChat {
                     field = field.desired_width(ui.available_width() - 84.0);
                 }
                 let input = ui.add(field);
-                let enabled = !self.input.trim().is_empty();
+                let enabled = !self.outbox.draft.trim().is_empty();
                 let submit = ui.add_enabled(enabled, egui::Button::new("Send")).clicked()
                     || (enabled
                         && input.lost_focus()
@@ -502,15 +493,13 @@ impl RoomChat {
                 .color(theme::palette().muted),
         );
         if send {
-            self.queued = Some(self.input.clone());
+            self.outbox.submit();
         }
         // Sent now, or once the server has answered a request still out.
         if busy {
             return None;
         }
-        let message = self.queued.take()?;
-        self.in_flight = Some(message.clone());
-        Some(message)
+        self.outbox.take_next()
     }
 }
 
@@ -1999,9 +1988,14 @@ impl Lobby {
                     self.lobby_chat.receive(event);
                 }
             }
+            Event::ChatFailed(room, message) => {
+                self.busy = false;
+                self.chat_failed(room);
+                self.notice.set((message, true));
+            }
             Event::LobbyChatSent => {
                 self.busy = false;
-                self.lobby_chat.sent();
+                self.lobby_chat.outbox.sent();
             }
             Event::TableChat(table, event) => {
                 if self.heard(store, &event)
@@ -2013,7 +2007,7 @@ impl Lobby {
             Event::TableChatSent(table) => {
                 self.busy = false;
                 if let Some(waiting) = self.waiting_at(table) {
-                    waiting.chat.sent();
+                    waiting.chat.outbox.sent();
                 }
             }
             Event::LeftTable { table, message } => {
@@ -2185,6 +2179,16 @@ impl Lobby {
     /// The connection was lost: a reconnect is offered, tried by itself after a delay that
     /// grows with each failed try.
     fn connection_lost(&mut self, message: String) {
+        self.lobby_chat.connection_lost();
+        for table in &mut self.waiting {
+            table.chat.connection_lost();
+        }
+        for event in &mut self.tournaments {
+            event.chat.connection_lost();
+        }
+        for game in &mut self.games {
+            game.outbox.interrupted();
+        }
         for replay in self
             .games
             .iter_mut()
@@ -2227,7 +2231,7 @@ impl Lobby {
             self.quick_start = false;
             self.quick_table = Some(table);
         }
-        let waiting = Waiting {
+        let mut waiting = Waiting {
             joined: seat,
             owner,
             removing: None,
@@ -2242,7 +2246,12 @@ impl Lobby {
             .iter()
             .position(|known| known.joined.table == table)
         {
-            Some(index) => self.waiting[index] = waiting,
+            Some(index) => {
+                // A reconnect rebuilds the seats, but this is still the same chat.
+                waiting.chat = std::mem::take(&mut self.waiting[index].chat);
+                waiting.chat.ready = chat_enabled;
+                self.waiting[index] = waiting;
+            }
             None => self.waiting.push(waiting),
         }
         // The new waiting room comes to the front.
@@ -2349,7 +2358,7 @@ impl Lobby {
             Event::TournamentChatSent(id) => {
                 self.busy = false;
                 if let Some(event) = self.tournaments.iter_mut().find(|e| e.start.id == id) {
-                    event.chat.sent();
+                    event.chat.outbox.sent();
                 }
             }
             Event::TournamentClosed(id) => {
@@ -2627,7 +2636,7 @@ impl Lobby {
             Event::ChatSent(game) => {
                 self.busy = false;
                 if let Some(panel) = self.panel(game) {
-                    panel.chat_sent();
+                    panel.outbox.sent();
                 }
             }
             Event::GameChat(game, event) => {
@@ -2774,7 +2783,10 @@ impl Lobby {
             panel.set_deck(deck);
         }
         match previous {
-            Some(index) => self.games[index] = panel,
+            Some(index) => {
+                panel.restore_chat(&mut self.games[index]);
+                self.games[index] = panel;
+            }
             None => self.games.push(panel),
         }
         self.current = Some(start.game);
@@ -2999,7 +3011,24 @@ impl Lobby {
         }
     }
 
+    fn chat_failed(&mut self, room: ChatRoom) {
+        let outbox = match room {
+            ChatRoom::Lobby => Some(&mut self.lobby_chat.outbox),
+            ChatRoom::Table(id) => self.waiting_at(id).map(|w| &mut w.chat.outbox),
+            ChatRoom::Tournament(id) => self
+                .tournaments
+                .iter_mut()
+                .find(|t| t.start.id == id)
+                .map(|t| &mut t.chat.outbox),
+            ChatRoom::Game(id) => self.panel(id).map(|p| &mut p.outbox),
+        };
+        if let Some(outbox) = outbox {
+            outbox.interrupted();
+        }
+    }
+
     fn run_action(&mut self, request: Request) -> bool {
+        let room = request.chat_room();
         match self.request(request) {
             Ok(()) => {
                 self.busy = true;
@@ -3007,6 +3036,9 @@ impl Lobby {
                 true
             }
             Err(error) => {
+                if let Some(room) = room {
+                    self.chat_failed(room);
+                }
                 self.report(error);
                 false
             }
@@ -3228,10 +3260,21 @@ impl Lobby {
                     self.full_control = on;
                     self.run_action(Request::GamePreferences(self.sent_preferences()));
                 }
+                Some(MatchAction::Ignore(name, on)) => {
+                    let server = self.server.trim();
+                    let reply = if on {
+                        self.ignore.add(server, &name)
+                    } else {
+                        self.ignore.remove(server, &name)
+                    };
+                    self.ignore_changed = true;
+                    self.games[index].chat_reply(reply);
+                }
                 Some(MatchAction::Chat(message)) => {
                     let server = self.server.trim().to_owned();
                     if let Some(reply) = self.ignore.command(&server, &message) {
                         self.ignore_changed = true;
+                        self.games[index].outbox.sent();
                         self.games[index].chat_reply(reply);
                         return;
                     }
@@ -3366,7 +3409,7 @@ impl Lobby {
                 ui,
                 &format!("tournament-chat-{id}"),
                 "Message to this tournament",
-                self.busy,
+                self.busy || !matches!(request, Ok(None)),
                 false,
                 (store, images, &self.guest),
             );
@@ -3635,7 +3678,7 @@ impl Lobby {
                 }
             });
         if let Some(name) = whisper {
-            self.lobby_chat.input = format!("\\w {name} ");
+            self.lobby_chat.outbox.draft = format!("\\w {name} ");
             // The chat is beside the list: the keyboard goes straight to it.
             ui.memory_mut(|memory| {
                 memory.request_focus(egui::Id::new(("lobby-chat", "input")));
@@ -4915,7 +4958,7 @@ impl Lobby {
                 ui,
                 "waiting-chat",
                 "Message to this table",
-                self.busy,
+                self.busy || request.is_some() || swap.is_some() || reopen.is_some(),
                 false,
                 (store, images, &self.guest),
             );
@@ -7580,6 +7623,94 @@ mod session_tests {
     }
 
     #[test]
+    fn restoring_the_same_rooms_preserves_chat_without_resending() {
+        let (directory, mut lobby) = lobby();
+        let store = Store::open(directory.path()).unwrap();
+        let context = egui::Context::default();
+        let table = Uuid::from_u128(22);
+        let start = crate::game::StartedGame {
+            game: Uuid::from_u128(44),
+            table: Uuid::from_u128(33),
+            player: Some(Uuid::from_u128(1)),
+            parent_table: None,
+        };
+        let open = |lobby: &mut Lobby| {
+            lobby.on_event(
+                &context,
+                &store,
+                Event::Joined {
+                    seat: seat(table),
+                    owner: true,
+                    chat_enabled: true,
+                },
+            );
+            lobby.on_event(
+                &context,
+                &store,
+                Event::OpenGame {
+                    start,
+                    chat_enabled: true,
+                    title: None,
+                    deck: None,
+                },
+            );
+        };
+        open(&mut lobby);
+        let line = |text: &str| ChatEvent {
+            room: table,
+            message_id: 5,
+            kind: "TALK".into(),
+            sender: "Player".into(),
+            message: text.into(),
+            time: None,
+            turn: None,
+            colour: None,
+            sound: None,
+        };
+        lobby.waiting[0].chat.receive(line("history"));
+        lobby.waiting[0].chat.show_status = true;
+        for (chat, name) in [
+            (&mut lobby.waiting[0].chat.outbox, "waiting"),
+            (&mut lobby.games[0].outbox, "playing"),
+        ] {
+            chat.draft = "first".into();
+            chat.submit();
+            assert!(chat.take_next().is_some());
+            chat.draft = "second".into();
+            chat.submit();
+            chat.draft = name.into();
+        }
+        lobby.on_event(&context, &store, Event::ConnectionLost("offline".into()));
+        open(&mut lobby);
+        lobby.on_event(&context, &store, Event::Reconnected);
+        assert!(lobby.waiting[0].chat.show_status);
+        let history = &mut lobby.waiting[0].chat;
+        history.receive(line("new session"));
+        history.receive(line("duplicate"));
+        assert_eq!(history.messages.len(), 2);
+        assert_eq!(history.messages[0].message, "history");
+        assert_eq!(history.messages[1].message, "new session");
+        for (chat, name) in [
+            (&mut lobby.waiting[0].chat.outbox, "waiting"),
+            (&mut lobby.games[0].outbox, "playing"),
+        ] {
+            assert_eq!(chat.draft, name);
+            assert_eq!(chat.unconfirmed(), Some("first"));
+            assert!(chat.take_next().is_none());
+        }
+        lobby.open_game(
+            crate::game::StartedGame {
+                game: Uuid::from_u128(45),
+                ..start
+            },
+            true,
+            None,
+            None,
+        );
+        assert!(lobby.games[0].outbox.draft.is_empty());
+    }
+
+    #[test]
     fn only_human_players_coming_and_going_blink_as_in_stock() {
         let (_directory, mut lobby) = lobby();
         let id = Uuid::from_u128(5);
@@ -7961,12 +8092,15 @@ mod session_tests {
         assert_eq!(lobby.standings_for(Some(id(21))), Some(id(20)));
         assert_eq!(lobby.standings_for(Some(id(31))), None);
         assert_eq!(lobby.standings_for(None), Some(id(20)));
-        lobby.tournaments[0].chat.input = "first".into();
-        lobby.tournaments[1].chat.input = "second".into();
-        lobby.tournaments[0].chat.in_flight = Some("first".into());
+        let chat = &mut lobby.tournaments[0].chat.outbox;
+        chat.draft = "first".into();
+        chat.submit();
+        assert_eq!(chat.take_next().as_deref(), Some("first"));
+        chat.draft = "new".into();
+        lobby.tournaments[1].chat.outbox.draft = "second".into();
         lobby.on_tournament_event(&store, Event::TournamentChatSent(id(10)));
-        assert!(lobby.tournaments[0].chat.input.is_empty());
-        assert_eq!(lobby.tournaments[1].chat.input, "second");
+        assert_eq!(lobby.tournaments[0].chat.outbox.draft, "new");
+        assert_eq!(lobby.tournaments[1].chat.outbox.draft, "second");
         lobby.on_tournament_event(&store, Event::DraftOver(id(13)));
         assert!(lobby.tournaments[0].draft.is_none());
         assert!(lobby.tournaments[1].draft.is_some());

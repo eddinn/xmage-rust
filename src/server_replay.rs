@@ -18,6 +18,9 @@ pub enum Command {
     Stop,
 }
 
+/// ReplaySession.next(moves) discards this many states and then reads one more.
+pub const SKIP_MOVES: i32 = 9;
+
 impl Command {
     pub fn method(self) -> &'static str {
         match self {
@@ -135,6 +138,9 @@ pub struct Playback {
     pub done: Option<String>,
     pub waiting: bool,
     next: Option<Instant>,
+    position: usize,
+    backwards: bool,
+    follow_up: Option<Command>,
 }
 
 impl Playback {
@@ -144,7 +150,33 @@ impl Playback {
             done: None,
             waiting: true,
             next: None,
+            position: 0,
+            backwards: false,
+            follow_up: None,
         }
+    }
+
+    // GameReplay.next reads then increments, previous decrements then reads. A direction
+    // change therefore replays the current frame. Wait for that callback before the real
+    // step, keeping only one request outstanding, even for autoplay or a skip.
+    fn seek(&mut self, command: Command) -> Option<Command> {
+        match command {
+            Command::Next => self.position += 1,
+            Command::Skip => self.position += 10,
+            Command::Previous => self.position = self.position.checked_sub(1)?,
+            _ => return None,
+        }
+        let backwards = command == Command::Previous;
+        if self.backwards != backwards {
+            self.backwards = backwards;
+            self.follow_up = Some(command);
+            return Some(if backwards {
+                Command::Previous
+            } else {
+                Command::Next
+            });
+        }
+        Some(command)
     }
 
     pub fn show(&mut self, ui: &mut eframe::egui::Ui) -> Option<Command> {
@@ -152,6 +184,12 @@ impl Playback {
             ui.label(message);
             return None;
         }
+        let follow = if self.waiting {
+            None
+        } else {
+            self.follow_up.take()
+        };
+        self.waiting |= follow.is_some();
         let mut command = None;
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -166,7 +204,11 @@ impl Playback {
                     ("Next", Command::Next),
                     ("Skip forward 10", Command::Skip),
                 ] {
-                    if ui.button(label).clicked() {
+                    let enabled = cmd != Command::Previous || self.position > 0;
+                    if ui
+                        .add_enabled(enabled, eframe::egui::Button::new(label))
+                        .clicked()
+                    {
                         self.next = None;
                         command = Some(cmd);
                     }
@@ -187,7 +229,41 @@ impl Playback {
             ui.ctx()
                 .request_repaint_after(next.saturating_duration_since(now));
         }
+        let command = follow.or_else(|| command.and_then(|cmd| self.seek(cmd)));
         self.waiting |= command.is_some();
         command
+    }
+}
+
+#[test]
+fn reverse_then_resume_does_not_repeat_a_frame() {
+    use Command::*;
+    let mut tab = Playback::new(Uuid::nil());
+    assert_eq!(tab.seek(Previous), None);
+    let mut cursor = 1; // REPLAY_INIT has consumed frame zero.
+    for (command, frame) in [
+        (Next, 1),
+        (Previous, 0),
+        (Skip, 10),
+        (Previous, 9),
+        (Previous, 8),
+        (Next, 9),
+    ] {
+        let first = tab.seek(command).unwrap();
+        let mut shown = 0;
+        for step in [Some(first), tab.follow_up.take()].into_iter().flatten() {
+            if step == Previous {
+                cursor -= 1;
+                shown = cursor;
+            } else {
+                if step == Skip {
+                    cursor += SKIP_MOVES;
+                }
+                shown = cursor;
+                cursor += 1;
+            }
+        }
+        assert_eq!(shown, frame);
+        assert_eq!(tab.position, frame as usize);
     }
 }

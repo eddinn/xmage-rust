@@ -152,14 +152,7 @@ pub struct MatchPanel {
     life: HashMap<Uuid, LifeMark>,
     chat_enabled: bool,
     chat_open: bool,
-    chat_input: String,
-    /// A message waiting to go out: chat sent while the client waits for the server's answer
-    /// to an earlier request goes once that answer is in, so the message box never has to be
-    /// turned off (which would take the keyboard from it).
-    chat_queued: Option<String>,
-    /// The message sent last, until the server confirms it: the box is cleared only while it
-    /// still holds that text, not what you typed since.
-    chat_in_flight: Option<String>,
+    pub(crate) outbox: crate::chat_text::Outbox,
     chat: VecDeque<ChatEvent>,
     log: VecDeque<ChatEvent>,
     /// The whole game log as the server worded it, for the log saved at the game's end.
@@ -538,6 +531,7 @@ pub enum MatchAction {
     },
     Preferences(GamePreferences),
     Chat(String),
+    Ignore(String, bool),
     Leave,
     /// Close a game that has ended, as the stock client's Close game: only its window goes;
     /// XMage is told nothing, and the match's next game opens by itself.
@@ -580,9 +574,7 @@ impl MatchPanel {
             motion: Motion::default(),
             life: HashMap::new(),
             chat_open: true,
-            chat_input: String::new(),
-            chat_queued: None,
-            chat_in_flight: None,
+            outbox: Default::default(),
             chat: VecDeque::new(),
             log: VecDeque::new(),
             saved_log: Vec::new(),
@@ -1220,18 +1212,9 @@ impl MatchPanel {
         report
     }
 
-    pub fn chat_sent(&mut self) {
-        if let Some(sent) = self.chat_in_flight.take()
-            && self.chat_input.trim() == sent.trim()
-        {
-            self.chat_input.clear();
-        }
-    }
-
     /// A reply from this device, such as to /ignore, shown in the chat without the server.
     pub fn chat_reply(&mut self, text: String) {
-        self.chat_input.clear();
-        let id = -(self.chat.len() as i64) - 1;
+        let id = crate::chat_text::local_id(&self.chat);
         self.receive_chat(ChatEvent {
             room: Uuid::nil(),
             message_id: id,
@@ -1449,6 +1432,21 @@ impl MatchPanel {
             result.games_in_match,
         )?
         .err()
+    }
+
+    /// Mutes follow the open match tab. Only a reconnect to the same game and seat
+    /// inherits chat history and unsent lines.
+    pub(crate) fn restore_chat(&mut self, previous: &mut Self) {
+        if self.table() != previous.table() || self.watching() != previous.watching() {
+            return;
+        }
+        self.muted = previous.muted;
+        self.muted_players = std::mem::take(&mut previous.muted_players);
+        if self.game() == previous.game() && self.start.player == previous.start.player {
+            self.outbox = std::mem::take(&mut previous.outbox);
+            self.chat = std::mem::take(&mut previous.chat);
+            crate::chat_text::archive(&mut self.chat);
+        }
     }
 
     pub fn receive_chat(&mut self, mut event: ChatEvent) {
@@ -1773,9 +1771,8 @@ impl MatchPanel {
         // A message queued while a request was out goes once the server has answered.
         if action.is_none()
             && !busy
-            && let Some(text) = self.chat_queued.take()
+            && let Some(text) = self.outbox.take_next()
         {
-            self.chat_in_flight = Some(text.clone());
             action = Some(MatchAction::Chat(text));
         }
         action
