@@ -6,7 +6,7 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
-### Development checks after rc.21
+### Development checks for rc.22
 
 #### Overlapping sideboards
 
@@ -40,6 +40,14 @@ fix. Kept since 2026-11-28.
 
 ### Published packages
 
+#### 0.2.0-rc.22
+
+This candidate includes [separate match editors](https://github.com/eddinn/xmage-rust/commit/0093b8deed58a11bec09c8f974cacc8d341088fc), [tournament pairing recovery](https://github.com/eddinn/xmage-rust/commit/1e4d136de3e9e29827f737182e606fd7992e6686) and [interrupted Limited submissions](https://github.com/eddinn/xmage-rust/commit/e080f302d1b92512d53324d8626eb274d37a6db8).
+
+- [ ] Verify published packages on Arch Linux, Windows 11 and macOS with copies of rc.21 profiles.
+- [ ] Reconnect during simultaneous Constructed and Limited tournament sideboards. Block submissions before delivery and separately withhold replies. Check the accepted decks and finish both rounds.
+- [ ] Complete several days of play without a new fix before releasing 0.2.0.
+
 #### 0.2.0-rc.21
 
 The [rc.21 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.21) was built from `fd24d8a` on 2026-12-21. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/50866703504) passed 494 Linux, 491 Windows and 493 macOS tests. The release includes the [sideboard reconnect fix](https://github.com/eddinn/xmage-rust/commit/8d93eb7108820b4e2fc9b4221dd856d45749d941). The installed-picture test and 31 layout tests at 70% scale passed separately on Linux.
@@ -51,7 +59,6 @@ The [rc.21 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.
 - [x] Reapplied the swap, switched to Pictures and interrupted the three connections again. Each reconnected automatically after two failed retries, with Pictures still selected and the timer counting down. Switched back to List and verified the pending edits, then submitted them. In game two, **View deck** returned 59 Chancellors and one Mountain in the main deck, plus one Chancellor and 14 Mountains in the sideboard on all three reconnected clients. The fourth seat submitted the original split. Windows and Mac each won 2–0 through life loss.
 - [x] Repeated the original Spark Race case. Arch moved one Spark Elemental out of its main deck and Windows moved one in. Both started with 38. We interrupted both players and the Mac spectator. The players recovered with 37 and 39 copies respectively. Both submitted without reapplying their edits. XMage confirmed those counts in game two. Mac retained its finished spectator tab and could watch the next game.
 - [x] After game two, XMage offered 37 and 39 Spark Elementals. A further swap left 36 and 40. Another reconnect kept the new edits. **Reset changes** restored 37 and 39, and **View deck** confirmed those counts in game three. Windows won the match 2–1 through combat. The games ended on turns 8, 7 and 13. All three desktops agreed on the results. All seven games on rc.21 ended without a concession. After sign-out and exit, each saved Spark Race file matched the original byte for byte.
-- [ ] Complete several days of play without a new fix before releasing 0.2.0.
 
 #### 0.2.0-rc.20
 

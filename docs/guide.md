@@ -23,7 +23,7 @@ The [build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/buil
 **Linux.** Unpack the archive and run `xmage-rust`. At each start the client puts its icon in `~/.local/share/icons/hicolor` and a menu entry, `~/.local/share/applications/xmage-rust.desktop`, pointing at itself, when they are missing; the entry follows the program if you move it. Under Wayland the desktop takes the window's icon from that entry, so without it the window shows a generic icon (seen on 2026-11-29 under KDE Plasma: a generic "W" before, the client's icon in the title bar and taskbar after). An entry you write yourself is left alone, as with these steps, which also put the program in `~/.local/bin`. Replace the example archive name below with the name of your download.
 
 ```sh
-mkdir -p xmage-rust && tar -xzf xmage-rust-0.2.0-rc.21-linux-x86_64.tar.gz -C xmage-rust
+mkdir -p xmage-rust && tar -xzf xmage-rust-0.2.0-rc.22-linux-x86_64.tar.gz -C xmage-rust
 cd xmage-rust
 install -Dm755 xmage-rust ~/.local/bin/xmage-rust
 install -Dm644 xmage-rust.png ~/.local/share/icons/hicolor/256x256/apps/xmage-rust.png
@@ -98,15 +98,13 @@ Under **Server**, choose **XMage Beta** (`beta.xmage.today:17171`, the public se
 
 **Reconnecting.** You can leave a finished round open while playing the next one. After a network interruption, the client waits for the live tables and any pending spectator request. If the game ended while you were offline, XMage may return the sideboard instead of the battlefield. Check the deck and the time remaining before submitting. A finished spectator tab no longer triggers a warning when you disconnect. Choose **Close match** to close that view. See the [reconnect checks](testing-backlog.md#published-packages).
 
-**Sideboarding in simultaneous matches.** In development builds after rc.21, select the match tab marked **sideboard**. Tabs with the same game title are numbered. Each tab has its own timer, edits and **Pictures** or **List** view. **Reset changes** restores the starting split for that match. **Submit deck** changes its tab to **submitted**. Check the other tab before its time runs out.
+**Sideboarding in simultaneous matches.** Select the match tab marked **sideboard**. Tabs with the same game title are numbered. Each tab has its own timer, edits and **Pictures** or **List** view. **Reset changes** restores the starting split for that match. **Submit deck** changes its tab to **submitted**. Check the other tab before its time runs out.
 
 If the connection drops, leave the client running. When XMage offers the same starting deck and sideboard for that game, you keep your pending swaps. The server clock keeps running. Check each swapped card in **List** before submitting. If the server sends a different split or you restart the app, check the cards again and reapply any missing swaps.
 
 In a tournament, XMage may send standings without reopening every sideboard. The client can keep the editor and its original deadline when the standings confirm your pairing is still sideboarding. For Constructed matches, if the connection drops during **Submit deck**, check the tournament standings. If your name still shows **sideboarding**, submit again before the timer expires.
 
 **Limited tournaments.** The open editor stays in front when XMage restores an existing game. Open each tournament tab marked **check deck**. If the editor says **Submission interrupted**, check your cards and press **Submit deck** again before the timer expires. The client retries the autosave when XMage confirms you are still sideboarding. Saving does not submit your deck. If the editor says **Submission unconfirmed**, XMage may already have the deck. Autosaving pauses until XMage confirms you can still edit. When the game starts, use **View deck** to check which cards XMage accepted. The next pairing starts with your registered deck.
-
-The published rc.21 client has only one editor. A second offer can replace the first editor and lose its pending swaps.
 
 **Tournament results.** Leave the standings open while playing another match. If you lose your connection during the last pairing, the client checks the tournament status when it reconnects. If the tournament has finished and the server no longer sends your individual result, the stale game tab closes. Read the result in the final standings. You can reopen them with **Lobby → Match history → Show** beside the tournament. The client cannot reconstruct a missing game summary from standings alone.
 
