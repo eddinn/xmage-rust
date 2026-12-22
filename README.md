@@ -51,7 +51,6 @@ XMage Rust exists because of **XMage** and the many people who have built it ove
 
 Thanks also to:
 
-- [XMage Nexus](https://github.com/Adamychen/xmage-nexus), whose ideas inspired several features here.
 - [Scryfall](https://scryfall.com/) for card data and pictures.
 - [MTGJSON](https://mtgjson.com/) for the Commander precon lists.
 
