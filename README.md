@@ -12,7 +12,7 @@ XMage Rust is a front end: XMage's server runs the games and all of Magic's rule
 
 ## Install
 
-Download the package for your system from the [releases page](https://github.com/eddinn/xmage-rust/releases). The current release is **0.2.0-rc.25**, a release candidate for testing.
+Download the stable release of XMage Rust **0.2.0** from [mtg.eddinn.net](https://mtg.eddinn.net/). [GitHub Releases](https://github.com/eddinn/xmage-rust/releases) also lists the packages and release notes for each version.
 
 - **Windows**: unzip and open `xmage-rust.exe`.
 - **macOS**: unzip and move **XMage Rust** to Applications. The app isn't notarized, so macOS blocks it the first time: try to open it, then go to **System Settings** → **Privacy & Security**, click **Open Anyway**, and confirm with **Open**. Apple's steps: [Safely open apps on your Mac](https://support.apple.com/en-us/102445). Control-click and **Open** no longer works from macOS 15 Sequoia on ([Apple's note](https://developer.apple.com/news/?id=saqachfa)); it still does on macOS 14 and earlier. Games were played on an Intel Mac (macOS Tahoe 26); on Apple silicon, each release's build runs the test suite and starts the app.
@@ -20,7 +20,7 @@ Download the package for your system from the [releases page](https://github.com
 
 The builds aren't signed yet, so Windows and macOS may warn about an unknown publisher. On the first start, the client asks where to keep its files: beside the program, in your user folder, or anywhere you choose.
 
-**Upgrading from an earlier candidate?** Close the old client and keep your data folder. If you store data beside the executable, back up that folder, unpack the new build elsewhere, then copy the program files into the existing folder. Keep using that folder for your decks and catalogue. See the [upgrade instructions](docs/guide.md#upgrade) and [package test results](docs/testing-backlog.md#published-packages).
+**Upgrading from a beta or release candidate?** Close the old client and keep your data folder. If you store data beside the executable, back up that folder, unpack the new build elsewhere, then copy the program files into the existing folder. Keep using that folder for your decks and catalogue. See the [upgrade instructions](docs/guide.md#upgrade) and [package test results](docs/testing-backlog.md#published-packages).
 
 ## Features
 
@@ -42,7 +42,7 @@ The builds aren't signed yet, so Windows and macOS may warn about an unknown pub
 ## More
 
 - [The full guide](docs/guide.md): every feature in detail, building from source, and how each was checked.
-- [What's still being tested](docs/testing-backlog.md).
+- [First stable release notes](docs/releases/v0.2.0.md) and [test results](docs/testing-backlog.md).
 - Found a bug or have an idea? [Open an issue](https://github.com/eddinn/xmage-rust/issues).
 
 ## Thanks

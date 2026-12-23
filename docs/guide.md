@@ -23,7 +23,7 @@ The [build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/buil
 **Linux.** Unpack the archive and run `xmage-rust`. At each start the client puts its icon in `~/.local/share/icons/hicolor` and a menu entry, `~/.local/share/applications/xmage-rust.desktop`, pointing at itself, when they are missing; the entry follows the program if you move it. Under Wayland the desktop takes the window's icon from that entry, so without it the window shows a generic icon (seen on 2026-11-29 under KDE Plasma: a generic "W" before, the client's icon in the title bar and taskbar after). An entry you write yourself is left alone, as with these steps, which also put the program in `~/.local/bin`. Replace the example archive name below with the name of your download.
 
 ```sh
-mkdir -p xmage-rust && tar -xzf xmage-rust-0.2.0-rc.25-linux-x86_64.tar.gz -C xmage-rust
+mkdir -p xmage-rust && tar -xzf xmage-rust-0.2.0-linux-x86_64.tar.gz -C xmage-rust
 cd xmage-rust
 install -Dm755 xmage-rust ~/.local/bin/xmage-rust
 install -Dm644 xmage-rust.png ~/.local/share/icons/hicolor/256x256/apps/xmage-rust.png
@@ -43,7 +43,7 @@ Messages the client gives, such as "Deck saved locally." or a refused join, show
 2. Back up the data folders and configuration. Keep the existing data and `xmage-rust.json` in place. If you use a portable installation, unpack the download into a separate folder first, then replace the program files in the old folder. If you installed the Linux executable in `~/.local/bin`, repeat `install -Dm755 xmage-rust ~/.local/bin/xmage-rust` from the newly unpacked folder so your menu opens the new version. On macOS replace the app in Applications. If you start with `--data-dir`, pass the same directory again.
 3. Check the version in the lobby footer, then open a saved deck and check its main deck and sideboard. If the catalogue looks empty, check the selected folder before downloading it again.
 
-The header links to a newer release when one is available. Release candidates also see newer candidates. Stable builds skip pre-releases. Change this check in **Preferences** → **Game**. The client never installs an update for you.
+The header links to a newer release when one is available. Beta versions and release candidates suggest both newer test builds and stable releases. Stable builds only suggest newer stable releases. Change this check in **Preferences** → **Game**. The client never installs an update for you.
 
 ## Files and folders
 
@@ -199,7 +199,7 @@ When your turn starts, a card at the top right of the table tells what happened 
 
 - **Before blocking**, clicking an untapped creature with a playable ability can tap it. During priority at the start of an opponent’s combat or after attackers are declared, the client asks first. **Cancel** or **Esc** keeps the creature available without passing priority. Choose **Use ability** only if you intend to activate it. To block, pass priority until **Select blockers** appears, then click the creature. You can click it again to take back the block before confirming.
 - **If the creature stays tapped after Undo**, keep priority. On tables that allow rollbacks, click **Request rollback…** beside the warning or use **Game actions → Rollback · Current turn**. **Cancel** sends nothing. Confirming asks everyone to restart the entire turn, including attacks.
-- **Check the response beside your priority controls.** In rc.25, **Rollback requested** changes to **Rollback denied by** and the player's name if someone declines. You can also see the decision in **Game log**. To ask again, use **Game actions** and confirm a new request.
+- **Check the response beside your priority controls.** **Rollback requested** changes to **Rollback denied by** and the player's name if someone declines. You can also see the decision in **Game log**. To ask again, use **Game actions** and confirm a new request.
 - **When you receive a rollback request**, check which turn it names before answering. If another vote arrives for the same game, it replaces the previous one. You only need to answer the latest request.
 - **If combat prompts disappear after approval**, check the game log together before passing priority. If you both want to restart this turn again, the player who has priority can use **Game actions → Rollback · Current turn**. Everyone must agree again. This [restored the attacker's prompts in one test](testing-backlog.md#combat-after-rollback) after **Cancel auto-pass** and reconnecting had failed. It may not work every time.
 - Mana costs and symbols in rules text, prompts, buttons, the chat and the log are drawn as symbols, such as {W} for white mana or {T} for tapping, the rarer {H}, {TK}, {P} and {|} included, as the stock client draws them.

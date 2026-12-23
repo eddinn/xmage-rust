@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   The project page at https://mtg.eddinn.net/. web1 fills in the @…@ fields from the newest
-  GitHub release every hour (homelab-ansible, role mtg_index_sync), and copies the screenshots
+  GitHub release on a timer (homelab-ansible, role mtg_index_sync), and copies the screenshots
   and data files beside it, so a release updates the page by itself.
 -->
 <html lang="en">
@@ -85,6 +85,9 @@ h1 { font-size: 2.1rem; margin: 0; line-height: 1.2; }
 .tagline { color: var(--muted); margin: 0.2rem 0 0; }
 h2 { font-size: 1.3rem; margin: 2.4rem 0 0.8rem; }
 .lead { font-size: 1.08rem; margin: 1.6rem 0; }
+.stable { color: var(--text); background: var(--panel); border: 1px solid var(--border);
+  padding: 0.2rem 0.55rem; border-radius: 0.45rem; font-size: 0.85rem; vertical-align: middle; }
+[data-version*="-"] .stable { display: none; }
 .downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.8rem; }
 .download { display: block; padding: 0.9rem 1rem; border-radius: 10px; text-decoration: none;
   background: var(--panel); border: 1px solid var(--border); color: var(--text); }
@@ -117,14 +120,15 @@ code { font-size: 0.92em; }
 the window you play in. It connects to XMage <strong>@XMAGE@</strong> servers, the public ones included, and plays
 alongside the stock XMage client. One program for Windows, macOS and Linux, with nothing else to install (no Java).</p>
 
-<h2>Download</h2>
+<h2 data-version="@VERSION@">Download XMage Rust @VERSION@ <span class="stable">Stable</span></h2>
 <div class="downloads">
   <a class="download" data-os="windows" href="@WINDOWS_URL@"><strong>Windows</strong><span>x86-64 · .zip · @WINDOWS_SIZE@</span></a>
   <a class="download" data-os="mac" href="@MACOS_URL@"><strong>macOS</strong><span>Apple silicon and Intel · .zip · @MACOS_SIZE@</span></a>
   <a class="download" data-os="linux" href="@LINUX_URL@"><strong>Linux</strong><span>x86-64 · .tar.gz · @LINUX_SIZE@</span></a>
 </div>
-<p class="release"><strong>@VERSION@</strong>, released @RELEASED@ · <a href="@NOTES_URL@">What's new</a> ·
-<a href="https://github.com/eddinn/xmage-rust/releases">All releases</a> · <a href="https://github.com/eddinn/xmage-rust/blob/main/docs/guide.md#upgrade">Upgrading an existing installation</a> · Versions marked <code>beta</code> or <code>rc</code> are test releases.</p>
+<p class="release">Released @RELEASED@ · <a href="@NOTES_URL@">Release notes</a> ·
+<a href="https://github.com/eddinn/xmage-rust/blob/main/docs/guide.md#upgrade">Upgrade guide</a> ·
+<a href="https://github.com/eddinn/xmage-rust/releases">All releases</a></p>
 <p class="note">Windows: unzip and open <code>xmage-rust.exe</code>. macOS: unzip and move XMage Rust to Applications;
 macOS blocks it the first time, so try to open it, then go to System Settings → Privacy &amp; Security, click Open
 Anyway and confirm with Open (<a href="https://support.apple.com/en-us/102445">Apple's steps</a>; Control-click and
