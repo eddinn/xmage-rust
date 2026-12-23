@@ -3139,6 +3139,163 @@ fn check_match_chat(mute: bool, lines: &[&str]) {
 }
 
 #[test]
+fn cancel_before_blocking_keeps_priority_and_only_confirmation_activates() {
+    use crate::game::{
+        Answer, GameCard, GameEvent, GamePlayer, GamePrompt, GameUpdate, GameView, PlayerAction,
+        StartedGame,
+    };
+    use crate::lobby_session::Request;
+    let mut h = Harness::new();
+    h.settle();
+    h.sign_in();
+    let [game, me, arbor] = [80, 1, 501].map(Uuid::from_u128);
+    h.send(Event::OpenGame {
+        deck: None,
+        start: StartedGame {
+            table: Uuid::from_u128(1003),
+            parent_table: None,
+            game,
+            player: Some(me),
+        },
+        chat_enabled: true,
+        title: None,
+    });
+    h.resize(egui::vec2(1120., 760.));
+    let event = |message_id, step: &str, tapped, kind| {
+        Event::Game(GameEvent {
+            game,
+            message_id,
+            view: std::sync::Arc::new(GameView {
+                player: Some(me),
+                step: step.into(),
+                players: vec![
+                    GamePlayer {
+                        id: me,
+                        name: "You".into(),
+                        life: 20,
+                        priority: true,
+                        undo_available: tapped,
+                        battlefield: vec![GameCard {
+                            id: arbor,
+                            name: "Dryad Arbor".into(),
+                            types: "LAND CREATURE".into(),
+                            tapped,
+                            ..GameCard::default()
+                        }],
+                        ..GamePlayer::default()
+                    },
+                    GamePlayer {
+                        id: Uuid::from_u128(2),
+                        name: "Them".into(),
+                        life: 20,
+                        active: true,
+                        ..GamePlayer::default()
+                    },
+                ],
+                playable: [arbor].into_iter().collect(),
+                ..GameView::default()
+            }),
+            kind,
+            links: Vec::new(),
+        })
+    };
+    let priority = || {
+        GameUpdate::Prompt(GamePrompt::Select {
+            message: "Play instants and activated abilities".into(),
+            combat: None,
+            special: None,
+        })
+    };
+    let click_creature = |h: &mut Harness| {
+        let at = drawn_texts(h)
+            .into_iter()
+            .find(|(_, text)| text == "Dryad Arbor")
+            .expect("creature drawn")
+            .0
+            .center();
+        h.click_at(at);
+    };
+    let moves = |h: &Harness| {
+        h._requests
+            .as_ref()
+            .unwrap()
+            .try_iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Answer { .. }
+                        | Request::GameActionThenAnswer { .. }
+                        | Request::GameAction { .. }
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    h.send(event(1, "DECLARE_ATTACKERS", false, GameUpdate::Init));
+    h.send(event(2, "DECLARE_ATTACKERS", false, priority()));
+    moves(&h);
+    click_creature(&mut h);
+    assert!(h.shows("Use ability"));
+    h.key(egui::Key::Space);
+    h.click("Cancel");
+    assert!(!h.shows("Use ability"));
+    click_creature(&mut h);
+    h.key(egui::Key::Escape);
+    assert!(!h.shows("Use ability"));
+    assert!(
+        moves(&h).is_empty(),
+        "neither cancel nor Space sends a move"
+    );
+    click_creature(&mut h);
+    h.click("Use ability");
+    assert!(
+        matches!(moves(&h).as_slice(), [Request::Answer { message_id: 2, answer: Answer::Choose(id), .. }] if *id == arbor)
+    );
+    h.send(Event::Answered(game, 2));
+    h.send(event(3, "DECLARE_ATTACKERS", true, priority()));
+    h.click("Undo");
+    assert!(matches!(
+        moves(&h).as_slice(),
+        [Request::GameAction {
+            action: PlayerAction::Undo,
+            ..
+        }]
+    ));
+    h.send(Event::ActionSent(game, PlayerAction::Undo));
+    // The stock server can consume the bookmark but send an unchanged battlefield.
+    h.send(event(4, "DECLARE_ATTACKERS", true, GameUpdate::View));
+    assert!(h.shows("Undo requested"));
+    h.key(egui::Key::Z);
+    assert!(moves(&h).is_empty());
+    // A late completion of the previous Undo must never disable a new prompt.
+    h.send(event(5, "DECLARE_ATTACKERS", true, priority()));
+    h.click("Undo");
+    h.send(event(6, "DECLARE_ATTACKERS", true, priority()));
+    h.send(Event::ActionSent(game, PlayerAction::Undo));
+    assert!(!h.shows("Undo requested"));
+    assert!(h.shows("Undo"));
+    assert_eq!(moves(&h).len(), 1);
+    // A replacement question discards an open proposal. The real blocker click goes directly.
+    h.send(event(7, "DECLARE_ATTACKERS", false, priority()));
+    click_creature(&mut h);
+    assert!(h.shows("Use ability"));
+    h.send(event(
+        8,
+        "DECLARE_BLOCKERS",
+        false,
+        GameUpdate::Prompt(GamePrompt::Select {
+            message: "Select blockers".into(),
+            combat: Some(vec![arbor]),
+            special: None,
+        }),
+    ));
+    assert!(!h.shows("Use ability"));
+    click_creature(&mut h);
+    assert!(
+        matches!(moves(&h).as_slice(), [Request::Answer { message_id: 8, answer: Answer::Choose(id), .. }] if *id == arbor)
+    );
+}
+
+#[test]
 fn identical_islands_can_be_picked_and_unpicked_separately() {
     use crate::game::{
         Answer, GameCard, GameEvent, GamePlayer, GamePrompt, GameUpdate, GameView, StartedGame,

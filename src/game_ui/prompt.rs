@@ -26,6 +26,12 @@ pub(super) fn stacked(cards: &[GameCard]) -> bool {
     cards.len() >= STACK_FROM && !cards.iter().any(|card| card.ability)
 }
 
+fn possible_blocker(seat: &GamePlayer, id: Uuid) -> Option<&GameCard> {
+    seat.battlefield
+        .iter()
+        .find(|card| card.id == id && card.is_creature() && !card.tapped)
+}
+
 impl Prompt {
     /// The next land to tap for this payment, when lands that make one kind of mana can pay
     /// all of it (`autopay`); none for anything else.
@@ -96,11 +102,89 @@ impl Prompt {
             special: false,
             order: None,
             auto_pay_clicked: false,
+            pending_activation: None,
+            undo_requested: false,
             cancel_attack_clicked: false,
             kept_attacking: Vec::new(),
             since: std::time::Instant::now(),
             links: Vec::new(),
         }
+    }
+
+    /// During priority before blocks, a click activates a permanent. XMage doesn't
+    /// say which ability it will use, or whether the activation can be undone.
+    pub(super) fn before_blocks(&self, player: Uuid) -> Option<&GamePlayer> {
+        if !matches!(self.kind, GamePrompt::Select { combat: None, .. })
+            || !matches!(
+                self.view.step.as_str(),
+                "BEGIN_COMBAT" | "DECLARE_ATTACKERS"
+            )
+        {
+            return None;
+        }
+        self.view
+            .players
+            .iter()
+            .find(|seat| seat.id == player && !seat.active)
+    }
+
+    /// Cancel locally, before sending either the click or a request to hold priority.
+    /// No other answer can pass through the dialog, even from the keyboard.
+    pub(super) fn check_activation(
+        &mut self,
+        ui: &egui::Ui,
+        game: Uuid,
+        view: &GameView,
+        player: Uuid,
+        answer: Option<Answer>,
+    ) -> Option<(Answer, egui::Modifiers)> {
+        if let Some((id, modifiers)) = self.pending_activation.take() {
+            if view.step != self.view.step || view.turn != self.view.turn {
+                return None;
+            }
+            let seat = view
+                .players
+                .iter()
+                .find(|seat| seat.id == player && !seat.active)?;
+            let card = possible_blocker(seat, id)?;
+            let dialog = theme::modal(
+                ui.ctx(),
+                egui::Id::new(("before-blocks", game, self.id)),
+                |ui| {
+                    theme::dialog_heading(ui, "Use an ability before blocking?");
+                    ui.strong(&card.name);
+                    ui.label("If this taps the creature, it can’t block. XMage may not be able to undo the tap.");
+                    ui.label("To block, cancel and pass priority until XMage asks for blockers.");
+                    ui.horizontal(|ui| {
+                        (
+                            ui.button("Cancel").clicked(),
+                            ui.button("Use ability").clicked(),
+                        )
+                    })
+                    .inner
+                },
+            );
+            if dialog.should_close() || dialog.inner.0 {
+                return None;
+            }
+            if !dialog.inner.1 {
+                self.pending_activation = Some((id, modifiers));
+                return None;
+            }
+            return Some((Answer::Choose(id), modifiers));
+        }
+        let answer = answer?;
+        let modifiers = ui.input(table::click_modifiers);
+        if let Answer::Choose(id) = &answer
+            && self.view.playable.contains(id)
+            && let Some(seat) = self.before_blocks(player)
+            && possible_blocker(seat, *id).is_some()
+        {
+            self.pending_activation = Some((*id, modifiers));
+            ui.ctx().request_repaint();
+            return None;
+        }
+        Some((answer, modifiers))
     }
 
     pub(super) fn message(&self) -> &str {
@@ -448,6 +532,7 @@ impl Prompt {
         enabled: bool,
         hint: &str,
         pass_detail: Option<&str>,
+        can_undo: bool,
         answer: &mut Option<Answer>,
         orders: &mut Option<MatchAction>,
     ) {
@@ -633,6 +718,16 @@ impl Prompt {
                         Answer::Boolean(false),
                         answer,
                     );
+                    if can_undo
+                        && ui
+                            .button("Undo")
+                            .on_hover_text(
+                                "Ask XMage to undo. Check the battlefield before passing.",
+                            )
+                            .clicked()
+                    {
+                        *orders = Some(MatchAction::Player(PlayerAction::Undo));
+                    }
                     // Ctrl+click (Cmd+click on a Mac) sends the number 0, as the stock
                     // client's Done does; XMage takes either as Done.
                     if matches!(answer, Some(Answer::Boolean(false)))
@@ -657,6 +752,12 @@ impl Prompt {
                         }
                     }
                 });
+                if self.undo_requested {
+                    ui.colored_label(
+                        theme::WARNING,
+                        "Undo requested. Check the battlefield before passing.",
+                    );
+                }
             }
             GamePrompt::Mana { confirm, .. } => {
                 let plan = self.auto_pay(player);

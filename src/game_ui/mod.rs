@@ -284,8 +284,7 @@ pub struct MatchPanel {
     priority_move: Option<(Uuid, Uuid, std::time::Instant)>,
     /// Your deck's cards' type lines by name, read from the catalogue once.
     library_types: Option<HashMap<String, String>>,
-    /// Passing by yourself when nothing can be played (smart stops), and the prompt it last
-    /// answered, so each is answered once.
+    /// Smart stops and the last prompt already passed or left for a manual choice.
     smart_stops: bool,
     smart_passed: Option<i64>,
     /// The choice of targets you just finished with Done (its prompt, message, targets and
@@ -475,6 +474,11 @@ struct Prompt {
     order: Option<Vec<(Group, usize)>>,
     /// Set when Auto-pay answered this payment, so the next ones are paid the same way.
     auto_pay_clicked: bool,
+    /// A potential blocker's ability is only proposed until confirmed. Replacing the
+    /// question discards the click, including its Shift and hold-priority modifiers.
+    pending_activation: Option<(Uuid, egui::Modifiers)>,
+    /// XMage can consume the bookmark but send an unchanged view, still offering Undo.
+    undo_requested: bool,
     /// Set when Cancel attack took back the first attacker, so the next questions of
     /// attackers take back the rest ([`MatchPanel::cancelling_attack`]).
     cancel_attack_clicked: bool,
@@ -1009,6 +1013,14 @@ impl MatchPanel {
         if self.prompt.as_ref().is_some_and(|prompt| prompt.id == id) {
             self.prompt = None;
             self.status = None;
+        }
+    }
+
+    /// Mark only the prompt that issued Undo. By the time the worker replies,
+    /// another priority prompt could already be on screen.
+    pub fn undo_requested(&mut self) {
+        if let Some(prompt) = &mut self.prompt {
+            prompt.undo_requested = true;
         }
     }
 

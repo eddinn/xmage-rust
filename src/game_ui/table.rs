@@ -124,6 +124,10 @@ impl MatchPanel {
         self.motion.begin(now);
         self.note_changes(view, now);
         let local = view.players.iter().find(|entry| Some(entry.id) == player);
+        let pending = self
+            .prompt
+            .as_ref()
+            .and_then(|prompt| prompt.pending_activation);
         let menus = player.is_some() && !self.ended && !self.local_out();
         let enabled = menus
             && !busy
@@ -133,6 +137,7 @@ impl MatchPanel {
         // The menus and action buttons stay usable while an answer is out: their items are
         // always the same, each turned off on its own when it can't be used. Dialogs above
         // them are modal and block them anyway.
+        let menus = menus && pending.is_none();
         self.top_line(ui, view, busy, menus, local, action);
         ui.add_space(4.0);
 
@@ -142,7 +147,7 @@ impl MatchPanel {
             view,
             player,
             local,
-            enabled,
+            enabled: enabled && pending.is_none(),
             menus,
             now,
             clock_elapsed,
@@ -196,9 +201,9 @@ impl MatchPanel {
             self.draw_floating_numbers(ui, &positions, now, seats_area);
         }
         crate::theme::context_menu(&felt, |ui| {
-            self.table_menu(ui, view, local, menus, enabled, action)
+            self.table_menu(ui, view, local, menus, frame.enabled, action)
         });
-        if enabled {
+        if frame.enabled {
             self.ability_menu(ui.ctx(), seats_area, &mut answer);
         }
         self.choice_window(
@@ -206,7 +211,7 @@ impl MatchPanel {
             (seats_area, layout.table),
             store,
             images,
-            enabled,
+            frame.enabled,
             &mut answer,
         );
         // A right-click opens the inspector, which follows the card's state until it is closed.
@@ -234,7 +239,9 @@ impl MatchPanel {
         self.keys(ui, &frame, action, &mut answer);
         self.auto_pay_step(&frame, action, &mut answer);
         self.show_recap(ui.ctx(), seats_area);
-        self.send_answer(ui, player, answer, action);
+        if enabled {
+            self.send_answer(ui, &frame, answer, action);
+        }
     }
 
     /// Notes what changed since the last view: each player's life, and the damage, power and
@@ -565,6 +572,7 @@ impl MatchPanel {
             egui::Id::new((std::mem::discriminant(&prompt.kind), prompt.shown_message()))
         });
         let game = egui::Id::new(("game", self.start.game));
+        let can_undo = self.can_undo(view, local);
         let _ = choice_scroll(&mut prompt_ui, game, question, |ui| {
             if let Some(prompt) = &mut self.prompt {
                 // The objects it names show their card on hover, as in the stock dialogs.
@@ -596,6 +604,7 @@ impl MatchPanel {
                     enabled,
                     &hint,
                     pass_detail.as_deref(),
+                    can_undo,
                     answer,
                     action,
                 );
@@ -1516,17 +1525,28 @@ impl MatchPanel {
     fn send_answer(
         &mut self,
         ui: &egui::Ui,
-        player: Option<Uuid>,
+        frame: &TableFrame<'_>,
         answer: Option<Answer>,
         action: &mut Option<MatchAction>,
     ) {
-        if action.is_none()
-            && let (Some(answer), Some(prompt), Some(player_id)) = (answer, &self.prompt, player)
-            && prompt.kind.accepts(&answer, &prompt.view, player_id)
-        {
+        let (Some(prompt), Some(player_id)) = (&mut self.prompt, frame.player) else {
+            return;
+        };
+        if action.is_some() {
+            return;
+        }
+        let Some((answer, modifiers)) =
+            prompt.check_activation(ui, self.start.game, frame.view, player_id, answer)
+        else {
+            if prompt.pending_activation.is_some() {
+                // Even if only a creature land is playable, Cancel must not pass priority.
+                self.smart_passed = Some(prompt.id);
+            }
+            return;
+        };
+        if prompt.kind.accepts(&answer, &prompt.view, player_id) {
             // Shift while casting or activating (an answer at priority) pays that cost
             // yourself, with tapping for you on.
-            let modifiers = ui.input(click_modifiers);
             if matches!(prompt.kind, GamePrompt::Select { .. }) {
                 self.pay_yourself = modifiers.shift;
             }
@@ -1575,6 +1595,14 @@ impl MatchPanel {
             return None;
         };
         let me = self.start.player?;
+        // A mana tap may leave nothing playable. Keep the chance to undo before blocks.
+        if prompt.undo_requested
+            || prompt
+                .before_blocks(me)
+                .is_some_and(|seat| self.can_undo(&prompt.view, Some(seat)))
+        {
+            return None;
+        }
         let lands: HashSet<Uuid> = prompt
             .view
             .players
@@ -1967,16 +1995,17 @@ impl MatchPanel {
         });
     }
 
-    /// Whether XMage is asking you to play or pass, outside combat.
+    /// Whether XMage is asking you to play or pass, including priority between combat choices.
     pub(super) fn has_priority_prompt(&self) -> bool {
         self.prompt
             .as_ref()
             .is_some_and(|prompt| matches!(prompt.kind, GamePrompt::Select { combat: None, .. }))
     }
 
-    /// Undo works while you have priority and the stack is empty, as in the stock client.
+    /// Offer a single Undo request for XMage's saved state, with priority and an empty stack.
     pub(super) fn can_undo(&self, view: &GameView, local: Option<&GamePlayer>) -> bool {
         self.has_priority_prompt()
+            && !self.prompt.as_ref().is_some_and(|p| p.undo_requested)
             && view.stack.is_empty()
             && local.is_some_and(|entry| entry.undo_available)
     }
@@ -2073,9 +2102,11 @@ impl MatchPanel {
             .shortcut_text(self.keymap.hint(Command::Undo));
         if ui
             .add_enabled(self.can_undo(view, local), undo)
-            .on_disabled_hover_text(
-                "Undo works while you have priority and nothing is on the stack.",
-            )
+            .on_disabled_hover_text(if self.prompt.as_ref().is_some_and(|p| p.undo_requested) {
+                "Undo already requested. Check the battlefield before passing."
+            } else {
+                "Undo needs priority, an empty stack and a saved state from XMage."
+            })
             .clicked()
         {
             *action = Some(MatchAction::Player(PlayerAction::Undo));

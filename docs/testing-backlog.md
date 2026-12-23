@@ -6,6 +6,12 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
+### After rc.22
+
+- [x] Tested pre-block clicks in two one-life duels on Arch Linux against stock XMage 1.4.63-V2. With Memnite attacking, **Cancel** and **Esc** sent no move. Space did not pass through the dialog. After passing priority, Dryad Arbor could block, withdraw and block again. Both creatures died and the defender stayed at one life.
+- [x] Confirmed **Use ability** tapped Dryad Arbor for green mana. Twice the server offered Undo but logged a missing bookmark and left it tapped. The client now reports the request, suppresses another attempt for that prompt and waits for the player to check the battlefield. Both games ended through combat damage.
+- [x] Repeated the test on the reviewed build with two copies of Dryad Arbor on the battlefield. We clicked the first copy, the only one that could tap for mana. We cancelled the activation and passed priority. The client trace confirmed that the same creature blocked Memnite. Both died. The second copy attacked for lethal damage on the next turn. All three duels finished without concessions.
+
 ### Development checks for rc.22
 
 #### Overlapping sideboards

@@ -1974,6 +1974,86 @@ fn select_combat(message: &str) -> GamePrompt {
 }
 
 #[test]
+fn only_defending_priority_before_blocks_prompts_for_activation() {
+    let me = Uuid::from_u128(1);
+    let priority = GamePrompt::Select {
+        message: "Play instants and activated abilities".into(),
+        combat: None,
+        special: None,
+    };
+    for (step, active, kind, expected) in [
+        ("BEGIN_COMBAT", false, priority.clone(), true),
+        ("DECLARE_ATTACKERS", false, priority.clone(), true),
+        ("DECLARE_ATTACKERS", true, priority.clone(), false),
+        ("DECLARE_BLOCKERS", false, priority.clone(), false),
+        ("PRECOMBAT_MAIN", false, priority, false),
+        (
+            "DECLARE_BLOCKERS",
+            false,
+            select_combat("Select blockers"),
+            false,
+        ),
+        (
+            "DECLARE_ATTACKERS",
+            false,
+            GamePrompt::Mana {
+                message: "Pay".into(),
+                confirm: false,
+            },
+            false,
+        ),
+    ] {
+        let mut view = combat_view(step, &[], &[]);
+        view.players[0].active = active;
+        let prompt = Prompt::new(1, kind, Arc::new(view));
+        assert_eq!(
+            prompt.before_blocks(me).is_some(),
+            expected,
+            "{step}, active {active}"
+        );
+    }
+}
+
+#[test]
+fn smart_stops_preserve_undo_before_blocks() {
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    panel.smart_stops = true;
+    let priority = GamePrompt::Select {
+        message: "Play instants and activated abilities".into(),
+        combat: None,
+        special: None,
+    };
+    let mut view = combat_view("DECLARE_ATTACKERS", &[7], &[]);
+    view.players[0].undo_available = true;
+    panel.prompt = Some(Prompt::new(1, priority.clone(), Arc::new(view.clone())));
+    assert!(panel.can_undo(&view, view.players.first()));
+    assert_eq!(panel.smart_pass(), None, "keep priority for Undo");
+    panel.undo_requested();
+    assert!(!panel.can_undo(&view, view.players.first()));
+    assert_eq!(panel.smart_pass(), None, "wait to check the result");
+    view.stack.push(GameCard::default());
+    panel.prompt = Some(Prompt::new(2, priority.clone(), Arc::new(view.clone())));
+    assert!(
+        !panel.can_undo(&view, view.players.first()),
+        "nonempty stack"
+    );
+    view.stack.clear();
+    view.players[0].undo_available = false;
+    panel.prompt = Some(Prompt::new(3, priority, Arc::new(view)));
+    assert_eq!(panel.smart_pass(), Some(3), "nothing to undo");
+}
+
+#[test]
 fn a_creature_of_yours_in_combat_can_be_clicked_out_of_it_again() {
     // Owner 2026-12-13: "I should be able to select creatures to attack, then cancel or
     // unselect said creature/creatures", as MTG Arena does.
