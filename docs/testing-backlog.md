@@ -6,6 +6,13 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
+### After rc.24 · rollback denials
+
+- [x] On 2026-12-23 played two one-life duels per desktop on Arch Linux, Windows 11 Pro and macOS Tahoe (Intel) against isolated stock XMage 1.4.63-V2. Each defender tapped Dryad Arbor after Memnite attacked and requested a current-turn rollback when Undo failed. All six denials replaced **Rollback requested** with the correct opposing player’s name beside **Pass**. Staggering the first refusals left the other matches pending. The Arbor stayed tapped and the defender kept priority.
+- [x] Cancelling a retry through **Game actions** on all three platforms preserved the denial and sent nothing. Confirming a retry showed the pending status again. Approval cleared the status. In the second Windows duel a further request from the menu on a fresh priority prompt also showed the denial, without using Undo on that prompt.
+- [x] All six duels ended through combat damage without concessions. All six catalogues passed integrity checks and retained 660 printings each. All three saved decks in each of the six profiles matched their original hashes. Four more duels on Arch with the unchanged published rc.24 clients reproduced the old status and also ended by combat damage.
+- [ ] Investigate missing choices after **approval** separately. In three of six development duels and one of four rc.24 controls the attacking Linux client kept receiving battlefield updates after approving the retry but received no further `GAME_SELECT` callbacks before game end. Its attacks were skipped. In the other six duels the original Arbor blocked the replayed attack. The cause is unknown.
+
 ### Development checks for rc.24
 
 - [x] On 2026-12-23 played five one-life duels on Arch Linux with the stock Java desktop and the Rust desktop against the same isolated, unchanged XMage 1.4.63-V2 server used for rc.23. The Java client and server both reported the 2026-11-17 17:59 build. All five games ended through combat damage without concessions.

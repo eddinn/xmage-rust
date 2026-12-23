@@ -624,9 +624,8 @@ impl MatchPanel {
                     });
                     if let Some(card) = tapped {
                         ui.colored_label(theme::WARNING, format!("{} is still tapped.", card.name));
-                        if prompt.rollback_requested {
-                            ui.weak("Rollback requested.");
-                        } else if view.rollback_allowed
+                        if matches!(prompt.rollback, RollbackStatus::Idle)
+                            && view.rollback_allowed
                             && ui
                                 .add_enabled(enabled, egui::Button::new("Request rollback…"))
                                 .on_hover_text("Ask everyone to restart the entire current turn.")
@@ -639,6 +638,20 @@ impl MatchPanel {
                             theme::WARNING,
                             "Undo requested. Check the battlefield before passing.",
                         );
+                    }
+                }
+                match &prompt.rollback {
+                    RollbackStatus::Idle => {}
+                    RollbackStatus::Requested { .. } => {
+                        ui.weak("Rollback requested.");
+                    }
+                    RollbackStatus::Denied(name) => {
+                        let message = format!("Rollback denied by {name}.");
+                        ui.add(
+                            egui::Label::new(RichText::new(&message).color(theme::WARNING))
+                                .truncate(),
+                        )
+                        .on_hover_text(message);
                     }
                 }
                 if std::mem::take(&mut prompt.cancel_attack_clicked)

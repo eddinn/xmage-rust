@@ -3304,12 +3304,56 @@ fn cancel_before_blocking_keeps_priority_and_only_confirmation_activates() {
             ..
         }]
     ));
-    h.send(Event::ActionSent(game, PlayerAction::Rollback(0)));
-    assert!(h.shows("Pass"), "the other player has not accepted yet");
+    let denial = |message_id, kind: &str, name: &str| {
+        Event::GameChat(
+            game,
+            ChatEvent {
+                room: Uuid::nil(),
+                message_id,
+                kind: kind.into(),
+                sender: String::new(),
+                message: format!("Rollback request denied by <font color='#FF9933'>{name}</font>"),
+                time: None,
+                turn: None,
+                colour: None,
+                sound: None,
+            },
+        )
+    };
+    h.send(denial(8, "GAME", "Them"));
+    h.send(denial(10, "TALK", "Them"));
+    h.send(denial(11, "GAME", "You"));
+    h.send(denial(12, "GAME", "Someone else"));
     assert!(h.shows("Rollback requested"));
     assert!(!h.shows("Request rollback"), "no duplicate shortcut");
-    h.send(event(10, "UPKEEP", false, GameUpdate::View));
+    // A real denial can arrive before the send acknowledgement.
+    h.send(denial(14, "GAME", "Them"));
+    h.send(Event::ActionSent(game, PlayerAction::Rollback(0)));
+    assert!(h.shows("Rollback denied by Them"));
+    assert!(!h.shows("Rollback requested"));
     assert!(!h.shows("Request rollback"));
+    assert!(h.shows("Dryad Arbor is still tapped"));
+    assert!(h.shows("Pass"));
+    assert!(moves(&h).is_empty());
+
+    // Only an explicit retry from Game actions starts another vote.
+    h.click("Game actions");
+    h.click("Rollback · Current turn");
+    h.click("Confirm");
+    assert!(matches!(
+        moves(&h).as_slice(),
+        [Request::GameAction {
+            action: PlayerAction::Rollback(0),
+            ..
+        }]
+    ));
+    h.send(denial(13, "GAME", "Them"));
+    h.send(Event::ActionSent(game, PlayerAction::Rollback(0)));
+    assert!(h.shows("Rollback requested"));
+    assert!(!h.shows("Rollback denied"));
+    h.send(event(15, "UPKEEP", false, GameUpdate::View));
+    assert!(!h.shows("Request rollback"));
+    assert!(!h.shows("Rollback requested"));
     assert!(!h.shows("Dryad Arbor is still tapped"));
     h.key(egui::Key::Space);
     assert!(
@@ -3317,19 +3361,19 @@ fn cancel_before_blocking_keeps_priority_and_only_confirmation_activates() {
         "old priority cannot pass after rollback"
     );
     // A late completion of the previous Undo must never disable a new prompt.
-    h.send(event(11, "DECLARE_ATTACKERS", true, priority()));
+    h.send(event(16, "DECLARE_ATTACKERS", true, priority()));
     h.click("Undo");
-    h.send(event(12, "DECLARE_ATTACKERS", true, priority()));
+    h.send(event(17, "DECLARE_ATTACKERS", true, priority()));
     h.send(Event::ActionSent(game, PlayerAction::Undo));
     assert!(!h.shows("Undo requested"));
     assert!(h.shows("Undo"));
     assert_eq!(moves(&h).len(), 1);
     // A replacement question discards an open proposal. The real blocker click goes directly.
-    h.send(event(13, "DECLARE_ATTACKERS", false, priority()));
+    h.send(event(18, "DECLARE_ATTACKERS", false, priority()));
     click_creature(&mut h);
     assert!(h.shows("Use ability"));
     h.send(event(
-        14,
+        19,
         "DECLARE_BLOCKERS",
         false,
         GameUpdate::Prompt(GamePrompt::Select {
@@ -3341,7 +3385,7 @@ fn cancel_before_blocking_keeps_priority_and_only_confirmation_activates() {
     assert!(!h.shows("Use ability"));
     click_creature(&mut h);
     assert!(
-        matches!(moves(&h).as_slice(), [Request::Answer { message_id: 14, answer: Answer::Choose(id), .. }] if *id == arbor)
+        matches!(moves(&h).as_slice(), [Request::Answer { message_id: 19, answer: Answer::Choose(id), .. }] if *id == arbor)
     );
 }
 

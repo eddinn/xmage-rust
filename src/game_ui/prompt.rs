@@ -104,7 +104,7 @@ impl Prompt {
             auto_pay_clicked: false,
             pending_activation: None,
             undo_requested_at: None,
-            rollback_requested: false,
+            rollback: RollbackStatus::Idle,
             cancel_attack_clicked: false,
             kept_attacking: Vec::new(),
             since: std::time::Instant::now(),

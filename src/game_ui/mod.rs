@@ -459,6 +459,13 @@ const SKIPS: [(PlayerAction, Command); 7] = [
     (PlayerAction::BeforeOwnTurn, Command::BeforeOwnTurn),
 ];
 
+/// The server reports denials in the game log, without a separate reply ID.
+enum RollbackStatus {
+    Idle,
+    Requested { after: i64 },
+    Denied(String),
+}
+
 struct Prompt {
     id: i64,
     /// When the question came, so its glow breathes only for a moment.
@@ -482,7 +489,7 @@ struct Prompt {
     /// XMage can consume the bookmark but send an unchanged view, still offering Undo.
     undo_requested_at: Option<i64>,
     /// Offer the shortcut once. The Game actions menu still allows an intentional retry.
-    rollback_requested: bool,
+    rollback: RollbackStatus,
     /// Set when Cancel attack took back the first attacker, so the next questions of
     /// attackers take back the rest ([`MatchPanel::cancelling_attack`]).
     cancel_attack_clicked: bool,
@@ -1050,7 +1057,15 @@ impl MatchPanel {
             PlayerAction::Undo => {
                 prompt.undo_requested_at = Some(self.view_id.unwrap_or(prompt.id))
             }
-            PlayerAction::Rollback(0) => prompt.rollback_requested = true,
+            PlayerAction::Rollback(_) => {
+                // A manual retry can share this prompt with the previous denial.
+                let after = self
+                    .log
+                    .iter()
+                    .map(|line| line.message_id)
+                    .fold(self.view_id.unwrap_or(prompt.id).max(prompt.id), i64::max);
+                prompt.rollback = RollbackStatus::Requested { after };
+            }
             _ => {}
         }
     }
@@ -1539,6 +1554,21 @@ impl MatchPanel {
         }
         event.message = plain_text(&event.message);
         if game {
+            // GameController.sendPlayerAction calls informPlayers with a coloured
+            // player name. Only a later GAME line for this match can settle a request.
+            if let Some(prompt) = &mut self.prompt
+                && let RollbackStatus::Requested { after } = prompt.rollback
+                && event.message_id > after
+                && let Some(name) = event
+                    .message
+                    .trim()
+                    .strip_prefix("Rollback request denied by ")
+                && prompt.view.players.iter().any(|seat| {
+                    Some(seat.id) != self.start.player && seat.name == name && !name.is_empty()
+                })
+            {
+                prompt.rollback = RollbackStatus::Denied(name.to_owned());
+            }
             self.commander_damage.note_log(&event);
             self.recording.record_log(&event);
         }
