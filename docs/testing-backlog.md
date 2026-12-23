@@ -67,6 +67,17 @@ fix. Kept since 2026-11-28.
 
 ### Published packages
 
+#### 0.2.0-rc.25
+
+The [rc.25 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.25) was built from `b2bfc5f` on 2026-12-23. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/51358429168) passed 512 Linux, 509 Windows and 511 macOS tests. The installed-picture test and 33 layout checks at 70% scale passed separately on Linux.
+
+- [x] Verified the SHA-256 digests of all five published assets, the picture index checksum and gzip integrity. Each extracted executable matched the download, imported one printing into a fresh catalogue and returned the same 43-class schema as rc.24. Checked both architectures in the universal Mac package and ran the Intel build.
+- [x] Played six one-life Limited duels against an isolated stock XMage 1.4.63-V2 server (2026-11-17 build). On Arch Linux, Windows 11 Pro and macOS Tahoe we ran each published package once as the attacker and once as the defender against a separate Linux client. On turn four the defender tapped Dryad Arbor for mana after Memnite attacked. All six Undo attempts failed on the server with `bookmark 1 does not exist`.
+- [x] In every duel the defender requested the current turn, then the previous turn before the first vote was answered. The second request replaced the first. The opponent denied the newer request. Each defender saw who declined and kept priority. We then requested the previous turn followed by the current turn. One click approved the newer request. No stale dialog remained in any of the twelve pairs of requests.
+- [ ] **One of six attackers missed priority after approval.** Five got their choices immediately. With the Mac attacker, the client received `GAME_UPDATE_AND_INFORM` #116 but no `GAME_SELECT` before the next request. The server had finished the rollback but still had `abort=true` for the attacker and an open response for the defender. The defender requested another current-turn rollback (vote #117 on the Mac). After approval the flag cleared and `GAME_SELECT` #125 arrived. This recovery is not guaranteed. The [server issue](#combat-after-rollback) remains open.
+- [x] All six attackers eventually declared Memnite again and all six defenders reached **Select blockers**. In each, the same Arbor that tapped for mana blocked Memnite, verified by card ID. Both creatures died and the defender won through damage on turn seven without a concession. All twelve test profiles based on rc.24 data passed database integrity checks, retained 660 printings and three unchanged deck files each, and had no pending sessions.
+- [ ] Complete several days of play without a new fix before releasing 0.2.0.
+
 #### 0.2.0-rc.24
 
 The [rc.24 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.24) was built from `77c172c` on 2026-12-23. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/51329339591) passed 510 Linux, 507 Windows and 509 macOS tests. The installed-picture test and 33 layout checks at 70% scale passed separately on Linux.
