@@ -69,7 +69,11 @@ fix. Kept since 2026-11-28.
 
 #### 0.2.0
 
-The [first stable release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0) uses the same client code and dependencies as rc.25. It changes the version, documentation and download page. The version selects the stable update channel. The desktop results below refer to the packages named in each section.
+The [first stable release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0) uses the same client code and dependencies as rc.25. It changes the version, documentation and download page. The version selects the stable update channel. The following checks used the published 0.2.0 packages.
+
+- [x] The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/51389164949) passed 512 Linux, 509 Windows and 511 macOS tests. The installed-picture test and 33 layout checks at 70% scale passed separately on Linux.
+- [x] Downloaded the three packages from [mtg.eddinn.net](https://mtg.eddinn.net/). Their SHA-256 digests matched GitHub. On Arch Linux, Windows 11 Pro and macOS Tahoe (Intel), we verified the archives and extracted executables, imported one printing into a fresh catalogue and compared the 43-class protocol schema with rc.25. All three matched. The universal Mac package also ran on Apple silicon in the release workflow.
+- [x] Verified the stable version, release notes and download links on the public page. These were startup and package checks. The full desktop matches below used rc.25 and earlier candidates.
 
 The planned additional days of play after rc.25 were not completed before release. The [server issue after an approved rollback](#combat-after-rollback) remains open.
 
