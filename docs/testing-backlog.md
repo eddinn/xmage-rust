@@ -6,7 +6,7 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
-### After rc.23 · recovering a tapped blocker
+### Development checks for rc.24
 
 - [x] On 2026-12-23 played five one-life duels on Arch Linux with the stock Java desktop and the Rust desktop against the same isolated, unchanged XMage 1.4.63-V2 server used for rc.23. The Java client and server both reported the 2026-11-17 17:59 build. All five games ended through combat damage without concessions.
 - [x] Java defended twice, first at a Rust-created table, then at a Java-created table. After Memnite attacked, one click tapped Dryad Arbor. Undo disappeared when clicked and the creature stayed tapped. Only the second Arbor could block in the first duel. In the second duel the lone Arbor could not block and Memnite dealt lethal damage.

@@ -165,7 +165,7 @@ Like the stock client's `GamePanel.select`, the Rust client checks `statesSavedS
 
 In the shipped 1.4.63-V2 client, `FeedbackPanel.btnUndoActionPerformed` sends `UNDO` with null data. The server chooses the bookmark. In the 2026-11-17 build, `GameImpl.bookmarkState` pushes a game-state index and returns the stack size. With saved indices `[0, 3]`, `restoreState` tests whether the stack contains the value `1` before it reads the entry at position `1`. That check fails. The client cannot supply a different index.
 
-When a newer view still shows the confirmed creature tapped, its controller can separately request a current-turn rollback if the table permits it and they have priority. This uses the existing confirmation and `ROLLBACK_TURNS` with value 0. Only the server can apply it. An update within the same step keeps the priority prompt open. A change of step or turn retires it, even when the next prompt goes to the opponent.
+In rc.24, when a newer view after Undo still shows the confirmed creature tapped, **Request rollback…** opens the current-turn rollback dialog if the table permits it and the player still has priority. This uses the existing confirmation and `ROLLBACK_TURNS` with value 0. Only the server can apply it. An update within the same step keeps the priority prompt open. A change of step or turn retires it, even when the next prompt goes to the opponent.
 
 ### Passing, stops and the table menu
 
