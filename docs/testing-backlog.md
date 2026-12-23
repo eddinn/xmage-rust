@@ -53,6 +53,17 @@ fix. Kept since 2026-11-28.
 
 ### Published packages
 
+#### 0.2.0-rc.24
+
+The [rc.24 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.24) was built from `77c172c` on 2026-12-23. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/51329339591) passed 510 Linux, 507 Windows and 509 macOS tests. The installed-picture test and 33 layout checks at 70% scale passed separately on Linux.
+
+- [x] Downloaded the published packages and picture index. All five SHA-256 digests matched GitHub. The index passed its own checksum and gzip checks. Each extracted client matched the downloaded executable, imported one printing into a fresh catalogue and returned the same 43-class schema as rc.23. Checked both architectures in the universal Mac package and ran the Intel build.
+- [x] Played two one-life Limited duels on each of Arch Linux, Windows 11 Pro and macOS Tahoe with copies of rc.23 profiles. Each defender faced a separate Linux client on an isolated stock XMage 1.4.63-V2 server. We used 60 Dryad Arbors against 60 Memnites. After Memnite attacked on turn four, we tapped the only Arbor for mana. XMage rejected all six Undo requests with `bookmark 1 does not exist`. Each client named the tapped creature and offered **Request rollback…**.
+- [x] In the first duel, **Cancel** sent nothing. We reopened the dialog, confirmed and clicked the same spot again. Each client sent exactly one rollback request. After the opponent accepted, the old **Pass** prompt cleared. Clicking its old position sent nothing. The same Arbor blocked the replayed attack, verified by card ID. Both creatures died and each defender won on turn seven.
+- [x] In the second duel, the opponent denied the request. **Game log** showed who declined. The prompt still said **Rollback requested** until we passed priority. The Arbor stayed tapped and Memnite dealt lethal damage on turn four.
+- [x] All six duels ended through combat damage without concessions. After sign-out and exit, all six catalogues passed SQLite integrity checks, each retained its 660 printings and all 18 saved decks matched their original hashes.
+- [ ] Complete several days of play without a new fix before releasing 0.2.0.
+
 #### 0.2.0-rc.23
 
 The [rc.23 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.23) was built from `983c020` on 2026-12-23. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/51314874540) passed 509 Linux, 506 Windows and 508 macOS tests. The installed-picture test and 33 layout checks at 70% scale passed separately on Linux.
