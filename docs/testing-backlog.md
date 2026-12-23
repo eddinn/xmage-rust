@@ -6,7 +6,7 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
-### After rc.22
+### Development checks for rc.23
 
 - [x] Tested pre-block clicks in two one-life duels on Arch Linux against stock XMage 1.4.63-V2. With Memnite attacking, **Cancel** and **Esc** sent no move. Space did not pass through the dialog. After passing priority, Dryad Arbor could block, withdraw and block again. Both creatures died and the defender stayed at one life.
 - [x] Confirmed **Use ability** tapped Dryad Arbor for green mana. Twice the server offered Undo but logged a missing bookmark and left it tapped. The client now reports the request, suppresses another attempt for that prompt and waits for the player to check the battlefield. Both games ended through combat damage.
@@ -46,6 +46,13 @@ fix. Kept since 2026-11-28.
 
 ### Published packages
 
+#### 0.2.0-rc.23
+
+- [ ] Verify the published packages and picture index. Start each client with a copy of an rc.22 profile on Arch Linux, Windows 11 and macOS.
+- [ ] With an attacker declared, cancel a creature activation with **Cancel** and **Esc**, then pass priority and block with that creature.
+- [ ] Confirm an activation and request **Undo**. Check the returned battlefield, whether the server restored the tap and whether a second request went out.
+- [ ] Complete several days of play without a new fix before releasing 0.2.0.
+
 #### 0.2.0-rc.22
 
 The [rc.22 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.22) was built from `0260f07` on 2026-12-22. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/50979577509) passed 506 Linux, 503 Windows and 505 macOS tests. The installed-picture test and 32 layout checks at 70% scale passed separately on Linux.
@@ -60,7 +67,6 @@ This candidate includes [separate match editors](https://github.com/eddinn/xmage
 - [x] Added one more Chancellor in Blue and immediately submitted. The relay blocked all three submissions before any intervening autosave. Arch and macOS received no repeat offer on reconnect. Each client kept the 41-card edit in front, saved it again and waited for manual submission. **View deck** confirmed 39 Chancellors, a Mountain and a Forest with 51 cards left in the pool. The control client kept 40 main and 52 in the pool.
 - [x] In round two, added an Island to each test player’s Amber deck and blocked the resulting autosaves before delivery. Each client kept the Amber editor in front through the reconnect while Blue was running. All three retried the Amber save. We then blocked the replies to accepted Amber submissions on Windows and macOS. Their **Submission unconfirmed** warnings stayed visible while opponents were still editing. Neither sent another save or submission. On all three desktops, **View deck** showed the added Island in Amber.
 - [x] In round two of Blue, only the Arch player added an Island. We withheld the reply to that submission. Each affected Limited client requested its accepted deck automatically when the next game opened. The two Sealed events finished with 15 restored sessions, eight 2–0 results and 16 games through life loss. Across all four events each test desktop reconnected nine times. The fourth seat stayed connected. No player conceded. Both saved deck files in every test profile matched the original files after exit.
-- [ ] Complete several days of play without a new fix before releasing 0.2.0.
 
 #### 0.2.0-rc.21
 

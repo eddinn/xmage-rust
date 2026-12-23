@@ -23,7 +23,7 @@ The [build workflow](https://github.com/eddinn/xmage-rust/actions/workflows/buil
 **Linux.** Unpack the archive and run `xmage-rust`. At each start the client puts its icon in `~/.local/share/icons/hicolor` and a menu entry, `~/.local/share/applications/xmage-rust.desktop`, pointing at itself, when they are missing; the entry follows the program if you move it. Under Wayland the desktop takes the window's icon from that entry, so without it the window shows a generic icon (seen on 2026-11-29 under KDE Plasma: a generic "W" before, the client's icon in the title bar and taskbar after). An entry you write yourself is left alone, as with these steps, which also put the program in `~/.local/bin`. Replace the example archive name below with the name of your download.
 
 ```sh
-mkdir -p xmage-rust && tar -xzf xmage-rust-0.2.0-rc.22-linux-x86_64.tar.gz -C xmage-rust
+mkdir -p xmage-rust && tar -xzf xmage-rust-0.2.0-rc.23-linux-x86_64.tar.gz -C xmage-rust
 cd xmage-rust
 install -Dm755 xmage-rust ~/.local/bin/xmage-rust
 install -Dm644 xmage-rust.png ~/.local/share/icons/hicolor/256x256/apps/xmage-rust.png

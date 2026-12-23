@@ -157,6 +157,12 @@ The stock client chooses targets where they are. A click on a highlighted perman
 
 Later the same evening, a "Prompt check" deck against a MAD computer checked more. Forked Bolt's second target prompt sent `chosenTargets`, and the creature picked first kept its ring and check mark. Kolaghan's Command asked for its modes through `GAME_CHOOSE_ABILITY` with the server's own **Cancel**, and the 2 and 4 keys chose both. Plague Engineer's creature-type choice arrived in XMage's order, "(me)" and "(opponent)" types first; a search for "rat" and Enter chose Rat. Pithing Needle's card-name choice sends every card name XMage knows as a `TreeSet` of over 32,768 strings. The stream reader now accepts that set type, and up to 2^20 handles and collection elements per message, still within its 4 MiB byte limit. Hovering a name showed the card.
 
+### Creature activations before blocks
+
+In rc.23, a defending player who clicks a playable, untapped creature during priority in `BEGIN_COMBAT` or `DECLARE_ATTACKERS` gets a confirmation. **Cancel** and **Esc** send nothing. **Use ability** sends the original click with its modifiers. A new prompt discards the pending click. A `GAME_SELECT` with `possibleBlockers` still takes the blocker directly.
+
+Like the stock client's `GamePanel.select`, the Rust client checks `statesSavedSize` and the stack before offering Undo. The button, the menu and the shortcut all request `PlayerAction.UNDO` once for that prompt. A saved state can be missing on the server even when advertised. The client displays the returned battlefield and asks the player to check it before passing.
+
 ### Passing, stops and the table menu
 
 The stock client passes with function keys (`GamePanel`: F2 confirms, F3 cancels a skip, F4 to F11 send the `PASS_PRIORITY_UNTIL_…` actions) and a right-click on the battlefield opens `PlayAreaPanel`'s menu. MTG Arena passes with Space, Enter and Shift+Enter, toggles full control with Ctrl+Shift, undoes with Z, and sets stops on its phase bar. The Rust client keeps the stock keys and adds Arena's beside them, each sending what the stock client sends. Full control sends the session preferences (`UserSkipPrioritySteps`) with every stop on, and your saved stops when it ends; the server checks those stops per step (`HumanPlayer.checkPassStep`). A click on the phase bar changes a saved stop and sends the preferences as **Phase stops** does.
