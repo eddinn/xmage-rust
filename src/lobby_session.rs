@@ -833,6 +833,13 @@ impl ActiveGame {
             return;
         }
         if self.view_id.is_none_or(|id| event.message_id >= id) {
+            if self
+                .prompt
+                .as_ref()
+                .is_some_and(|(_, kind, asked)| kind.priority_expired(asked, &event.view))
+            {
+                self.prompt = None;
+            }
             self.view = Some(Arc::clone(&event.view));
             self.view_id = Some(event.message_id);
         }
@@ -851,6 +858,13 @@ impl ActiveGame {
                     return;
                 }
                 self.last_prompt = Some(event.message_id);
+                if self
+                    .view
+                    .as_ref()
+                    .is_some_and(|now| prompt.priority_expired(&event.view, now))
+                {
+                    return;
+                }
                 self.prompt = Some((event.message_id, prompt.clone(), Arc::clone(&event.view)));
             }
             GameUpdate::End(_) => self.end_game(),
@@ -3045,6 +3059,47 @@ mod tests {
             player: player.then(|| Uuid::from_u64_pair(3, 1)),
             parent_table: None,
         }
+    }
+
+    #[test]
+    fn rollback_expires_priority_even_without_a_new_prompt() {
+        let start = start(1, 1, true);
+        let phase = |message_id, step: &str, kind| GameEvent {
+            game: start.game,
+            message_id,
+            view: Arc::new(GameView {
+                player: start.player,
+                step: step.into(),
+                turn: 6,
+                ..Default::default()
+            }),
+            kind,
+            links: vec![],
+        };
+        let priority = || {
+            GameUpdate::Prompt(GamePrompt::Select {
+                message: "Play instants and activated abilities".into(),
+                combat: None,
+                special: None,
+            })
+        };
+        let mut game = ActiveGame::new(start, None, None);
+        let ignored = |_| {};
+        game.update(phase(10, "DECLARE_ATTACKERS", priority()), &ignored);
+        game.update(phase(11, "DECLARE_ATTACKERS", GameUpdate::View), &ignored);
+        game.update(phase(9, "UPKEEP", GameUpdate::View), &ignored);
+        assert!(
+            game.prompt.is_some(),
+            "same-step Undo and older views preserve priority"
+        );
+        game.update(phase(13, "UPKEEP", GameUpdate::View), &ignored);
+        assert!(game.prompt.is_none());
+        game.update(phase(12, "DECLARE_ATTACKERS", priority()), &|_| {
+            panic!("delayed pre-rollback priority must not reach the UI")
+        });
+        assert!(game.prompt.is_none());
+        game.update(phase(14, "UPKEEP", priority()), &ignored);
+        assert_eq!(game.prompt.as_ref().unwrap().0, 14);
     }
 
     #[test]

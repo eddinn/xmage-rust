@@ -2038,7 +2038,7 @@ fn smart_stops_preserve_undo_before_blocks() {
     panel.prompt = Some(Prompt::new(1, priority.clone(), Arc::new(view.clone())));
     assert!(panel.can_undo(&view, view.players.first()));
     assert_eq!(panel.smart_pass(), None, "keep priority for Undo");
-    panel.undo_requested();
+    panel.action_queued(crate::game::PlayerAction::Undo);
     assert!(!panel.can_undo(&view, view.players.first()));
     assert_eq!(panel.smart_pass(), None, "wait to check the result");
     view.stack.push(GameCard::default());

@@ -464,6 +464,15 @@ pub const STOPS: [(&str, &str); 7] = [
 ];
 
 impl GamePrompt {
+    /// An approved rollback or skip can move past a priority question without
+    /// sending another prompt to this seat. An update within the step (notably
+    /// Undo) still leaves the original play/pass question open.
+    pub fn priority_expired(&self, asked: &GameView, now: &GameView) -> bool {
+        matches!(self, Self::Select { combat: None, .. })
+            && (asked.turn != now.turn
+                || (!asked.step.is_empty() && !now.step.is_empty() && asked.step != now.step))
+    }
+
     /// Whether this is XMage's question of attackers, asked of you each time you change them.
     pub fn declares_attackers(&self) -> bool {
         matches!(self, Self::Select { combat: Some(_), message, .. }

@@ -163,6 +163,10 @@ In rc.23, a defending player who clicks a playable, untapped creature during pri
 
 Like the stock client's `GamePanel.select`, the Rust client checks `statesSavedSize` and the stack before offering Undo. The button, the menu and the shortcut all request `PlayerAction.UNDO` once for that prompt. A saved state can be missing on the server even when advertised. The client displays the returned battlefield and asks the player to check it before passing.
 
+In the shipped 1.4.63-V2 client, `FeedbackPanel.btnUndoActionPerformed` sends `UNDO` with null data. The server chooses the bookmark. In the 2026-11-17 build, `GameImpl.bookmarkState` pushes a game-state index and returns the stack size. With saved indices `[0, 3]`, `restoreState` tests whether the stack contains the value `1` before it reads the entry at position `1`. That check fails. The client cannot supply a different index.
+
+When a newer view still shows the confirmed creature tapped, its controller can separately request a current-turn rollback if the table permits it and they have priority. This uses the existing confirmation and `ROLLBACK_TURNS` with value 0. Only the server can apply it. An update within the same step keeps the priority prompt open. A change of step or turn retires it, even when the next prompt goes to the opponent.
+
 ### Passing, stops and the table menu
 
 The stock client passes with function keys (`GamePanel`: F2 confirms, F3 cancels a skip, F4 to F11 send the `PASS_PRIORITY_UNTIL_…` actions) and a right-click on the battlefield opens `PlayAreaPanel`'s menu. MTG Arena passes with Space, Enter and Shift+Enter, toggles full control with Ctrl+Shift, undoes with Z, and sets stops on its phase bar. The Rust client keeps the stock keys and adds Arena's beside them, each sending what the stock client sends. Full control sends the session preferences (`UserSkipPrioritySteps`) with every stop on, and your saved stops when it ends; the server checks those stops per step (`HumanPlayer.checkPassStep`). A click on the phase bar changes a saved stop and sends the preferences as **Phase stops** does.

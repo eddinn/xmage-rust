@@ -3385,10 +3385,8 @@ impl Lobby {
                     });
                 }
                 Some(MatchAction::Player(action)) => {
-                    if self.run_action(Request::GameAction { game: id, action })
-                        && action == crate::game::PlayerAction::Undo
-                    {
-                        self.games[index].undo_requested();
+                    if self.run_action(Request::GameAction { game: id, action }) {
+                        self.games[index].action_queued(action);
                     }
                 }
                 Some(MatchAction::Request { message_id, button }) => {

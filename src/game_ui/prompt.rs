@@ -103,7 +103,8 @@ impl Prompt {
             order: None,
             auto_pay_clicked: false,
             pending_activation: None,
-            undo_requested: false,
+            undo_requested_at: None,
+            rollback_requested: false,
             cancel_attack_clicked: false,
             kept_attacking: Vec::new(),
             since: std::time::Instant::now(),
@@ -752,12 +753,6 @@ impl Prompt {
                         }
                     }
                 });
-                if self.undo_requested {
-                    ui.colored_label(
-                        theme::WARNING,
-                        "Undo requested. Check the battlefield before passing.",
-                    );
-                }
             }
             GamePrompt::Mana { confirm, .. } => {
                 let plan = self.auto_pay(player);

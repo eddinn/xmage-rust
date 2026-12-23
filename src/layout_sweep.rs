@@ -3168,6 +3168,7 @@ fn cancel_before_blocking_keeps_priority_and_only_confirmation_activates() {
             view: std::sync::Arc::new(GameView {
                 player: Some(me),
                 step: step.into(),
+                rollback_allowed: true,
                 players: vec![
                     GamePlayer {
                         id: me,
@@ -3260,26 +3261,75 @@ fn cancel_before_blocking_keeps_priority_and_only_confirmation_activates() {
             ..
         }]
     ));
-    h.send(Event::ActionSent(game, PlayerAction::Undo));
-    // The stock server can consume the bookmark but send an unchanged battlefield.
-    h.send(event(4, "DECLARE_ATTACKERS", true, GameUpdate::View));
     assert!(h.shows("Undo requested"));
+    assert!(!h.shows("Request rollback"));
+    // XMage 1.4.63-V2 can consume the bookmark but keep the creature tapped.
+    let battlefield = |id, tapped, rollback, priority, card| {
+        let Event::Game(mut e) = event(id, "DECLARE_ATTACKERS", tapped, GameUpdate::View) else {
+            unreachable!()
+        };
+        let view = std::sync::Arc::make_mut(&mut e.view);
+        view.rollback_allowed = rollback;
+        let seat = &mut view.players[0];
+        seat.priority = priority;
+        seat.undo_available = false;
+        seat.battlefield[0].id = card;
+        Event::Game(e)
+    };
+    // A view can arrive before the worker acknowledges the action.
+    h.send(battlefield(4, true, true, true, arbor));
+    h.send(Event::ActionSent(game, PlayerAction::Undo));
+    assert!(h.shows("Request rollback"));
+    h.send(battlefield(5, true, true, true, Uuid::from_u128(502)));
+    assert!(!h.shows("Request rollback"), "a different Arbor");
+    h.send(battlefield(6, false, true, true, arbor));
+    assert!(!h.shows("Request rollback"), "the creature untapped");
+    h.send(battlefield(7, true, false, true, arbor));
+    assert!(h.shows("Dryad Arbor is still tapped"));
+    assert!(!h.shows("Request rollback"), "disabled by the table");
+    h.send(battlefield(8, true, true, false, arbor));
+    assert!(!h.shows("Request rollback"), "no priority");
+    h.send(battlefield(9, true, true, true, arbor));
     h.key(egui::Key::Z);
+    h.click("Request rollback…");
+    assert!(h.shows("Ask the table to return"));
+    h.click("Cancel");
     assert!(moves(&h).is_empty());
+    h.click("Request rollback…");
+    h.click("Confirm");
+    assert!(matches!(
+        moves(&h).as_slice(),
+        [Request::GameAction {
+            action: PlayerAction::Rollback(0),
+            ..
+        }]
+    ));
+    h.send(Event::ActionSent(game, PlayerAction::Rollback(0)));
+    assert!(h.shows("Pass"), "the other player has not accepted yet");
+    assert!(h.shows("Rollback requested"));
+    assert!(!h.shows("Request rollback"), "no duplicate shortcut");
+    h.send(event(10, "UPKEEP", false, GameUpdate::View));
+    assert!(!h.shows("Request rollback"));
+    assert!(!h.shows("Dryad Arbor is still tapped"));
+    h.key(egui::Key::Space);
+    assert!(
+        moves(&h).is_empty(),
+        "old priority cannot pass after rollback"
+    );
     // A late completion of the previous Undo must never disable a new prompt.
-    h.send(event(5, "DECLARE_ATTACKERS", true, priority()));
+    h.send(event(11, "DECLARE_ATTACKERS", true, priority()));
     h.click("Undo");
-    h.send(event(6, "DECLARE_ATTACKERS", true, priority()));
+    h.send(event(12, "DECLARE_ATTACKERS", true, priority()));
     h.send(Event::ActionSent(game, PlayerAction::Undo));
     assert!(!h.shows("Undo requested"));
     assert!(h.shows("Undo"));
     assert_eq!(moves(&h).len(), 1);
     // A replacement question discards an open proposal. The real blocker click goes directly.
-    h.send(event(7, "DECLARE_ATTACKERS", false, priority()));
+    h.send(event(13, "DECLARE_ATTACKERS", false, priority()));
     click_creature(&mut h);
     assert!(h.shows("Use ability"));
     h.send(event(
-        8,
+        14,
         "DECLARE_BLOCKERS",
         false,
         GameUpdate::Prompt(GamePrompt::Select {
@@ -3291,7 +3341,7 @@ fn cancel_before_blocking_keeps_priority_and_only_confirmation_activates() {
     assert!(!h.shows("Use ability"));
     click_creature(&mut h);
     assert!(
-        matches!(moves(&h).as_slice(), [Request::Answer { message_id: 8, answer: Answer::Choose(id), .. }] if *id == arbor)
+        matches!(moves(&h).as_slice(), [Request::Answer { message_id: 14, answer: Answer::Choose(id), .. }] if *id == arbor)
     );
 }
 

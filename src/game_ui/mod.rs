@@ -109,6 +109,8 @@ pub struct MatchPanel {
     /// Live transition, independent of the bounded replay history. Unknown if we joined late.
     eliminated_on: Option<i64>,
     prompt: Option<Prompt>,
+    /// The exact creature confirmed at priority, even if another copy is tapped.
+    confirmed_blocker: Option<Uuid>,
     status: Option<String>,
     ended: bool,
     holding: bool,
@@ -478,7 +480,9 @@ struct Prompt {
     /// question discards the click, including its Shift and hold-priority modifiers.
     pending_activation: Option<(Uuid, egui::Modifiers)>,
     /// XMage can consume the bookmark but send an unchanged view, still offering Undo.
-    undo_requested: bool,
+    undo_requested_at: Option<i64>,
+    /// Offer the shortcut once. The Game actions menu still allows an intentional retry.
+    rollback_requested: bool,
     /// Set when Cancel attack took back the first attacker, so the next questions of
     /// attackers take back the rest ([`MatchPanel::cancelling_attack`]).
     cancel_attack_clicked: bool,
@@ -553,6 +557,7 @@ impl MatchPanel {
             view_id: None,
             eliminated_on: None,
             prompt: None,
+            confirmed_blocker: None,
             status: None,
             ended: false,
             holding: false,
@@ -840,6 +845,25 @@ impl MatchPanel {
         }
         let newest = self.view_id.is_none_or(|latest| event.message_id >= latest);
         if newest {
+            if self
+                .view
+                .as_ref()
+                .is_some_and(|old| old.step != event.view.step || old.turn != event.view.turn)
+            {
+                self.confirmed_blocker = None;
+                if matches!(self.confirmation, Some(PlayerAction::Rollback(_))) {
+                    self.confirmation = None;
+                }
+            }
+            if self
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.kind.priority_expired(&p.view, &event.view))
+            {
+                self.prompt = None;
+                self.attention = false;
+                self.status = None;
+            }
             // Taking or losing control of another player's turn, told as the stock client's
             // message.
             let controlled = self
@@ -1016,11 +1040,18 @@ impl MatchPanel {
         }
     }
 
-    /// Mark only the prompt that issued Undo. By the time the worker replies,
-    /// another priority prompt could already be on screen.
-    pub fn undo_requested(&mut self) {
-        if let Some(prompt) = &mut self.prompt {
-            prompt.undo_requested = true;
+    /// Record the request when queued. A callback can arrive before ActionSent,
+    /// and by then a different prompt may already be on screen.
+    pub fn action_queued(&mut self, action: PlayerAction) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        match action {
+            PlayerAction::Undo => {
+                prompt.undo_requested_at = Some(self.view_id.unwrap_or(prompt.id))
+            }
+            PlayerAction::Rollback(0) => prompt.rollback_requested = true,
+            _ => {}
         }
     }
 

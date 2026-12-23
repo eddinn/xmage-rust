@@ -6,6 +6,13 @@ fix. Kept since 2026-11-28.
 
 ## Toward the main release
 
+### After rc.23 · recovering a tapped blocker
+
+- [x] On 2026-12-23 played five one-life duels on Arch Linux with the stock Java desktop and the Rust desktop against the same isolated, unchanged XMage 1.4.63-V2 server used for rc.23. The Java client and server both reported the 2026-11-17 17:59 build. All five games ended through combat damage without concessions.
+- [x] Java defended twice, first at a Rust-created table, then at a Java-created table. After Memnite attacked, one click tapped Dryad Arbor. Undo disappeared when clicked and the creature stayed tapped. Only the second Arbor could block in the first duel. In the second duel the lone Arbor could not block and Memnite dealt lethal damage.
+- [x] Rust defended at Java-created tables, first with the published rc.23 package and then with two development builds. Undo again left the Arbor tapped. As in both Java tests, the server logged `bookmark 1 does not exist` and `Saved states: [0, 3]`. With priority still open, we requested a current-turn rollback. Java accepted. In all three duels we verified by card ID that the same Arbor blocked on the replayed turn.
+- [x] In rc.23, **Pass to blocks** and the Undo notice remained visible during the opponent’s upkeep after rollback. In both development builds the client named the still-tapped creature and offered **Request rollback…**. Cancelling sent nothing and **Z** did not repeat Undo. After confirmation and approval, the client showed the opponent’s upkeep without the old prompt. Space sent no stale answer. In the fifth duel (second development build), the **Request rollback…** button changed to **Rollback requested** while Java considered the request. Clicking the same spot again sent no duplicate.
+
 ### Development checks for rc.23
 
 - [x] Tested pre-block clicks in two one-life duels on Arch Linux against stock XMage 1.4.63-V2. With Memnite attacking, **Cancel** and **Esc** sent no move. Space did not pass through the dialog. After passing priority, Dryad Arbor could block, withdraw and block again. Both creatures died and the defender stayed at one life.

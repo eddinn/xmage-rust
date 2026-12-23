@@ -608,6 +608,39 @@ impl MatchPanel {
                     answer,
                     action,
                 );
+                if let Some(requested_at) = prompt.undo_requested_at {
+                    // Undo has no success flag. Only describe a tap we can still
+                    // see on the same permanent in a newer server view.
+                    let tapped = self.confirmed_blocker.and_then(|id| {
+                        let seat = local?;
+                        let before = prompt.before_blocks(player_id)?;
+                        if self.view_id? <= requested_at
+                            || !seat.priority
+                            || !before.battlefield.iter().any(|c| c.id == id && c.tapped)
+                        {
+                            return None;
+                        }
+                        seat.battlefield.iter().find(|c| c.id == id && c.tapped)
+                    });
+                    if let Some(card) = tapped {
+                        ui.colored_label(theme::WARNING, format!("{} is still tapped.", card.name));
+                        if prompt.rollback_requested {
+                            ui.weak("Rollback requested.");
+                        } else if view.rollback_allowed
+                            && ui
+                                .add_enabled(enabled, egui::Button::new("Request rollback…"))
+                                .on_hover_text("Ask everyone to restart the entire current turn.")
+                                .clicked()
+                        {
+                            self.confirmation = Some(PlayerAction::Rollback(0));
+                        }
+                    } else {
+                        ui.colored_label(
+                            theme::WARNING,
+                            "Undo requested. Check the battlefield before passing.",
+                        );
+                    }
+                }
                 if std::mem::take(&mut prompt.cancel_attack_clicked)
                     && let Some(Answer::Choose(first)) = answer
                 {
@@ -1535,6 +1568,7 @@ impl MatchPanel {
         if action.is_some() {
             return;
         }
+        let proposed = prompt.pending_activation;
         let Some((answer, modifiers)) =
             prompt.check_activation(ui, self.start.game, frame.view, player_id, answer)
         else {
@@ -1545,6 +1579,9 @@ impl MatchPanel {
             return;
         };
         if prompt.kind.accepts(&answer, &prompt.view, player_id) {
+            if matches!(prompt.kind, GamePrompt::Select { combat: None, .. }) {
+                self.confirmed_blocker = proposed.map(|(id, _)| id);
+            }
             // Shift while casting or activating (an answer at priority) pays that cost
             // yourself, with tapping for you on.
             if matches!(prompt.kind, GamePrompt::Select { .. }) {
@@ -1596,7 +1633,7 @@ impl MatchPanel {
         };
         let me = self.start.player?;
         // A mana tap may leave nothing playable. Keep the chance to undo before blocks.
-        if prompt.undo_requested
+        if prompt.undo_requested_at.is_some()
             || prompt
                 .before_blocks(me)
                 .is_some_and(|seat| self.can_undo(&prompt.view, Some(seat)))
@@ -2005,7 +2042,10 @@ impl MatchPanel {
     /// Offer a single Undo request for XMage's saved state, with priority and an empty stack.
     pub(super) fn can_undo(&self, view: &GameView, local: Option<&GamePlayer>) -> bool {
         self.has_priority_prompt()
-            && !self.prompt.as_ref().is_some_and(|p| p.undo_requested)
+            && !self
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.undo_requested_at.is_some())
             && view.stack.is_empty()
             && local.is_some_and(|entry| entry.undo_available)
     }
@@ -2102,11 +2142,17 @@ impl MatchPanel {
             .shortcut_text(self.keymap.hint(Command::Undo));
         if ui
             .add_enabled(self.can_undo(view, local), undo)
-            .on_disabled_hover_text(if self.prompt.as_ref().is_some_and(|p| p.undo_requested) {
-                "Undo already requested. Check the battlefield before passing."
-            } else {
-                "Undo needs priority, an empty stack and a saved state from XMage."
-            })
+            .on_disabled_hover_text(
+                if self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|p| p.undo_requested_at.is_some())
+                {
+                    "Undo already requested. Check the battlefield before passing."
+                } else {
+                    "Undo needs priority, an empty stack and a saved state from XMage."
+                },
+            )
             .clicked()
         {
             *action = Some(MatchAction::Player(PlayerAction::Undo));
