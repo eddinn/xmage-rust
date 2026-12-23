@@ -48,9 +48,14 @@ fix. Kept since 2026-11-28.
 
 #### 0.2.0-rc.23
 
-- [ ] Verify the published packages and picture index. Start each client with a copy of an rc.22 profile on Arch Linux, Windows 11 and macOS.
-- [ ] With an attacker declared, cancel a creature activation with **Cancel** and **Esc**, then pass priority and block with that creature.
-- [ ] Confirm an activation and request **Undo**. Check the returned battlefield, whether the server restored the tap and whether a second request went out.
+The [rc.23 release](https://github.com/eddinn/xmage-rust/releases/tag/v0.2.0-rc.23) was built from `983c020` on 2026-12-23. The [release workflow](https://github.com/eddinn/xmage-rust/actions/runs/51314874540) passed 509 Linux, 506 Windows and 508 macOS tests. The installed-picture test and 33 layout checks at 70% scale passed separately on Linux.
+
+- [x] Verified the five published SHA-256 digests, the picture index checksum and gzip integrity, and each extracted program on its target desktop. All three packages imported one printing into a new catalogue and returned the same 43-class protocol schema as rc.22. The macOS package contains both Intel and Apple silicon builds. We ran it on Intel.
+- [x] Used copies of rc.22 profiles on Arch Linux, Windows 11 Pro and macOS Tahoe. Each desktop defended against a separate Linux client in two one-life duels on an isolated stock XMage 1.4.63-V2 server. The Limited test decks contained 60 copies of Dryad Arbor or Memnite.
+- [x] With Memnite attacking, we clicked the first of two Dryad Arbors and chose **Cancel**. Each defender kept priority. After passing, we assigned that creature to block, withdrew it and blocked again. The traces confirmed the same card ID for all three choices. Memnite and the blocking Dryad Arbor died. The defender stayed at one life.
+- [x] **Space** left the confirmation open and **Esc** dismissed it without activating or passing. We checked these shortcuts on the first attack on Arch and Windows and on the second attack on macOS using the on-screen keyboard.
+- [x] In the first duel we chose **Use ability** after attackers were declared and clicked **Undo**. In the second duel we activated at the beginning of combat and pressed **Z** instead of clicking the button. Each activation tapped Dryad Arbor for green mana. Pressing **Z** again sent no duplicate. **Server limitation** — all six requests reached XMage, which logged `bookmark 1 does not exist` each time. None of the requests untapped the creature. The client showed the request and waited for the player to pass. Use **Cancel** or **Esc** before activation to keep the blocker available.
+- [x] All six duels ended through combat damage without concessions. After sign-out and exit, all six catalogues passed SQLite integrity checks, each retained its 660 printings and all 18 saved deck files were byte-for-byte unchanged.
 - [ ] Complete several days of play without a new fix before releasing 0.2.0.
 
 #### 0.2.0-rc.22
