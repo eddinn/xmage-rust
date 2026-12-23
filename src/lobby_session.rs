@@ -686,7 +686,7 @@ struct ActiveGame {
     last_request: Option<i64>,
     /// The open user requests, oldest first, as the game screen queues them, each with the
     /// action behind each of its buttons.
-    pending_requests: Vec<(i64, Vec<Option<PlayerAction>>)>,
+    pending_requests: VecDeque<UserRequest>,
     prompt: Option<(i64, GamePrompt, Arc<GameView>)>,
     view: Option<Arc<GameView>>,
     view_id: Option<i64>,
@@ -710,20 +710,20 @@ impl ActiveGame {
     /// The action behind a button of an open request, any of them: they wait in a queue, and
     /// the screen shows the oldest first.
     fn request_answer(&self, message_id: i64, button: usize) -> Result<Option<PlayerAction>> {
-        let (_, actions) = self
+        let request = self
             .pending_requests
             .iter()
-            .find(|(open, _)| *open == message_id)
+            .find(|r| r.message_id == message_id)
             .context("the request is no longer open")?;
-        actions
+        request
+            .buttons
             .get(button)
-            .copied()
+            .map(|(_, action)| *action)
             .context("that answer is not offered")
     }
 
     fn close_request(&mut self, message_id: i64) {
-        self.pending_requests
-            .retain(|(open, _)| *open != message_id);
+        self.pending_requests.retain(|r| r.message_id != message_id);
     }
 
     /// A match XMage restored while it is sideboarding, between games: XMage keeps no game of
@@ -752,7 +752,7 @@ impl ActiveGame {
             start,
             last_prompt: None,
             last_request: None,
-            pending_requests: Vec::new(),
+            pending_requests: VecDeque::new(),
             prompt: None,
             view: None,
             view_id: None,
@@ -1985,10 +1985,7 @@ fn on_callback(
                 && game.last_request.is_none_or(|id| request.message_id > id)
             {
                 game.last_request = Some(request.message_id);
-                game.pending_requests.push((
-                    request.message_id,
-                    request.buttons.iter().map(|(_, action)| *action).collect(),
-                ));
+                request.clone().enqueue(&mut game.pending_requests);
                 emit(Event::Request(request));
             }
         }
@@ -3760,12 +3757,46 @@ mod tests {
         assert!(all_restored(&[], &tournaments));
     }
 
+    fn user_request(id: i64, actions: &[Option<PlayerAction>]) -> UserRequest {
+        UserRequest {
+            game: Uuid::from_u128(1),
+            message_id: id,
+            title: String::new(),
+            requester: "A".into(),
+            message: String::new(),
+            buttons: actions
+                .iter()
+                .map(|action| (String::new(), *action))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_current_rollback_vote_can_be_answered() {
+        let mut game = ActiveGame::new(start(1, 1, true), None, None);
+        let vote = [
+            Some(PlayerAction::ApproveRollback),
+            Some(PlayerAction::DenyRollback),
+        ];
+        user_request(7, &vote).enqueue(&mut game.pending_requests);
+        user_request(8, &[None]).enqueue(&mut game.pending_requests);
+        user_request(9, &vote).enqueue(&mut game.pending_requests);
+
+        assert!(game.request_answer(7, 0).is_err());
+        assert_eq!(game.request_answer(8, 0).unwrap(), None);
+        assert_eq!(game.request_answer(9, 0).unwrap(), vote[0]);
+        assert_eq!(game.request_answer(9, 1).unwrap(), vote[1]);
+        game.close_request(9);
+        assert_eq!(game.pending_requests.len(), 1);
+        assert_eq!(game.pending_requests[0].message_id, 8);
+    }
+
     #[test]
     fn every_open_request_can_be_answered_in_turn() {
         let mut game = ActiveGame::new(start(1, 1, true), None, None);
         let hand = Some(PlayerAction::HandRequests(true));
-        game.pending_requests.push((7, vec![hand, None]));
-        game.pending_requests.push((8, vec![None]));
+        user_request(7, &[hand, None]).enqueue(&mut game.pending_requests);
+        user_request(8, &[None]).enqueue(&mut game.pending_requests);
         // The older request, shown first, still answers after a newer one came.
         assert_eq!(game.request_answer(7, 0).unwrap(), hand);
         assert!(game.request_answer(7, 2).is_err(), "not offered");
@@ -3780,7 +3811,7 @@ mod tests {
         let mut start = start(1, 1, true);
         start.parent_table = Some(parent);
         let mut game = ActiveGame::new(start, None, None);
-        game.pending_requests.push((7, vec![None]));
+        user_request(7, &[None]).enqueue(&mut game.pending_requests);
         game.prepare_restore();
         let event = RunningTournament {
             start: TournamentStart {

@@ -963,6 +963,48 @@ fn rollback_approval_names_the_requester_once() {
 }
 
 #[test]
+fn retry_replaces_the_old_vote_without_covering_the_next_prompt() {
+    let game = Uuid::from_u128(9);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game,
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let vote = |message_id, message: &str| UserRequest {
+        game,
+        message_id,
+        title: "Request by Ann".into(),
+        requester: "Bob".into(),
+        message: message.into(),
+        buttons: vec![("Accept".into(), Some(PlayerAction::ApproveRollback))],
+    };
+    panel.receive_request(vote(10, "Current turn?"));
+    panel.receive_request(vote(11, "Previous turn?"));
+    panel.request_replied(10);
+    assert_eq!(panel.requests.len(), 1);
+    assert_eq!(panel.requests[0].message, "Previous turn?");
+    panel.update(GameEvent {
+        game,
+        message_id: 12,
+        view: Arc::new(GameView::default()),
+        kind: GameUpdate::Prompt(GamePrompt::Select {
+            message: "Select attackers".into(),
+            combat: None,
+            special: None,
+        }),
+        links: Vec::new(),
+    });
+    panel.request_replied(11);
+    assert!(panel.requests.is_empty());
+    assert_eq!(panel.prompt.as_ref().unwrap().id, 12);
+}
+
+#[test]
 fn an_eliminated_player_keeps_watching_without_a_stale_prompt() {
     let me = Uuid::from_u128(1);
     let game = Uuid::from_u128(9);

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -147,7 +148,7 @@ pub fn unzipped(value: &Value) -> Result<crate::java::Object> {
 
 /// A question XMage asks one player for another user, such as a rollback or a request to see
 /// their hand. Each button sends its player action, or nothing for a plain refusal.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct UserRequest {
     pub game: Uuid,
     pub message_id: i64,
@@ -155,6 +156,31 @@ pub struct UserRequest {
     pub requester: String,
     pub message: String,
     pub buttons: Vec<(String, Option<PlayerAction>)>,
+}
+
+impl UserRequest {
+    pub fn is_rollback(&self) -> bool {
+        self.buttons.iter().any(|(_, action)| {
+            matches!(
+                action,
+                Some(PlayerAction::ApproveRollback | PlayerAction::DenyRollback)
+            )
+        })
+    }
+
+    /// Keep the worker's answerable buttons and the desktop's dialogs in sync.
+    /// GameController has one rollback vote per game. A retry replaces it even
+    /// when the turn changes, and the reply carries no request ID on the wire.
+    pub fn enqueue(self, queue: &mut VecDeque<Self>) {
+        if let Some(old) = queue.iter_mut().find(|r| r.message_id == self.message_id) {
+            *old = self;
+            return;
+        }
+        if self.is_rollback() {
+            queue.retain(|r| !r.is_rollback());
+        }
+        queue.push_back(self);
+    }
 }
 
 #[derive(Debug)]

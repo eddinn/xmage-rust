@@ -1091,23 +1091,10 @@ impl MatchPanel {
     pub fn receive_request(&mut self, mut request: UserRequest) {
         // GameSessionPlayer puts the recipient in the stock rollback title.
         // The separate relatedUserName already identifies the actual requester.
-        if request.title.starts_with("Request by ")
-            && request
-                .buttons
-                .iter()
-                .any(|(_, action)| matches!(action, Some(PlayerAction::ApproveRollback)))
-        {
+        if request.title.starts_with("Request by ") && request.is_rollback() {
             request.title = "Rollback request".into();
         }
-        // The same request sent again takes its own place; a new one waits its turn.
-        match self
-            .requests
-            .iter_mut()
-            .find(|queued| queued.message_id == request.message_id)
-        {
-            Some(queued) => *queued = request,
-            None => self.requests.push_back(request),
-        }
+        request.enqueue(&mut self.requests);
     }
 
     pub fn request_replied(&mut self, message_id: i64) {
@@ -1800,7 +1787,9 @@ impl MatchPanel {
                 .retain_mut(|window| window.show(ui.ctx(), game, (store, images)));
         }
         if let Some(request) = self.requests.front() {
-            egui::Modal::new(egui::Id::new("user-request")).show(ui.ctx(), |ui| {
+            // A retry may replace an offer between mouse down and mouse up.
+            let modal = egui::Id::new(("user-request", request.game, request.message_id));
+            egui::Modal::new(modal).show(ui.ctx(), |ui| {
                 ui.set_max_width(crate::theme::dialog_width(ui, 420.0));
                 // The words scroll in a small window, the buttons staying in sight under them.
                 let room = (ui.ctx().content_rect().height() - 150.0).max(80.0);
