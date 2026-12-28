@@ -1084,6 +1084,19 @@ impl MatchPanel {
             PlayerAction::AutoPaymentRestricted(on) => modes.restricted = on,
             PlayerAction::FirstManaAbility(on) => modes.first_ability = on,
             PlayerAction::HandRequests(on) => modes.hand_requests = on,
+            // XMage answers a cancel with nothing (`GameController.sendPlayerAction`), so the
+            // table and the question in the dock would show the auto-pass until it next asks.
+            PlayerAction::CancelSkip => {
+                let me = self.start.player;
+                let asked = self.prompt.as_mut().map(|prompt| &mut prompt.view);
+                for view in self.view.as_mut().into_iter().chain(asked) {
+                    for seat in &mut Arc::make_mut(view).players {
+                        if Some(seat.id) == me {
+                            seat.skip = None;
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1425,8 +1438,8 @@ impl MatchPanel {
         });
     }
 
-    /// The chat key (stock F12): into the chat's box, opening the chat, unless a window of
-    /// choices waits for an answer; out of it when the box has the keyboard. It works while
+    /// The chat key (stock F12): into the chat's box, opening the chat, unless a dialog or a
+    /// window of choices waits for an answer; out of it when the box has the keyboard. It works while
     /// typing, as stock's does.
     fn chat_key(&mut self, context: &egui::Context) {
         if context.input(|input| self.keymap.pressed(input) == Some(Command::Chat)) {
@@ -1442,6 +1455,7 @@ impl MatchPanel {
         } else if self.chat_enabled
             && !self.prompt.as_ref().is_some_and(Prompt::opens_window)
             && !egui::Popup::is_any_open(context)
+            && !crate::theme::modal_open(context)
         {
             // The Chat tab, as its click chooses it.
             self.chat_open = true;
@@ -2070,6 +2084,7 @@ impl MatchPanel {
         self.log = live_log;
 
         if !self.typing
+            && !crate::theme::modal_open(ui.ctx())
             && let Some(index) = self.rewind
         {
             ui.ctx().input(|input| {

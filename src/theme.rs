@@ -1495,6 +1495,13 @@ pub fn above_modal(context: &egui::Context, parent: egui::LayerId, id: egui::Id)
     }
 }
 
+/// Whether a modal dialog dimmed the screen in the previous pass. In the pass one opens it is
+/// still invisible, so a key then is for the screen. egui keeps the keyboard from the fields
+/// beneath a dialog, but a screen reading keys itself has to ask.
+pub fn modal_open(context: &egui::Context) -> bool {
+    context.memory(|memory| memory.top_modal_layer().is_some())
+}
+
 /// Shows a modal dialog with its X; see [`Dialog`].
 pub fn modal<R>(
     context: &egui::Context,

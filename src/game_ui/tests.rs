@@ -2096,6 +2096,117 @@ fn smart_stops_preserve_undo_before_blocks() {
 }
 
 #[test]
+fn game_keys_wait_while_a_dialog_covers_the_table() -> anyhow::Result<()> {
+    // Space passed priority beneath a game message (seen on archvillain, 2026-12-28).
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let mut images = CardImages::new(directory.path().to_owned());
+    let context = egui::Context::default();
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    let view = Arc::new(combat_view("PRECOMBAT_MAIN", &[], &[]));
+    panel.view = Some(view.clone());
+    let keymap = Keymap::default();
+    // One frame of the whole game screen, with a key pressed: what it does.
+    let mut frame = |panel: &mut MatchPanel, key: Option<egui::Key>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1120.0, 790.0),
+            )),
+            // Pressed and let go: egui takes a second press of a held key for a repeat.
+            events: key
+                .iter()
+                .flat_map(|key| [(*key, true), (*key, false)])
+                .map(|(key, pressed)| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut action = None;
+        let _ = context.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let session = MatchSession {
+                    busy: false,
+                    preferences: GamePreferences::default(),
+                    full_control: false,
+                    keymap: &keymap,
+                    auto_tap: false,
+                    smart_stops: false,
+                    turn_recap: false,
+                    auto_pass_buttons: false,
+                    ignored: Vec::new(),
+                    test_mode: false,
+                };
+                // egui can lay a frame out twice; only the first pass has the key.
+                let done = panel.show(ui, session, &store, &mut images);
+                action = done.or(action.take());
+            });
+        });
+        action
+    };
+    let priority = GamePrompt::Select {
+        message: "Play instants and activated abilities".into(),
+        combat: None,
+        special: None,
+    };
+    let abilities = GamePrompt::Ability {
+        message: "Choose spell or ability to play".into(),
+        choices: vec![(Uuid::from_u128(20), "1. Draw a card".into())],
+        object: None,
+    };
+    let answers = [(priority, egui::Key::Space), (abilities, egui::Key::Num1)];
+    for (kind, key) in answers {
+        panel.prompt = Some(Prompt::new(1, kind, view.clone()));
+        frame(&mut panel, None);
+        for cover in ["message", "error", "shortcuts"] {
+            match cover {
+                "message" => panel
+                    .messages
+                    .push_back("You control another player's turn.".into()),
+                "error" => panel.error = Some("It failed.".into()),
+                _ => panel.shortcuts_open = true,
+            }
+            frame(&mut panel, None);
+            assert!(crate::theme::modal_open(&context), "{cover} is open");
+            for key in [key, egui::Key::F9] {
+                let action = frame(&mut panel, Some(key));
+                assert!(action.is_none(), "{key:?} under {cover}");
+            }
+            // Escape, or F1 for the keys, closes only the dialog.
+            let close = if cover == "shortcuts" {
+                egui::Key::F1
+            } else {
+                egui::Key::Escape
+            };
+            assert!(frame(&mut panel, Some(close)).is_none(), "{cover}");
+            frame(&mut panel, None);
+            assert!(!crate::theme::modal_open(&context), "{cover} is closed");
+        }
+        let action = frame(&mut panel, Some(key));
+        assert!(
+            matches!(action, Some(MatchAction::Answer { message_id: 1, .. })),
+            "{key:?} answers again"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_creature_of_yours_in_combat_can_be_clicked_out_of_it_again() {
     // Owner 2026-12-13: "I should be able to select creatures to attack, then cancel or
     // unselect said creature/creatures", as MTG Arena does.

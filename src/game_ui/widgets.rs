@@ -121,11 +121,16 @@ pub(super) fn pass_label(view: &GameView, combat: bool) -> &'static str {
 
 /// Where passing priority leads with an empty stack, as MTG Arena names it under its main
 /// button ("To combat", "End turn"). Read the way XMage's `HumanPlayer` plays the turn: the next
-/// step that has one of your stops for this turn; the attack on your turn while a creature of
-/// yours is untapped, free of summoning sickness (haste counts, as XMage sends it) and without
-/// defender; blocks and damage once creatures attack, where XMage always stops; otherwise the
-/// end of your turn, or whose turn comes next. XMage has the last word: an effect can still keep
-/// a creature from attacking.
+/// step that has one of your stops for this turn; otherwise the end of your turn, or whose turn
+/// comes next. No stop covers the attack, blocks and damage (`SkipPrioritySteps` counts every
+/// other step as set), so an ordinary pass always stops there: at the attack on every player's
+/// turn, creatures to attack with or not, and at blocks and damage once creatures attack, as
+/// XMage skips those two without (seen on 1.4.64-V1, 2026-12-28).
+///
+/// `None` where your stops don't decide: while you auto-pass (XMage can still ask before
+/// blocks, then goes on passing), and when you answer for a player whose turn you control, as
+/// `HumanPlayer.priority` then reads no stops at all. A step or turn an effect skips or adds
+/// can't be told: XMage doesn't send those.
 pub(super) fn pass_destination(
     view: &GameView,
     me: Uuid,
@@ -133,6 +138,13 @@ pub(super) fn pass_destination(
 ) -> Option<String> {
     let current = TURN_STEPS.iter().position(|step| *step == view.step)?;
     let seat = view.players.iter().find(|player| player.id == me)?;
+    let answers_for_another = view
+        .players
+        .iter()
+        .any(|player| player.id != me && player.priority);
+    if seat.skip.is_some() || answers_for_another {
+        return None;
+    }
     let mine = seat.active;
     let flags = if mine {
         &stops.own_turn
@@ -140,21 +152,13 @@ pub(super) fn pass_destination(
         &stops.opponent_turn
     };
     let attacking = view.combat.iter().any(|group| !group.attackers.is_empty());
-    let can_attack = seat.battlefield.iter().any(|card| {
-        card.is_creature()
-            && !card.tapped
-            && !card.summoning_sickness
-            && !crate::keywords::in_rules(&card.rules, &card.name)
-                .iter()
-                .any(|(keyword, _)| keyword.name == "defender")
-    });
     for step in &TURN_STEPS[current + 1..] {
         let words = match *step {
             "UPKEEP" if flags[0] => "To upkeep",
             "DRAW" if flags[1] => "To draw",
             "PRECOMBAT_MAIN" if flags[2] => "To main 1",
             "BEGIN_COMBAT" if flags[3] => "To combat",
-            "DECLARE_ATTACKERS" if mine && can_attack => "To attack",
+            "DECLARE_ATTACKERS" => "To attack",
             "DECLARE_BLOCKERS" if attacking => "To blocks",
             "COMBAT_DAMAGE" if attacking => "To damage",
             "END_COMBAT" if flags[4] => "To end of combat",

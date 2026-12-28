@@ -1422,8 +1422,13 @@ impl MatchPanel {
         action: &mut Option<MatchAction>,
         answer: &mut Option<Answer>,
     ) {
-        // F1 lists the keys, as a help key does, whenever you aren't typing.
+        // Under a dialog on screen no key acts on the table, save that letting go of Alt+1 still
+        // ends its hold: Space passed priority beneath a game message
+        // (seen on archvillain, 2026-12-28).
+        let covered = theme::modal_open(ui.ctx());
+        // F1 lists the keys, as a help key does, whenever you aren't typing, and closes them.
         if !self.typing
+            && (!covered || self.shortcuts_open)
             && !ui.ctx().wants_keyboard_input()
             && ui.input(|input| input.key_pressed(Key::F1))
         {
@@ -1444,6 +1449,7 @@ impl MatchPanel {
             && !self.typing
             && !ui.ctx().wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
+            && !covered
             && !self.prompt.as_ref().is_some_and(Prompt::opens_window);
         let amount_question = self.prompt.as_ref().is_some_and(Prompt::asks_amount);
         // Holding Alt+1 uses lands' and other sources' first mana ability without asking, and

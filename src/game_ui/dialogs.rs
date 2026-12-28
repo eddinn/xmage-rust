@@ -77,7 +77,7 @@ impl MatchPanel {
         let mut moved = false;
         let typing_elsewhere =
             context.wants_keyboard_input() && !context.memory(|memory| memory.has_focus(search_id));
-        if enabled && !typing_elsewhere {
+        if enabled && !typing_elsewhere && !crate::theme::modal_open(context) {
             let (up, down, enter, escape) = context.input(|input| {
                 (
                     input.key_pressed(Key::ArrowUp),
@@ -360,8 +360,8 @@ impl MatchPanel {
             .filter(|(shown, _)| *shown == prompt.id)
             .map(|(_, index)| index.min(entries.len().saturating_sub(1)));
         let lit_before = lit;
-        // Keys go to a text field that has focus, such as the chat.
-        if !context.wants_keyboard_input() {
+        // Keys go to a text field that has focus, such as the chat, or to a dialog above.
+        if !context.wants_keyboard_input() && !crate::theme::modal_open(context) {
             const NUMBERS: [Key; 9] = [
                 Key::Num1,
                 Key::Num2,

@@ -147,13 +147,6 @@ fn the_main_button_says_where_a_pass_leads() {
         types: "CREATURE".into(),
         ..GameCard::default()
     };
-    let wall = GameCard {
-        id: Uuid::from_u128(11),
-        name: "Wall of Stone".into(),
-        types: "CREATURE".into(),
-        rules: "Defender".into(),
-        ..GameCard::default()
-    };
     let seat = |id: u128, name: &str, active: bool, battlefield: Vec<GameCard>| GamePlayer {
         id: Uuid::from_u128(id),
         name: name.into(),
@@ -170,20 +163,29 @@ fn the_main_button_says_where_a_pass_leads() {
         ..GameView::default()
     };
     let to = |view: &GameView, stops: &GamePreferences| pass_destination(view, me, stops);
-    let main = view("PRECOMBAT_MAIN", true, Vec::new());
-    assert_eq!(to(&main, &stops).as_deref(), Some("To main 2"));
-    let main = view("PRECOMBAT_MAIN", true, vec![bears.clone()]);
-    assert_eq!(to(&main, &stops).as_deref(), Some("To attack"));
-    let main = view("PRECOMBAT_MAIN", true, vec![wall]);
-    assert_eq!(to(&main, &stops).as_deref(), Some("To main 2"), "defender");
-    let mut sick = bears.clone();
-    sick.summoning_sickness = true;
-    let main = view("PRECOMBAT_MAIN", true, vec![sick]);
-    assert_eq!(
-        to(&main, &stops).as_deref(),
-        Some("To main 2"),
-        "summoning sick"
-    );
+    // An ordinary pass stops at the attack on every player's turn, with nothing to attack with
+    // too: no stop of yours covers that step (the button said "To main 2", seen on 1.4.64-V1, 2026-12-28).
+    for battlefield in [Vec::new(), vec![bears.clone()]] {
+        let main = view("PRECOMBAT_MAIN", true, battlefield);
+        assert_eq!(to(&main, &stops).as_deref(), Some("To attack"));
+    }
+    let theirs = view("BEGIN_COMBAT", false, Vec::new());
+    assert_eq!(to(&theirs, &stops).as_deref(), Some("To attack"));
+    // Without attackers it skips blocks and damage.
+    for mine in [true, false] {
+        let attack = view("DECLARE_ATTACKERS", mine, Vec::new());
+        assert_eq!(to(&attack, &stops).as_deref(), Some("To main 2"));
+    }
+    // Your stops don't decide while you auto-pass, or for a player whose turn you control.
+    let mut passing = view("DECLARE_ATTACKERS", false, Vec::new());
+    passing.players[0].skip = Some(crate::game::PlayerAction::NextMain);
+    assert_eq!(to(&passing, &stops), None);
+    let mut controlled = view("PRECOMBAT_MAIN", false, Vec::new());
+    controlled.players[1].priority = true;
+    assert_eq!(to(&controlled, &stops), None);
+    controlled.players[1].priority = false;
+    controlled.players[0].priority = true;
+    assert_eq!(to(&controlled, &stops).as_deref(), Some("To attack"));
     let second = view("POSTCOMBAT_MAIN", true, Vec::new());
     assert_eq!(to(&second, &stops).as_deref(), Some("End turn"));
     let upkeep = view("UPKEEP", false, Vec::new());
@@ -211,6 +213,51 @@ fn the_main_button_says_where_a_pass_leads() {
     assert_eq!(to(&three, &stops).as_deref(), Some("To Computer 2's turn"));
     three.players[2].left = true;
     assert_eq!(to(&three, &stops).as_deref(), Some("To your turn"));
+}
+
+#[test]
+fn cancelling_an_auto_pass_takes_it_off_the_table_and_the_question_at_once() {
+    let me = Uuid::from_u128(1);
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(me),
+        },
+        "Duel".into(),
+        false,
+    );
+    let seat = |id: u128, skip| GamePlayer {
+        id: Uuid::from_u128(id),
+        active: id == 2,
+        skip,
+        ..GamePlayer::default()
+    };
+    let skip = Some(crate::game::PlayerAction::OwnTurn);
+    let view = Arc::new(GameView {
+        step: "DECLARE_ATTACKERS".into(),
+        players: vec![seat(1, skip), seat(2, skip)],
+        ..GameView::default()
+    });
+    let priority = GamePrompt::Select {
+        message: "Pass?".into(),
+        combat: None,
+        special: None,
+    };
+    panel.view = Some(view.clone());
+    panel.prompt = Some(Prompt::new(1, priority, view));
+    let leads = |panel: &MatchPanel| {
+        let asked = &panel.prompt.as_ref().unwrap().view;
+        pass_destination(asked, me, &GamePreferences::default())
+    };
+    assert_eq!(leads(&panel), None);
+
+    panel.action_sent(crate::game::PlayerAction::CancelSkip);
+    assert_eq!(leads(&panel).as_deref(), Some("To main 2"));
+    let shown = panel.view.as_ref().unwrap();
+    assert_eq!(shown.players[0].skip, None);
+    assert_eq!(shown.players[1].skip, skip, "another player's stays");
 }
 
 #[test]
