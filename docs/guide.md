@@ -1,6 +1,6 @@
 # XMage Rust: the full guide
 
-Everything the client does, in detail, with how it was checked; the [README](../README.md) is the short overview. XMage Rust is a client for XMage **1.4.63-V2** servers. The headless commands read live tables, server capabilities, and lobby chat as a guest. The desktop client supports guest and registered sessions, matches, and Constructed, Draft, Sealed, and Jumpstart tournaments. It also searches printings, displays card and token artwork, and edits local decks. The client requires no Java runtime.
+Everything the client does, in detail, with how it was checked; the [README](../README.md) is the short overview. XMage Rust is a client for XMage **1.4.64-V1** servers. The headless commands read live tables, server capabilities, and lobby chat as a guest. The desktop client supports guest and registered sessions, matches, and Constructed, Draft, Sealed, and Jumpstart tournaments. It also searches printings, displays card and token artwork, and edits local decks. The client requires no Java runtime.
 
 ![A game against the computer: each player's seat with life, clock and zones, your Vampire Nighthawk on the stack in the right column with Resolve in the dock below, and your hand beside it](screenshots/game.jpg)
 

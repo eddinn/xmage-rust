@@ -1,25 +1,25 @@
 # XMage's sets (DumpXmageSets.java) with the stock client's download sources for each,
-# from magefree/mage c5a5215fa086f487c793627446d5d27e81dfbc97. Newest first.
+# from magefree/mage 3be7f624c3b3154d96cc4ba8433f24c8c4cf835e. Newest first.
 # code	name	released	type	modern	standard	scryfall	wizards	grabbag	boosters	block	have	missing
 MDD	Marvel: Darkhold Destiny	2027-04-09	EXPANSION	1	1	1	0	0	0	Marvel: Darkhold Destiny	12	262
 MDC	Darkhold Destiny Commander	2027-04-09	SUPPLEMENTAL	0	0	1	0	0	0		1	0
 NAU	Nauctis: The Sunken Realm	2027-02-05	EXPANSION	1	1	1	0	0	0	Nauctis: The Sunken Realm	21	385
-NAC	Nauctis: The Sunken Realm Commander	2027-02-05	SUPPLEMENTAL	0	0	1	0	0	0		2	19
+NAC	Nauctis: The Sunken Realm Commander	2027-02-05	SUPPLEMENTAL	0	0	1	0	0	0		3	307
 PW27	Wizards Play Network 2027	2027-01-01	PROMOTIONAL	0	0	1	0	0	0		4	0
 PF27	MagicFest 2027	2027-01-01	PROMOTIONAL	0	0	1	0	0	0		1	0
-TRK	Star Trek	2026-11-13	EXPANSION	1	1	1	0	0	1	Star Trek	439	1266
-TRC	Star Trek Commander	2026-11-13	SUPPLEMENTAL	0	0	1	0	0	0		462	119
+TRK	Star Trek	2026-11-13	EXPANSION	1	1	1	0	0	1	Star Trek	479	1226
+TRC	Star Trek Commander	2026-11-13	SUPPLEMENTAL	0	0	1	0	0	0		488	94
 SDS	Stardates	2026-11-13	SUPPLEMENTAL	0	0	1	0	0	0		30	0
-MBC	Mystery Booster Commander Edition	2026-11-09	SUPPLEMENTAL	0	0	1	0	0	0	Mystery Booster Commander Edition	54	26
-FRC	Reality Fracture Commander	2026-10-02	SUPPLEMENTAL	0	0	1	0	0	0		102	1
+MBC	Mystery Booster Commander Edition	2026-11-09	SUPPLEMENTAL	0	0	1	0	0	0	Mystery Booster Commander Edition	55	25
+FRC	Reality Fracture Commander	2026-10-02	SUPPLEMENTAL	0	0	1	0	0	0		103	0
 FRA	Reality Fracture	2026-10-02	EXPANSION	1	1	1	0	0	1	Reality Fracture	452	9
-SLZ	The Zeta Set	2026-09-02	PROMOTIONAL	0	0	1	0	0	0		363	0
+SLZ	The Zeta Set	2026-09-02	PROMOTIONAL	0	0	1	0	0	0		364	16
 HOC	The Hobbit Eternal	2026-08-14	SUPPLEMENTAL	0	0	1	0	0	0		158	54
-HOB	The Hobbit	2026-08-14	EXPANSION	1	1	1	0	0	1	The Hobbit	307	14
+HOB	The Hobbit	2026-08-14	EXPANSION	1	1	1	0	0	1	The Hobbit	308	13
 MSH	Marvel Super Heroes	2026-06-26	EXPANSION	1	1	1	0	0	1	Marvel Super Heroes	452	2
-MSC	Marvel Super Heroes Commander	2026-06-26	SUPPLEMENTAL	0	0	1	0	0	0	Marvel Super Heroes	821	62
+MSC	Marvel Super Heroes Commander	2026-06-26	SUPPLEMENTAL	0	0	1	0	0	0	Marvel Super Heroes	831	52
 YSOS	Alchemy: Secrets of Strixhaven	2026-05-19	MAGIC_ARENA	0	0	1	0	0	0	Alchemy	6	23
-SOS	Secrets of Strixhaven	2026-04-24	EXPANSION	1	1	1	0	0	1	Secrets of Strixhaven	356	12
+SOS	Secrets of Strixhaven	2026-04-24	EXPANSION	1	1	1	0	0	1	Secrets of Strixhaven	368	0
 SOC	Secrets of Strixhaven Commander	2026-04-24	SUPPLEMENTAL	0	0	1	0	0	0		426	6
 SOA	Secrets of Strixhaven Mystical Archive	2026-04-24	SUPPLEMENTAL	0	0	1	0	0	0		195	0
 TMT	Teenage Mutant Ninja Turtles	2026-03-06	EXPANSION	1	1	1	0	0	1	Teenage Mutant Ninja Turtles	320	0
@@ -36,10 +36,11 @@ LMAR	Marvel Legends Series Inserts	2025-09-30	PROMOTIONAL	0	0	1	0	0	0		8	0
 SPM	Marvel's Spider-Man	2025-09-26	EXPANSION	1	1	1	0	0	1	Marvel's Spider-Man	286	0
 SPE	Marvel's Spider-Man Eternal	2025-09-26	SUPPLEMENTAL	0	0	1	0	0	0	Marvel's Spider-Man	26	0
 MAR	Marvel Universe	2025-09-26	SUPPLEMENTAL	0	0	1	0	0	0		100	0
-YEOE	Alchemy: Edge of Eternities	2025-08-19	MAGIC_ARENA	0	0	1	0	0	0	Alchemy	1	0
+YEOE	Alchemy: Edge of Eternities	2025-08-19	MAGIC_ARENA	0	0	1	0	0	0	Alchemy	12	4
 EOS	Edge of Eternities: Stellar Sights	2025-08-01	SUPPLEMENTAL	0	0	1	0	0	0		180	0
 EOE	Edge of Eternities	2025-08-01	EXPANSION	1	1	1	0	0	1	Edge of Eternities	399	0
 EOC	Edge of Eternities Commander	2025-08-01	SUPPLEMENTAL	0	0	1	0	0	0		191	0
+RFIN	Final Fantasy Regional Promos	2025-06-13	PROMOTIONAL	0	0	1	0	0	0		2	0
 PSS5	FIN Standard Showdown	2025-06-13	PROMOTIONAL	0	0	1	0	0	0		2	0
 FIN	Final Fantasy	2025-06-13	EXPANSION	1	1	1	0	0	1	Final Fantasy	585	0
 FIC	Final Fantasy Commander	2025-06-13	SUPPLEMENTAL	0	0	1	0	0	0		486	0
@@ -49,6 +50,7 @@ TDC	Tarkir: Dragonstorm Commander	2025-04-11	SUPPLEMENTAL	0	0	1	0	0	0		413	0
 PLG25	Love Your LGS 2025	2025-03-26	PROMOTIONAL	0	0	1	0	0	0		2	0
 PL25	Year of the Snake 2025	2025-02-14	PROMOTIONAL	0	0	1	0	0	0		5	1
 DFT	Aetherdrift	2025-02-14	EXPANSION	1	1	1	0	0	1	Aetherdrift	553	0
+PJSC	Japan Standard Cup	2025-02-09	PROMOTIONAL	0	0	1	0	0	0		4	8
 PF25	MagicFest 2025	2025-02-03	PROMOTIONAL	0	0	1	0	0	0		15	3
 INR	Innistrad Remastered	2025-01-24	SUPPLEMENTAL	0	0	1	0	0	1		492	0
 DRC	Aetherdrift Commander	2025-01-21	SUPPLEMENTAL	0	0	1	0	0	0		184	0
@@ -59,7 +61,7 @@ J25	Foundations Jumpstart	2024-11-15	SUPPLEMENTAL	0	0	1	0	0	0	Jumpstart	779	1
 FDN	Foundations	2024-11-15	EXPANSION	1	1	1	0	0	1		771	0
 FDC	Foundations Commander	2024-11-15	SUPPLEMENTAL	0	0	1	0	0	0		319	0
 DSK	Duskmourn: House of Horror	2024-09-27	EXPANSION	1	1	1	0	0	1	Duskmourn: House of Horror	417	0
-DSC	Duskmourn: House of Horror Commander	2024-09-27	SUPPLEMENTAL	0	0	1	0	0	0		331	41
+DSC	Duskmourn: House of Horror Commander	2024-09-27	SUPPLEMENTAL	0	0	1	0	0	0		332	41
 PLG24	Love Your LGS 2024	2024-08-06	PROMOTIONAL	0	0	1	0	0	0		4	0
 PCBB	Cowboy Bebop	2024-08-02	PROMOTIONAL	0	0	1	0	0	0		5	0
 MB2	Mystery Booster 2	2024-08-02	REMIX	0	0	1	0	0	1		270	338
@@ -67,7 +69,7 @@ BLC	Bloomburrow Commander	2024-08-02	SUPPLEMENTAL	0	0	1	0	0	0		354	2
 BLB	Bloomburrow	2024-08-02	EXPANSION	1	1	1	0	0	1	Bloomburrow	396	1
 ACR	Assassin's Creed	2024-07-05	SUPPLEMENTAL_MODERN_LEGAL	1	0	1	0	0	1	Assassin's Creed	307	0
 MH3	Modern Horizons 3	2024-06-07	SUPPLEMENTAL_MODERN_LEGAL	1	0	1	0	0	1	Modern Horizons 3	521	0
-M3C	Modern Horizons 3 Commander	2024-06-07	SUPPLEMENTAL	0	0	1	0	0	0		380	31
+M3C	Modern Horizons 3 Commander	2024-06-07	SUPPLEMENTAL	0	0	1	0	0	0		398	13
 H2R	Modern Horizons 2 Timeshifts	2024-06-07	SUPPLEMENTAL	0	0	1	0	0	0		16	0
 ATC	Arena Tutorial Cards	2024-05-18	CUSTOM_SET	0	0	0	0	1	0	Arena Tutorial Cards	5	0
 OTP	Breaking News	2024-04-19	SUPPLEMENTAL	0	0	1	0	0	0		80	0
@@ -88,16 +90,17 @@ SPG	Special Guests	2023-11-17	SUPPLEMENTAL	0	0	1	0	0	0		168	0
 REX	Jurassic World Collection	2023-11-17	SUPPLEMENTAL	0	0	1	0	0	0		45	0
 LCI	The Lost Caverns of Ixalan	2023-11-17	EXPANSION	1	1	1	0	0	1	The Lost Caverns of Ixalan	410	0
 LCC	The Lost Caverns of Ixalan Commander	2023-11-17	SUPPLEMENTAL	0	0	1	0	0	0		370	0
-WHO	Doctor Who	2023-10-13	SUPPLEMENTAL	0	0	1	0	0	1		1067	98
+WHO	Doctor Who	2023-10-13	SUPPLEMENTAL	0	0	1	0	0	1		1075	90
 YWOE	Alchemy: Wilds of Eldraine	2023-10-10	MAGIC_ARENA	0	0	1	0	0	0	Alchemy	4	17
 CALC	Custom Alchemy	2023-09-24	CUSTOM_SET	0	0	1	0	0	0		1	0
 WOT	Wilds of Eldraine: Enchanting Tales	2023-09-08	SUPPLEMENTAL	0	0	1	0	0	0		103	0
 WOE	Wilds of Eldraine	2023-09-08	EXPANSION	1	1	1	0	0	1	Wilds of Eldraine	381	0
 WOC	Wilds of Eldraine Commander	2023-09-08	SUPPLEMENTAL	0	0	1	0	0	0		173	0
+P30T	30th Anniversary Celebration Tokyo	2023-09-01	PROMOTIONAL	0	0	1	0	0	0		2	0
 CMM	Commander Masters	2023-08-04	SUPPLEMENTAL	0	0	1	0	0	1	Commander Masters	1067	0
 PF23	MagicFest 2023	2023-07-01	PROMOTIONAL	0	0	1	0	0	0		4	0
 LTR	The Lord of the Rings: Tales of Middle-earth	2023-06-23	SUPPLEMENTAL_MODERN_LEGAL	1	0	1	0	0	1	The Lord of the Rings: Tales of Middle-earth	833	0
-LTC	Tales of Middle-earth Commander	2023-06-23	SUPPLEMENTAL	0	0	1	0	0	0		556	2
+LTC	Tales of Middle-earth Commander	2023-06-23	SUPPLEMENTAL	0	0	1	0	0	0		558	0
 MAT	March of the Machine: The Aftermath	2023-05-12	SUPPLEMENTAL_STANDARD_LEGAL	1	0	1	0	0	0	March of the Machine	230	0
 MUL	Multiverse Legends	2023-04-21	SUPPLEMENTAL	0	0	1	0	0	0		195	0
 MOM	March of the Machine	2023-04-21	EXPANSION	1	0	1	0	0	1	March of the Machine	387	0
@@ -110,6 +113,7 @@ PL23	Year of the Rabbit 2023	2023-02-10	PROMOTIONAL	0	0	1	0	0	0		5	1
 DMR	Dominaria Remastered	2023-01-13	SUPPLEMENTAL	0	0	1	0	0	1		457	0
 ONE	Phyrexia: All Will Be One	2023-01-10	EXPANSION	1	0	1	0	0	1	Phyrexia: All Will Be One	479	0
 ONC	Phyrexia: All Will Be One Commander	2023-01-10	SUPPLEMENTAL	0	0	1	0	0	0		174	0
+PR23	Regional Championship Qualifiers 2023	2023-01-07	PROMOTIONAL	0	0	1	0	0	0		3	0
 PW23	Wizards Play Network 2023	2023-01-01	PROMOTIONAL	0	0	1	0	0	0		11	0
 P23	Judge Gift Cards 2023	2023-01-01	PROMOTIONAL	0	0	1	0	0	0		10	0
 SCD	Starter Commander Decks	2022-12-02	SUPPLEMENTAL	0	0	1	0	0	0		352	0
@@ -119,7 +123,7 @@ BRR	The Brothers' War Retro Artifacts	2022-11-18	SUPPLEMENTAL	0	0	1	0	0	0		126	0
 BRO	The Brothers' War	2022-11-18	EXPANSION	1	0	1	0	0	1	The Brothers' War	384	0
 BRC	The Brothers' War Commander	2022-11-18	SUPPLEMENTAL	0	0	1	0	0	0		209	2
 BOT	Transformers	2022-11-18	SUPPLEMENTAL	0	0	1	0	0	0		29	0
-SLC	Secret Lair Countdown	2022-11-01	PROMOTIONAL	0	0	1	0	0	0		84	1939
+SLC	Secret Lair Countdown	2022-11-01	PROMOTIONAL	0	0	1	0	0	0		143	1880
 GN3	Game Night: Free-for-All	2022-10-14	SUPPLEMENTAL	0	0	1	0	0	0		135	1
 YDMU	Alchemy: Dominaria	2022-10-05	MAGIC_ARENA	0	0	1	0	0	0	Alchemy	14	23
 PRCQ	Regional Championship Qualifiers 2022	2022-10-01	PROMOTIONAL	0	0	1	0	0	0		3	0
@@ -136,7 +140,7 @@ SNC	Streets of New Capenna	2022-04-29	EXPANSION	1	0	1	0	0	1	Streets of New Capen
 NCC	New Capenna Commander	2022-04-29	SUPPLEMENTAL	0	0	1	0	0	0		447	0
 40K	Warhammer 40,000 Commander	2022-04-29	SUPPLEMENTAL	0	0	1	0	0	0		321	0
 GDY	Game Day Promos	2022-04-08	PROMOTIONAL	0	0	1	0	0	0		9	0
-UNF	Unfinity	2022-04-01	SUPPLEMENTAL	0	0	1	0	0	0		100	432
+UNF	Unfinity	2022-04-01	SUPPLEMENTAL	0	0	1	0	0	0		101	431
 YNEO	Alchemy: Kamigawa	2022-03-17	MAGIC_ARENA	0	0	1	0	0	0	Alchemy	6	21
 PW22	Wizards Play Network 2022	2022-03-05	PROMOTIONAL	0	0	1	0	0	0		6	0
 SLX	Universes Within	2022-03-03	SUPPLEMENTAL	0	0	1	0	0	0		30	0
@@ -189,7 +193,7 @@ PLG20	Love Your LGS 2020	2020-05-18	PROMOTIONAL	0	0	1	0	0	0		2	0
 IKO	Ikoria: Lair of Behemoths	2020-04-24	EXPANSION	1	0	1	0	0	1	Ikoria: Lair of Behemoths	387	0
 C20	Commander 2020	2020-04-24	SUPPLEMENTAL	0	0	1	0	0	0	Command Zone	322	0
 PMEI	Media and Collaboration Promos	2020-03-26	PROMOTIONAL	0	0	1	0	0	0		91	182569
-SLD	Secret Lair Drop	2020-03-12	PROMOTIONAL	0	0	1	0	0	0		2380	79729022
+SLD	Secret Lair Drop	2020-03-12	PROMOTIONAL	0	0	1	0	0	0		2674	79728728
 HA2	Historic Anthology 2	2020-03-12	MAGIC_ARENA	0	0	1	0	0	0		25	0
 UND	Unsanctioned	2020-02-29	JOKE_SET	0	0	1	0	0	0		34	40
 PANA	MTG Arena Promos	2020-02-15	MAGIC_ARENA	0	0	1	0	0	0		57	188
@@ -201,10 +205,11 @@ HA1	Historic Anthology 1	2019-11-21	MAGIC_ARENA	0	0	1	0	0	0		20	0
 GN2	Game Night 2019	2019-11-15	SUPPLEMENTAL	0	0	1	0	0	0		64	0
 MB1	Mystery Booster	2019-11-07	REMIX	0	0	1	0	0	1		2	27
 CMB1	Mystery Booster Playtest Cards 2019	2019-11-07	JOKE_SET	0	0	1	0	0	0		10	99
-OVNT	Vintage Championship	2019-11-03	PROMOTIONAL	0	0	1	0	0	0		17	0
-OLGC	Legacy Championship	2019-11-03	PROMOTIONAL	0	0	1	0	0	0		10	3
+OVNT	Vintage Championship	2019-11-03	PROMOTIONAL	0	0	1	0	0	0		21	0
+OLGC	Legacy Championship	2019-11-03	PROMOTIONAL	0	0	1	0	0	0		13	0
 PELD	Throne of Eldraine Promos	2019-10-04	PROMOTIONAL	0	0	1	0	0	0		68	176
 ELD	Throne of Eldraine	2019-10-04	EXPANSION	1	0	1	0	0	1	Throne of Eldraine	397	0
+PWCS	Planeswalker Championship Promos	2019-10-01	PROMOTIONAL	0	0	1	0	0	0		46	182173
 C19	Commander 2019	2019-08-23	SUPPLEMENTAL	0	0	1	0	0	0	Command Zone	302	0
 PS19	San Diego Comic-Con 2019	2019-07-18	PROMOTIONAL	0	0	1	0	0	0		5	187
 PPP1	M20 Promo Packs	2019-07-12	PROMOTIONAL	0	0	1	0	0	0		5	0
@@ -236,7 +241,7 @@ PH17	2017 Heroes of the Realm	2018-08-01	JOKE_SET	0	0	1	0	0	0		1	0
 PS18	San Diego Comic-Con 2018	2018-07-19	PROMOTIONAL	0	0	1	0	0	0		5	145
 XANA	Arena New Player Experience Extras	2018-07-14	MAGIC_ARENA	0	0	1	0	0	0		20	29
 OANA	Arena New Player Experience Cards	2018-07-14	MAGIC_ARENA	0	0	1	0	0	0		14	34
-ANA	Arena New Player Experience	2018-07-14	MAGIC_ARENA	0	0	1	0	0	0		43	95807
+ANA	Arena New Player Experience	2018-07-14	MAGIC_ARENA	0	0	1	0	0	0		47	95803
 PSS3	M19 Standard Showdown	2018-07-13	PROMOTIONAL	0	0	1	0	0	0		5	0
 PM19	Core Set 2019 Promos	2018-07-13	PROMOTIONAL	0	0	1	0	0	0		74	178
 M19	Core Set 2019	2018-07-13	CORE	1	0	1	1	0	1		314	0
@@ -322,7 +327,7 @@ PDTK	Dragons of Tarkir Promos	2015-03-28	PROMOTIONAL	0	0	1	0	0	0		41	190
 DTK	Dragons of Tarkir	2015-03-27	EXPANSION	1	0	1	1	0	1	Khans of Tarkir	264	0
 DDO	Duel Decks: Elspeth vs. Kiora	2015-02-27	SUPPLEMENTAL	0	0	1	1	0	0	Duel Decks	65	0
 PFRF	Fate Reforged Promos	2015-01-24	PROMOTIONAL	0	0	1	0	0	0		32	117
-PURL	URL/Convention Promos	2015-01-23	PROMOTIONAL	0	0	1	0	0	0		13	20242
+PURL	URL/Convention Promos	2015-01-23	PROMOTIONAL	0	0	1	0	0	0		14	20249
 FRF	Fate Reforged	2015-01-23	EXPANSION	1	0	1	1	0	1	Khans of Tarkir	185	0
 CP2	Fate Reforged Clash Pack	2015-01-23	PROMOTIONAL	0	0	1	0	0	0		6	0
 UGIN	Ugin's Fate	2015-01-16	PROMOTIONAL	0	0	1	0	0	0		26	194
@@ -581,7 +586,7 @@ RIN	Rinascimento	1995-08-01	SUPPLEMENTAL	0	0	1	0	0	1		67	119
 REN	Renaissance	1995-08-01	SUPPLEMENTAL	0	0	1	0	0	1		119	69
 PDRC	Dragon Con	1995-07-15	PROMOTIONAL	0	0	1	0	0	0		1	0
 CHR	Chronicles	1995-06-01	SUPPLEMENTAL	0	0	1	1	0	1	Reprint	115	1
-ICE	Ice Age	1995-05-01	EXPANSION	0	0	1	1	0	1	Ice Age	374	9
+ICE	Ice Age	1995-05-01	EXPANSION	0	0	1	1	0	1	Ice Age	375	8
 4ED	Fourth Edition	1995-03-01	CORE	0	0	1	1	0	1		373	5
 PLGM	DCI Legend Membership	1995-01-01	PROMOTIONAL	0	0	1	0	0	0		2	0
 FEM	Fallen Empires	1994-10-01	EXPANSION	0	0	1	1	0	1		102	0

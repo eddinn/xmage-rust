@@ -21,7 +21,7 @@ const REJECTION_NOTICE_TIMEOUT: Duration = Duration::from_millis(700);
 const MAGE_SERVER: &str = "MAGE.INTERFACES.MAGESERVER";
 const CALLBACK: &str = "CALLBACK";
 const INVOCATION_RESPONSE: &str = "org.jboss.remoting.InvocationResponse";
-pub const VERSION: &str = "1.4.63-V2";
+pub const VERSION: &str = "1.4.64-V1";
 
 pub enum Listen {
     UntilDisconnected,

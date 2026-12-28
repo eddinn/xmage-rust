@@ -1,4 +1,4 @@
-# From magefree/mage c5a5215fa086f487c793627446d5d27e81dfbc97 (ScryfallImageSupportTokens.java, ScryfallImageSupportCards.java), MIT licence.
+# From magefree/mage 3be7f624c3b3154d96cc4ba8433f24c8c4cf835e (ScryfallImageSupportTokens.java, ScryfallImageSupportCards.java), MIT licence.
 # xmage key	scryfall set	collector number	face
 10E/Dragon	t10e	3	0
 10E/Goblin	t10e	4	0
@@ -1145,11 +1145,19 @@ FRF/Spirit	tfrf	2	0
 FRF/Warrior	tfrf	3	0
 GK1/Centaur	tgk1	10	1
 GK1/Elemental	tgk1	10	0
-GK1/Goblin	tgk1	3	1
+GK1/Elf Knight	tgk1	8	1
+GK1/Goblin/1	tgk1	3	1
+GK1/Goblin/2	tgk1	4	0
+GK1/Goblin/3	tgk1	6	1
 GK1/Horror	tgk1	1	1
+GK1/Insect	tgk1	5	1
 GK1/Saproling/1	tgk1	8	0
 GK1/Saproling/2	tgk1	5	0
-GK1/Soldier	tgk1	6	0
+GK1/Saproling/3	tgk1	11	1
+GK1/Soldier/1	tgk1	6	0
+GK1/Soldier/2	tgk1	2	1
+GK1/Soldier/3	tgk1	2	0
+GK1/Soldier/4	tgk1	4	1
 GK1/Voja	tgk1	11	0
 GK1/Weird	tgk1	3	0
 GK1/Wurm	tgk1	9	0
@@ -1183,7 +1191,8 @@ GRN/Emblem Vraska	tgrn	8	0
 GRN/Goblin	tgrn	4	0
 GRN/Insect	tgrn	5	0
 GRN/Soldier	tgrn	2	0
-GS1/Mowu	gs1	T1	0
+GS1/Mowu/1	gs1	T1	0
+GS1/Mowu/2	gs1	T1	1
 GTC/Angel	tgtc	1	0
 GTC/Cleric	tgtc	4	0
 GTC/Emblem Domri	tgtc	8	0
@@ -1417,8 +1426,8 @@ M10/Zombie	tm10	3	0
 M11/Avatar	tm11	1	0
 M11/Beast	tm11	4	0
 M11/Bird	tm11	2	0
-M11/Ooze/1	tm11	6	0
-M11/Ooze/2	tm11	5	0
+M11/Ooze/1	tm11	5	0
+M11/Ooze/2	tm11	6	0
 M11/Zombie	tm11	3	0
 M12/Beast	tm12	4	0
 M12/Bird	tm12	1	0
@@ -1901,7 +1910,7 @@ MSH/Soldier/2	tmsh	4	0
 MSH/Soldier/3	tmsh	23	0
 MSH/Squirrel	tmsh	14	0
 MSH/Sturdy Shield	tmsh	21	0
-MSH/The Tiger God	tmsh	1	0
+MSH/The Tiger God	tmsh	15	0
 MSH/The Void	tmsh	10	0
 MSH/Treasure/1	tmsh	22	0
 MSH/Treasure/2	tmsh	27	0
@@ -2149,6 +2158,7 @@ PCA/Zombie	tpca	9	0
 PEMN/Zombie/1	pemn	1Z	0
 PEMN/Zombie/2	pemn	1Z	1
 PHEL/Angel	phel	1★	0
+PHEL/Demon	phel	1★	1
 PIP/Alien	tpip	6	0
 PIP/Clue	tpip	11	0
 PIP/Food/1	tpip	12	0
@@ -2173,6 +2183,8 @@ PL23/Food	pl23	2	0
 PL24/Dragon	pl24	3	0
 PL25/Snake	pl25	2	0
 PL26/Treasure	pl26	2	0
+PLG24/Toy	plg24	2J-b	0
+PLG24/Treasure	plg24	5J-b	0
 REX/Command Tower/26b	rex	26	1
 REX/Dinosaur	trex	1	0
 REX/Forest/25b	rex	25	1
@@ -2297,8 +2309,6 @@ SLD/Clue	sld	348	0
 SLD/Cordyceps Infected/1	sld	2201	0
 SLD/Cordyceps Infected/2	sld	2206	0
 SLD/Darksteel Colossus/1081b	sld	1081	1
-SLD/Deadly Dispute/1IFIYW	sld	IFIYW-1	0
-SLD/Deadly Dispute/6IFIYW	sld	IFIYW-6	0
 SLD/Death Baron/1458b	sld	1458	1
 SLD/Dog	sld	1516	0
 SLD/Doubling Cube/1080b	sld	1080	1
@@ -2308,6 +2318,10 @@ SLD/Dragonlord Kolaghan/1972b	sld	1972	1
 SLD/Dragonlord Ojutai/1973b	sld	1973	1
 SLD/Dragonlord Silumgar/1974b	sld	1974	1
 SLD/Egg	sld	1398	0
+SLD/Elemental	sld	2906	0
+SLD/Elf Warrior/1	sld	7168	0
+SLD/Elf Warrior/2	sld	7169	0
+SLD/Elf Warrior/3	sld	7170	0
 SLD/Estrid's Invocation/1325b	sld	1325	1
 SLD/Estrid, the Masked/1327b	sld	1327	1
 SLD/Etali, Primal Storm/1123b	sld	1123	1
@@ -2316,11 +2330,20 @@ SLD/Faerie Rogue/2	sld	14	0
 SLD/Faerie Rogue/3	sld	15	0
 SLD/Faerie Rogue/4	sld	16	0
 SLD/Food/1	sld	1938	0
+SLD/Food/10	sld	2547	0
+SLD/Food/11	sld	2548	0
+SLD/Food/12	sld	2549	0
+SLD/Food/13	sld	2550	0
+SLD/Food/14	sld	2551	0
+SLD/Food/15	sld	2808	0
 SLD/Food/2	sld	2010	0
 SLD/Food/3	sld	2011	0
 SLD/Food/4	sld	2012	0
 SLD/Food/5	sld	2013	0
 SLD/Food/6	sld	2064	0
+SLD/Food/7	sld	918	0
+SLD/Food/8	sld	2545	0
+SLD/Food/9	sld	2546	0
 SLD/Garruk Wildspeaker/1457b	sld	1457	1
 SLD/Garruk Wildspeaker/749b	sld	749	1
 SLD/Ghalta, Primal Hunger/1124b	sld	1124	1
@@ -2338,16 +2361,10 @@ SLD/Jinnie Fay, Jetmir's Second/1556b	sld	1556	1
 SLD/Kardur, Doomscourge/1807b	sld	1807	1
 SLD/Krark's Thumb/383b	sld	383	1
 SLD/Krark, the Thumbless/1543b	sld	1543	1
-SLD/Lightning Bolt/2IFIYW	sld	IFIYW-2	0
-SLD/Lightning Bolt/7IFIYW	sld	IFIYW-7	0
-SLD/Lightning Greaves/4IFIYW	sld	IFIYW-4	0
-SLD/Lightning Greaves/9IFIYW	sld	IFIYW-9	0
 SLD/Liliana Vess/1455b	sld	1455	1
 SLD/Liliana Vess/747b	sld	747	1
 SLD/Marit Lage	sld	1681	0
-SLD/Mechtitan	sld	1969	0
 SLD/Mechtitan Core/1965b	sld	1965	1
-SLD/Mechtitan Core/1969b	sld	1969	1
 SLD/Mechtitan/1	sld	1969	0
 SLD/Mechtitan/2	sld	1969	1
 SLD/Myr	sld	2101	0
@@ -2355,8 +2372,10 @@ SLD/Norin the Wary/827b	sld	827	1
 SLD/Noxious Ghoul/1459b	sld	1459	1
 SLD/Okaun, Eye of Chaos/380*b	sld	380★	1
 SLD/Okaun, Eye of Chaos/380b	sld	380	1
+SLD/Ooze	sld	2819	0
 SLD/Parhelion II/1964b	sld	1964	1
 SLD/Peacewalker Colossus/1966b	sld	1966	1
+SLD/Phyrexian Minion	sld	2446	0
 SLD/Propaganda/381b	sld	381	1
 SLD/Radha, Heart of Keld/1876b	sld	1876	1
 SLD/Reckoner Bankbuster/1967b	sld	1967	1
@@ -2370,9 +2389,7 @@ SLD/Shapeshifter/3	sld	1908	0
 SLD/Shapeshifter/4	sld	1909	0
 SLD/Shrine	sld	1835	0
 SLD/Smuggler's Copter/1968b	sld	1968	1
-SLD/Sol Ring/10IFIYW	sld	IFIYW-10	0
 SLD/Sol Ring/1512b	sld	1512	1
-SLD/Sol Ring/5IFIYW	sld	IFIYW-5	0
 SLD/Spirit/1	sld	1341	0
 SLD/Spirit/2	sld	1852	0
 SLD/Squirrel	sld	200	0
@@ -2380,14 +2397,14 @@ SLD/Steely Resolve/1326b	sld	1326	1
 SLD/Stitch in Time/382b	sld	382	1
 SLD/Teferi's Ageless Insight/2214b	sld	2214	1
 SLD/Terror/750b	sld	750	1
-SLD/Thrill of Possibility/3IFIYW	sld	IFIYW-3	0
-SLD/Thrill of Possibility/8IFIYW	sld	IFIYW-8	0
 SLD/Treasure/1	sld	1432	0
 SLD/Treasure/2	sld	1736	0
 SLD/Treasure/3	sld	1507	0
 SLD/Treasure/4	sld	153	0
 SLD/Treasure/5	sld	2065	0
 SLD/Treasure/6	sld	2094	0
+SLD/Treasure/7	sld	2820	0
+SLD/Treasure/8	sld	2931	0
 SLD/Tuvasa the Sunlit/1328b	sld	1328	1
 SLD/Ulamog, the Ceaseless Hunger/1122b	sld	1122	1
 SLD/Unholy Grotto/1462b	sld	1462	1
@@ -2398,7 +2415,8 @@ SLD/Walker/4	sld	151	0
 SLD/Walker/5	sld	152	0
 SLD/Warrior	sld	1752	0
 SLD/Wolf	sld	1613	0
-SLD/Wurm	sld	1306	0
+SLD/Wurm/1	sld	1306	0
+SLD/Wurm/2	sld	2925	0
 SLD/Yargle, Glutton of Urborg/1542b	sld	1542	1
 SLD/Zndrsplt, Eye of Wisdom/379*b	sld	379★	1
 SLD/Zndrsplt, Eye of Wisdom/379b	sld	379	1
@@ -2443,7 +2461,8 @@ SOC/Primo, the Indivisible	tsoc	24	0
 SOC/Rogue	tsoc	10	0
 SOC/Saproling	tsoc	18	0
 SOC/Snake	tsoc	11	0
-SOC/Spirit	tsoc	6	0
+SOC/Spirit/1	tsoc	25	0
+SOC/Spirit/2	tsoc	6	0
 SOC/Thopter	tsoc	28	0
 SOC/Worm	tsoc	26	0
 SOC/Zombie	tsoc	12	0
@@ -2606,7 +2625,9 @@ TLA/Spirit	ttla	3	0
 TLA/Treasure	ttla	22	0
 TLE/Marit Lage	ttle	1	0
 TLE/Soldier	ttle	2	0
-TMT/Clue	ttmc	2	0
+TMC/Clue	ttmc	2	0
+TMC/Ooze	ttmc	1	0
+TMC/Treasure	ttmc	3	0
 TMT/Dinosaur Soldier	ttmt	2	0
 TMT/Food	ttmt	8	0
 TMT/Insect Warrior	ttmt	4	0
@@ -2614,10 +2635,8 @@ TMT/Mutagen	ttmt	9	0
 TMT/Mutant	ttmt	7	0
 TMT/Ninja	ttmt	5	0
 TMT/Ninja Turtle Spirit	ttmt	3	0
-TMT/Ooze	ttmc	1	0
 TMT/Rat	ttmt	6	0
 TMT/Robot	ttmt	10	0
-TMT/Treasure	ttmc	3	0
 TRC/Ape/1	ttrc	3	0
 TRC/Ape/2	ttrc	10	0
 TRC/Beast/1	ttrc	4	0
@@ -2691,15 +2710,22 @@ UMA/Spirit/1	tuma	2	0
 UMA/Spirit/2	tuma	16	0
 UMA/Wurm	tuma	7	0
 UMA/Zombie	tuma	8	0
+UND/Dragon	tund	4	0
 UND/Goblin	tund	2	0
+UND/Squirrel	tund	3	0
 UNF/Clown Robot/1	tunf	2	0
 UNF/Clown Robot/2	tunf	3	0
+UNF/Food/1	tunf	10	0
+UNF/Food/2	tunf	11	0
 UNF/Squirrel	tunf	8	0
 UNF/Storm Crow	tunf	5	0
+UNF/Treasure/1	tunf	12	0
+UNF/Treasure/2	tunf	13	0
 UST/Angel	tust	1	0
 UST/Beast	tust	13	0
 UST/Brainiac	tust	10	0
 UST/Clue	tust	18	0
+UST/Construct	tust	19	0
 UST/Dragon	tust	16	0
 UST/Elemental/1	tust	11	0
 UST/Elemental/2	tust	17	0
@@ -2780,6 +2806,7 @@ WHO/Human/1	twho	6	0
 WHO/Human/2	twho	5	0
 WHO/Mark of the Rani	twho	15	0
 WHO/Mutant	twho	18	0
+WHO/Osgood, Operation Double	twho	32	0
 WHO/Soldier	twho	8	0
 WHO/Treasure/1	twho	28	0
 WHO/Treasure/2	twho	29	0

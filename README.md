@@ -2,7 +2,7 @@
 
 A desktop client for [XMage](https://github.com/magefree/mage), the free Magic: The Gathering rules engine and game server.
 
-XMage Rust is a front end: XMage's server runs the games and all of Magic's rules, and this client is the window you play in. It connects to any XMage **1.4.63-V2** server, the public ones included, and plays alongside the stock XMage client. It is a single program for Windows, macOS and Linux, with nothing else to install (no Java).
+XMage Rust is a front end: XMage's server runs the games and all of Magic's rules, and this client is the window you play in. It connects to any XMage **1.4.64-V1** server, the public ones included, and plays alongside the stock XMage client. It is a single program for Windows, macOS and Linux, with nothing else to install (no Java).
 
 ![A game against the computer: both players' seats with life and zones, your Vampire Nighthawk on the stack in the right column, and your hand along the bottom](docs/screenshots/game.jpg)
 
@@ -12,7 +12,7 @@ XMage Rust is a front end: XMage's server runs the games and all of Magic's rule
 
 ## Install
 
-Download the stable release of XMage Rust **0.2.0** from [mtg.eddinn.net](https://mtg.eddinn.net/). [GitHub Releases](https://github.com/eddinn/xmage-rust/releases) also lists the packages and release notes for each version.
+Download the stable release of XMage Rust **0.2.1** from [mtg.eddinn.net](https://mtg.eddinn.net/). [GitHub Releases](https://github.com/eddinn/xmage-rust/releases) also lists the packages and release notes for each version.
 
 - **Windows**: unzip and open `xmage-rust.exe`.
 - **macOS**: unzip and move **XMage Rust** to Applications. The app isn't notarized, so macOS blocks it the first time: try to open it, then go to **System Settings** → **Privacy & Security**, click **Open Anyway**, and confirm with **Open**. Apple's steps: [Safely open apps on your Mac](https://support.apple.com/en-us/102445). Control-click and **Open** no longer works from macOS 15 Sequoia on ([Apple's note](https://developer.apple.com/news/?id=saqachfa)); it still does on macOS 14 and earlier. Games were played on an Intel Mac (macOS Tahoe 26); on Apple silicon, each release's build runs the test suite and starts the app.
@@ -24,7 +24,7 @@ The builds aren't signed yet, so Windows and macOS may warn about an unknown pub
 
 ## Features
 
-- **Play** on any XMage 1.4.63-V2 server, as a guest, or with an account on a server that has accounts turned on: matches against people or the computer, and Constructed, Draft, Sealed and Jumpstart tournaments.
+- **Play** on any XMage 1.4.64-V1 server, as a guest, or with an account on a server that has accounts turned on: matches against people or the computer, and Constructed, Draft, Sealed and Jumpstart tournaments.
 - **One-click Play vs computer** with your chosen deck.
 - **A modern game table**: card pictures, tapped cards turned sideways, arrows for attacks and targets, a hand dock with one main button (Space), and smooth animations.
 - **Helpers**: auto-pay for mana, phase stops, full control, keyboard shortcuts, a turn recap, a deck tracker and the odds of your next draw.
