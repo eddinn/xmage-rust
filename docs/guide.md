@@ -308,7 +308,7 @@ Every number you can step up or down, here and across the client (the sliders, t
 
 ## Keeping up with XMage releases
 
-XMage servers accept only clients of their exact version, and XMage releases every few weeks: 1.4.62-V1 on 2026-10-03, 1.4.63-V1 on 2026-10-31, and 1.4.63-V2 on 2026-11-17. Each release therefore needs a client update. The release the client speaks is `VERSION` in `src/client.rs`, recorded with the launcher's build name in `tools/xmage-release/known.json`. A test keeps the two in step.
+XMage servers accept only clients of their exact version, and XMage releases every few weeks: 1.4.62-V1 on 2026-10-03, 1.4.63-V1 on 2026-10-31, 1.4.63-V2 on 2026-11-17, and 1.4.64-V1 on 2026-12-27. Each release therefore needs a client update. The release the client speaks is `VERSION` in `src/client.rs`, recorded with the launcher's build name in `tools/xmage-release/known.json`. A test keeps the two in step.
 
 Once a day the **XMage release watch** workflow on ci0 (`.forgejo/workflows/xmage-release.yml`) compares them with the latest release on GitHub and with the build the XMage launcher installs from `xmage.today`, which public servers such as Beta follow. When either is newer, the client is updated and released with nobody's hands on it, as long as everything passes (the owner, 2026-11-29: "it should release if all tests and ci pass"):
 
@@ -332,15 +332,15 @@ No new XMage release.
 
 The picture index (`tools/picture-links/build-index.py`) is built on GitHub by `index.yml`: XMage's card scanner on the release's jars (`ScanXmageCards.java`, the same 94,932 cards as a server's own database), its token list, a fresh catalogue from Scryfall made by the client, then the index. It is attached to each release with a `.sha256`, rebuilt weekly for the newest release as Scryfall adds pictures, and runs by hand. mtg.eddinn.net fetches it, and the data files, from the newest release every hour on its own (homelab-ansible's `mtg_index_sync` role on web1); checked on 2026-11-29, when the index built this way matched the one built by hand row for row (97,640 rows).
 
-The drift check lists every class the client writes whose serialization ID, stream flags, parent, or fields differ in a release, and every enum constant the client sends that the release lacks. It needs a JDK, version 8 or later, and downloads the release archive once, about 255 MB, into `~/.cache/xmage-rust/releases`. XMage is MIT-licensed.
+The drift check lists every class the client writes whose serialization ID, stream flags, parent, or fields differ in a release, and every enum constant the client sends that the release lacks. It needs a JDK, version 8 or later (the rest of `update.py` needs 17 or later, as on ci0), and downloads the release archive once, about 250 MB, into `~/.cache/xmage-rust/releases`. XMage is MIT-licensed.
 
 ```sh
 cargo build --release --locked
-python3 tools/xmage-release/drift.py --zip https://github.com/magefree/mage/releases/download/xmage_1.4.63V2/mage-full_1.4.63-dev_2026-11-17_18-06.zip
+python3 tools/xmage-release/drift.py --zip https://github.com/magefree/mage/releases/download/xmage_1.4.64V1/mage-full_1.4.64-dev_2026-12-27_18-17.zip
 ```
 
 ```text
-No differences: 43 classes and 69 enum constants match the release.
+No differences: 43 classes and 92 enum constants match the release.
 ```
 
 `--release-dir` takes an unpacked XMage install instead. When the watch stops on a protocol change:
@@ -348,7 +348,9 @@ No differences: 43 classes and 69 enum constants match the release.
 1. Run `drift.py` against the archive the watch run names.
 2. Update the class descriptors in `src/jwrite.rs` that the report names, and handle any new enum constants. Run `drift.py` again until it reports no differences.
 3. Play a game against the new release's stock server, then commit and push.
-4. Run the release watch by hand: with the protocol matching, it makes the rest of the update and the release as above.
+4. Run the release watch by hand: with the protocol matching, it makes the rest of the update and the release as above. Its daily run does the same the next morning.
+
+1.4.64-V1 was the first release to stop the watch this way (2026-12-28): XMage gave `UserData`, `UserSkipPrioritySteps` and `SkipPrioritySteps` fixed serialization IDs, their fields unchanged.
 
 ## Verify
 

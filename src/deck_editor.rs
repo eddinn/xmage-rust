@@ -1334,7 +1334,10 @@ impl Editor {
                              lists): the card catalogue has no data for this format.",
                         );
                     } else {
-                        ui.weak("XMage 1.4.63-V2 card pool. Newer cards use catalogue data.");
+                        ui.weak(format!(
+                            "XMage {} card pool. Newer cards use catalogue data.",
+                            crate::client::VERSION
+                        ));
                     }
                     ui.weak("Click to make it this deck's format.");
                 });

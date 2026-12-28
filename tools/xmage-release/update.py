@@ -18,9 +18,10 @@ In order, stopping at the first problem (exit 1):
    step up (0.1.0-beta to 0.1.1-beta), the XMage version in the README, and release notes in
    docs/releases/.
 
-It changes files only; the workflow tests them, commits, tags and pushes. It needs a JDK, the
-built client (target/release/xmage-rust) and network access to GitHub. Under Forgejo or GitHub
-Actions it sets the step outputs `release` (true or false), `version` and `summary`.
+It changes files only; the workflow tests them, commits, tags and pushes. It needs a JDK (17 or
+later, for tools/xmage-cards), the built client (target/release/xmage-rust) and network access
+to GitHub. Under Forgejo or GitHub Actions it sets the step outputs `release` (true or false),
+`version` and `summary`.
 """
 import argparse
 import datetime

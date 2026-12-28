@@ -1,4 +1,4 @@
-//! Outbound class descriptors from the XMage 1.4.63-V2 distribution.
+//! Outbound class descriptors from the XMage 1.4.64-V1 distribution.
 use anyhow::{Context, Result, ensure};
 
 use crate::deck::{Deck, Section, Zone};
@@ -79,7 +79,7 @@ class!(UUID, "java.util.UUID", 0xbc9903f7986d852f, None, 2, { "leastSigBits": "J
 class!(VERSION, "mage.utils.MageVersion", 0xae80b8064eee7c19, None, 2, {
     "major": "I", "minor": "I", "release": "I", "buildTime": "Ljava/lang/String;", "releaseInfo": "Ljava/lang/String;",
 });
-class!(PREFERENCES, "mage.players.net.UserData", 0x5018ebbcbf54a116, None, 2, {
+class!(PREFERENCES, "mage.players.net.UserData", 1, None, 2, {
     "allowRequestShowHandCards": "Z", "askMoveToGraveOrder": "Z", "autoOrderTrigger": "Z",
     "autoTargetLevel": "I", "avatarId": "I", "confirmEmptyManaPool": "Z", "constructedRating": "I",
     "generalRating": "I", "groupId": "I", "limitedRating": "I", "manaPoolAutomatic": "Z",
@@ -90,13 +90,13 @@ class!(PREFERENCES, "mage.players.net.UserData", 0x5018ebbcbf54a116, None, 2, {
     "tourneyHistory": "Ljava/lang/String;", "userIdStr": "Ljava/lang/String;",
     "userSkipPrioritySteps": "Lmage/players/net/UserSkipPrioritySteps;",
 });
-class!(USER_STEPS, "mage.players.net.UserSkipPrioritySteps", 0xbae510f8d968af8d, None, 2, {
+class!(USER_STEPS, "mage.players.net.UserSkipPrioritySteps", 1, None, 2, {
     "stopOnAllEndPhases": "Z", "stopOnAllMainPhases": "Z", "stopOnDeclareAttackers": "Z",
     "stopOnDeclareBlockersWithAnyPermanents": "Z", "stopOnDeclareBlockersWithZeroPermanents": "Z",
     "stopOnStackNewObjects": "Z", "opponentTurn": "Lmage/players/net/SkipPrioritySteps;",
     "yourTurn": "Lmage/players/net/SkipPrioritySteps;",
 });
-class!(STEPS, "mage.players.net.SkipPrioritySteps", 0x4c349ab0f97bfafd, None, 2, {
+class!(STEPS, "mage.players.net.SkipPrioritySteps", 1, None, 2, {
     "beforeCombat": "Z", "draw": "Z", "endOfCombat": "Z", "endOfTurn": "Z", "main1": "Z", "main2": "Z", "upkeep": "Z",
 });
 
