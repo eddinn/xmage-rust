@@ -27,6 +27,30 @@ const ERROR_REPORT_LOG_LINES: usize = 20;
 const GAME_ERROR_TYPE: &str = "SERVER - game error";
 /// The game chat's box, which keeps the keyboard under this id whatever else changes.
 const CHAT_INPUT: &str = "match-chat-input";
+/// An F6 auto-pass kept across a disconnect, as XMage never sends it back: whose it is, and
+/// where it runs.
+pub struct StackSkip {
+    pub game: Uuid,
+    player: Uuid,
+    runs: SkipTurn,
+}
+
+/// The turn an F6 auto-pass runs in, and the last step seen of it, by its place in
+/// `TURN_STEPS`: an earlier one tells of a rollback, also one while you were away.
+#[derive(Clone, Copy)]
+struct SkipTurn {
+    turn: i64,
+    step: Option<usize>,
+}
+
+impl SkipTurn {
+    fn step(view: &GameView) -> Option<usize> {
+        TURN_STEPS.iter().position(|step| *step == view.step)
+    }
+}
+
+/// The list of keys (F1).
+const SHORTCUTS: &str = "game-shortcuts";
 const DEFAULT_CARD_WIDTH: f32 = 140.0;
 /// The right column's width and the gap between the table, its seats and the column.
 const COLUMN_WIDTH: f32 = 300.0;
@@ -114,6 +138,11 @@ pub struct MatchPanel {
     status: Option<String>,
     ended: bool,
     holding: bool,
+    /// The turn you auto-pass with F6, skipping the stack: `PlayerView` has no field for that
+    /// skip, so the client puts it on your seat itself.
+    skipping_stack: Option<SkipTurn>,
+    /// The turn F6 was last pressed in, until XMage has it.
+    stack_skip_asked: Option<i64>,
     settings: Option<GamePreferences>,
     confirmation: Option<PlayerAction>,
     /// Requests XMage asks you to answer, such as a rollback or a request to see your hand,
@@ -195,9 +224,14 @@ pub struct MatchPanel {
     /// Your saved stops and whether full control overrides them, as the lobby last sent them.
     preferences: GamePreferences,
     full_control: bool,
-    /// Whether a text field had the keyboard when the frame began, so the Enter that sends a
-    /// chat line doesn't also pass the turn.
-    typing: bool,
+    /// What had the keyboard when the frame began, so the Enter that sends a chat line doesn't
+    /// also pass the turn or answer a window. egui takes the keyboard from a text field before
+    /// the frame of an Escape, so that one still counts.
+    typing: Option<egui::Id>,
+    /// The text field with the keyboard at the end of the last frame.
+    typed_in: Option<egui::Id>,
+    /// Whether a menu was open when the frame began: the key that closes it is the menu's.
+    menu_open: bool,
     /// A question arrived that the lobby may sound when the game isn't in front of you.
     attention: bool,
     /// The game has just started, for the stock "Your game has started!" blink.
@@ -568,6 +602,8 @@ impl MatchPanel {
             status: None,
             ended: false,
             holding: false,
+            skipping_stack: None,
+            stack_skip_asked: None,
             settings: None,
             confirmation: None,
             requests: VecDeque::new(),
@@ -613,7 +649,9 @@ impl MatchPanel {
             first_ability_held: None,
             preferences: GamePreferences::default(),
             full_control: false,
-            typing: false,
+            typing: None,
+            typed_in: None,
+            menu_open: false,
             attention: false,
             started: false,
             banner_since: None,
@@ -964,6 +1002,11 @@ impl MatchPanel {
                 self.creatures_died.0 += mine;
                 self.creatures_died.1 += theirs;
             }
+            let asked = matches!(
+                event.kind,
+                GameUpdate::Prompt(GamePrompt::Select { combat: None, .. })
+            );
+            self.keep_stack_skip(&mut event.view, asked);
             self.seen.record_view(&event.view);
             self.view = Some(Arc::clone(&event.view));
             self.view_id = Some(event.message_id);
@@ -1050,6 +1093,9 @@ impl MatchPanel {
     /// Record the request when queued. A callback can arrive before ActionSent,
     /// and by then a different prompt may already be on screen.
     pub fn action_queued(&mut self, action: PlayerAction) {
+        if action == PlayerAction::NextTurnSkipStack {
+            self.stack_skip_asked = self.view.as_ref().map(|view| view.turn);
+        }
         let Some(prompt) = &mut self.prompt else {
             return;
         };
@@ -1087,17 +1133,79 @@ impl MatchPanel {
             // XMage answers a cancel with nothing (`GameController.sendPlayerAction`), so the
             // table and the question in the dock would show the auto-pass until it next asks.
             PlayerAction::CancelSkip => {
-                let me = self.start.player;
-                let asked = self.prompt.as_mut().map(|prompt| &mut prompt.view);
-                for view in self.view.as_mut().into_iter().chain(asked) {
-                    for seat in &mut Arc::make_mut(view).players {
-                        if Some(seat.id) == me {
-                            seat.skip = None;
-                        }
-                    }
+                self.skipping_stack = None;
+                self.show_skip(None);
+            }
+            PlayerAction::NextTurnSkipStack => {
+                // Over already when the next turn's view came before XMage's answer.
+                let asked = self.stack_skip_asked.take();
+                self.skipping_stack = self
+                    .view
+                    .as_ref()
+                    .filter(|view| asked == Some(view.turn))
+                    .map(|view| SkipTurn {
+                        turn: view.turn,
+                        step: SkipTurn::step(view),
+                    });
+                if self.skipping_stack.is_some() {
+                    self.show_skip(Some(action));
                 }
             }
+            // Any other skip replaces it, save the one for the stack when XMage finds that
+            // empty (`PlayerImpl.sendPlayerAction`): see `keep_stack_skip`.
+            PlayerAction::StackResolved => {}
+            _ if PlayerAction::SKIPS.contains(&action) => self.skipping_stack = None,
             _ => {}
+        }
+    }
+
+    /// Puts an auto-pass on your seat, or takes it off, at once: on the table and on the
+    /// question in the dock.
+    fn show_skip(&mut self, skip: Option<PlayerAction>) {
+        let me = self.start.player;
+        let asked = self.prompt.as_mut().map(|prompt| &mut prompt.view);
+        for view in self.view.as_mut().into_iter().chain(asked) {
+            for seat in &mut Arc::make_mut(view).players {
+                if Some(seat.id) == me {
+                    seat.skip = skip;
+                }
+            }
+        }
+    }
+
+    /// Keeps the F6 auto-pass on your seat in a new view until XMage ends it: with the turn
+    /// (`PlayerImpl.endOfTurn`), with another skip, with a rollback of the turn, which goes
+    /// back before its first main phase (an extra combat doesn't), or by itself, as when you
+    /// won't lose floating mana. While it runs, XMage asks for your priority only as you are
+    /// attacked (`HumanPlayer.priority`), so `asked` anywhere else tells that it is over.
+    fn keep_stack_skip(&mut self, view: &mut Arc<GameView>, asked: bool) {
+        const MAIN_1: usize = 3;
+        let (Some(runs), Some(me)) = (&mut self.skipping_stack, self.start.player) else {
+            return;
+        };
+        let turn = runs.turn;
+        let before = std::mem::replace(&mut runs.step, SkipTurn::step(view));
+        let rolled_back =
+            matches!((runs.step, before), (Some(now), Some(before)) if now < before.min(MAIN_1));
+        let seat = |id: bool| {
+            view.players
+                .iter()
+                .filter(move |seat| (seat.id == me) == id)
+        };
+        // Another player's priority, when you answer for them, doesn't touch your own skip.
+        let mine = asked && !seat(false).any(|other| other.priority);
+        let attacked = view.step == "DECLARE_ATTACKERS" && !seat(true).any(|seat| seat.active);
+        // F10 replaces it only with something on the stack, so its own mark tells. Any other
+        // mark is from a view sent before F6 arrived.
+        let resolving = seat(true).any(|seat| seat.skip == Some(PlayerAction::StackResolved));
+        if view.turn != turn || rolled_back || resolving || (mine && !attacked) {
+            self.skipping_stack = None;
+            return;
+        }
+        for seat in &mut Arc::make_mut(view).players {
+            if seat.id == me {
+                seat.skip = Some(PlayerAction::NextTurnSkipStack);
+            }
         }
     }
 
@@ -1438,6 +1546,21 @@ impl MatchPanel {
         });
     }
 
+    /// Whether this frame's keys belong to something over or beside the game: a dialog, a menu,
+    /// or a field other than `own` that you were typing in as the frame began.
+    fn keys_taken(&self, context: &egui::Context, own: Option<egui::Id>) -> bool {
+        self.menu_open || crate::theme::modal_open(context) || self.typing_beside(context, own)
+    }
+
+    /// Whether a field other than `own` has the keyboard, or had it as the frame began.
+    fn typing_beside(&self, context: &egui::Context, own: Option<egui::Id>) -> bool {
+        let focused = context.memory(|memory| memory.focused());
+        [self.typing, focused]
+            .into_iter()
+            .flatten()
+            .any(|field| Some(field) != own)
+    }
+
     /// The chat key (stock F12): into the chat's box, opening the chat, unless a dialog or a
     /// window of choices waits for an answer; out of it when the box has the keyboard. It works while
     /// typing, as stock's does.
@@ -1489,6 +1612,23 @@ impl MatchPanel {
         .err()
     }
 
+    /// The F6 auto-pass running in this game, to keep across a disconnect.
+    pub fn stack_skip(&self) -> Option<StackSkip> {
+        Some(StackSkip {
+            game: self.start.game,
+            player: self.start.player?,
+            runs: self.skipping_stack?,
+        })
+    }
+
+    /// Goes on showing the auto-pass kept, when it is this game's and seat's; the next view
+    /// ends it if its turn is over.
+    pub fn resume_stack_skip(&mut self, skip: &StackSkip) {
+        if self.start.game == skip.game && self.start.player == Some(skip.player) {
+            self.skipping_stack = Some(skip.runs);
+        }
+    }
+
     /// Mutes follow the open match tab. Only a reconnect to the same game and seat
     /// inherits chat history and unsent lines.
     pub(crate) fn restore_chat(&mut self, previous: &mut Self) {
@@ -1501,6 +1641,7 @@ impl MatchPanel {
             self.outbox = std::mem::take(&mut previous.outbox);
             self.chat = std::mem::take(&mut previous.chat);
             crate::chat_text::archive(&mut self.chat);
+            self.skipping_stack = previous.skipping_stack;
         }
     }
 
@@ -1621,7 +1762,11 @@ impl MatchPanel {
                 data.insert_temp(id, !open);
             });
         }
-        self.typing = ui.ctx().wants_keyboard_input();
+        let escaped = self
+            .typed_in
+            .filter(|_| ui.input(|input| input.key_pressed(egui::Key::Escape)));
+        self.typing = ui.memory(|memory| memory.focused()).or(escaped);
+        self.menu_open = egui::Popup::is_any_open(ui.ctx());
         let mut action = None;
         self.modes
             .get_or_insert_with(|| PlayModes::from_preferences(&preferences));
@@ -1847,6 +1992,9 @@ impl MatchPanel {
         {
             action = Some(MatchAction::Chat(text));
         }
+        self.typed_in = ui
+            .memory(|memory| memory.focused())
+            .filter(|id| egui::TextEdit::load_state(ui.ctx(), *id).is_some());
         action
     }
 
@@ -2083,8 +2231,7 @@ impl MatchPanel {
         self.prompt = live_prompt;
         self.log = live_log;
 
-        if !self.typing
-            && !crate::theme::modal_open(ui.ctx())
+        if !self.keys_taken(ui.ctx(), None)
             && let Some(index) = self.rewind
         {
             ui.ctx().input(|input| {

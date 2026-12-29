@@ -2095,6 +2095,455 @@ fn smart_stops_preserve_undo_before_blocks() {
     assert_eq!(panel.smart_pass(), Some(3), "nothing to undo");
 }
 
+/// Pressing F6 in your main phase left "Pass" in the dock while the other player held priority
+/// in the same step, as XMage answers a skip with no word on the question it closes.
+#[test]
+fn a_question_of_priority_ends_when_the_other_player_gets_it() {
+    let me = Uuid::from_u128(1);
+    let start = StartedGame {
+        table: Uuid::nil(),
+        parent_table: None,
+        game: Uuid::from_u128(9),
+        player: Some(me),
+    };
+    let seen = |id: i64, holder: usize, kind: GameUpdate| {
+        let mut view = combat_view("PRECOMBAT_MAIN", &[], &[]);
+        view.player = Some(me);
+        view.players[holder].priority = true;
+        GameEvent {
+            message_id: id,
+            game: start.game,
+            view: Arc::new(view),
+            kind,
+            links: Vec::new(),
+        }
+    };
+    let priority = || {
+        GameUpdate::Prompt(GamePrompt::Select {
+            message: "Play spells and abilities".into(),
+            combat: None,
+            special: None,
+        })
+    };
+    let mut panel = MatchPanel::new(start, "Duel".into(), false);
+    panel.update(seen(1, 0, priority()));
+    panel.update(seen(2, 0, GameUpdate::View));
+    assert!(panel.prompt.is_some(), "still yours, as after Undo");
+    panel.update(seen(3, 1, GameUpdate::View));
+    assert!(panel.prompt.is_none(), "theirs now");
+    panel.update(seen(4, 0, priority()));
+    assert!(panel.prompt.is_some(), "yours again");
+}
+
+/// One frame of the whole game screen, with a key pressed: what it does.
+fn key_frame(
+    context: &egui::Context,
+    panel: &mut MatchPanel,
+    keymap: &Keymap,
+    pictures: (&Store, &mut CardImages),
+    key: Option<(egui::Key, egui::Modifiers)>,
+) -> Option<MatchAction> {
+    let modifiers = key.map_or(egui::Modifiers::NONE, |(_, modifiers)| modifiers);
+    // Pressed and let go: egui takes a second press of a held key for a repeat.
+    let events = key
+        .iter()
+        .flat_map(|key| [(key.0, true), (key.0, false)])
+        .map(|(key, pressed)| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+        .collect();
+    events_frame(context, panel, keymap, pictures, (modifiers, events)).0
+}
+
+/// One frame of the whole game screen with these events: what it does, and what it draws.
+fn events_frame(
+    context: &egui::Context,
+    panel: &mut MatchPanel,
+    keymap: &Keymap,
+    (store, images): (&Store, &mut CardImages),
+    (modifiers, events): (egui::Modifiers, Vec<egui::Event>),
+) -> (Option<MatchAction>, egui::FullOutput) {
+    let input = egui::RawInput {
+        modifiers,
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1120.0, 790.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut action = None;
+    let output = context.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let session = MatchSession {
+                busy: false,
+                preferences: GamePreferences::default(),
+                full_control: false,
+                keymap,
+                auto_tap: false,
+                smart_stops: false,
+                turn_recap: false,
+                auto_pass_buttons: false,
+                ignored: Vec::new(),
+                test_mode: false,
+            };
+            // egui can lay a frame out twice; only the first pass has the key.
+            let done = panel.show(ui, session, store, images);
+            action = done.or(action.take());
+        });
+    });
+    (action, output)
+}
+
+#[test]
+fn a_key_for_the_chat_or_a_menu_is_not_the_games_too() -> anyhow::Result<()> {
+    // Enter in the chat also answered the Choose window, and Escape there cancelled the
+    // ability window and ended Rewind, as Escape in the Emotes menu did
+    // (seen on archvillain, 2026-12-28).
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let mut images = CardImages::new(directory.path().to_owned());
+    let context = egui::Context::default();
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    panel.chat_enabled = true;
+    let keymap = Keymap::default();
+    let views =
+        ["UPKEEP", "DRAW", "PRECOMBAT_MAIN"].map(|step| Arc::new(combat_view(step, &[], &[])));
+    for view in &views {
+        panel.recording.record_view(view);
+    }
+    assert_eq!(panel.recording.steps.len(), 3);
+    panel.view = Some(views[2].clone());
+    let mut frame = |panel: &mut MatchPanel, key: Option<egui::Key>| {
+        let key = key.map(|key| (key, egui::Modifiers::NONE));
+        key_frame(&context, panel, &keymap, (&store, &mut images), key)
+    };
+    let item = |key: &str| ChoiceItem {
+        key: key.into(),
+        label: key.into(),
+        hint: None,
+    };
+    let choice = GamePrompt::Choice(Choice {
+        message: "Choose a creature type".into(),
+        items: vec![item("Druid"), item("Elf")],
+        search: true,
+        ..Choice::default()
+    });
+    let abilities = GamePrompt::Ability {
+        message: "Choose spell or ability to play".into(),
+        choices: vec![(Uuid::from_u128(20), "1. Draw a card".into())],
+        object: None,
+    };
+    let chat = egui::Id::new(CHAT_INPUT);
+    let menu = egui::Id::new("a menu");
+    let mut id = 0;
+    for kind in [choice, abilities] {
+        for key in [egui::Key::Enter, egui::Key::Escape] {
+            id += 1;
+            panel.prompt = None;
+            frame(&mut panel, None);
+            assert!(frame(&mut panel, Some(egui::Key::F12)).is_none());
+            frame(&mut panel, None);
+            assert!(
+                context.memory(|memory| memory.has_focus(chat)),
+                "in the chat"
+            );
+            panel.prompt = Some(Prompt::new(id, kind.clone(), views[2].clone()));
+            frame(&mut panel, None);
+            assert!(
+                frame(&mut panel, Some(key)).is_none(),
+                "{key:?} in the chat"
+            );
+            frame(&mut panel, None);
+            assert!(
+                !context.memory(|memory| memory.has_focus(chat)),
+                "out of it"
+            );
+            egui::Popup::open_id(&context, menu);
+            assert!(frame(&mut panel, Some(key)).is_none(), "{key:?} in a menu");
+            frame(&mut panel, None);
+        }
+        // The next Escape is the window's.
+        let action = frame(&mut panel, Some(egui::Key::Escape));
+        assert!(matches!(action, Some(MatchAction::Answer { .. })));
+    }
+    panel.prompt = None;
+    // Looking back: the arrows step, but not from the chat or a menu, and Escape leaves those
+    // first.
+    panel.rewind = Some(1);
+    frame(&mut panel, None);
+    frame(&mut panel, Some(egui::Key::ArrowLeft));
+    assert_eq!(panel.rewind, Some(0));
+    frame(&mut panel, Some(egui::Key::ArrowRight));
+    assert_eq!(panel.rewind, Some(1));
+    for key in [
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowRight,
+        egui::Key::Escape,
+    ] {
+        frame(&mut panel, Some(egui::Key::F12));
+        frame(&mut panel, None);
+        assert!(
+            context.memory(|memory| memory.has_focus(chat)),
+            "in the chat"
+        );
+        frame(&mut panel, Some(key));
+        assert_eq!(panel.rewind, Some(1), "{key:?} in the chat");
+        if key != egui::Key::Escape {
+            frame(&mut panel, Some(egui::Key::F12));
+        }
+        frame(&mut panel, None);
+        egui::Popup::open_id(&context, menu);
+        frame(&mut panel, Some(key));
+        assert_eq!(panel.rewind, Some(1), "{key:?} in a menu");
+        frame(&mut panel, None);
+        panel.shortcuts_open = true;
+        frame(&mut panel, None);
+        frame(&mut panel, Some(key));
+        assert_eq!(panel.rewind, Some(1), "{key:?} in a dialog");
+        panel.shortcuts_open = false;
+        frame(&mut panel, None);
+        frame(&mut panel, None);
+    }
+    frame(&mut panel, Some(egui::Key::Escape));
+    assert_eq!(panel.rewind, None);
+    Ok(())
+}
+
+#[test]
+fn the_emotes_menu_and_a_covered_ability_menu_keep_to_themselves() -> anyhow::Result<()> {
+    use egui::{Key, Modifiers};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let mut images = CardImages::new(directory.path().to_owned());
+    let context = egui::Context::default();
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        true,
+    );
+    let keymap = Keymap::default();
+    let views =
+        ["UPKEEP", "DRAW", "PRECOMBAT_MAIN"].map(|step| Arc::new(combat_view(step, &[], &[])));
+    for view in &views {
+        panel.recording.record_view(view);
+    }
+    panel.view = Some(views[2].clone());
+    panel.rewind = Some(1);
+    let mut frame = |panel: &mut MatchPanel, events| {
+        let pictures = (&store, &mut images);
+        events_frame(
+            &context,
+            panel,
+            &keymap,
+            pictures,
+            (Modifiers::NONE, events),
+        )
+        .1
+    };
+    let press = |key| {
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .to_vec()
+    };
+    frame(&mut panel, Vec::new());
+    // The real menu, opened by a click on its button.
+    let drawn = frame(&mut panel, Vec::new());
+    let button = drawn
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Emotes" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("the Emotes button");
+    frame(&mut panel, vec![egui::Event::PointerMoved(button)]);
+    for pressed in [true, false] {
+        let click = egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut panel, vec![click]);
+    }
+    frame(&mut panel, Vec::new());
+    assert!(egui::Popup::is_any_open(&context));
+    frame(&mut panel, press(Key::ArrowLeft));
+    assert_eq!(panel.rewind, Some(1));
+    frame(&mut panel, press(Key::Escape));
+    assert_eq!(panel.rewind, Some(1), "Escape closes only the menu");
+    frame(&mut panel, Vec::new());
+    assert!(!egui::Popup::is_any_open(&context));
+    frame(&mut panel, press(Key::Escape));
+    assert_eq!(panel.rewind, None);
+
+    // The wheel lights the ability menu's entries, but not beneath a dialog.
+    let abilities = GamePrompt::Ability {
+        message: "Choose spell or ability to play".into(),
+        choices: vec![
+            (Uuid::from_u128(20), "1. Draw a card".into()),
+            (Uuid::from_u128(21), "2. Gain 1 life".into()),
+        ],
+        object: None,
+    };
+    panel.prompt = Some(Prompt::new(1, abilities, views[2].clone()));
+    frame(&mut panel, Vec::new());
+    frame(&mut panel, Vec::new());
+    let menu = egui::Id::new(("ability-menu", 1_i64));
+    let over = context
+        .memory(|memory| memory.area_rect(menu))
+        .expect("the ability menu")
+        .center();
+    let wheel = || {
+        vec![
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -40.0),
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    frame(&mut panel, wheel());
+    assert_eq!(panel.ability_highlight, Some((1, 0)));
+    panel.shortcuts_open = true;
+    frame(&mut panel, Vec::new());
+    frame(&mut panel, wheel());
+    assert_eq!(panel.ability_highlight, Some((1, 0)), "beneath the keys");
+    Ok(())
+}
+
+#[test]
+fn no_game_key_acts_beneath_any_dialog() -> anyhow::Result<()> {
+    use egui::{Key, Modifiers};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let mut images = CardImages::new(directory.path().to_owned());
+    let context = egui::Context::default();
+    let mut panel = MatchPanel::new(
+        StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player: Some(Uuid::from_u128(1)),
+        },
+        "Duel".into(),
+        false,
+    );
+    let mut view = combat_view("PRECOMBAT_MAIN", &[], &[]);
+    view.players[0].undo_available = true;
+    let view = Arc::new(view);
+    panel.view = Some(view.clone());
+    let keymap = Keymap::default();
+    let mut frame = |panel: &mut MatchPanel, key| {
+        key_frame(&context, panel, &keymap, (&store, &mut images), key)
+    };
+    let keys = [
+        (Key::Space, Modifiers::NONE),
+        (Key::F2, Modifiers::NONE),
+        (Key::F3, Modifiers::NONE),
+        (Key::F4, Modifiers::NONE),
+        (Key::Enter, Modifiers::NONE),
+        (Key::F5, Modifiers::NONE),
+        (Key::F6, Modifiers::NONE),
+        (Key::Enter, Modifiers::SHIFT),
+        (Key::F7, Modifiers::NONE),
+        (Key::F9, Modifiers::NONE),
+        (Key::F10, Modifiers::NONE),
+        (Key::F11, Modifiers::NONE),
+        (Key::Z, Modifiers::NONE),
+        (Key::Enter, Modifiers::COMMAND | Modifiers::CTRL),
+        (Key::Space, Modifiers::COMMAND | Modifiers::CTRL),
+        (Key::Num1, Modifiers::ALT),
+    ];
+    for cover in [
+        "nothing",
+        "message",
+        "error",
+        "shortcuts",
+        "stops",
+        "concede",
+    ] {
+        match cover {
+            "message" => panel.messages.push_back("You control them.".into()),
+            "error" => panel.error = Some("It failed.".into()),
+            "shortcuts" => panel.shortcuts_open = true,
+            "stops" => panel.settings = Some(GamePreferences::default()),
+            "concede" => panel.confirmation = Some(crate::game::PlayerAction::Concede),
+            _ => {}
+        }
+        for key in keys {
+            let kind = GamePrompt::Select {
+                message: "Play spells and abilities".into(),
+                combat: None,
+                special: None,
+            };
+            panel.prompt = Some(Prompt::new(1, kind, view.clone()));
+            panel.first_ability_held = None;
+            frame(&mut panel, None);
+            assert_eq!(crate::theme::modal_open(&context), cover != "nothing");
+            let action = frame(&mut panel, Some(key));
+            assert_eq!(action.is_some(), cover == "nothing", "{key:?}, {cover}");
+        }
+        // The chat's key does nothing there either.
+        let chat = egui::Id::new(CHAT_INPUT);
+        panel.chat_enabled = true;
+        frame(&mut panel, Some((Key::F12, Modifiers::NONE)));
+        frame(&mut panel, None);
+        let typing = context.memory(|memory| memory.has_focus(chat));
+        assert_eq!(typing, cover == "nothing", "F12, {cover}");
+        context.memory_mut(|memory| memory.surrender_focus(chat));
+        frame(&mut panel, None);
+        // F1 opens the keys over the table only, and closes them only when they are on top.
+        let f1 = Some((Key::F1, Modifiers::NONE));
+        assert!(frame(&mut panel, f1).is_none());
+        assert_eq!(panel.shortcuts_open, cover == "nothing", "F1, {cover}");
+        panel.shortcuts_open = false;
+        panel.error = None;
+        panel.messages.clear();
+        panel.settings = None;
+        panel.confirmation = None;
+        frame(&mut panel, None);
+        frame(&mut panel, None);
+    }
+    // A message that comes over the open list of keys.
+    panel.shortcuts_open = true;
+    frame(&mut panel, None);
+    panel.messages.push_back("You control them.".into());
+    frame(&mut panel, None);
+    frame(&mut panel, None);
+    frame(&mut panel, Some((Key::F1, Modifiers::NONE)));
+    assert!(panel.shortcuts_open, "F1 beneath a message");
+    Ok(())
+}
+
 #[test]
 fn game_keys_wait_while_a_dialog_covers_the_table() -> anyhow::Result<()> {
     // Space passed priority beneath a game message (seen on archvillain, 2026-12-28).
@@ -2116,48 +2565,9 @@ fn game_keys_wait_while_a_dialog_covers_the_table() -> anyhow::Result<()> {
     let view = Arc::new(combat_view("PRECOMBAT_MAIN", &[], &[]));
     panel.view = Some(view.clone());
     let keymap = Keymap::default();
-    // One frame of the whole game screen, with a key pressed: what it does.
     let mut frame = |panel: &mut MatchPanel, key: Option<egui::Key>| {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1120.0, 790.0),
-            )),
-            // Pressed and let go: egui takes a second press of a held key for a repeat.
-            events: key
-                .iter()
-                .flat_map(|key| [(*key, true), (*key, false)])
-                .map(|(key, pressed)| egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let mut action = None;
-        let _ = context.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let session = MatchSession {
-                    busy: false,
-                    preferences: GamePreferences::default(),
-                    full_control: false,
-                    keymap: &keymap,
-                    auto_tap: false,
-                    smart_stops: false,
-                    turn_recap: false,
-                    auto_pass_buttons: false,
-                    ignored: Vec::new(),
-                    test_mode: false,
-                };
-                // egui can lay a frame out twice; only the first pass has the key.
-                let done = panel.show(ui, session, &store, &mut images);
-                action = done.or(action.take());
-            });
-        });
-        action
+        let key = key.map(|key| (key, egui::Modifiers::NONE));
+        key_frame(&context, panel, &keymap, (&store, &mut images), key)
     };
     let priority = GamePrompt::Select {
         message: "Play instants and activated abilities".into(),
@@ -2416,4 +2826,177 @@ fn restored_game_chat_accepts_reused_ids_and_only_mutes_follow_the_match() {
     });
     other.restore_chat(&mut next);
     assert!(!other.muted && other.muted_players.is_empty());
+}
+
+/// What the game screen writes at `time`, in one running window, and how long it then rests.
+fn texts_at(
+    context: &egui::Context,
+    panel: &mut MatchPanel,
+    pictures: (&Store, &mut CardImages),
+    time: f64,
+) -> (Vec<String>, std::time::Duration) {
+    let input = egui::RawInput {
+        time: Some(time),
+        ..Default::default()
+    };
+    let _ = context.run(input, |_| {});
+    let (store, images) = pictures;
+    // A few frames, as a window that just got its size draws again at once.
+    let mut frame = || {
+        let none = (egui::Modifiers::NONE, Vec::new());
+        events_frame(context, panel, &Keymap::default(), (store, images), none).1
+    };
+    for _ in 0..4 {
+        frame();
+    }
+    let output = frame();
+    let texts = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    let rest = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    (texts, rest)
+}
+
+/// A recording of two steps, the other player holding priority with this many seconds left
+/// and this much life in each.
+fn two_steps(seats: [(i64, i64); 2]) -> crate::replay::Recording {
+    let mut recording = crate::replay::Recording::new("Duel");
+    for (step, (clock, life)) in ["UPKEEP", "PRECOMBAT_MAIN"].into_iter().zip(seats) {
+        let mut view = combat_view(step, &[], &[]);
+        view.players[1].priority = true;
+        view.players[1].clock = clock;
+        view.players[1].life = life;
+        view.players[1].battlefield[0].damage = life;
+        recording.record_view(&Arc::new(view));
+    }
+    recording
+}
+
+#[test]
+fn clocks_run_only_in_the_game_as_it_is_now() -> anyhow::Result<()> {
+    // Looking back, and in a replay, the clock of the player with priority counted down from
+    // when the latest view arrived or the app started (seen on archvillain, 2026-12-28).
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let mut images = CardImages::new(directory.path().to_owned());
+    let recording = two_steps([(600, 20), (500, 20)]);
+    let context = egui::Context::default();
+    let mut clock = |panel: &mut MatchPanel, time| {
+        let (texts, rest) = texts_at(&context, panel, (&store, &mut images), time);
+        let clock = texts
+            .into_iter()
+            .find_map(|text| text.strip_prefix("Priority · ").map(str::to_owned));
+        (clock.expect("the clock"), rest)
+    };
+    for player in [Some(Uuid::from_u128(1)), None] {
+        let start = StartedGame {
+            table: Uuid::nil(),
+            parent_table: None,
+            game: Uuid::from_u128(9),
+            player,
+        };
+        let mut panel = MatchPanel::new(start, "Duel".into(), true);
+        panel.view = Some(Arc::clone(&recording.steps[1].view));
+        panel.view_id = Some(1);
+        panel.recording = recording.clone();
+        let from = if player.is_some() { 100.0 } else { 300.0 };
+        clock(&mut panel, from);
+        let (live, rest) = clock(&mut panel, from + 60.0);
+        assert_eq!(live, "7:20", "the live game");
+        assert!(rest.as_secs_f64() <= 1.0, "it counts on");
+        panel.rewind = Some(0);
+        assert_eq!(clock(&mut panel, from + 70.0).0, "10:00", "looking back");
+        panel.rewind = None;
+        assert_eq!(clock(&mut panel, from + 80.0).0, "7:00", "the game again");
+        let mut last = GameView::clone(&recording.steps[1].view);
+        last.players[1].clock = 410;
+        panel.update(GameEvent {
+            message_id: 2,
+            game: start.game,
+            view: Arc::new(last),
+            kind: GameUpdate::End("Over".into()),
+            links: Vec::new(),
+        });
+        clock(&mut panel, from + 90.0);
+        assert_eq!(clock(&mut panel, from + 120.0).0, "6:50", "it is over");
+    }
+    let mut saved = MatchPanel::from_replay(recording.clone());
+    let mut served = MatchPanel::from_server_replay(Uuid::from_u128(9), "Duel");
+    served.replay_frame(Arc::clone(&recording.steps[1].view));
+    for (panel, shown) in [(&mut saved, "10:00"), (&mut served, "8:20")] {
+        clock(panel, 500.0);
+        clock(panel, 520.0);
+        let (at, rest) = clock(panel, 560.0);
+        assert_eq!(at, shown, "a replay");
+        assert!(rest.as_secs_f64() > 1.0, "nothing left to redraw: {rest:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nothing_of_the_live_game_shows_over_an_earlier_step() -> anyhow::Result<()> {
+    // A spell shown large, the result and a flash of life were drawn over the step looked back
+    // at, and coming back flashed a change that never happened (Codex, 2026-12-28).
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let mut images = CardImages::new(directory.path().to_owned());
+    let context = egui::Context::default();
+    let start = StartedGame {
+        table: Uuid::nil(),
+        parent_table: None,
+        game: Uuid::from_u128(9),
+        player: Some(Uuid::from_u128(1)),
+    };
+    let recording = two_steps([(0, 20), (0, 13)]);
+    let mut panel = MatchPanel::new(start, "Duel".into(), true);
+    panel.view = Some(Arc::clone(&recording.steps[1].view));
+    panel.recording = recording;
+    let mut drawn =
+        |panel: &mut MatchPanel, time| texts_at(&context, panel, (&store, &mut images), time);
+    let has = |texts: &[String], wanted: &str| texts.iter().any(|text| text == wanted);
+    drawn(&mut panel, 100.0);
+    panel.rewind = Some(0);
+    panel.reveal = Some(Reveal {
+        id: Some(Uuid::from_u128(7)),
+        name: String::new(),
+        since: std::time::Instant::now(),
+        shown: false,
+    });
+    let (back, _) = drawn(&mut panel, 101.0);
+    assert!(has(&back, "20") && !has(&back, "+7"), "{back:?}");
+    assert!(panel.reveal.is_none(), "that spell came later");
+    panel.rewind = None;
+    let (live, _) = drawn(&mut panel, 102.0);
+    assert!(has(&live, "13") && !has(&live, "-7"), "{live:?}");
+    assert!(panel.floating.is_empty(), "no damage came or went");
+    // What does change while you look back still shows on the way back.
+    panel.rewind = Some(0);
+    drawn(&mut panel, 103.0);
+    let mut view = GameView::clone(panel.view.as_ref().expect("a view"));
+    view.players[1].life = 10;
+    panel.view = Some(Arc::new(view));
+    panel.rewind = None;
+    let (live, _) = drawn(&mut panel, 104.0);
+    assert!(has(&live, "10") && has(&live, "-3"), "{live:?}");
+    panel.rewind = Some(0);
+    drawn(&mut panel, 104.2);
+    // The buttons have settled; the flash would last.
+    let (back, rest) = drawn(&mut panel, 104.5);
+    assert!(rest.as_secs_f64() > 0.1, "that flash redraws nothing here");
+    assert!(has(&back, "20") && !has(&back, "-3"), "{back:?}");
+    panel.ended = true;
+    panel.result = Some(test_result(0, 1));
+    panel.rewind = Some(0);
+    let word = |texts: &[String]| has(texts, "Victory") || has(texts, "Defeat");
+    let (back, _) = drawn(&mut panel, 105.0);
+    assert!(!word(&back), "the game goes on there");
+    assert!(has(&back, "Looking back."), "nothing goes on meanwhile");
+    panel.rewind = None;
+    assert!(word(&drawn(&mut panel, 106.0).0), "the result, once back");
+    Ok(())
 }

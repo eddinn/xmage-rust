@@ -466,10 +466,17 @@ pub const STOPS: [(&str, &str); 7] = [
 impl GamePrompt {
     /// An approved rollback or skip can move past a priority question without
     /// sending another prompt to this seat. An update within the step (notably
-    /// Undo) still leaves the original play/pass question open.
+    /// Undo) still leaves the original play/pass question open, unless another player holds
+    /// priority: XMage gives it to a player before asking, and to the next only once they pass
+    /// (`GameImpl.playPriority`).
     pub fn priority_expired(&self, asked: &GameView, now: &GameView) -> bool {
+        let holder = |view: &GameView| {
+            let seat = view.players.iter().find(|seat| seat.priority);
+            seat.map(|seat| seat.id)
+        };
         matches!(self, Self::Select { combat: None, .. })
             && (asked.turn != now.turn
+                || matches!((holder(asked), holder(now)), (Some(a), Some(b)) if a != b)
                 || (!asked.step.is_empty() && !now.step.is_empty() && asked.step != now.step))
     }
 

@@ -1775,6 +1775,7 @@ impl Viewer {
             .show(context, |ui| {
                 // Nested scroll areas and the search field round separately at fractional
                 // zoom. Leave two physical pixels inside the panel's resize edge.
+                let edge = ui.max_rect().right();
                 ui.set_max_width(ui.available_width() - 2.0 / ui.ctx().pixels_per_point());
                 // The search and its filters scroll on their own when they would leave the
                 // results too little room, as on the Decks screen with the filters open in
@@ -1932,6 +1933,7 @@ impl Viewer {
                         "No matching printings."
                     };
                     ui.label(RichText::new(text).color(theme::palette().muted));
+                    ui.expand_to_include_x(edge);
                     return;
                 }
                 ui.label(
@@ -2224,6 +2226,8 @@ impl Viewer {
                         self.report(error);
                     }
                 }
+                // The panel takes its content's width for its own on the next frame.
+                ui.expand_to_include_x(edge);
             });
     }
 
@@ -3346,6 +3350,7 @@ fn set_search_dialog(context: &egui::Context, choice: &mut SetChoice) -> bool {
     };
     let rows = choice.matching(&dialog.find);
     let mut choose = false;
+    let enter = theme::enter_is_default(context);
     let modal = theme::modal(context, egui::Id::new("catalogue-set-search"), |ui| {
         ui.set_width(300.0);
         ui.heading("Select set or expansion");
@@ -3360,11 +3365,10 @@ fn set_search_dialog(context: &egui::Context, choice: &mut SetChoice) -> bool {
                 dialog.cursor = 0;
             }
         });
-        let (up, down, enter) = ui.input(|input| {
+        let (up, down) = ui.input(|input| {
             (
                 input.key_pressed(egui::Key::ArrowUp),
                 input.key_pressed(egui::Key::ArrowDown),
-                input.key_pressed(egui::Key::Enter),
             )
         });
         if down && dialog.cursor + 1 < rows.len() {
@@ -3775,6 +3779,65 @@ mod tests {
         assert!(super::same_card(&shown, &shown, true));
         assert!(!super::same_card(&shown, &other, true));
         assert!(super::same_card(&shown, &other, false), "one row a name");
+    }
+
+    #[test]
+    fn enter_on_choose_leaves_the_checked_sets_alone() {
+        use super::{SetChoice, SetDialog, set_search_dialog};
+        use egui::Key;
+        let sets: Vec<(String, String)> = ["neo", "neb", "nec"]
+            .iter()
+            .map(|code| ((*code).to_owned(), code.to_uppercase()))
+            .collect();
+        // Tab this many times, then Enter: a check for the search's row, or the thing reached.
+        let mut chose = 0;
+        for tabs in 0..10 {
+            let mut choice = SetChoice::new(&sets);
+            let find = "NE".to_owned();
+            let rows = choice.matching(&find);
+            assert!(rows.len() >= 3);
+            choice.dialog = Some(SetDialog {
+                checked: vec![rows[1]],
+                find,
+                cursor: 0,
+            });
+            let context = egui::Context::default();
+            let frame = |choice: &mut SetChoice, key: Option<Key>| {
+                let events = key.into_iter().flat_map(|key| {
+                    [true, false].map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                });
+                let input = egui::RawInput {
+                    events: events.collect(),
+                    ..Default::default()
+                };
+                let mut chosen = false;
+                let _ = context.run(input, |context| {
+                    chosen |= set_search_dialog(context, choice);
+                });
+                chosen
+            };
+            frame(&mut choice, None);
+            frame(&mut choice, None);
+            for _ in 0..tabs {
+                frame(&mut choice, Some(Key::Tab));
+                frame(&mut choice, None);
+            }
+            if frame(&mut choice, Some(Key::Enter)) {
+                chose += 1;
+                assert_eq!(choice.picked, vec![rows[1]], "only the set checked");
+            } else if let Some(dialog) = &choice.dialog
+                && tabs == 0
+            {
+                assert_eq!(dialog.checked, vec![rows[1], rows[0]], "the search's row");
+            }
+        }
+        assert_eq!(chose, 1);
     }
 
     #[test]

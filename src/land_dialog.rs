@@ -87,6 +87,7 @@ impl LandDialog {
 
     /// The dialog for this frame; `main` is how many cards the main deck has.
     pub fn show(&mut self, context: &egui::Context, id: &str, main: u64) -> Asked {
+        let enter = crate::theme::enter_is_default(context);
         let modal = crate::theme::modal(context, egui::Id::new(id), |ui| {
             ui.set_width(crate::theme::dialog_width(ui, 420.0));
             crate::theme::dialog_heading(ui, "Add basic lands");
@@ -180,8 +181,6 @@ impl LandDialog {
             let total: u32 = self.counts.iter().sum();
             ui.horizontal(|ui| {
                 // Add lands is the default button, as stock's: Enter presses it.
-                let enter = ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    && !egui::Popup::is_any_open(ui.ctx());
                 if ui
                     .add_enabled(
                         total > 0,
@@ -298,6 +297,69 @@ mod tests {
         store.set_test_details("Mountain", "Basic Land — Mountain", true)?;
         let (chosen, messages) = dialog.pick(&store, &mut random)?;
         assert_eq!((chosen.len(), messages.len()), (2, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn enter_adds_lands_but_not_from_another_button() -> Result<()> {
+        use egui::Key;
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        for (number, name) in lands::BASICS.iter().enumerate() {
+            let face = Face {
+                name: (*name).into(),
+                ..Face::default()
+            };
+            store.insert_test_printing(name, name, "M10", &(230 + number).to_string(), &[face])?;
+            store.set_test_details(name, &format!("Basic Land — {name}"), false)?;
+        }
+        // Tab this many times, then Enter: a button Tab reached is the one pressed.
+        let mut answers = Vec::new();
+        for tabs in 0..20 {
+            let mut dialog = LandDialog::new(&store, &Deck::new("Test".into()), true, 40)?;
+            dialog.counts[3] = 2;
+            let context = egui::Context::default();
+            let mut frame = |key: Option<Key>| {
+                let events = key.into_iter().flat_map(|key| {
+                    [true, false].map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                });
+                let input = egui::RawInput {
+                    events: events.collect(),
+                    ..Default::default()
+                };
+                let mut asked = Asked::Nothing;
+                let _ = context.run(input, |context| {
+                    let answer = dialog.show(context, "lands", 0);
+                    if !matches!(answer, Asked::Nothing) {
+                        asked = answer;
+                    }
+                });
+                asked
+            };
+            frame(None);
+            frame(None);
+            for _ in 0..tabs {
+                frame(Some(Key::Tab));
+                frame(None);
+            }
+            answers.push(match frame(Some(Key::Enter)) {
+                Asked::Add => "add",
+                Asked::Suggest => "suggest",
+                Asked::Close => "close",
+                Asked::Nothing => "nothing",
+            });
+        }
+        assert_eq!(answers[0], "add");
+        assert!(answers.contains(&"suggest"), "{answers:?}");
+        // The set's list and the full art box take their own Enter.
+        assert!(answers.contains(&"nothing"), "{answers:?}");
+        assert!(answers.contains(&"close"), "{answers:?}");
         Ok(())
     }
 

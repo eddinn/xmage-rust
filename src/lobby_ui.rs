@@ -12,7 +12,7 @@ use crate::catalogue::{DeckSummary, ServerProfile, Store};
 use crate::client::{AccountAction, perform_account_action, validate_login_name};
 use crate::deck::{Deck, Zone};
 use crate::game::{GamePreferences, plain_text};
-use crate::game_ui::{MatchAction, MatchPanel, MatchSession};
+use crate::game_ui::{MatchAction, MatchPanel, MatchSession, StackSkip};
 use crate::ignore::IgnoreList;
 use crate::keys::Keymap;
 use crate::lobby::{
@@ -92,6 +92,8 @@ pub struct Lobby {
     shown_table: Option<Uuid>,
     /// Every open game, played or watched, in the order they opened.
     games: Vec<MatchPanel>,
+    /// The F6 auto-passes running as the session ended, for the same games after a reconnect.
+    stack_skips: Vec<StackSkip>,
     /// Your record on this device by format, deck and opponents, read when Match history opens.
     record: Option<[Vec<(String, crate::catalogue::Tally)>; 3]>,
     /// The replay file being chosen with Open replay…, while its dialog is open.
@@ -1321,6 +1323,7 @@ impl Lobby {
             waiting: Vec::new(),
             shown_table: None,
             games: Vec::new(),
+            stack_skips: Vec::new(),
             replay_file: None,
             record: None,
             current: None,
@@ -1729,6 +1732,9 @@ impl Lobby {
         self.page = LobbyPage::Tables;
         self.waiting.clear();
         self.shown_table = None;
+        // XMage keeps a game waiting for you, and the auto-pass with it.
+        self.stack_skips
+            .extend(self.games.iter().filter_map(MatchPanel::stack_skip));
         self.games.clear();
         self.current = None;
         self.tournaments.clear();
@@ -2906,7 +2912,16 @@ impl Lobby {
                 panel.restore_chat(&mut self.games[index]);
                 self.games[index] = panel;
             }
-            None => self.games.push(panel),
+            None => {
+                // The game's own from here on, so one cancelled later doesn't come back.
+                for skip in self
+                    .stack_skips
+                    .extract_if(.., |skip| skip.game == start.game)
+                {
+                    panel.resume_stack_skip(&skip);
+                }
+                self.games.push(panel);
+            }
         }
         let rejoined = replaced == Some(start.game) && self.restoring_limited_editor();
         if !rejoined && !self.selected_sideboard().is_some_and(Sideboard::pending) {
@@ -8269,6 +8284,57 @@ mod session_tests {
         lobby.end_session(&egui::Context::default(), None);
         lobby.joined(seat(Uuid::from_u128(4)), true, false);
         assert_eq!(lobby.quick_table, None);
+    }
+
+    #[test]
+    fn each_games_auto_pass_comes_back_after_the_session_ended_until_cancelled() {
+        use crate::game::{GameEvent, GamePlayer, GameUpdate, GameView, PlayerAction};
+        let (_directory, mut lobby) = lobby();
+        let context = egui::Context::default();
+        let me = Uuid::from_u128(1);
+        let game = |n: u128| crate::game::StartedGame {
+            game: Uuid::from_u128(n),
+            table: Uuid::from_u128(n + 10),
+            player: Some(me),
+            parent_table: None,
+        };
+        // Each game rejoined, or opened, in turn 5: which of them show the auto-pass.
+        let open = |lobby: &mut Lobby| {
+            [50, 51].map(|n| {
+                lobby.open_game(game(n), false, None, None);
+                let seat = GamePlayer {
+                    id: me,
+                    ..Default::default()
+                };
+                let panel = lobby.games.last_mut().unwrap();
+                panel.update(GameEvent {
+                    game: game(n).game,
+                    message_id: 1,
+                    view: std::sync::Arc::new(GameView {
+                        player: Some(me),
+                        turn: 5,
+                        step: "PRECOMBAT_MAIN".into(),
+                        players: vec![seat],
+                        ..Default::default()
+                    }),
+                    kind: GameUpdate::View,
+                    links: Vec::new(),
+                });
+                panel.stack_skip().is_some()
+            })
+        };
+        assert_eq!(open(&mut lobby), [false, false]);
+        for panel in &mut lobby.games {
+            panel.action_queued(PlayerAction::NextTurnSkipStack);
+            panel.action_sent(PlayerAction::NextTurnSkipStack);
+        }
+        lobby.end_session(&context, None);
+        // A connection that failed has no games.
+        lobby.end_session(&context, None);
+        assert_eq!(open(&mut lobby), [true, true]);
+        lobby.games[0].action_sent(PlayerAction::CancelSkip);
+        lobby.end_session(&context, None);
+        assert_eq!(open(&mut lobby), [false, true]);
     }
 
     #[test]

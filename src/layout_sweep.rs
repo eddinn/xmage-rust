@@ -2949,6 +2949,65 @@ fn the_catalogue_labels_stay_on_one_line() {
     assert!(seen > 0, "no draft ratings drawn");
 }
 
+/// Seen live on 2026-12-28: the catalogue beside the deck editor drew two pixels narrower each
+/// frame, down to its least width, whatever width it was given or dragged to.
+#[test]
+fn the_catalogue_beside_the_decks_keeps_its_width() {
+    let mut harness = Harness::new();
+    harness.settle();
+    for (screen, query) in [
+        (Screen::Decks, ""),
+        (Screen::Catalogue, ""),
+        (Screen::Decks, "no such card"),
+    ] {
+        harness.viewer.screen = screen;
+        harness.viewer.query = query.into();
+        harness.viewer.refresh_search().unwrap();
+        harness.settle();
+        assert_eq!(harness.viewer.results.is_empty(), !query.is_empty());
+        for zoom in [1.0, 1.1, 1.25] {
+            harness.context.set_zoom_factor(zoom);
+            harness.settle();
+            let width = |harness: &Harness| {
+                let id = egui::Id::new("catalogue-results");
+                let panel = egui::containers::panel::PanelState::load(&harness.context, id);
+                panel.expect("the catalogue shows").rect.width()
+            };
+            let before = width(&harness);
+            for _ in 0..60 {
+                harness.run(Vec::new());
+            }
+            let after = width(&harness);
+            assert!((before - 333.0).abs() < 1.0, "{before} at zoom {zoom}");
+            assert!(
+                (after - before).abs() < 0.1,
+                "{before} became {after} at zoom {zoom}"
+            );
+        }
+    }
+    // Nor does it creep back from a width it was dragged to.
+    harness.context.set_zoom_factor(1.0);
+    harness.settle();
+    let button = |x: f32, pressed: bool| egui::Event::PointerButton {
+        pos: egui::pos2(x, 400.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let moved = |x: f32| egui::Event::PointerMoved(egui::pos2(x, 400.0));
+    harness.run(vec![moved(333.0)]);
+    harness.run(vec![button(333.0, true)]);
+    harness.run(vec![moved(400.0)]);
+    harness.run(vec![button(400.0, false)]);
+    for _ in 0..60 {
+        harness.run(Vec::new());
+    }
+    let id = egui::Id::new("catalogue-results");
+    let panel = egui::containers::panel::PanelState::load(&harness.context, id).unwrap();
+    let width = panel.rect.width();
+    assert!((width - 400.0).abs() < 1.0, "dragged to 400, now {width}");
+}
+
 /// A double-click on a card of the pack picks it, its two clicks in frames of their own or, as
 /// on a slow computer that draws a frame while both come in, in one frame together.
 #[test]

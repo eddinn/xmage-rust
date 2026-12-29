@@ -1502,6 +1502,22 @@ pub fn modal_open(context: &egui::Context) -> bool {
     context.memory(|memory| memory.top_modal_layer().is_some())
 }
 
+/// Whether the modal dialog `id` was the topmost in the previous pass.
+pub fn modal_on_top(context: &egui::Context, id: egui::Id) -> bool {
+    context.memory(|memory| memory.top_modal_layer().is_some_and(|layer| layer.id == id))
+}
+
+/// Whether Enter, pressed this frame, is for a dialog's default action: not for an open menu,
+/// nor for the button Tab reached, which egui clicks with it. Asked before the dialog is drawn,
+/// as a field gives up the keyboard, and a menu closes, on that same Enter.
+pub fn enter_is_default(context: &egui::Context) -> bool {
+    context.input(|input| input.key_pressed(egui::Key::Enter))
+        && !egui::Popup::is_any_open(context)
+        && context
+            .memory(|memory| memory.focused())
+            .is_none_or(|id| egui::TextEdit::load_state(context, id).is_some())
+}
+
 /// Shows a modal dialog with its X; see [`Dialog`].
 pub fn modal<R>(
     context: &egui::Context,

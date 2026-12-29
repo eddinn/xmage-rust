@@ -23,6 +23,12 @@ impl MatchPanel {
         enabled: bool,
         answer: &mut Option<Answer>,
     ) {
+        let search_id = self
+            .prompt
+            .as_ref()
+            .map(|prompt| egui::Id::new(("choice-search", prompt.id)));
+        let keys_taken = self.keys_taken(context, search_id);
+        let typing_elsewhere = self.typing_beside(context, search_id);
         let Some(prompt) = &mut self.prompt else {
             return;
         };
@@ -75,9 +81,7 @@ impl MatchPanel {
 
         let search_id = egui::Id::new(("choice-search", *id));
         let mut moved = false;
-        let typing_elsewhere =
-            context.wants_keyboard_input() && !context.memory(|memory| memory.has_focus(search_id));
-        if enabled && !typing_elsewhere && !crate::theme::modal_open(context) {
+        if enabled && !keys_taken {
             let (up, down, enter, escape) = context.input(|input| {
                 (
                     input.key_pressed(Key::ArrowUp),
@@ -360,8 +364,8 @@ impl MatchPanel {
             .filter(|(shown, _)| *shown == prompt.id)
             .map(|(_, index)| index.min(entries.len().saturating_sub(1)));
         let lit_before = lit;
-        // Keys go to a text field that has focus, such as the chat, or to a dialog above.
-        if !context.wants_keyboard_input() && !crate::theme::modal_open(context) {
+        // Keys go to the field you type in, such as the chat, or to a dialog or menu above.
+        if !self.keys_taken(context, None) {
             const NUMBERS: [Key; 9] = [
                 Key::Num1,
                 Key::Num2,
@@ -411,11 +415,12 @@ impl MatchPanel {
             }
         }
         // The mouse wheel over the menu moves the lit entry, as the stock picker's.
+        let covered = crate::theme::modal_open(context);
         let wheel = context.input(|input| {
             input
                 .pointer
                 .hover_pos()
-                .filter(|at| last_rect.is_some_and(|rect| rect.contains(*at)))
+                .filter(|at| !covered && last_rect.is_some_and(|rect| rect.contains(*at)))
                 .map_or(0.0, |_| input.raw_scroll_delta.y)
         });
         if wheel != 0.0 {
@@ -770,7 +775,7 @@ impl MatchPanel {
         action: &mut Option<MatchAction>,
     ) {
         if self.shortcuts_open {
-            let modal = crate::theme::modal(context, egui::Id::new("game-shortcuts"), |ui| {
+            let modal = crate::theme::modal(context, egui::Id::new(SHORTCUTS), |ui| {
                 crate::theme::dialog_heading(ui, "Keyboard shortcuts");
                 ui.label(
                     RichText::new("Change them on the Preferences screen's Keys tab.")

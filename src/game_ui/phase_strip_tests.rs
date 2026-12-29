@@ -261,6 +261,166 @@ fn cancelling_an_auto_pass_takes_it_off_the_table_and_the_question_at_once() {
 }
 
 #[test]
+fn the_f6_auto_pass_shows_until_xmage_ends_it() {
+    // `PlayerView` has no field for this skip: the dock never named it, and Pass said where it
+    // would stop (seen on archvillain, 2026-12-28).
+    use crate::game::{GameEvent, GameUpdate, PlayerAction};
+    let me = Uuid::from_u128(1);
+    let f6 = Some(PlayerAction::NextTurnSkipStack);
+    let priority = || {
+        GameUpdate::Prompt(GamePrompt::Select {
+            message: "Pass?".into(),
+            combat: None,
+            special: None,
+        })
+    };
+    // The opponent's turn; `theirs` while you answer their priority.
+    let event = |turn, step: &str, skip, theirs, kind| GameEvent {
+        game: Uuid::from_u128(9),
+        message_id: 1,
+        view: Arc::new(GameView {
+            turn,
+            step: step.into(),
+            players: vec![
+                GamePlayer {
+                    id: me,
+                    skip,
+                    ..GamePlayer::default()
+                },
+                GamePlayer {
+                    id: Uuid::from_u128(2),
+                    active: true,
+                    priority: theirs,
+                    ..GamePlayer::default()
+                },
+            ],
+            ..GameView::default()
+        }),
+        kind,
+        links: Vec::new(),
+    };
+    let seen = |turn, step: &str, skip| event(turn, step, skip, false, GameUpdate::View);
+    let asked = |turn, step: &str, skip| event(turn, step, skip, false, priority());
+    let new_panel = || {
+        MatchPanel::new(
+            StartedGame {
+                table: Uuid::nil(),
+                parent_table: None,
+                game: Uuid::from_u128(9),
+                player: Some(me),
+            },
+            "Duel".into(),
+            false,
+        )
+    };
+    let press = |panel: &mut MatchPanel, action| {
+        panel.action_queued(action);
+        panel.action_sent(action);
+    };
+    let start = || {
+        let mut panel = new_panel();
+        panel.update(asked(5, "PRECOMBAT_MAIN", None));
+        press(&mut panel, PlayerAction::NextTurnSkipStack);
+        panel
+    };
+    let shown = |panel: &MatchPanel| {
+        let table = panel.view.as_ref().unwrap();
+        assert_eq!(table.players[1].skip, None, "yours alone");
+        table.players[0].skip
+    };
+    let line = |panel: &MatchPanel| {
+        let view = &panel.prompt.as_ref().unwrap().view;
+        pass_destination(view, me, &GamePreferences::default())
+    };
+    let mut panel = start();
+    assert_eq!((shown(&panel), line(&panel)), (f6, None), "at once");
+    // It asks only as you are attacked, and goes on after that, through an extra combat too.
+    panel.update(asked(5, "DECLARE_ATTACKERS", None));
+    assert_eq!((shown(&panel), line(&panel)), (f6, None));
+    for step in ["POSTCOMBAT_MAIN", "BEGIN_COMBAT"] {
+        panel.update(seen(5, step, None));
+        assert_eq!(shown(&panel), f6, "{step}");
+    }
+    // Their priority, answered by you, isn't yours.
+    panel.update(event(5, "POSTCOMBAT_MAIN", None, true, priority()));
+    assert_eq!(shown(&panel), f6);
+    // F10 with an empty stack does nothing on XMage.
+    press(&mut panel, PlayerAction::StackResolved);
+    panel.update(seen(5, "END_TURN", None));
+    assert_eq!(shown(&panel), f6);
+    // A reconnect to the same game keeps it.
+    let mut again = new_panel();
+    again.restore_chat(&mut panel);
+    again.update(seen(5, "END_TURN", None));
+    assert_eq!(shown(&again), f6);
+    // So does one after the session ended, for the same turn only.
+    let kept = panel.stack_skip().expect("running");
+    let mut back = new_panel();
+    back.resume_stack_skip(&kept);
+    back.update(seen(5, "END_TURN", None));
+    assert_eq!(shown(&back), f6);
+    let mut late = new_panel();
+    late.resume_stack_skip(&kept);
+    late.update(seen(6, "UPKEEP", None));
+    assert_eq!(shown(&late), None);
+    // Nor when the turn was rolled back while you were away.
+    let mut rolled = new_panel();
+    rolled.resume_stack_skip(&kept);
+    rolled.update(seen(5, "UPKEEP", None));
+    assert_eq!(shown(&rolled), None);
+    for (turn, step) in [(6, "UPKEEP"), (6, "DRAW")] {
+        panel.update(seen(turn, step, None));
+        assert_eq!(shown(&panel), None, "over with the turn");
+    }
+
+    // Cancelled.
+    let mut panel = start();
+    press(&mut panel, PlayerAction::CancelSkip);
+    assert_eq!(shown(&panel), None);
+    assert_eq!(line(&panel).as_deref(), Some("To attack"));
+    panel.update(seen(5, "BEGIN_COMBAT", None));
+    assert_eq!(shown(&panel), None);
+    // By XMage itself, when you won't lose floating mana: it asks for your priority again.
+    let mut panel = start();
+    panel.update(asked(5, "PRECOMBAT_MAIN", None));
+    assert_eq!(shown(&panel), None);
+    assert_eq!(line(&panel).as_deref(), Some("To attack"));
+
+    // Another skip takes its place, and F10 once XMage shows it.
+    let main = Some(PlayerAction::NextMain);
+    let mut panel = start();
+    press(&mut panel, PlayerAction::NextMain);
+    panel.update(seen(5, "BEGIN_COMBAT", main));
+    assert_eq!(shown(&panel), main);
+    panel.update(seen(5, "POSTCOMBAT_MAIN", None));
+    assert_eq!(shown(&panel), None);
+    let resolving = Some(PlayerAction::StackResolved);
+    let mut panel = start();
+    press(&mut panel, PlayerAction::StackResolved);
+    panel.update(seen(5, "PRECOMBAT_MAIN", resolving));
+    assert_eq!(shown(&panel), resolving);
+    panel.update(seen(5, "PRECOMBAT_MAIN", None));
+    assert_eq!(shown(&panel), None);
+    // A view sent before XMage had F6 still names the skip it took the place of.
+    let mut panel = start();
+    panel.update(seen(5, "PRECOMBAT_MAIN", main));
+    panel.update(seen(5, "BEGIN_COMBAT", None));
+    assert_eq!(shown(&panel), f6);
+
+    // The turn rolled back.
+    let mut panel = start();
+    panel.update(seen(5, "UPKEEP", None));
+    assert_eq!(shown(&panel), None);
+    // The next turn came before XMage's answer.
+    let mut panel = new_panel();
+    panel.update(asked(5, "END_TURN", None));
+    panel.action_queued(PlayerAction::NextTurnSkipStack);
+    panel.update(seen(6, "UPKEEP", None));
+    panel.action_sent(PlayerAction::NextTurnSkipStack);
+    assert_eq!(shown(&panel), None);
+}
+
+#[test]
 fn other_players_creatures_get_their_printed_stats_from_the_catalogue() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let store = Store::open(directory.path())?;

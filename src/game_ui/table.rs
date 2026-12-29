@@ -77,8 +77,8 @@ struct TableFrame<'v> {
     /// Whether the menus and action buttons answer.
     menus: bool,
     now: f64,
-    /// Seconds since this view arrived.
-    clock_elapsed: f64,
+    /// Seconds since this view arrived; none where the clocks stand still.
+    clock_elapsed: Option<f64>,
     attackers: HashSet<Uuid>,
     blockers: HashSet<Uuid>,
     seats_area: egui::Rect,
@@ -120,9 +120,15 @@ impl MatchPanel {
             self.drawn_view = self.view_id;
             self.view_at = now;
         }
-        let clock_elapsed = now - self.view_at;
+        // A step looked back at, a replay and a finished game keep the time they were saved with.
+        let running = self.rewind.is_none() && !self.ended;
+        let clock_elapsed = running.then_some(now - self.view_at);
         self.motion.begin(now);
-        self.note_changes(view, now);
+        // A step looked back at is no change: the life and counters it had before the game went
+        // on would flash, there and on the way back.
+        if self.rewind.is_none() {
+            self.note_changes(view, now);
+        }
         let local = view.players.iter().find(|entry| Some(entry.id) == player);
         let pending = self
             .prompt
@@ -672,7 +678,11 @@ impl MatchPanel {
             } else if self.replay {
                 ui.weak("A replay: the game as it was saved.");
             } else if self.rewind.is_some() {
-                ui.weak("Looking back. The game goes on meanwhile.");
+                ui.weak(if self.ended {
+                    "Looking back."
+                } else {
+                    "Looking back. The game goes on meanwhile."
+                });
             } else if !self.ended && local.is_some_and(|seat| seat.left) {
                 ui.strong("You are out of the game.");
                 ui.weak("Watching the remaining players.");
@@ -818,6 +828,7 @@ impl MatchPanel {
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }
         let slides = std::mem::take(&mut self.pending_slides);
+        let still = HashMap::new();
         let mut board = BoardInteraction {
             hidden: HashSet::new(),
             commander_damage: view.commander_damage.clone(),
@@ -835,7 +846,11 @@ impl MatchPanel {
             attackers: &frame.attackers,
             blockers: &frame.blockers,
             now: frame.now,
-            life: &self.life,
+            life: if self.rewind.is_none() {
+                &self.life
+            } else {
+                &still
+            },
             clock_elapsed: frame.clock_elapsed,
             menus: SeatMenus {
                 player_actions: frame.menus,
@@ -1149,6 +1164,9 @@ impl MatchPanel {
         store: &Store,
         images: &mut CardImages,
     ) -> Option<f32> {
+        if self.rewind.is_some() {
+            self.reveal = None;
+        }
         let reveal = self.reveal.as_ref()?;
         let (card, found) = named_card(
             (view, self.prompt.as_ref(), &self.hands, &self.seen),
@@ -1362,7 +1380,7 @@ impl MatchPanel {
 
     /// The result's banner holds for a few seconds and fades, leaving the final board.
     fn draw_result_banner(&mut self, ui: &egui::Ui, now: f64, seats_area: egui::Rect) {
-        if !self.ended {
+        if !self.ended || self.rewind.is_some() {
             return;
         }
         let Some(result) = &self.result else {
@@ -1387,10 +1405,11 @@ impl MatchPanel {
 
     /// Keeps drawing while anything moves; a still board doesn't repaint.
     fn keep_drawing(&self, ui: &egui::Ui, frame: &TableFrame, youngest_arrow: f64, aiming: bool) {
-        let flashing = self
-            .life
-            .values()
-            .any(|mark| frame.now - mark.at < crate::effects::seconds(LIFE_FLASH_SECONDS));
+        let flashing = self.rewind.is_none()
+            && self
+                .life
+                .values()
+                .any(|mark| frame.now - mark.at < crate::effects::seconds(LIFE_FLASH_SECONDS));
         // A question's glow breathes and new arrows flow for a few seconds, then hold still,
         // so a game waiting for you doesn't redraw: under software rendering (as in WSLg) each
         // frame costs tens of milliseconds of CPU.
@@ -1427,8 +1446,8 @@ impl MatchPanel {
         // (seen on archvillain, 2026-12-28).
         let covered = theme::modal_open(ui.ctx());
         // F1 lists the keys, as a help key does, whenever you aren't typing, and closes them.
-        if !self.typing
-            && (!covered || self.shortcuts_open)
+        if self.typing.is_none()
+            && (!covered || theme::modal_on_top(ui.ctx(), egui::Id::new(SHORTCUTS)))
             && !ui.ctx().wants_keyboard_input()
             && ui.input(|input| input.key_pressed(Key::F1))
         {
@@ -1446,7 +1465,8 @@ impl MatchPanel {
         }
         let free = frame.enabled
             && action.is_none()
-            && !self.typing
+            && self.typing.is_none()
+            && !self.menu_open
             && !ui.ctx().wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
             && !covered

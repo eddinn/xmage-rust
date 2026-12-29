@@ -17,8 +17,9 @@ pub(super) struct BoardInteraction<'a> {
     pub(super) blockers: &'a HashSet<Uuid>,
     pub(super) now: f64,
     pub(super) life: &'a HashMap<Uuid, LifeMark>,
-    /// Seconds since the view arrived, for the clock of the player with priority.
-    pub(super) clock_elapsed: f64,
+    /// Seconds since the view arrived, for the clock of the player with priority; none where
+    /// the clocks stand still.
+    pub(super) clock_elapsed: Option<f64>,
     pub(super) menus: SeatMenus,
     /// A player action chosen from a seat's menu this frame.
     pub(super) request: Option<PlayerAction>,

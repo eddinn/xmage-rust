@@ -1242,15 +1242,15 @@ pub(super) fn graveyard_types(cards: &[GameCard]) -> String {
     }
 }
 
-/// A player's time left, priority time and buffer together as the stock timer shows it,
-/// counted down for the player with priority since the view arrived, buffer first as XMage
-/// spends it; and whether buffer time remains. None without a timer.
 /// How long until a clock counting whole seconds from `elapsed` shows its next value, so it
 /// redraws once a second and not more.
 pub(super) fn until_next_second(elapsed: f64) -> std::time::Duration {
     std::time::Duration::from_secs_f64((1.0 - elapsed.max(0.0).fract()).max(0.02))
 }
 
+/// A player's time left, priority time and buffer together as the stock timer shows it,
+/// counted down for the player with priority since the view arrived, buffer first as XMage
+/// spends it; and whether buffer time remains. None without a timer.
 pub(super) fn clock(seat: &GamePlayer, elapsed: f64) -> Option<(i64, bool)> {
     if seat.clock <= 0 && seat.buffer <= 0 {
         return None;
@@ -1266,12 +1266,13 @@ pub(super) fn clock(seat: &GamePlayer, elapsed: f64) -> Option<(i64, bool)> {
     Some((clock + buffer, buffer > 0))
 }
 
-/// A player's name and state line: priority, active turn, waiting, a computer, or left.
+/// A player's name and state line: priority, active turn, waiting, a computer, or left. The
+/// clock runs from `elapsed` seconds on, and stands still without them.
 pub(super) fn identity_text(
     ui: &mut egui::Ui,
     seat: &GamePlayer,
     local: bool,
-    elapsed: f64,
+    elapsed: Option<f64>,
     show_name: bool,
 ) {
     ui.vertical(|ui| {
@@ -1315,9 +1316,11 @@ pub(super) fn identity_text(
         } else {
             ("Computer", theme::MUTED)
         };
-        let (line, tone) = match clock(seat, elapsed) {
+        let (line, tone) = match clock(seat, elapsed.unwrap_or(0.0)) {
             Some((seconds, buffer)) => {
-                if seat.priority {
+                if let Some(elapsed) = elapsed
+                    && seat.priority
+                {
                     ui.ctx().request_repaint_after(until_next_second(elapsed));
                 }
                 // The stock timer's colours: green while the buffer lasts, red under five
